@@ -209,6 +209,7 @@ fun CreateMenuSheet(
     onPickPhoto: () -> Unit = {},
     onPickLivePair: () -> Unit = {},
     onOpenOffline: () -> Unit = {},
+    onOpenCleanup: () -> Unit = {},
     onUnavailable: (String) -> Unit,
 ) {
     AppSheet(onDismiss = onDismiss, scrollable = true) {
@@ -221,6 +222,7 @@ fun CreateMenuSheet(
             onPickPhoto = onPickPhoto,
             onPickLivePair = onPickLivePair,
             onOpenOffline = onOpenOffline,
+            onOpenCleanup = onOpenCleanup,
             onUnavailable = onUnavailable,
         )
     }
@@ -741,6 +743,7 @@ fun BatchMoreSheet(
     onEnableDirectLink: (() -> Unit)? = null,
     onDisableDirectLink: (() -> Unit)? = null,
     onFastlink: (() -> Unit)? = null,
+    onWrapFolder: (() -> Unit)? = null,
 ) {
     // 收藏状态和直链开关都按当前勾选集实时推导，与鸿蒙 FilesSelectionBar 的“全部已收藏才显示取消收藏”一致。
     val allStarred = files.isNotEmpty() && files.all { LocalLibraryStore.favoriteItem(it.id) != null }
@@ -766,6 +769,7 @@ fun BatchMoreSheet(
             onEnableDirectLink = onEnableDirectLink,
             onDisableDirectLink = onDisableDirectLink,
             onFastlink = onFastlink,
+            onWrapFolder = onWrapFolder,
         )
     }
 }
@@ -1008,6 +1012,7 @@ internal fun ColumnScope.FileCreateContent(
     onPickPhoto: () -> Unit = {},
     onPickLivePair: () -> Unit = {},
     onOpenOffline: () -> Unit = {},
+    onOpenCleanup: () -> Unit = {},
     onUnavailable: (String) -> Unit,
 ) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1054,6 +1059,12 @@ internal fun ColumnScope.FileCreateContent(
             title = "离线下载",
             subtitle = "添加磁力或 http(s) 直链任务",
             onClick = onOpenOffline,
+        )
+        CreateOptionRow(
+            icon = MiuixSymbols.delete,
+            title = "文件清理",
+            subtitle = "扫描当前目录的空文件夹、重复与零字节文件",
+            onClick = onOpenCleanup,
         )
     }
 }
@@ -1735,6 +1746,7 @@ internal fun FileBatchActionsContent(
     onEnableDirectLink: (() -> Unit)?,
     onDisableDirectLink: (() -> Unit)?,
     onFastlink: (() -> Unit)?,
+    onWrapFolder: (() -> Unit)? = null,
     selectedFile: PanFile? = null,
 ) {
     val actions = buildList {
@@ -1756,6 +1768,7 @@ internal fun FileBatchActionsContent(
         add(MiuixSymbols.download to ("下载" to onDownload))
         add(MiuixSymbols.edit to ("批量重命名" to onRename))
         if (onFastlink != null) add(MiuixSymbols.rocket to ("秒传" to onFastlink))
+        if (onWrapFolder != null) add(MiuixSymbols.folder to ("套同名文件夹" to onWrapFolder))
         if (onAddToLibrary != null) add(MiuixSymbols.add to ("加入媒体库" to onAddToLibrary))
     }
     Text("更多操作", fontSize = FontSize.title, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)

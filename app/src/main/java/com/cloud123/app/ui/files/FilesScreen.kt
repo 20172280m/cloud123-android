@@ -168,6 +168,7 @@ private sealed interface FileSheet {
     data object BatchMove : FileSheet
     data object BatchCopy : FileSheet
     data object BatchDelete : FileSheet
+    data object Cleanup : FileSheet
     data class BatchShare(val files: List<PanFile>) : FileSheet
     data class BatchTags(val files: List<PanFile>) : FileSheet
     data class BatchMore(val files: List<PanFile>) : FileSheet
@@ -954,6 +955,33 @@ fun FilesScreen(
                     sheet = null
                     fastlinkTargets = targets
                 },
+                onWrapFolder = {
+                    val targets = current.files.filter { !it.isFolder }
+                    sheet = null
+                    if (targets.isEmpty()) {
+                        toast("所选都是文件夹，无需套文件夹")
+                    } else {
+                        batchBusy = true
+                        scope.launch {
+                            var ok = 0
+                            var fail = 0
+                            for (target in targets) {
+                                runCatching {
+                                    val base = target.name.substringBeforeLast('.', target.name).ifBlank { target.name }
+                                    val folderId = runCatching { AppGraph.files.mkdir(target.parentId, base) }.getOrElse {
+                                        AppGraph.files.listAll(target.parentId)
+                                            .firstOrNull { it.isFolder && it.name == base }?.id
+                                            ?: throw it
+                                    }
+                                    AppGraph.files.move(listOf(target.id), folderId)
+                                }.onSuccess { ok++ }.onFailure { fail++ }
+                            }
+                            batchBusy = false
+                            vm.refreshSilently()
+                            toast(if (fail == 0) "已套同名文件夹 $ok 项" else "套文件夹成功 $ok 项，失败 $fail 项")
+                        }
+                    }
+                },
                 onCopy = {
                     openSheet(FileSheet.BatchCopy)
                 },
@@ -976,6 +1004,12 @@ fun FilesScreen(
                         safeBoxTargets = targets
                     }
                 },
+            )
+            FileSheet.Cleanup -> CleanupSheet(
+                rootId = state.crumbs.lastOrNull()?.id ?: "0",
+                folderName = state.crumbs.lastOrNull()?.name ?: "全部文件",
+                onDismiss = { sheet = null },
+                onDone = { message -> toast(message); vm.refreshSilently() },
             )
             FileSheet.BatchDelete -> BatchDeleteSheet(
                 count = state.selectedIds.size,
@@ -1020,6 +1054,7 @@ fun FilesScreen(
                     sheet = null
                     onOpenOffline()
                 },
+                onOpenCleanup = { openSheet(FileSheet.Cleanup) },
                 onUnavailable = { message ->
                     sheet = null
                     toast(message)

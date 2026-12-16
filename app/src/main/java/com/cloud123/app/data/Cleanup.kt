@@ -1,0 +1,74 @@
+package com.cloud123.app.data
+
+import com.cloud123.app.model.PanFile
+
+/** 文件清理扫描结果：分类给出可删项，删除只进回收站。 */
+data class CleanupReport(
+    val scannedFiles: Int,
+    val scannedFolders: Int,
+    val totalSize: Long,
+    val emptyFolders: List<PanFile>,
+    val duplicateExtras: List<PanFile>,
+    val zeroByteFiles: List<PanFile>,
+    val truncated: Boolean,
+)
+
+/** 纯分类逻辑（可单测）：entries 为 (文件, 相对路径)。 */
+object CleanupClassifier {
+    fun classify(entries: List<Pair<PanFile, String>>, truncated: Boolean = false): CleanupReport {
+        val files = entries.filter { !it.first.isFolder }
+        val folders = entries.filter { it.first.isFolder }
+        // 空目录：其路径下没有任何文件（子目录全空也算空，删父级即可，但逐个列出由服务端处理）
+        val filePaths = files.map { it.second }
+        val emptyFolders = folders.filter { (_, path) ->
+            filePaths.none { it.startsWith("$path/") }
+        }.map { it.first }
+        // 重复文件：同 etag 同大小保留路径最短一份，其余为多余副本
+        val duplicateExtras = files
+            .filter { it.first.etag.isNotBlank() && it.first.size > 0 }
+            .groupBy { it.first.etag.lowercase() to it.first.size }
+            .values.filter { it.size > 1 }
+            .flatMap { group -> group.sortedBy { it.second.length }.drop(1) }
+            .map { it.first }
+        val zeroByte = files.filter { it.first.size == 0L }.map { it.first }
+        return CleanupReport(
+            scannedFiles = files.size,
+            scannedFolders = folders.size,
+            totalSize = files.sumOf { it.first.size },
+            emptyFolders = emptyFolders,
+            duplicateExtras = duplicateExtras,
+            zeroByteFiles = zeroByte,
+            truncated = truncated,
+        )
+    }
+}
+
+class CleanupScanner(private val files: FileApi) {
+    suspend fun scan(rootId: String, onProgress: (Int) -> Unit = {}): CleanupReport {
+        val entries = mutableListOf<Pair<PanFile, String>>()
+        var truncated = false
+        suspend fun walk(parentId: String, prefix: String, depth: Int) {
+            if (depth > 24 || entries.size >= MAX_ENTRIES) {
+                truncated = true
+                return
+            }
+            for (item in files.listAll(parentId)) {
+                if (entries.size >= MAX_ENTRIES) {
+                    truncated = true
+                    return
+                }
+                val path = if (prefix.isEmpty()) item.name else "$prefix/${item.name}"
+                entries += item to path
+                if (entries.size % 200 == 0) onProgress(entries.size)
+                if (item.isFolder) walk(item.id, path, depth + 1)
+            }
+        }
+        walk(rootId, "", 0)
+        onProgress(entries.size)
+        return CleanupClassifier.classify(entries, truncated)
+    }
+
+    companion object {
+        const val MAX_ENTRIES = 20_000
+    }
+}
