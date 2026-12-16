@@ -90,32 +90,47 @@ fun MountScreen(onClose: () -> Unit) {
     var revoking by remember { mutableStateOf<ToolAuthorization?>(null) }
     var revokeBusy by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf("") }
+    var accountsGeneration by remember { mutableStateOf(0L) }
+    var toolsGeneration by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard: ClipboardManager = LocalClipboardManager.current
 
     fun reload() {
+        val request = ++accountsGeneration
         loading = true
         error = ""
         scope.launch {
             runCatching { AppGraph.mounts.list() }
-                .onSuccess {
-                    accounts = it.accounts
-                    server = it.serverAddress
-                    passport = it.passport
+                .onSuccess { result ->
+                    if (request != accountsGeneration) return@onSuccess
+                    accounts = result.accounts
+                    server = result.serverAddress
+                    passport = result.passport
                     loading = false
                 }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "WebDAV 账号加载失败"; loading = false }
+                .onFailure { failure ->
+                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    if (request != accountsGeneration) return@onFailure
+                    error = failure.message ?: "WebDAV 账号加载失败"
+                    loading = false
+                }
         }
     }
 
     fun reloadTools() {
+        val request = ++toolsGeneration
         toolsLoading = true; toolsError = ""
         scope.launch {
-            try { tools = AppGraph.mounts.tools() }
-            catch (error: kotlinx.coroutines.CancellationException) { throw error }
-            catch (error: Exception) { toolsError = error.message ?: "授权列表加载失败" }
-            finally { toolsLoading = false }
+            try {
+                val result = AppGraph.mounts.tools()
+                if (request == toolsGeneration) tools = result
+            } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+            catch (error: Exception) {
+                if (request == toolsGeneration) toolsError = error.message ?: "授权列表加载失败"
+            } finally {
+                if (request == toolsGeneration) toolsLoading = false
+            }
         }
     }
     LaunchedEffect(toolTab) { if (toolTab) reloadTools() }

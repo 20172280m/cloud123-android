@@ -58,6 +58,7 @@ import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.ArchiveListResult
 import com.cloud123.app.data.ArchiveNode
 import com.cloud123.app.data.ArchivePasswordRequired
+import com.cloud123.app.data.ArchiveSubmitPending
 import com.cloud123.app.model.Crumb
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.rootCrumb
@@ -83,6 +84,7 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
     var passwordInput by remember { mutableStateOf("") }
     var passwordError by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
+    var submitOutcomeUnknown by remember(file.id) { mutableStateOf(false) }
     var target by remember { mutableStateOf<Crumb>(rootCrumb()) }
     var showPicker by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf("") }
@@ -146,6 +148,10 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
     }
 
     fun back() {
+        if (submitting) {
+            showToast("解压任务正在提交或查询，请等待确认后再离开")
+            return
+        }
         if (path.isNotEmpty()) path = path.dropLast(1) else onClose()
     }
     BackHandler { back() }
@@ -160,6 +166,7 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
         loading = loading,
         error = error,
         submitting = submitting,
+        submitOutcomeUnknown = submitOutcomeUnknown,
         target = target,
         toast = toast,
         back = ::back,
@@ -169,25 +176,40 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
         onRetry = { load(password) },
         onPick = { showPicker = true },
         onExtract = {
-            submitting = true
-            val payloads = mutableListOf<kotlinx.serialization.json.JsonObject>()
-            collect(allNodes, payloads)
-            scope.launch {
-                runCatching {
-                    AppGraph.archives.uncompress(
-                        fileId = file.id,
-                        password = password,
-                        targetFileId = target.id,
-                        payloads = payloads,
-                        taskId = result?.taskId ?: 0L,
-                    )
-                }.onSuccess {
-                    submitting = false
-                    showToast("解压完成，文件已保存到「${target.name}」")
-                }.onFailure {
-                    if (it is kotlinx.coroutines.CancellationException) throw it
-                    submitting = false
-                    showToast(it.message ?: "解压失败")
+            if (submitOutcomeUnknown) {
+                showToast("上次解压结果尚未确认；请先检查目标目录，当前会话不会重复提交")
+            } else {
+                submitting = true
+                val payloads = mutableListOf<kotlinx.serialization.json.JsonObject>()
+                collect(allNodes, payloads)
+                scope.launch {
+                    runCatching {
+                        AppGraph.archives.uncompress(
+                            fileId = file.id,
+                            password = password,
+                            targetFileId = target.id,
+                            payloads = payloads,
+                            taskId = result?.taskId ?: 0L,
+                        )
+                    }.onSuccess {
+                        submitting = false
+                        submitOutcomeUnknown = false
+                        showToast("解压完成，文件已保存到「${target.name}」")
+                    }.onFailure { error ->
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        submitting = false
+                        when (error) {
+                            is ArchiveSubmitPending -> {
+                                submitOutcomeUnknown = true
+                                showToast(error.message ?: "解压结果不明，请检查目标目录")
+                            }
+                            is ArchivePasswordRequired -> {
+                                needPassword = true
+                                passwordError = error.message ?: "需要压缩包密码"
+                            }
+                            else -> showToast(error.message ?: "解压失败")
+                        }
+                    }
                 }
             }
         },
@@ -290,6 +312,7 @@ internal fun ArchiveContent(
     loading: Boolean,
     error: String,
     submitting: Boolean,
+    submitOutcomeUnknown: Boolean,
     target: Crumb,
     toast: String,
     back: () -> Unit,
@@ -432,22 +455,27 @@ internal fun ArchiveContent(
 
             if (!loading && error.isEmpty() && level.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm)) {
+                    if (submitOutcomeUnknown) {
+                        Text("上次解压结果不明。请先检查目标目录；当前压缩包会话已禁用再次提交。", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                    }
                     ArrowPreference(
                         title = "解压至",
                         summary = target.name,
                         startAction = { Icon(MiuixSymbols.compress, null, Modifier.padding(end = 12.dp), tint = MiuixTheme.colorScheme.primary) },
                         endActions = { Text("选择目录", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         onClick = onPick,
+                        enabled = !submitting && !submitOutcomeUnknown,
                     )
                     TextButton(
                         text = when {
                             submitting -> "解压中…"
+                            submitOutcomeUnknown -> "结果待核对"
                             selected.isEmpty() -> "请勾选要解压的文件"
                             else -> "解压 ${selected.size} 项"
                         },
                         onClick = onExtract,
                         modifier = Modifier.fillMaxWidth().height(Control.buttonHeight),
-                        enabled = !submitting && selected.isNotEmpty(),
+                        enabled = !submitting && !submitOutcomeUnknown && selected.isNotEmpty(),
                         colors = ButtonDefaults.textButtonColorsPrimary(),
                         insideMargin = PaddingValues(horizontal = 8.dp),
                         minWidth = 0.dp,

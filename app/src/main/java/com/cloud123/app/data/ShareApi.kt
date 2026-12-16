@@ -56,9 +56,9 @@ data class SharePage(
 internal fun sharePageRows(data: JsonObject, limit: Int, label: String): JsonArray {
     require(limit in 1..500) { "分享分页条目上限无效" }
     val raw = data["InfoList"] ?: data["infoList"] ?: data["fileList"]
-        ?: throw ApiException("$label未返回列表，不能认为读取完成")
-    val rows = raw as? JsonArray ?: throw ApiException("$label列表格式无效，不能认为读取完成")
-    require(rows.size <= limit) { "$label单页超出请求上限，不能安全分页" }
+        ?: throw ApiException("${label}未返回列表，不能认为读取完成")
+    val rows = raw as? JsonArray ?: throw ApiException("${label}列表格式无效，不能认为读取完成")
+    require(rows.size <= limit) { "${label}单页超出请求上限，不能安全分页" }
     return rows
 }
 

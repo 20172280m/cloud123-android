@@ -10,6 +10,10 @@ import org.junit.Test
 
 class ArchiveApiTest {
     private fun reject(block: () -> Unit) { try { block(); fail("must reject") } catch (_: Exception) { } }
+    @Test fun rejectsMissingArchiveListInsteadOfTreatingItAsEmpty() {
+        reject { ArchiveApi.parseArchiveNodes(JsonObject(emptyMap())) }
+    }
+
     @Test fun parsesNestedDirectoryAndPreservesServicePayload() {
         val json = Json.parseToJsonElement("""{"list":[{"fileName":"folder","fileType":1,"childFiles":[{"fileName":"a.txt","fileSize":12,"key":"opaque"}]}]}""").jsonObject
         val root = ArchiveApi.parseArchiveNodes(json).single()

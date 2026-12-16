@@ -25,6 +25,9 @@ data class ArchiveListResult(
 )
 
 class ArchivePasswordRequired(message: String) : Exception(message)
+class ArchiveSubmitPending(val taskId: Long = 0L, cause: Throwable? = null) : Exception(
+    "解压请求已受理或结果不明${if (taskId > 0) "（任务 $taskId）" else ""}；请先核对目标目录，未自动重复提交", cause,
+)
 
 /** 云解压：archive 接口（默认安卓 profile，备份开关开时走网页 profile），列目录与解压都按 task 轮询。 */
 class ArchiveApi(private val client: OpenApiClient) {
@@ -38,9 +41,13 @@ class ArchiveApi(private val client: OpenApiClient) {
         if (initialError in setOf(6003, 7003)) throw ArchivePasswordRequired(businessMessage(data, "需要压缩包密码"))
         if (initialError != 0) throw ApiException(businessMessage(data, "获取压缩包列表失败"))
         var taskId = data.longAny("taskId")
-        var direct = parseNodes(data)
+        val hasList = data["list"] is JsonArray
+        var direct = if (hasList) parseNodes(data) else emptyList()
         if (direct.isNotEmpty()) return ArchiveListResult(taskId, direct)
-        if (taskId <= 0) return ArchiveListResult(0, emptyList())
+        if (taskId <= 0) {
+            require(hasList) { "压缩包列表响应缺少目录内容" }
+            return ArchiveListResult(0, emptyList())
+        }
         repeat(40) {
             delay(900)
             data = client.get(
@@ -65,40 +72,67 @@ class ArchiveApi(private val client: OpenApiClient) {
         payloads: List<JsonObject>,
         taskId: Long,
     ): Long {
+        val archiveId = fileId.toLongOrNull()?.takeIf { it > 0 && fileId == it.toString() }
+            ?: throw IllegalArgumentException("压缩包 ID 无效")
+        val targetId = targetFileId.toLongOrNull()?.takeIf { it >= 0 && targetFileId == it.toString() }
+            ?: throw IllegalArgumentException("解压目标目录无效，请重新选择")
+        require(taskId >= 0 && payloads.isNotEmpty() && payloads.size <= 20_000) { "解压任务或所选条目无效" }
         val body = buildJsonObject {
-            put("fileId", fileId.toLongOrNull() ?: 0L)
+            put("fileId", archiveId)
             put("password", password)
-            put("targetFileId", targetFileId.toLongOrNull() ?: 0L)
+            put("targetFileId", targetId)
             put("list", buildJsonArray { payloads.forEach { add(it) } })
             put("taskId", taskId)
         }
-        val data = client.post("/restful/goapi/v1/archive/file/uncompress", body)
-            ?: throw ApiException("解压失败")
+        val data = try {
+            client.post("/restful/goapi/v1/archive/file/uncompress", body)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (expired: com.cloud123.app.core.AuthExpiredException) {
+            throw expired
+        } catch (error: ApiException) {
+            if (error.code == 0 || error.code == 408 || error.code in 500..599) throw ArchiveSubmitPending(cause = error)
+            if (error.code in setOf(6003, 7003)) throw ArchivePasswordRequired(error.message ?: "需要压缩包密码")
+            throw error
+        } catch (error: Exception) {
+            throw ArchiveSubmitPending(cause = error)
+        } ?: throw ArchiveSubmitPending()
+        val submitError = data.intAny("errCode")
+        if (submitError in setOf(6003, 7003)) throw ArchivePasswordRequired(businessMessage(data, "需要压缩包密码"))
+        if (submitError != 0) throw ApiException(businessMessage(data, "解压失败"))
         val newTask = data.longAny("taskId")
-        if (newTask <= 0) throw ApiException(businessMessage(data, "解压失败"))
+        if (newTask <= 0) throw ArchiveSubmitPending(cause = ApiException("解压响应未返回任务 ID"))
         repeat(60) {
             delay(1_000)
-            val status = client.get(
-                "/restful/goapi/v1/archive/file/status",
-                linkedMapOf("fileId" to fileId, "taskId" to newTask.toString(), "taskType" to "2"),
-            ) ?: throw ApiException("解压失败")
+            val status = try {
+                client.get(
+                    "/restful/goapi/v1/archive/file/status",
+                    linkedMapOf("fileId" to archiveId.toString(), "taskId" to newTask.toString(), "taskType" to "2"),
+                )
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                throw ArchiveSubmitPending(newTask, error)
+            } ?: throw ArchiveSubmitPending(newTask)
             val err = status.intAny("errCode")
-            if (err == 6003 || err == 7003) throw ArchivePasswordRequired(status.stringAny("errMsg").ifBlank { "需要压缩包密码" })
+            if (err == 6003 || err == 7003) {
+                throw ArchiveSubmitPending(newTask, ArchivePasswordRequired(status.stringAny("errMsg").ifBlank { "需要压缩包密码" }))
+            }
             if (err == 6004) return newTask
-            if (err != 0 && err != 6004) throw ApiException(businessMessage(status, "解压失败"))
+            if (err != 0) throw ArchiveSubmitPending(newTask, ApiException(businessMessage(status, "解压任务未成功确认")))
             when (status.intAny("state")) {
                 2 -> return newTask
-                3 -> throw ApiException(businessMessage(status, "解压失败"))
+                3 -> throw ArchiveSubmitPending(newTask, ApiException(businessMessage(status, "解压任务失败，可能已有部分文件写入")))
             }
         }
-        throw ApiException("解压超时，请稍后在文件列表查看")
+        throw ArchiveSubmitPending(newTask, ApiException("解压任务查询超时"))
     }
 
     private fun parseNodes(data: JsonObject): List<ArchiveNode> = parseArchiveNodes(data)
 
     companion object {
         internal fun parseArchiveNodes(data: JsonObject): List<ArchiveNode> {
-            val list = data["list"] as? JsonArray ?: return emptyList()
+            val list = data["list"] as? JsonArray ?: throw ApiException("压缩包目录响应缺少列表")
             var count = 0
             val keys = mutableSetOf<String>()
             fun node(row: JsonObject, parent: String, depth: Int): ArchiveNode {
