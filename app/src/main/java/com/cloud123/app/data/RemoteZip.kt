@@ -15,6 +15,8 @@ import java.util.zip.InflaterInputStream
 /** 按 Range 读取 ZIP/ZIP64 中央目录；限制响应与解压大小，不会整包下载大型压缩文件。 */
 object RemoteZip {
     data class Entry(val name: String, val method: Int, val compressedSize: Long, val uncompressedSize: Long, val localHeaderOffset: Long, val encrypted: Boolean = false, val crc32: Long? = null)
+    /** `complete=false` means the directory could not be fully fetched; `truncated=true` means maxEntries was reached. */
+    data class EntryListing(val entries: List<Entry>, val complete: Boolean, val truncated: Boolean = false)
     private const val MAX_DIRECTORY = 32L * 1024 * 1024
     private val client by lazy { OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build() }
     private fun request(url: String) = Request.Builder().url(url)
@@ -22,11 +24,12 @@ object RemoteZip {
         .header("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
         .header("Accept-Encoding", "identity")
 
-    suspend fun entries(url: String, maxEntries: Int = 3000): List<Entry> = withContext(Dispatchers.IO) {
-        val length = contentLength(url) ?: return@withContext emptyList()
-        if (length < 22) return@withContext emptyList()
+    suspend fun entries(url: String, maxEntries: Int = 3000): EntryListing = withContext(Dispatchers.IO) {
+        require(maxEntries in 1..100_000) { "ZIP 条目上限无效" }
+        val length = contentLength(url) ?: return@withContext EntryListing(emptyList(), complete = false)
+        if (length < 22) return@withContext EntryListing(emptyList(), complete = false)
         val tailStart = (length - 65557L).coerceAtLeast(0)
-        val tail = range(url, tailStart, length - 1) ?: return@withContext emptyList()
+        val tail = range(url, tailStart, length - 1) ?: return@withContext EntryListing(emptyList(), complete = false)
         val end = ZipDirectory.endRecord(tail)
         var location = ZipDirectory.location(tail, end)
         if (location.zip64) {
@@ -39,9 +42,10 @@ object RemoteZip {
             val record = range(url, recordOffset, recordOffset + 55) ?: error("无法读取 ZIP64 目录")
             location = ZipDirectory.zip64Location(record)
         }
-        if (location.count == 0L) return@withContext emptyList()
+        if (location.count == 0L) return@withContext EntryListing(emptyList(), complete = true)
         require(location.size in 1..MAX_DIRECTORY && location.offset <= length - location.size) { "压缩包目录过大或偏移无效（上限 32MB）" }
-        val cd = range(url, location.offset, location.offset + location.size - 1) ?: return@withContext emptyList()
+        val cd = range(url, location.offset, location.offset + location.size - 1)
+            ?: return@withContext EntryListing(emptyList(), complete = false)
         ZipDirectory.entries(cd, maxEntries)
     }
 

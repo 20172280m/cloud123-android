@@ -108,7 +108,17 @@ fun ArchiveFactsSection(file: PanFile) {
             runCatching {
                 val url = file.downloadUrl.takeIf { it.startsWith("http", true) }
                     ?: kotlinx.coroutines.runBlocking { MediaSourceRepository.downloadInfo(file) }
-                val entries = RemoteZip.entries(url)
+                val listing = RemoteZip.entries(url)
+                if (!listing.complete) {
+                    computedTitle = if (ext in archiveExts) "压缩包目录" else "文档信息"
+                    val status = if (listing.truncated) {
+                        "目录超过读取上限，仅读取前 ${listing.entries.size} 项；结果不完整"
+                    } else {
+                        "无法完整读取压缩包目录；未把部分结果当成完整内容"
+                    }
+                    return@runCatching listOf(DocFact("读取状态", status))
+                }
+                val entries = listing.entries
                 if (entries.isEmpty()) return@runCatching emptyList()
                 if (ext in archiveExts) {
                     computedTitle = "压缩包目录"

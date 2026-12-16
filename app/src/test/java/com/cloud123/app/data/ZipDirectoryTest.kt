@@ -22,11 +22,13 @@ class ZipDirectoryTest {
         val bytes = zip()
         val end = ZipDirectory.endRecord(bytes)
         val location = ZipDirectory.location(bytes, end)
-        val entries = ZipDirectory.entries(bytes.copyOfRange(location.offset.toInt(), (location.offset + location.size).toInt()), 100)
-        assertEquals("测试/你好.txt", entries.single().name)
-        assertEquals(5L, entries.single().uncompressedSize)
-        assertFalse(entries.single().encrypted)
-        assertEquals(java.util.zip.CRC32().apply { update("hello".toByteArray()) }.value, entries.single().crc32)
+        val listing = ZipDirectory.entries(bytes.copyOfRange(location.offset.toInt(), (location.offset + location.size).toInt()), 100)
+        assertTrue(listing.complete)
+        assertFalse(listing.truncated)
+        assertEquals("测试/你好.txt", listing.entries.single().name)
+        assertEquals(5L, listing.entries.single().uncompressedSize)
+        assertFalse(listing.entries.single().encrypted)
+        assertEquals(java.util.zip.CRC32().apply { update("hello".toByteArray()) }.value, listing.entries.single().crc32)
     }
     @Test fun rejectsFakeEndSignatureInComment() {
         val bytes = zip()
@@ -52,7 +54,9 @@ class ZipDirectoryTest {
         "a.txt".toByteArray().copyInto(cd, 46)
         cd[51] = 1; cd[53] = 24
         put64(cd, 55, 7_000_000_000); put64(cd, 63, 6_000_000_000); put64(cd, 71, 5_000_000_000)
-        val entry = ZipDirectory.entries(cd, 10).single()
+        val listing = ZipDirectory.entries(cd, 10)
+        assertTrue(listing.complete)
+        val entry = listing.entries.single()
         assertEquals(7_000_000_000L, entry.uncompressedSize)
         assertEquals(6_000_000_000L, entry.compressedSize)
         assertEquals(5_000_000_000L, entry.localHeaderOffset)
@@ -69,10 +73,13 @@ class ZipDirectoryTest {
         val bytes = zip(); val end = ZipDirectory.endRecord(bytes); bytes[end + 4] = 1
         ZipDirectory.location(bytes, end)
     }
-    @Test fun honorsEntryLimit() {
+    @Test fun reportsEntryLimitTruncation() {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { z -> repeat(5) { z.putNextEntry(ZipEntry("$it.txt")); z.closeEntry() } }
         val bytes = output.toByteArray(); val l = ZipDirectory.location(bytes, ZipDirectory.endRecord(bytes))
-        assertEquals(2, ZipDirectory.entries(bytes.copyOfRange(l.offset.toInt(), (l.offset + l.size).toInt()), 2).size)
+        val listing = ZipDirectory.entries(bytes.copyOfRange(l.offset.toInt(), (l.offset + l.size).toInt()), 2)
+        assertEquals(2, listing.entries.size)
+        assertFalse(listing.complete)
+        assertTrue(listing.truncated)
     }
 }

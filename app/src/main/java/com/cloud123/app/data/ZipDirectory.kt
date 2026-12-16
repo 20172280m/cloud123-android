@@ -35,7 +35,7 @@ object ZipDirectory {
         require(u32(record, 16) == 0L && u32(record, 20) == 0L) { "不支持分卷 ZIP64" }
         return Location(u64(record, 32), u64(record, 40), u64(record, 48), true)
     }
-    fun entries(cd: ByteArray, maxEntries: Int): List<RemoteZip.Entry> {
+    fun entries(cd: ByteArray, maxEntries: Int): RemoteZip.EntryListing {
         require(maxEntries in 1..100_000) { "目录条目上限无效" }
         val out = mutableListOf<RemoteZip.Entry>()
         var p = 0
@@ -76,7 +76,8 @@ object ZipDirectory {
             if (name.isNotEmpty() && !name.endsWith('/')) out += RemoteZip.Entry(name, method, compressed, uncompressed, offset, flags and 1 != 0, u32(cd, p + 16))
             p = next.toInt()
         }
-        return out
+        val truncated = p < cd.size
+        return RemoteZip.EntryListing(out, complete = !truncated, truncated = truncated)
     }
     private fun decodeName(bytes: ByteArray, utf8: Boolean): String {
         if (utf8) return bytes.toString(Charsets.UTF_8)

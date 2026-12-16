@@ -254,8 +254,8 @@ private fun PlayerRuntime(
         if (next === record && record == lastStored && disableSubtitleForFile == record.subtitlesDisabled) return
         record = next.copy(fileId = file.id, name = file.name, parentId = parentId.ifEmpty { file.parentId },
             size = file.size, subtitlesDisabled = disableSubtitleForFile)
-        playbackStore.save(record)
-        lastStored = record
+        if (playbackStore.save(record)) lastStored = record
+        else noticeText = playbackStore.storageError.ifBlank { "播放记录未保存，原有数据已保留" }
     }
 
     // ===== 播放内核 =====
@@ -1171,9 +1171,12 @@ private fun PlayerRuntime(
                                                 } else record.introStartSeconds,
                                                 outroSeconds = result.outroSeconds.takeIf { it > 0 } ?: record.outroSeconds,
                                             )
-                                            playbackStore.save(record)
-                                            lastStored = record
-                                            showNotice("${result.source}：$parts")
+                                            if (playbackStore.save(record)) {
+                                                lastStored = record
+                                                showNotice("${result.source}：$parts")
+                                            } else {
+                                                showNotice(playbackStore.storageError.ifBlank { "播放记录未保存，原有数据已保留" })
+                                            }
                                         }
                                     }
                                 }

@@ -50,6 +50,13 @@ object InstallerIconRepository {
                     val raw = if (file.isFolder) appFolderIcon(file) else {
                     val url = file.downloadUrl.takeIf(MediaSourceRepository::isDirectMediaUrl) ?: MediaSourceRepository.downloadInfo(file)
                     suspend fun read(entry: RemoteZip.Entry, limit: Int = MAX_ICON_BYTES): ByteArray = RemoteZip.readBytes(url, entry, limit) ?: error("无法读取图标资源")
+                    suspend fun entries(): List<RemoteZip.Entry> {
+                        val listing = RemoteZip.entries(url, 100_000)
+                        require(listing.complete) {
+                            if (listing.truncated) "安装包目录超过100000项上限，未完整扫描" else "无法完整读取安装包目录"
+                        }
+                        return listing.entries
+                    }
                     val ext = file.name.substringAfterLast('.').lowercase()
                     when (ext) {
                         "exe", "msi" -> {
@@ -57,13 +64,13 @@ object InstallerIconRepository {
                             if (ext == "exe") WindowsInstallerIcons.executable(reader) else WindowsInstallerIcons.msi(reader)
                         }
                         "app" -> {
-                            val entries = RemoteZip.entries(url, 100_000)
+                            val entries = entries()
                             val plist = MacInstallerIconPlan.plist(entries)
                             val declaration = plist?.let { read(it, 2 * 1024 * 1024) }
                             read(MacInstallerIconPlan.icon(entries, plist, declaration) ?: error("macOS应用包没有可用图标"))
                         }
                         "apk" -> {
-                            val entries = RemoteZip.entries(url, 100_000)
+                            val entries = entries()
                             val manifest = entries.firstOrNull { it.name == "AndroidManifest.xml" } ?: error("APK 缺少清单")
                             val ids = AndroidIconResources.references(read(manifest), "application", setOf("icon", "roundIcon"))
                             val resources = entries.firstOrNull { it.name == "resources.arsc" } ?: error("APK 缺少资源表")
@@ -86,9 +93,9 @@ object InstallerIconRepository {
                             }
                             found ?: error("没有可解码的 APK 图标")
                         }
-                        "ipa" -> read(InstallerIconPlan.ipa(RemoteZip.entries(url, 100_000)) ?: error("IPA 未找到 PNG 图标"))
+                        "ipa" -> read(InstallerIconPlan.ipa(entries()) ?: error("IPA 未找到 PNG 图标"))
                         else -> {
-                            val entries = RemoteZip.entries(url, 100_000)
+                            val entries = entries()
                             val module = entries.firstOrNull { it.name == "module.json" } ?: error("HAP 缺少 module.json")
                             read(InstallerIconPlan.hap(entries, read(module, 2 * 1024 * 1024).toString(Charsets.UTF_8)) ?: error("HAP 未找到图标"))
                         }

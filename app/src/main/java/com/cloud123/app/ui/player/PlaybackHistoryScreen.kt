@@ -48,6 +48,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,20 +71,35 @@ import com.cloud123.app.ui.theme.Space
 @Composable
 fun PlaybackHistoryScreen(onClose: () -> Unit, onPlay: (PanFile, String) -> Unit) {
     var revision by remember { mutableIntStateOf(0) }
-    val all = remember(revision) { AppGraph.playback.list() }
+    val store = remember { AppGraph.playback }
+    val all = remember(revision) { store.list() }
     val records = remember(all) { all.filter { !it.finished } }
+    val storageError = store.storageError
+    val recoveryAvailable = store.recoveryRaw() != null
+    val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var removeTarget by remember { mutableStateOf<PlaybackRecord?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmClearCorrupt by remember { mutableStateOf(false) }
 
     BackHandler {
         if (removeTarget != null) removeTarget = null
         else if (confirmClear) confirmClear = false
+        else if (confirmClearCorrupt) confirmClearCorrupt = false
         else onClose()
     }
 
     HistoryContent(
         records = records,
+        storageError = storageError,
+        recoveryAvailable = recoveryAvailable,
+        onCopyRecovery = {
+            store.recoveryRaw()?.let { raw ->
+                clipboard.setText(AnnotatedString(raw))
+                Toast.makeText(context, "已复制原始播放记录，请先另存备份", Toast.LENGTH_LONG).show()
+            }
+        },
+        onClearCorrupt = { confirmClearCorrupt = true },
         onClose = onClose,
         onPlay = onPlay,
         onClear = { confirmClear = true },
@@ -117,10 +134,13 @@ fun PlaybackHistoryScreen(onClose: () -> Unit, onPlay: (PanFile, String) -> Unit
                         TextButton(modifier = Modifier.fillMaxWidth(), 
                             text = "删除",
                             onClick = {
-                            AppGraph.playback.remove(target.etag)
+                            if (store.remove(target.etag)) {
+                                revision += 1
+                                Toast.makeText(context, "已删除该条播放记录", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, store.storageError.ifBlank { "播放记录未修改" }, Toast.LENGTH_LONG).show()
+                            }
                             removeTarget = null
-                            revision += 1
-                            Toast.makeText(context, "已删除该条播放记录", Toast.LENGTH_SHORT).show()
                         },
                             colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
                             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -160,16 +180,51 @@ fun PlaybackHistoryScreen(onClose: () -> Unit, onPlay: (PanFile, String) -> Unit
                         TextButton(modifier = Modifier.fillMaxWidth(), 
                             text = "清空",
                             onClick = {
-                            AppGraph.playback.clear()
-                            confirmClear = false
-                            revision += 1
-                            Toast.makeText(context, "已清空播放记录", Toast.LENGTH_SHORT).show()
+                            if (store.clear()) {
+                                confirmClear = false
+                                revision += 1
+                                Toast.makeText(context, "已清空播放记录", Toast.LENGTH_SHORT).show()
+                            } else {
+                                confirmClear = false
+                                Toast.makeText(context, store.storageError.ifBlank { "播放记录未修改" }, Toast.LENGTH_LONG).show()
+                            }
                         },
                             colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
                             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             minWidth = 0.dp,
                         )
                     }
+                }
+            }
+        }
+    }
+    if (confirmClearCorrupt) {
+        OverlayDialog(
+            show = true,
+            title = "清除损坏播放记录？",
+            onDismissRequest = { confirmClearCorrupt = false },
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text("原始 JSON 当前仍保留在本机。请先复制并另存；清除后才能重新创建播放历史。", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onSurface)
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(
+                        modifier = Modifier.weight(1f), text = "取消", onClick = { confirmClearCorrupt = false },
+                        colors = ButtonDefaults.textButtonColors(), insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                    )
+                    TextButton(
+                        modifier = Modifier.weight(1f), text = "清除并重建",
+                        onClick = {
+                            if (store.clearCorruptHistory()) {
+                                revision += 1
+                                Toast.makeText(context, "已清除损坏播放记录，可重新保存", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, store.storageError.ifBlank { "原始记录未清除" }, Toast.LENGTH_LONG).show()
+                            }
+                            confirmClearCorrupt = false
+                        },
+                        colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                    )
                 }
             }
         }
@@ -279,6 +334,10 @@ private fun PlaybackRecord.toFile(): PanFile = PanFile(
 @Composable
 internal fun HistoryContent(
     records: List<PlaybackRecord>,
+    storageError: String,
+    recoveryAvailable: Boolean,
+    onCopyRecovery: () -> Unit,
+    onClearCorrupt: () -> Unit,
     onClose: () -> Unit,
     onPlay: (PanFile, String) -> Unit,
     onClear: () -> Unit,
@@ -311,6 +370,18 @@ internal fun HistoryContent(
                         minWidth = 0.dp,
                         minHeight = 32.dp,
                     )
+                }
+            }
+
+            if (storageError.isNotBlank()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = Space.md).background(MiuixTheme.colorScheme.surface).padding(Space.sm)) {
+                    Text(storageError, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                    if (recoveryAvailable) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                            TextButton(text = "复制原始 JSON", onClick = onCopyRecovery)
+                            TextButton(text = "清除损坏记录…", onClick = onClearCorrupt, colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary))
+                        }
+                    }
                 }
             }
 
