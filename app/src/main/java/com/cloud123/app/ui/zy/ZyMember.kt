@@ -70,7 +70,37 @@ internal class ZyMember {
 
     private var checkSerial = 0L
     private var memberReloadAt = 0L
+    private var openAuthAfterLoad = false
     internal var verifyAfterLoad = false
+
+    /**
+     * 站点 WordPress 表单登录（/zy-admin）实测是坏的：账号密码正确也只 302
+     * 跳回、不下发 wordpress_logged_in Cookie，登录后仍判未登录。站点自己的
+     * 登录弹窗走 admin-ajax 的 zy_auth_login，实测可正常下发 Cookie 且
+     * ZY_THEME.loggedIn 变为 '1'。所以凡是跳 /zy-admin 的登录入口，一律
+     * 拦下改到会员页并自动打开站内登录弹窗。
+     */
+    internal fun interceptAdminLogin(view: WebView, url: String): Boolean {
+        val path = runCatching { android.net.Uri.parse(url).path.orEmpty() }.getOrDefault("")
+        if (path != "/zy-admin" && !path.startsWith("/zy-admin/")) return false
+        openAuthAfterLoad = true
+        status = "请在弹窗中登录臻影"
+        if (view.url.orEmpty().contains("/member/")) {
+            openAuthModal(view)
+            openAuthAfterLoad = false
+        } else {
+            view.loadUrl(ZySite.MEMBER)
+        }
+        return true
+    }
+
+    internal fun openAuthModal(view: WebView) {
+        view.evaluateJavascript(
+            "(function(){var t=document.querySelector('[data-zy-auth=\"login\"]');" +
+                "if(t){t.click();return true;}return false;})()",
+            null,
+        )
+    }
 
     internal fun syncNavigation(view: WebView? = page) {
         if (view == null) return
@@ -103,6 +133,12 @@ internal class ZyMember {
 
     internal fun pageFinished(view: WebView) {
         if (page !== view || !ZySite.sameSite(view.url.orEmpty())) return
+        // 直接落到 /zy-admin（重定向/历史后退）同样改走站内登录弹窗。
+        val path = runCatching { android.net.Uri.parse(view.url.orEmpty()).path.orEmpty() }.getOrDefault("")
+        if (path == "/zy-admin" || path.startsWith("/zy-admin/")) {
+            interceptAdminLogin(view, view.url.orEmpty())
+            return
+        }
         loading = false
         loadProgress = 100
         syncNavigation(view)
@@ -120,6 +156,10 @@ internal class ZyMember {
                 val verify = verifyAfterLoad
                 verifyAfterLoad = false
                 checkLogin(view, force = verify)
+                if (openAuthAfterLoad) {
+                    openAuthAfterLoad = false
+                    if (!ready) openAuthModal(view)
+                }
             }
         }
     }
@@ -523,8 +563,12 @@ private fun obtainMemberPage(context: Context, member: ZyMember): WebView {
         settings.allowContentAccess = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                request.isForMainFrame && !ZySite.sameSite(request.url.toString())
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (!request.isForMainFrame) return false
+                val url = request.url.toString()
+                if (!ZySite.sameSite(url)) return true
+                return member.interceptAdminLogin(view, url)
+            }
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 member.pageStarted(view)
             }
