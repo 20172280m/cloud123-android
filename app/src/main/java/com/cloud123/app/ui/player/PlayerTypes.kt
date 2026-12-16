@@ -21,6 +21,7 @@ data class TrackOption(
     val language: String,
     val selected: Boolean,
     val external: Boolean,
+    val mime: String = "",
 )
 
 data class CueLine(val text: String)

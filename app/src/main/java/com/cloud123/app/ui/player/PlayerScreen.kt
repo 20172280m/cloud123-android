@@ -1422,6 +1422,7 @@ private fun applyTrackState(ui: PlayerUi, tracks: Tracks, external: List<PanFile
                         language = format.language.orEmpty(),
                         selected = selected,
                         external = isExternal,
+                        mime = format.sampleMimeType.orEmpty(),
                     )
                 }
             }
@@ -1462,6 +1463,14 @@ private fun disableSubtitle(player: ExoPlayer?) {
         .build()
 }
 
+private fun isBitmapSubtitle(option: TrackOption): Boolean {
+    val mime = option.mime.lowercase(Locale.ROOT)
+    return mime == MimeTypes.APPLICATION_PGS ||
+        mime == MimeTypes.APPLICATION_VOBSUB ||
+        mime == MimeTypes.APPLICATION_DVBSUBS ||
+        "pgs" in mime || "vobsub" in mime || "dvbsub" in mime
+}
+
 @OptIn(UnstableApi::class)
 private fun autoSelectSubtitle(
     player: ExoPlayer?,
@@ -1490,8 +1499,27 @@ private fun autoSelectSubtitle(
             selectTrack(engine, match)
             return
         }
+        // 内嵌轨语言未标注/非标准标记认不出来时不要直接关：
+        // 先按标题关键词找，再退到第一条内嵌文本轨；位图轨（PGS/VobSub）仍不自动选，避免吃内存。
+        val internalText = options.filter { !it.external && !isBitmapSubtitle(it) }
+        val keywords = when (preferred.key) {
+            "zh" -> listOf("中文", "简体", "繁体", "简中", "繁中", "中字", "chs", "cht", "chi", "zho")
+            "en" -> listOf("english", "eng", "英语", "英文")
+            "ja" -> listOf("japanese", "jpn", "日语", "日文")
+            "ko" -> listOf("korean", "kor", "韩语", "韩文")
+            else -> emptyList()
+        }
+        val byKeyword = internalText.firstOrNull { option ->
+            val text = (option.label + " " + option.detail + " " + option.language).lowercase(Locale.ROOT)
+            keywords.any { it in text }
+        }
+        val fallback = byKeyword ?: internalText.firstOrNull()
+        if (fallback != null) {
+            selectTrack(engine, fallback)
+            return
+        }
     }
-    // 没有可用外挂字幕且未指定语言：保持关闭，避免 MKV 内嵌位图字幕吃内存。
+    // 没有可用外挂字幕且未指定语言，或只有位图轨：保持关闭，避免 MKV 内嵌位图字幕吃内存。
     disableSubtitle(engine)
 }
 
