@@ -95,11 +95,10 @@ internal class ZyMember {
     }
 
     internal fun openAuthModal(view: WebView) {
-        view.evaluateJavascript(
-            "(function(){var t=document.querySelector('[data-zy-auth=\"login\"]');" +
-                "if(t){t.click();return true;}return false;})()",
-            null,
-        )
+        // WebView 预加载时只有 1dp，页面 vh 按小视口算，弹窗盒 max-height:min(86vh,900px)
+        // 会被压成一条横线（遮罩正常、弹窗本体不显示）。打开后强制按当前窗口
+        // 像素尺寸给弹窗盒定宽高，并重试几次等站点 JS 就绪。
+        view.evaluateJavascript(OPEN_AUTH_MODAL_SCRIPT, null)
     }
 
     internal fun syncNavigation(view: WebView? = page) {
@@ -142,6 +141,8 @@ internal class ZyMember {
         loading = false
         loadProgress = 100
         syncNavigation(view)
+        // 手动点页面登录按钮时同样修正弹窗盒尺寸（见 openAuthModal 注释）。
+        view.evaluateJavascript(AUTH_MODAL_FIX_OBSERVER_SCRIPT, null)
         runCatching { CookieManager.getInstance().flush() }
         view.evaluateJavascript(WORDPRESS_COOKIE_ERROR_SCRIPT) { result ->
             if (page !== view) return@evaluateJavascript
@@ -370,6 +371,27 @@ internal class ZyMember {
         // 不读取 document.cookie、不建立 JS bridge。
         // loggedIn 未登录时是空字符串，登录后可能是 true/1/'1' 或用户标识，
         // 故按“非空且非 0/false”判断；主题对象缺失时用 body.logged-in 兜底。
+        const val OPEN_AUTH_MODAL_SCRIPT =
+            "(function(){var n=0;function fix(){var m=document.getElementById('zy-auth-modal');" +
+                "if(!m)return false;if(m.hidden){var t=document.querySelector('[data-zy-auth=\"login\"]');" +
+                "if(t)t.click();}if(m.hidden)return false;" +
+                "var b=m.querySelector('.zy-modal-box');if(!b)return false;" +
+                "m.style.display='flex';m.style.alignItems='center';m.style.justifyContent='center';" +
+                "b.style.animation='none';b.style.opacity='1';b.style.transform='none';" +
+                "b.style.width=Math.min(420,window.innerWidth-28)+'px';" +
+                "b.style.maxHeight=Math.round(window.innerHeight*0.92)+'px';" +
+                "b.style.height='auto';return b.getBoundingClientRect().height>120;}" +
+                "function go(){if(fix())return;if(++n<12)setTimeout(go,400);}go();return true;})()"
+        const val AUTH_MODAL_FIX_OBSERVER_SCRIPT =
+            "(function(){if(window.__zyAuthFix)return true;window.__zyAuthFix=1;" +
+                "function fix(){var m=document.getElementById('zy-auth-modal');if(!m||m.hidden)return;" +
+                "var b=m.querySelector('.zy-modal-box');if(!b)return;" +
+                "m.style.display='flex';m.style.alignItems='center';m.style.justifyContent='center';" +
+                "b.style.animation='none';b.style.opacity='1';b.style.transform='none';" +
+                "b.style.width=Math.min(420,window.innerWidth-28)+'px';" +
+                "b.style.maxHeight=Math.round(window.innerHeight*0.92)+'px';b.style.height='auto';}" +
+                "new MutationObserver(fix).observe(document.documentElement,{attributes:true,subtree:true,attributeFilter:['hidden']});" +
+                "window.addEventListener('resize',fix);fix();return true;})()"
         const val LOGIN_CHECK_SCRIPT =
             "(function(){var t=window.ZY_THEME;var v=t&&t.loggedIn;" +
                 "if(t&&v&&v!=='0'&&v!=='false'&&t.ajaxUrl&&t.nonce)return 'theme';" +
