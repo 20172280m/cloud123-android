@@ -8,13 +8,15 @@ internal object DownloadProtocol {
         require(encoding.isNullOrBlank() || encoding.equals("identity",true)) { "下载节点返回了不支持的压缩响应" }
         if(code==200) {
             require(expected==0L || contentLength<0 || contentLength==expected) { "下载节点文件长度与云端信息不一致" }
-            return Body(false,if(expected>0)expected else contentLength.coerceAtLeast(0),contentLength.takeIf {it>=0})
+            require(expected>0 || contentLength>=0) { "云端文件大小未知且下载响应未提供长度，拒绝无界写入" }
+            return Body(false,if(expected>0)expected else contentLength,contentLength.takeIf {it>=0})
         }
         require(code==206) { "下载失败（HTTP $code）" }
         val match=Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(contentRange.orEmpty()) ?: error("下载节点Range响应无效")
         val (start,end,total)=match.destructured
         val a=start.toLongOrNull() ?: error("Range起点无效");val z=end.toLongOrNull() ?: error("Range终点无效");val n=total.toLongOrNull() ?: error("Range总长无效")
         require(a==offset && z>=a && z<n && (expected==0L || n==expected) && z==n-1) { "下载节点Range范围或文件长度不一致" }
+        require(expected>0 || n>0) { "下载节点未提供可确认的文件总长" }
         val length=z-a+1;require(contentLength<0 || contentLength==length)
         return Body(offset>0,n,length)
     }
