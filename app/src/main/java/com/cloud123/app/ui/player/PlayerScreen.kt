@@ -173,28 +173,29 @@ private fun PlayerRuntime(
     val context = LocalContext.current
     val activity = remember(context) { context.findPlayerActivity() }
     val scope = rememberCoroutineScope()
-    val ui = remember(file.id) { PlayerUi() }
+    val fileIdentity = remember(file.id, file.etag, file.size, file.modifiedAt) { playbackFileIdentity(file) }
+    val ui = remember(fileIdentity) { PlayerUi() }
 
-    var source by remember(file.id) { mutableStateOf<MediaSource?>(null) }
-    var episodes by remember(file.id) { mutableStateOf<List<PanFile>>(emptyList()) }
-    var episodeIndex by remember(file.id) { mutableIntStateOf(-1) }
-    var player by remember(file.id) { mutableStateOf<ExoPlayer?>(null) }
-    var playerView by remember(file.id) { mutableStateOf<PlayerView?>(null) }
-    var assHandler by remember(file.id) { mutableStateOf<AssHandler?>(null) }
+    var source by remember(fileIdentity) { mutableStateOf<MediaSource?>(null) }
+    var episodes by remember(fileIdentity) { mutableStateOf<List<PanFile>>(emptyList()) }
+    var episodeIndex by remember(fileIdentity) { mutableIntStateOf(-1) }
+    var player by remember(fileIdentity) { mutableStateOf<ExoPlayer?>(null) }
+    var playerView by remember(fileIdentity) { mutableStateOf<PlayerView?>(null) }
+    var assHandler by remember(fileIdentity) { mutableStateOf<AssHandler?>(null) }
     val playbackStore = remember { AppGraph.playback }
-    var record by remember(file.id) { mutableStateOf(playbackStore.load(file.etag.ifEmpty { file.id })) }
+    var record by remember(fileIdentity) { mutableStateOf(playbackStore.load(file.etag.ifEmpty { file.id })) }
     var menu by remember { mutableStateOf(PlayerMenu.NONE) }
     var quickMenu by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(false) }
-    var controlsVisible by remember(file.id) { mutableStateOf(true) }
-    var hud by remember(file.id) { mutableStateOf(HudState()) }
+    var controlsVisible by remember(fileIdentity) { mutableStateOf(true) }
+    var hud by remember(fileIdentity) { mutableStateOf(HudState()) }
     var rippleZone by remember { mutableIntStateOf(0) }
     var rippleText by remember { mutableStateOf("") }
-    var resumeText by remember(file.id) { mutableStateOf("") }
+    var resumeText by remember(fileIdentity) { mutableStateOf("") }
     var noticeText by remember { mutableStateOf("") }
-    var autoNextCountdown by remember(file.id) { mutableIntStateOf(0) }
-    var autoNextCancelled by remember(file.id) { mutableStateOf(false) }
-    var speedBeforeHold by remember(file.id) { mutableStateOf<Float?>(null) }
+    var autoNextCountdown by remember(fileIdentity) { mutableIntStateOf(0) }
+    var autoNextCancelled by remember(fileIdentity) { mutableStateOf(false) }
+    var speedBeforeHold by remember(fileIdentity) { mutableStateOf<Float?>(null) }
     var sleepMinutes by remember { mutableIntStateOf(0) }
     var sleepEndAfterEpisode by remember { mutableStateOf(false) }
     var sleepJob by remember { mutableStateOf<Job?>(null) }
@@ -207,8 +208,8 @@ private fun PlayerRuntime(
     var autoSkipIntro by remember { mutableStateOf(PlayerSettings.autoSkipIntro) }
     var autoSkipOutro by remember { mutableStateOf(PlayerSettings.autoSkipOutro) }
     // 自动跳只跳一次：手动拖回片头/片尾段内不再立刻被跳走（重播时重置）。
-    var introAutoSkipped by remember(file.id) { mutableStateOf(false) }
-    var outroAutoSkipped by remember(file.id) { mutableStateOf(false) }
+    var introAutoSkipped by remember(fileIdentity) { mutableStateOf(false) }
+    var outroAutoSkipped by remember(fileIdentity) { mutableStateOf(false) }
     var subtitleFontSize by remember { mutableIntStateOf(PlayerSettings.subtitleFontSize) }
     var subtitlePosition by remember { mutableIntStateOf(PlayerSettings.subtitlePosition) }
     var subtitleDelay by remember { mutableIntStateOf(PlayerSettings.subtitleDelayMs) }
@@ -217,13 +218,13 @@ private fun PlayerRuntime(
     var preferredSubtitleLang by remember { mutableStateOf(PlayerSettings.subtitleLang) }
     var rememberSubtitle by remember { mutableStateOf(PlayerSettings.rememberSubtitle) }
     var rememberAudio by remember { mutableStateOf(PlayerSettings.rememberAudioTrack) }
-    var disableSubtitleForFile by remember(file.id) { mutableStateOf(record.subtitlesDisabled) }
-    var lastStored by remember(file.id) { mutableStateOf(record) }
+    var disableSubtitleForFile by remember(fileIdentity) { mutableStateOf(record.subtitlesDisabled) }
+    var lastStored by remember(fileIdentity) { mutableStateOf(record) }
     var resolutionLabel by remember { mutableStateOf("") }
     var mediaChips by remember { mutableStateOf<List<String>>(emptyList()) }
 
     // ===== 取源 =====
-    LaunchedEffect(file.id) {
+    LaunchedEffect(fileIdentity) {
         ui.reset()
         runCatching { MediaSourceRepository.resolve(file, parentId) }
             .onSuccess {
@@ -237,7 +238,7 @@ private fun PlayerRuntime(
             }
     }
 
-    val progress = remember(file.id, source) {
+    val progress = remember(fileIdentity, source) {
         PlaybackProgress(
             record,
             skipIntroAtStart = PlayerSettings.autoSkipIntro && PlayerSettings.immediateSkipIntro,
@@ -259,7 +260,7 @@ private fun PlayerRuntime(
     }
 
     // ===== 播放内核 =====
-    LaunchedEffect(file.id, source, playerView) {
+    LaunchedEffect(fileIdentity, source, playerView) {
         val src = source ?: return@LaunchedEffect
         if (!audioOnly && playerView == null) return@LaunchedEffect
         ui.loading = true
@@ -268,59 +269,73 @@ private fun PlayerRuntime(
         // 选择和关闭音轨本身也会触发 onTracksChanged。只在各类轨道首次就绪时自动选择。
         var audioInitialized = false
         var subtitleInitialized = false
-        val built = buildPlayer(
-            context = context,
-            subtitleView = if (audioOnly) null else playerView?.subtitleView,
-            file = file,
-            ui = ui,
-            hwdec = hwdec,
-            cacheLevel = PlayerSettings.cacheLevel,
-            subtitles = extSubtitles,
-            subtitleClock = subtitleClock,
-            onEnded = {
-                player?.let { saveProgress(it) }
-                autoNextCancelled = sleepEndAfterEpisode
-                sleepEndAfterEpisode = false
-            },
-            onVideoSize = { width, height ->
-                if (PlayerSettings.orientation == PlayerOrientation.AUTO && ui.videoWidth > 0) {
-                    applyAutoOrientation(activity, width, height)
-                }
-            },
-            onTracksChanged = { tracks ->
-                applyTrackState(ui, tracks, extSubtitles)
-                resolutionLabel = resolutionLabelOf(ui)
-                mediaChips = mediaChipsOf(ui, hwdec)
-                if (!subtitleInitialized && ui.subtitleTracks.isNotEmpty()) {
-                    subtitleInitialized = true
-                    if (disableSubtitleForFile) disableSubtitle(player)
-                    else autoSelectSubtitle(player, ui, extSubtitles, preferredSubtitleLang, file.name)
-                }
-                if (!audioInitialized && ui.audioTracks.isNotEmpty()) {
-                    audioInitialized = true
-                    autoSelectAudio(player, ui, PlayerSettings.audioLang)
-                }
-            },
-            onCues = { lines -> ui.cues = lines },
-            onBandwidth = { bandwidth -> ui.bandwidth = bandwidth },
-        )
-        val engine = built.player
-        assHandler = built.assHandler
-        player = engine
-        val item = buildMediaItem(src, extSubtitles).buildUpon().setCustomCacheKey(file.etag.ifEmpty { file.id }).build()
-        engine.setMediaItem(item, startMs)
-        engine.prepare()
-        engine.playWhenReady = true
-        if (startMs > 0) {
-            resumeText = "已从上次位置继续播放"
-            scope.launch { delay(3600); resumeText = "" }
+        val built = try {
+    buildPlayer(
+                context = context,
+                subtitleView = if (audioOnly) null else playerView?.subtitleView,
+                file = file,
+                ui = ui,
+                hwdec = hwdec,
+                cacheLevel = PlayerSettings.cacheLevel,
+                subtitles = extSubtitles,
+                subtitleClock = subtitleClock,
+                onEnded = {
+                    player?.let { saveProgress(it) }
+                    autoNextCancelled = sleepEndAfterEpisode
+                    sleepEndAfterEpisode = false
+                },
+                onVideoSize = { width, height ->
+                    if (PlayerSettings.orientation == PlayerOrientation.AUTO && ui.videoWidth > 0) {
+                        applyAutoOrientation(activity, width, height)
+                    }
+                },
+                onTracksChanged = { tracks ->
+                    applyTrackState(ui, tracks, extSubtitles)
+                    resolutionLabel = resolutionLabelOf(ui)
+                    mediaChips = mediaChipsOf(ui, hwdec)
+                    if (!subtitleInitialized && ui.subtitleTracks.isNotEmpty()) {
+                        subtitleInitialized = true
+                        if (disableSubtitleForFile) disableSubtitle(player)
+                        else autoSelectSubtitle(player, ui, extSubtitles, preferredSubtitleLang, file.name)
+                    }
+                    if (!audioInitialized && ui.audioTracks.isNotEmpty()) {
+                        audioInitialized = true
+                        autoSelectAudio(player, ui, PlayerSettings.audioLang)
+                    }
+                },
+                onCues = { lines -> ui.cues = lines },
+                onBandwidth = { bandwidth -> ui.bandwidth = bandwidth },
+            )
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            ui.loading = false
+            ui.error = error.message ?: "播放器初始化失败"
+            return@LaunchedEffect
         }
+        val engine = built.player
         try {
+            assHandler = built.assHandler
+            player = engine
+            val item = buildMediaItem(src, extSubtitles).buildUpon().setCustomCacheKey(file.etag.ifEmpty { file.id }).build()
+            engine.setMediaItem(item, startMs)
+            engine.prepare()
+            engine.playWhenReady = true
+            if (startMs > 0) {
+                resumeText = "已从上次位置继续播放"
+                scope.launch { delay(3600); resumeText = "" }
+            }
             awaitCancellation()
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            ui.loading = false
+            ui.buffering = false
+            ui.error = error.message ?: "播放器初始化失败"
         } finally {
             runCatching { saveProgress(engine) }
-            player = null
-            engine.release()
+            if (player === engine) player = null
+            runCatching { engine.release() }
             runCatching { built.assHandler?.release() }
             if (assHandler === built.assHandler) assHandler = null
         }
@@ -391,7 +406,7 @@ private fun PlayerRuntime(
     }
 
     // 窗口状态：常亮 + 方向 + 亮度复位 + 状态栏隐藏
-    DisposableEffect(file.id) {
+    DisposableEffect(fileIdentity) {
         val window = activity?.window
         val initialOrientation = activity?.requestedOrientation
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -410,7 +425,7 @@ private fun PlayerRuntime(
     }
 
     // 以当前文件的 PlayerUi 为唯一完成态。一次完成只选择一次随机目标，卡片和切集共用它。
-    val nextOnFinish = remember(file.id, ui.completed, playMode, episodes, episodeIndex) {
+    val nextOnFinish = remember(fileIdentity, ui.completed, playMode, episodes, episodeIndex) {
         if (!ui.completed || playMode == PlayMode.SINGLE) null
         else episodes.getOrNull(nextPlaybackIndex(playMode, episodeIndex, episodes.size))
     }
@@ -442,7 +457,7 @@ private fun PlayerRuntime(
     }
 
     // 切集、取消、重播、切换模式及离开页面都会取消当前倒计时。
-    LaunchedEffect(file.id, ui.completed, playMode, nextOnFinish, autoNextCancelled) {
+    LaunchedEffect(fileIdentity, ui.completed, playMode, nextOnFinish, autoNextCancelled) {
         autoNextCountdown = 0
         if (!ui.completed || autoNextCancelled) return@LaunchedEffect
         if (playMode == PlayMode.SINGLE) {
@@ -569,10 +584,10 @@ private fun PlayerRuntime(
     var seekTarget by remember { mutableLongStateOf(0L) }
     var startBrightness by remember { mutableStateOf(0.5f) }
     var startVolume by remember { mutableStateOf(0.5f) }
-    var lastTapAt by remember(file.id) { mutableLongStateOf(0L) }
+    var lastTapAt by remember(fileIdentity) { mutableLongStateOf(0L) }
     var lastTapZone by remember { mutableIntStateOf(0) }
-    var pendingTap by remember(file.id) { mutableStateOf<Job?>(null) }
-    DisposableEffect(file.id) { onDispose { pendingTap?.cancel() } }
+    var pendingTap by remember(fileIdentity) { mutableStateOf<Job?>(null) }
+    DisposableEffect(fileIdentity) { onDispose { pendingTap?.cancel() } }
     var panAreaWidth by remember { mutableStateOf(0f) }
     var panAreaHeight by remember { mutableStateOf(0f) }
 
@@ -1309,6 +1324,8 @@ private fun buildPlayer(
             AssHandlerConfig(maxRenderPixels = 1920 * 1080),
         )
     }
+    var engineForCleanup: ExoPlayer? = null
+    try {
     val activeRenderers = if (assHandler != null) renderers.withAssRenderersSupport(assHandler) else renderers
     val mediaSourceFactory = if (assHandler != null) {
         val parserFactory = AssSubtitleParserFactory(assHandler)
@@ -1324,6 +1341,7 @@ private fun buildPlayer(
         .setTrackSelector(trackSelector)
         .setLoadControl(loadControl)
         .build()
+    engineForCleanup = engine
     if (assHandler != null) {
         subtitleView?.withAssSubtitleSupport(assHandler)
         assHandler.init(engine)
@@ -1401,6 +1419,11 @@ private fun buildPlayer(
         }
     })
     return BuiltPlayer(engine, assHandler)
+    } catch (error: Throwable) {
+        runCatching { engineForCleanup?.release() }
+        runCatching { assHandler?.release() }
+        throw error
+    }
 }
 
 @OptIn(UnstableApi::class)

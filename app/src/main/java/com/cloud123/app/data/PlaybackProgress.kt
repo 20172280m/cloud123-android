@@ -1,5 +1,19 @@
 package com.cloud123.app.data
 
+import com.cloud123.app.model.PanFile
+
+/** Content identity for remembered player state; etag changes invalidate state even when FileId stays stable. */
+internal data class PlaybackFileIdentity(
+    val fileId: String,
+    val etag: String,
+    val fallbackSize: Long,
+    val fallbackModifiedAt: Long,
+)
+
+internal fun playbackFileIdentity(file: PanFile): PlaybackFileIdentity =
+    if (file.etag.isNotBlank()) PlaybackFileIdentity(file.id, file.etag, file.size, 0L)
+    else PlaybackFileIdentity(file.id, "", file.size, file.modifiedAt)
+
 /** 本次打开的起点固定，后续保存只参考当前播放位置和本次操作。 */
 internal class PlaybackProgress(
     loaded: PlaybackRecord,

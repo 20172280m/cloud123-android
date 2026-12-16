@@ -1,5 +1,6 @@
 package com.cloud123.app.data
 
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -26,6 +27,19 @@ class ShareApiTest {
         saveCount = 4,
         fileIds = listOf("42"),
     )
+
+    @Test
+    fun paginationRejectsMissingRowsAndFullPageWithoutCursor() {
+        try {
+            sharePageRows(kotlinx.serialization.json.Json.parseToJsonElement("{} ").jsonObject, 1, "测试分享")
+            fail("missing list must not be treated as empty")
+        } catch (_: ApiException) { }
+        try {
+            sharePageHasMore("", 1, 1)
+            fail("full page without cursor must not be considered complete")
+        } catch (_: IllegalArgumentException) { }
+        assertTrue(!sharePageHasMore("-1", 1, 1))
+    }
 
     @Test
     fun shareUrlUsesCanonicalOriginAndPassword() {

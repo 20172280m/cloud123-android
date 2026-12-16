@@ -43,6 +43,33 @@ data class SharedLinkInfo(
     val expiration: String,
 )
 
+/** Parse a share page strictly; malformed rows must not disappear as a successful empty page. */
+internal fun parseSharedLinkPage(data: JsonObject, page: Int, limit: Int = 100): SharedLinkPage {
+    require(page in 1..1000) { "分享分页参数无效" }
+    val rows = sharePageRows(data, limit, "分享内容")
+    val files = rows.map { element ->
+        val item = element as? JsonObject ?: throw ApiException("分享内容包含无效条目，不能认为读取完成")
+        val id = item.stringAny("FileId", "fileId")
+        require(id.toLongOrNull()?.let { it > 0 } == true) { "分享文件 ID 无效" }
+        val name = item.stringAny("FileName", "fileName").orEmpty()
+        require(name.isNotBlank()) { "分享文件名称缺失，不能认为读取完成" }
+        val type = item.longAny("Type", "type")
+        require(type == 0L || type == 1L) { "分享文件类型无效，不能认为读取完成" }
+        val size = item.longAny("Size", "size")
+        require(size >= 0) { "分享文件大小无效，不能认为读取完成" }
+        SharedLinkFile(
+            id = id,
+            name = name,
+            isFolder = type == 1L,
+            size = size,
+            etag = item.stringAny("Etag", "etag").orEmpty(),
+        )
+    }
+    val next = data.stringAny("Next", "next")
+    val hasMore = sharePageHasMore(next, files.size, limit)
+    return SharedLinkPage(files, if (hasMore) page + 1 else 0)
+}
+
 /**
  * 他人分享域：目录浏览 GET /share/get、转存 POST copy/save 与任务轮询。
  * 参数大小写与鸿蒙 SharedLinkRepository / ShareApi 完全一致。
@@ -75,25 +102,8 @@ class SharedLinkApi(private val client: OpenApiClient) {
             "shareKey" to ref.shareKey,
         )
         if (ref.sharePwd.isNotEmpty()) query["SharePwd"] = ref.sharePwd
-        val data = client.get("/share/get", query) ?: throw ApiException("分享内容为空")
-        val batch = data["InfoList"] as? JsonArray ?: JsonArray(emptyList())
-        val files = batch.mapNotNull { element ->
-            val item = element as? JsonObject ?: return@mapNotNull null
-            val id = item.stringAny("FileId", "fileId")
-            require(id.toLongOrNull()?.let { it > 0 } == true) { "分享文件 ID 无效" }
-            val name = item.stringAny("FileName", "fileName").orEmpty()
-            if (name.isEmpty()) return@mapNotNull null
-            SharedLinkFile(
-                id = id,
-                name = name,
-                isFolder = item.longAny("Type", "type") == 1L,
-                size = item.longAny("Size", "size"),
-                etag = item.stringAny("Etag", "etag").orEmpty(),
-            )
-        }
-        val next = data.stringAny("Next", "next").orEmpty().ifEmpty { "-1" }
-        val hasMore = next != "-1" && files.isNotEmpty()
-        return SharedLinkPage(files, if (hasMore) page + 1 else 0)
+        val data = client.get("/share/get", query) ?: throw ApiException("分享内容未返回数据")
+        return parseSharedLinkPage(data, page, limit = 100)
     }
 
     /** 目录完整读取后再显示，分页循环/重复 ID 不伪装成完整目录。 */

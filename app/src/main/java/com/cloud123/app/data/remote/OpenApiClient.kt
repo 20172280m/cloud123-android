@@ -186,7 +186,9 @@ class OpenApiClient(
         val code = root["code"]?.jsonPrimitive?.intOrNull ?: throw ApiException("123 接口未返回有效业务状态，结果无法确认")
         val message = root["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
-        if (httpCode == 401 || code == 401 || code == 20101) {
+        if (httpCode == 401 || code == 20101 ||
+            code == 401 && !BusinessRequestPolicy.isSharePasswordRejection(path, code, message)
+        ) {
             auth.invalidate(token)
             throw AuthExpiredException()
         }

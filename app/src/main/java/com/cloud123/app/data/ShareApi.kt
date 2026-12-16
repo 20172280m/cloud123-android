@@ -52,6 +52,29 @@ data class SharePage(
     val hasMore: Boolean,
 )
 
+/** Missing/malformed list data is not an empty page. */
+internal fun sharePageRows(data: JsonObject, limit: Int, label: String): JsonArray {
+    require(limit in 1..500) { "分享分页条目上限无效" }
+    val raw = data["InfoList"] ?: data["infoList"] ?: data["fileList"]
+        ?: throw ApiException("$label未返回列表，不能认为读取完成")
+    val rows = raw as? JsonArray ?: throw ApiException("$label列表格式无效，不能认为读取完成")
+    require(rows.size <= limit) { "$label单页超出请求上限，不能安全分页" }
+    return rows
+}
+
+/** A full page without a cursor could have more rows; fail closed instead of claiming completion. */
+internal fun sharePageHasMore(next: String, count: Int, limit: Int): Boolean {
+    require(limit in 1..500 && count in 0..limit) { "分享分页长度无效" }
+    val cursor = next.trim()
+    if (cursor.isBlank()) {
+        require(count < limit) { "完整分享页缺少下一页游标，不能确认读取完成" }
+        return false
+    }
+    if (cursor == "-1") return false
+    require(count > 0) { "分享页为空但仍返回下一页游标" }
+    return true
+}
+
 /** 全量翻页结果；complete=false 表示中途失败，只含已读到的部分。 */
 data class SharesFetchResult(
     val records: List<ShareRecord>,
@@ -87,12 +110,15 @@ class ShareApi(private val client: OpenApiClient) {
             query["event"] = "shareListFile"
             query["SearchData"] = trimmed
         }
+        require(limit in 1..EXPORT_PAGE_LIMIT) { "分享分页条目上限无效" }
         val data = client.get("/share/list", query)
             ?: throw ApiException("分享列表未返回数据")
-        val batch = data.arrayAny("InfoList", "infoList")
-        val records = batch.mapNotNull { element -> element.toShareRecord() }
-        val next = data.stringAny("Next", "next").ifBlank { "-1" }
-        val hasMore = batch.isNotEmpty() && next.isNotEmpty() && next != "-1"
+        val batch = sharePageRows(data, limit, "分享列表")
+        val records = batch.map { element ->
+            element.toShareRecord() ?: throw ApiException("分享列表包含无效条目，不能认为读取完成")
+        }
+        val next = data.stringAny("Next", "next")
+        val hasMore = sharePageHasMore(next, records.size, limit)
         return SharePage(records, if (hasMore) next else "", hasMore)
     }
 

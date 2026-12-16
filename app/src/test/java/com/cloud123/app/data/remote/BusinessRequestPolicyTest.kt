@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BusinessRequestPolicyTest {
+    @Test fun sharePasswordBusiness401DoesNotMeanAccountTokenExpired() {
+        assertTrue(BusinessRequestPolicy.isSharePasswordRejection("/share/get", 401, "提取码错误"))
+        assertTrue(BusinessRequestPolicy.isSharePasswordRejection("/search/link", 401, "分享密码不正确"))
+        assertFalse(BusinessRequestPolicy.isSharePasswordRejection("/share/get", 401, "登录凭证已过期"))
+        assertFalse(BusinessRequestPolicy.isSharePasswordRejection("/file/list/new", 401, "提取码错误"))
+        assertFalse(BusinessRequestPolicy.isSharePasswordRejection("/share/get", 20101, "提取码错误"))
+    }
+
     @Test fun retriesOnlyReadOnceAfterExplicitRateLimit() {
         assertTrue(BusinessRequestPolicy.retry("GET", false, true))
         assertFalse(BusinessRequestPolicy.retry("GET", true, true))

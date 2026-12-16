@@ -1,11 +1,21 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.ui.player.SubtitleClock
+import com.cloud123.app.model.PanFile
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackProgressTest {
     private val movie = PlaybackRecord(etag = "m", durationMs = 3_600_000)
+
+    @Test fun playerIdentityChangesWhenSameFileIdGetsNewContent() {
+        val file = PanFile("42", "episode.mkv", false, 100, 100, 10, 0, false, "0", "etag-a", "", "", "", 0, 0, "")
+        assertNotEquals(playbackFileIdentity(file), playbackFileIdentity(file.copy(etag = "etag-b")))
+        // A rename does not change the identity when the content etag is stable.
+        assertEquals(playbackFileIdentity(file), playbackFileIdentity(file.copy(name = "renamed.mkv", modifiedAt = 99)))
+        val withoutEtag = file.copy(etag = "")
+        assertNotEquals(playbackFileIdentity(withoutEtag), playbackFileIdentity(withoutEtag.copy(size = 101)))
+    }
 
     @Test fun preservesOpeningAndClosingPositionsWithoutAdvancement() {
         for (pos in listOf(12_000L, 3_570_000L)) {

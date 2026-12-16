@@ -4,4 +4,9 @@ package com.cloud123.app.data.remote
 internal object BusinessRequestPolicy {
     fun retry(method: String, alreadyRetried: Boolean, rateLimited: Boolean): Boolean =
         method == "GET" && !alreadyRetried && rateLimited
+
+    /** A share-password rejection is a business error, not evidence that the account token expired. */
+    fun isSharePasswordRejection(path: String, code: Int, message: String): Boolean =
+        code == 401 && path in setOf("/share/get", "/search/link") &&
+            (message.contains("提取码") || message.contains("密码") || message.contains("password", ignoreCase = true))
 }
