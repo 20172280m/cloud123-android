@@ -38,6 +38,28 @@ class OfficeArchiveReaderTest {
         }
         reject { OfficeArchiveReader.read(output.toByteArray()) }
     }
+    @Test fun docxTableOutputHasRowCellAndTextBudgets() {
+        val xml = buildString {
+            append("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:tbl>")
+            repeat(100) {
+                append("<w:tr>")
+                repeat(30) {
+                    append("<w:tc><w:p><w:r><w:t>")
+                    append("x".repeat(700))
+                    append("</w:t></w:r></w:p></w:tc>")
+                }
+                append("</w:tr>")
+            }
+            append("</w:tbl></w:body></w:document>")
+        }
+        val document = parseDocx(mapOf("word/document.xml" to xml))
+        val table = document.blocks.filterIsInstance<DocxBlock.Table>().single()
+        assertTrue(document.truncated)
+        assertTrue(table.rows.size <= 200)
+        assertTrue(table.rows.sumOf { it.size } <= 2_000)
+        assertTrue(table.rows.flatten().all { it.length <= 512 })
+    }
+
     @Test fun cancellationIsNotHidden() {
         try { OfficeArchiveReader.read(zip("a.xml" to "<a/>")) { throw CancellationException() }; fail("must cancel") }
         catch (_: CancellationException) { }

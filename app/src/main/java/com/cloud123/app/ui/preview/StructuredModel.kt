@@ -37,11 +37,36 @@ fun structuredTreeOf(text: String, format: ReadingFormat): TreeDocument? = when 
 
 fun parseJsonTree(text: String): TreeDocument? = runCatching {
     com.cloud123.app.data.BackupValidation.depth(text, 64)
+    require(!jsonInputExceedsTreeBudget(text)) { "结构化预览超过节点上限" }
     val root = Json.parseToJsonElement(text)
     val counter = Counter()
     val node = jsonNode("JSON", root, 0, counter)
     TreeDocument(node, counter.value > MAX_TREE_NODES, counter.value)
 }.getOrNull()
+
+/** Bound structural tokens before kotlinx.serialization allocates the full JsonElement tree. */
+internal fun jsonInputExceedsTreeBudget(text: String): Boolean {
+    var tokens = 0
+    var quoted = false
+    var escaped = false
+    for (char in text) {
+        if (quoted) {
+            when {
+                escaped -> escaped = false
+                char == '\\' -> escaped = true
+                char == '"' -> quoted = false
+            }
+            continue
+        }
+        if (char == '"') {
+            quoted = true
+        } else if (char == '{' || char == '[' || char == ',' || char == ':') {
+            tokens++
+            if (tokens > MAX_TREE_NODES * 2) return true
+        }
+    }
+    return false
+}
 
 private fun jsonNode(label: String, element: JsonElement, depth: Int, counter: Counter): TreeNode {
     require(depth <= 64 && ++counter.value <= MAX_TREE_NODES) { "结构化预览超过节点或嵌套上限" }
@@ -71,7 +96,7 @@ private fun jsonNode(label: String, element: JsonElement, depth: Int, counter: C
 private class Counter(var value: Int = 0)
 
 fun parseXmlTree(text: String): TreeDocument? = runCatching {
-    OfficeArchiveReader.validateXml(text)
+    OfficeArchiveReader.validateXml(text, maximumNodes = MAX_TREE_NODES)
     val factory = DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = false
         isExpandEntityReferences = false

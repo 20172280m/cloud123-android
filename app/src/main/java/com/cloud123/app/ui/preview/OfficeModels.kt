@@ -32,6 +32,10 @@ data class Sheet(val name: String, val rows: List<List<String>>)
 data class Slide(val index: Int, val title: String, val lines: List<String>)
 
 private const val MAX_DOCX_BLOCKS = 800
+private const val MAX_DOCX_TABLE_ROWS = 200
+private const val MAX_DOCX_TABLE_COLUMNS = 30
+private const val MAX_DOCX_TABLE_CELLS = 2_000
+private const val MAX_DOCX_CELL_CHARS = 512
 private const val MAX_SHEET_ROWS = 200
 private const val MAX_SHEET_COLUMNS = 30
 private const val MAX_SLIDES = 60
@@ -61,16 +65,17 @@ private suspend fun fetchOfficeArchive(url: String): Map<String, String> {
 
 typealias OfficeArchive = Map<String, String>
 
-private fun parseDocx(archive: OfficeArchive): OfficeDocument.Docx {
+internal fun parseDocx(archive: OfficeArchive): OfficeDocument.Docx {
     val xml = archive["word/document.xml"]
         ?: throw IllegalStateException("DOCX 缺少正文")
     val document = parseXml(xml) ?: throw IllegalStateException("DOCX 正文解析失败")
     val body = document.documentElement ?: return OfficeDocument.Docx(emptyList())
     val blocks = mutableListOf<DocxBlock>()
     var seen = 0
+    var truncated = false
 
     fun walk(element: Element) {
-        if (blocks.size >= MAX_DOCX_BLOCKS) return
+        if (blocks.size >= MAX_DOCX_BLOCKS) { truncated = true; return }
         for (child in element.childElements()) {
             when (child.localNameOrTag()) {
                 "p" -> {
@@ -81,11 +86,29 @@ private fun parseDocx(archive: OfficeArchive): OfficeDocument.Docx {
                     }
                 }
                 "tbl" -> {
-                    val rows = child.childElements().filter { it.localNameOrTag() == "tr" }
-                        .map { row ->
-                            row.childElements().filter { it.localNameOrTag() == "tc" }
-                                .map { cell -> textOf(cell, "t").trim() }
+                    val sourceRows = child.childElements().filter { it.localNameOrTag() == "tr" }
+                    if (sourceRows.size > MAX_DOCX_TABLE_ROWS) truncated = true
+                    val rows = mutableListOf<List<String>>()
+                    var cellBudget = MAX_DOCX_TABLE_CELLS
+                    for ((rowIndex, row) in sourceRows.take(MAX_DOCX_TABLE_ROWS).withIndex()) {
+                        val sourceCells = row.childElements().filter { it.localNameOrTag() == "tc" }
+                        val allowed = minOf(sourceCells.size, MAX_DOCX_TABLE_COLUMNS, cellBudget)
+                        if (allowed < sourceCells.size) truncated = true
+                        if (allowed == 0 && sourceCells.isNotEmpty()) {
+                            truncated = true
+                            break
                         }
+                        rows += sourceCells.take(allowed).map { cell ->
+                            val text = textOf(cell, "t").trim()
+                            if (text.length > MAX_DOCX_CELL_CHARS) truncated = true
+                            text.take(MAX_DOCX_CELL_CHARS)
+                        }
+                        cellBudget -= allowed
+                        if (cellBudget == 0 && rowIndex < sourceRows.take(MAX_DOCX_TABLE_ROWS).lastIndex) {
+                            truncated = true
+                            break
+                        }
+                    }
                     if (rows.isNotEmpty()) {
                         blocks += DocxBlock.Table(rows)
                         seen++
@@ -97,7 +120,7 @@ private fun parseDocx(archive: OfficeArchive): OfficeDocument.Docx {
         }
     }
     walk(body)
-    return OfficeDocument.Docx(blocks, seen >= MAX_DOCX_BLOCKS)
+    return OfficeDocument.Docx(blocks, truncated || seen >= MAX_DOCX_BLOCKS)
 }
 
 private fun docxParagraph(paragraph: Element): DocxBlock.Paragraph {

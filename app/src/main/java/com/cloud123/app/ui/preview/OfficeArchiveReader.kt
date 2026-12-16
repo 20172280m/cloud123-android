@@ -49,7 +49,8 @@ internal object OfficeArchiveReader {
     }
 
     /** DOM 构建之前检查深度、节点和实体声明，避免小型深层 XML 触发栈或堆耗尽。 */
-    fun validateXml(text: String) {
+    fun validateXml(text: String, maximumNodes: Int = 100_000) {
+        require(maximumNodes in 1..100_000)
         require(!Regex("<!\\s*(DOCTYPE|ENTITY)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) { "不支持含 DTD 或实体声明的 Office XML" }
         val factory = SAXParserFactory.newInstance().apply { isNamespaceAware = true }
         val reader = factory.newSAXParser().xmlReader
@@ -59,7 +60,7 @@ internal object OfficeArchiveReader {
             var depth = 0
             var nodes = 0
             override fun startElement(uri: String?, localName: String?, qName: String?, attributes: Attributes?) {
-                require(++depth <= 64 && ++nodes <= 100_000) { "Office XML 嵌套或节点超过上限" }
+                require(++depth <= 64 && ++nodes <= maximumNodes) { "Office XML 嵌套或节点超过上限" }
             }
             override fun endElement(uri: String?, localName: String?, qName: String?) { depth-- }
             override fun resolveEntity(publicId: String?, systemId: String?): InputSource = throw SAXException("禁止外部 XML 实体")
