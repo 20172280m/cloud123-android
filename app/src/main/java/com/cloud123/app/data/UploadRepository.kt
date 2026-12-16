@@ -58,7 +58,7 @@ internal fun <T> acquirePersistableReadSources(
             take(source)
             if (!wasGranted) acquiredHere += source
         }
-        true
+        return true
     } catch (error: Exception) {
         acquiredHere.asReversed().forEach { source -> runCatching { release(source) } }
         if (allowTransient) return false
