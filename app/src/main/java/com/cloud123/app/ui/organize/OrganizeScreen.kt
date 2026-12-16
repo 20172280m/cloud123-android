@@ -1280,13 +1280,13 @@ fun OrganizeScreen(
                 )
             },
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs)) {
                 Text("TMDB 匹配 · 标准命名", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }
 
             if (!config.ready) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
                     verticalArrangement = Arrangement.spacedBy(Space.md),
                 ) {
                     Row(
@@ -1326,7 +1326,7 @@ fun OrganizeScreen(
                         ArrowPreference(
                             title = "媒体库根目录",
                             summary = config.rootLabel,
-                            startAction = { Icon(MiuixSymbols.folderFill, null, Modifier.padding(end = 12.dp), tint = MiuixTheme.colorScheme.primary) },
+                            startAction = { SettingsIcon(MiuixSymbols.folderFill); Spacer(Modifier.width(Space.sm)) },
                             onClick = { pickerOpen = true },
                             enabled = !scanning && !executing && !strategyBusy,
                         )
@@ -1335,6 +1335,7 @@ fun OrganizeScreen(
                         BasicComponent(
                             title = "TMDB API Key",
                             summary = if (config.apiKey.isBlank()) "未填写，仅按文件名整理" else "已保存 · 点击修改",
+                            startAction = { SettingsIcon(MiuixSymbols.ai); Spacer(Modifier.width(Space.sm)) },
                             endActions = { Icon(if (expandedApi) MiuixSymbols.expandLess else MiuixSymbols.expandMore1, null) },
                             onClick = { expandedApi = !expandedApi },
                         )
@@ -1383,21 +1384,23 @@ fun OrganizeScreen(
                     modifier = Modifier.weight(1f),
                     // The action summary is a fixed sibling below this list, not an overlay: keep only a small scroll tail
                     // so the last candidate isn't hidden while avoiding a blank screen-sized gap before that summary.
-                    contentPadding = PaddingValues(start = Space.lg, end = Space.lg, top = Space.sm, bottom = Space.md),
+                    contentPadding = PaddingValues(start = Space.md, end = Space.md, top = Space.sm, bottom = Space.md),
                     verticalArrangement = Arrangement.spacedBy(Space.sm),
                 ) {
+                    item { SmallTitle("媒体库") }
                     item {
                         Card(modifier = Modifier.fillMaxWidth()) {
                             ArrowPreference(
                                 title = "媒体库根目录",
                                 summary = config.rootLabel,
-                                startAction = { Icon(MiuixSymbols.folderFill, null, Modifier.padding(end = 12.dp), tint = MiuixTheme.colorScheme.primary) },
+                                startAction = { SettingsIcon(MiuixSymbols.folderFill); Spacer(Modifier.width(Space.sm)) },
                                 endActions = { Text("更改", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 onClick = { pickerOpen = true },
                                 enabled = !scanning && !executing && !strategyBusy,
                             )
                         }
                     }
+                    item { SmallTitle("识别与匹配") }
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -1406,6 +1409,7 @@ fun OrganizeScreen(
                             BasicComponent(
                                 title = "TMDB API Key",
                                 summary = if (config.apiKey.isBlank()) "未填写" else "已配置 · 点击展开",
+                                startAction = { SettingsIcon(MiuixSymbols.ai); Spacer(Modifier.width(Space.sm)) },
                                 endActions = { Icon(if (expandedApi) MiuixSymbols.expandLess else MiuixSymbols.expandMore1, null) },
                                 onClick = { expandedApi = !expandedApi },
                             )
@@ -1441,17 +1445,12 @@ fun OrganizeScreen(
                             }
                         }
                     }
+                    item { SmallTitle("归档目录") }
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
                         ) {
-                            Text(
-                                "归档目录",
-                                fontSize = FontSize.body,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MiuixTheme.colorScheme.onSurface,
-                            )
                             Text(
                                 "开启后按分类 / 合集 / Season 建立目录并移动文件；关闭则只原地改名。",
                                 fontSize = FontSize.caption,
@@ -1498,8 +1497,8 @@ fun OrganizeScreen(
                                         "目标：${config.rootName} / 电影或剧集 / [合集] / 片名 (年份) {tmdb-编号}" +
                                             if (config.seasonFolder) " / Season N" else ""
                                     },
-                                    fontSize = 10.sp,
-                                    color = MiuixTheme.colorScheme.primary,
+                                    fontSize = FontSize.caption,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 )
                             }
                         }
@@ -1507,14 +1506,13 @@ fun OrganizeScreen(
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.defaultColors(color = MiuixTheme.colorScheme.tertiaryContainer),
                             insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(MiuixSymbols.ai, null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                SettingsIcon(MiuixSymbols.ai)
                                 Spacer(Modifier.width(Space.sm))
                                 Column(Modifier.weight(1f)) {
                                     Text(
@@ -1633,7 +1631,7 @@ fun OrganizeScreen(
                     }
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = Space.lg, vertical = Space.sm),
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = Space.md, vertical = Space.sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val fileCount = items.filter { it.selected && it.tmdbId > 0 }.sumOf { item ->
@@ -2416,21 +2414,15 @@ internal fun OrganizeSettingsOverview(
             ) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.defaultColors(
-                        color = if (ready) MiuixTheme.colorScheme.tertiaryContainer
-                            else MiuixTheme.colorScheme.error.copy(alpha = 0.10f),
-                    ),
                     insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
+                        SettingsIcon(
                             if (ready) MiuixSymbols.ok else MiuixSymbols.error1,
-                            null,
-                            tint = if (ready) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
-                            modifier = Modifier.size(Control.iconMd),
+                            danger = !ready,
                         )
                         Spacer(Modifier.width(Space.sm))
                         Column(Modifier.weight(1f)) {
@@ -2438,7 +2430,7 @@ internal fun OrganizeSettingsOverview(
                                 readinessTitle,
                                 fontSize = FontSize.sub,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (ready) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                                color = MiuixTheme.colorScheme.onSurface,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
@@ -2480,6 +2472,12 @@ internal fun OrganizeSettingsOverview(
                         title = "按合集分目录",
                         titleColor = BasicComponentDefaults.titleColor(MiuixTheme.colorScheme.onSurface),
                         startAction = { SettingsIcon(MiuixSymbols.favorites) },
+                        switchColors = SwitchDefaults.switchColors(
+                            checkedThumbColor = MiuixTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MiuixTheme.colorScheme.primary,
+                            uncheckedThumbColor = MiuixTheme.colorScheme.surface,
+                            uncheckedTrackColor = MiuixTheme.colorScheme.secondaryContainer,
+                        ),
                     )
                 }
 
@@ -2651,12 +2649,16 @@ private fun SettingsCardContent(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SettingsIcon(icon: ImageVector) {
+private fun SettingsIcon(icon: ImageVector, danger: Boolean = false) {
     Box(
         modifier = Modifier.size(32.dp).clip(CircleShape).background(MiuixTheme.colorScheme.secondaryContainer),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.size(Control.iconMd))
+        Icon(
+            icon, null,
+            tint = if (danger) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.size(Control.iconMd),
+        )
     }
 }
 
@@ -2673,7 +2675,7 @@ private fun SettingsEntryRow(
         titleColor = BasicComponentDefaults.titleColor(if (danger) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurface),
         endActions = { if (value.isNotEmpty()) Text(value, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         startAction = {
-            Icon(icon, null, Modifier.size(21.dp), tint = if (danger) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary)
+            SettingsIcon(icon, danger = danger)
             Spacer(Modifier.width(Space.sm))
         },
         onClick = onClick,
@@ -2882,7 +2884,7 @@ internal fun OrganizeDetailScreen(
                 }
             },
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs)) {
                 Text(
                     if (isTv) "剧集 · ${item.episodes.size} 集" else "电影",
                     fontSize = FontSize.caption,
@@ -3528,7 +3530,7 @@ internal fun OrganizeSearchScreen(
             title = "搜索纠错",
             onBack = { if (!busy) onClose() },
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs)) {
                 Text(
                     targetLabel.ifBlank { item.file.name },
                     fontSize = FontSize.caption,
@@ -4245,7 +4247,7 @@ private fun OrganizePosterWall(
             title = "海报墙",
             onBack = onClose,
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs)) {
                 Text(
                     "已识别 ${items.count { it.tmdbId > 0 }}/${items.size} 项 · 点海报切换是否整理",
                     fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -4379,7 +4381,7 @@ internal fun OrganizeRestoreDetailScreen(
                 )
             },
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs)) {
                 Text(
                     "${record.rows.size} 个文件 · ${timeFormat.format(Date(record.createdAt))}",
                     fontSize = FontSize.caption,
@@ -4655,7 +4657,7 @@ internal fun OrganizeRestoreScreen(
                 )
             },
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs)) {
                 Text(
                     if (records.isEmpty()) "把整理过的文件改回原名与原目录"
                     else "海报墙 · ${records.size} 条记录 · $fileCount 个文件",
@@ -5015,7 +5017,7 @@ internal fun OrganizeHistoryScreen(
             title = "整理记录",
             onBack = onClose,
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs)) {
                 Text("每条记录可还原到整理前的位置与文件名", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }
             HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine)
