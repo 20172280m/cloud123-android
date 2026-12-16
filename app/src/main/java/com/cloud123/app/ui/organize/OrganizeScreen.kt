@@ -159,6 +159,7 @@ fun OrganizeScreen(
     val scope = rememberCoroutineScope()
     var config by remember { mutableStateOf(OrganizePrefs.load(context)) }
     var apiDraft by remember { mutableStateOf(config.apiKey) }
+    var tmdbBaseDraft by remember { mutableStateOf(config.tmdbBaseUrl) }
     var expandedApi by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf("") }
@@ -1357,6 +1358,8 @@ fun OrganizeScreen(
                             Column(Modifier.padding(horizontal = Space.md)) {
                             OrganizeTextField(apiDraft, { apiDraft = it; testMessage = "" }, "粘贴 TMDB v3 API Key", KeyboardType.Password, password = true)
                             Spacer(Modifier.height(Space.sm))
+                            OrganizeTextField(tmdbBaseDraft, { tmdbBaseDraft = it; testMessage = "" }, "TMDB 替代源地址（可选，如 https://example.com/3）", KeyboardType.Uri)
+                            Spacer(Modifier.height(Space.sm))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(
                                     text = if (testing) "检测中…" else "测试连接",
@@ -1375,7 +1378,7 @@ fun OrganizeScreen(
                                 TextButton(
                                     text = "保存",
                                     onClick = {
-                                        if (!persist(config.copy(apiKey = apiDraft.trim()))) return@TextButton
+                                        if (!persist(config.copy(apiKey = apiDraft.trim(), tmdbBaseUrl = tmdbBaseDraft.trim()))) return@TextButton
                                         testOk = true
                                         testMessage = "已保存"
                                     },

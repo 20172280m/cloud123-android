@@ -8,6 +8,7 @@ object OrganizePrefs {
     private const val PREFS = "cloud123_organize_prefs"
     private const val KEY_API = "tmdb_api_key"
     private const val KEY_API_EXPLICIT = "tmdb_api_key_explicit"
+    private const val KEY_TMDB_BASE = "tmdb_base_url"
     private const val KEY_ROOT_ID = "library_root_id"
     private const val KEY_ROOT_NAME = "library_root_name"
     private const val KEY_ARCHIVE = "archive_mode"
@@ -56,6 +57,8 @@ object OrganizePrefs {
         val customizationText: String = "",
         /** 二级分类：`media\u001F分类名\u001F字段=值;字段=值`，最后一条无条件为兜底。 */
         val categoryRules: List<String> = DEFAULT_CATEGORY_RULES,
+        /** TMDB 自定义替代源地址，空为官方域名。 */
+        val tmdbBaseUrl: String = "",
     ) {
         val ready: Boolean get() = apiKey.isNotBlank() && rootId.isNotBlank()
         val rootLabel: String get() = when {
@@ -71,7 +74,7 @@ object OrganizePrefs {
         // 老安装没有 explicit 标记：空值视为未配置，直接落到内置 Key；用户主动清空并保存后不再回填。
         val explicit = p.getBoolean(KEY_API_EXPLICIT, false)
         val apiKey = if (!explicit && stored.isBlank()) BuildConfig.TMDB_API_KEY else stored
-        return Config(
+        val config = Config(
             apiKey = apiKey,
             rootId = p.getString(KEY_ROOT_ID, "").orEmpty(),
             rootName = p.getString(KEY_ROOT_NAME, "").orEmpty(),
@@ -89,15 +92,20 @@ object OrganizePrefs {
             namingRules = p.getString(KEY_NAMING_RULES, null)?.let(::splitList) ?: DEFAULT_NAMING_RULES,
             customizationText = p.getString(KEY_CUSTOMIZATION, "").orEmpty(),
             categoryRules = p.getString(KEY_CATEGORY_RULES, null)?.let(::splitList) ?: DEFAULT_CATEGORY_RULES,
+            tmdbBaseUrl = p.getString(KEY_TMDB_BASE, "").orEmpty(),
         )
+        com.cloud123.app.data.TmdbApi.customBase = config.tmdbBaseUrl
+        return config
     }
 
     fun save(context: Context, config: Config) {
+        com.cloud123.app.data.TmdbApi.customBase = config.tmdbBaseUrl
         OrganizeNaming.validate(config.namingRules, config.customizationText)
         RecognitionWords.validate(config.wordRules, config.wordRuleMode)
         OrganizeCategories.validate(config.categoryRules)
         val saved = com.cloud123.app.core.AccountStorage.preferences(context, PREFS).edit()
             .putString(KEY_API, config.apiKey.trim())
+            .putString(KEY_TMDB_BASE, config.tmdbBaseUrl.trim())
             .putBoolean(KEY_API_EXPLICIT, true)
             .putString(KEY_ROOT_ID, config.rootId)
             .putString(KEY_ROOT_NAME, config.rootName)

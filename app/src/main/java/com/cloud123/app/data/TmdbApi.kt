@@ -239,7 +239,7 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
         configure: (okhttp3.HttpUrl.Builder) -> Unit = {},
     ): JsonObject = withContext(Dispatchers.IO) {
         var lastError: IOException? = null
-        for (base in BASES) {
+        for (base in bases()) {
             try {
                 val url = (base + path).toHttpUrl().newBuilder()
                     .addQueryParameter("api_key", apiKey.trim())
@@ -268,6 +268,22 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
 
     companion object {
         private val BASES = listOf("https://api.tmdb.org/3", "https://api.themoviedb.org/3")
+
+        /** 用户自定义替代源（整理设置里填），优先尝试，失败回官方域名。 */
+        @Volatile var customBase: String = ""
+
+        fun normalizeBase(raw: String): String {
+            var value = raw.trim().trimEnd('/')
+            if (value.isEmpty()) return ""
+            if (!value.startsWith("http://") && !value.startsWith("https://")) value = "https://$value"
+            if (!value.endsWith("/3")) value += "/3"
+            return value
+        }
+
+        fun bases(): List<String> {
+            val custom = normalizeBase(customBase)
+            return if (custom.isEmpty()) BASES else listOf(custom) + BASES
+        }
 
         /** TMDB 图片基址；空 path 返回空串，由 UI 显示占位块。 */
         fun posterUrl(path: String, size: String = "w342"): String =
