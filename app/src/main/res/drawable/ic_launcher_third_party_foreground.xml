@@ -1,0 +1,14 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="108dp" android:height="108dp">
+        <bitmap
+            android:gravity="fill"
+            android:src="@drawable/ic_launcher_foreground" />
+    </item>
+    <item
+        android:width="34dp"
+        android:height="34dp"
+        android:bottom="7dp"
+        android:drawable="@drawable/ic_launcher_third_party_badge"
+        android:gravity="bottom|end"
+        android:right="7dp" />
+</layer-list>

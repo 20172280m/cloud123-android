@@ -1,8 +1,10 @@
-# 123cloud Android 1.1.16 · Miuix 0.9.5-rc06
+# 123 云盘第三方 Android 客户端 1.1.16 · Miuix 0.9.5-rc06
 
-`com.cloud123.app` · `1.1.16-android` · `versionCode 103016` · Android 8.0 及以上
+`com.cloud123.app` · `versionName 1.1.16` · `versionCode 103016` · Android 8.0 及以上
 
 [本次前端修复记录](docs/2026-12-16-前端修复记录.md) · [上一轮审查修复记录](docs/1.1.16-BoxUI-审核修复.md) · [上一轮设置、图标和导航变更](docs/1.1.16-Miuix-BoxUI.md) · [逐页组件和完整变更清单](docs/1.1.16-Miuix全量UI迁移.md) · [第三方许可](THIRD_PARTY_NOTICES.md) · [文件校验清单](SOURCE_MANIFEST.json)
+
+> **第三方应用声明：**本应用由第三方独立开发和分发，不是 123 云盘官方产品，与 123 云盘运营方无隶属、授权或背书关系。请在“设置 → 关于”查看离线隐私说明和第三方许可。
 
 界面使用 [Miuix v0.9.5-rc06](https://github.com/compose-miuix-ui/miuix/tree/v0.9.5-rc06)，保留系统 / 浅色 / 深色主题与液态玻璃导航。
 

@@ -4,6 +4,8 @@ import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.components.PreferenceGroup
 import com.cloud123.app.ui.components.PreferenceEntry
 import com.cloud123.app.ui.components.PreferenceIcon
+import com.cloud123.app.ui.components.PublicDisclosureDialog
+import com.cloud123.app.ui.components.PublicDisclosureDocument
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.AppData
 import top.yukonga.miuix.kmp.icon.symbol.Backup
@@ -92,6 +94,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var clearing by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf("") }
+    var disclosure by remember { mutableStateOf<PublicDisclosureDocument?>(null) }
 
     var confirmLogout by remember { mutableStateOf(false) }
     if (confirmLogout) LogoutDialog(
@@ -136,7 +139,12 @@ fun SettingsScreen(
         onOpenBackup = onOpenBackup,
         clearCache = clearCache,
         onConfirmLogout = { confirmLogout = true },
+        onOpenPrivacy = { disclosure = PublicDisclosureDocument.PRIVACY },
+        onOpenLicenses = { disclosure = PublicDisclosureDocument.LICENSES },
     )
+    disclosure?.let { document ->
+        PublicDisclosureDialog(document) { disclosure = null }
+    }
 }
 
 @Composable
@@ -159,6 +167,8 @@ internal fun SettingsContent(
     onOpenBackup: () -> Unit,
     clearCache: () -> Unit,
     onConfirmLogout: () -> Unit,
+    onOpenPrivacy: () -> Unit = {},
+    onOpenLicenses: () -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
@@ -188,7 +198,10 @@ internal fun SettingsContent(
                 )
             }
             PreferenceGroup("关于") {
-                PreferenceEntry(MiuixIcons.Symbol.AppData, "应用", "123云盘 Android")
+                PreferenceEntry(MiuixIcons.Symbol.AppData, "应用", "123云盘 · 第三方客户端")
+                PreferenceEntry(MiuixIcons.Symbol.Info, "身份", "非官方，与官方无关联")
+                PreferenceEntry(MiuixIcons.Symbol.Info, "隐私说明", onClick = onOpenPrivacy)
+                PreferenceEntry(MiuixIcons.Symbol.Info, "第三方许可", onClick = onOpenLicenses)
                 PreferenceEntry(MiuixIcons.Symbol.Info, "版本", BuildConfig.VERSION_NAME)
             }
         }

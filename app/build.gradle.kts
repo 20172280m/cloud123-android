@@ -21,12 +21,13 @@ android {
     }
 
     defaultConfig {
-        // 与官方 Android 客户端一致：包名、应用名、图标同一套，版本 1.0
+        // Keep the existing applicationId so signed installs can update in place.
+        // The visible app name and launcher artwork explicitly identify this as third-party.
         applicationId = "com.cloud123.app"
         minSdk = 26
         targetSdk = 35
         versionCode = 103016
-        versionName = "1.1.16-android"
+        versionName = "1.1.16"
         // 内置 TMDB v3 Key（可在「我的 → 媒体整理」里覆盖）；官方域名不可达时 TmdbApi 会切到 api.tmdb.org。
         buildConfigField("String", "TMDB_API_KEY", "\"8265bd1679663a7ea12ac168da84d2e8\"")
     }

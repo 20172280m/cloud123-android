@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -67,6 +68,8 @@ import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import com.cloud123.app.ui.components.SafetyVerifyConfig
 import com.cloud123.app.ui.components.SafetyVerifySheet
+import com.cloud123.app.ui.components.PublicDisclosureDialog
+import com.cloud123.app.ui.components.PublicDisclosureDocument
 
 /** 登录页：品牌区 + 填充式表单，布局与鸿蒙端 auth/LoginView 对齐。 */
 @Composable
@@ -76,6 +79,7 @@ fun LoginScreen() {
     )
     var passport by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var showPrivacy by remember { mutableStateOf(false) }
     val passwordFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val enabled = passport.isNotBlank() && password.isNotEmpty() && !vm.busy
@@ -96,7 +100,12 @@ fun LoginScreen() {
         onPassportChange = { passport = it; vm.clearError() },
         onPasswordChange = { password = it; vm.clearError() },
         submit = submit,
+        onOpenPrivacy = { showPrivacy = true },
     )
+
+    if (showPrivacy) {
+        PublicDisclosureDialog(PublicDisclosureDocument.PRIVACY) { showPrivacy = false }
+    }
 
     vm.verifyPassport?.let { verifyPassport ->
         SafetyVerifySheet(
@@ -169,6 +178,7 @@ internal fun LoginContent(
     onPassportChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     submit: () -> Unit,
+    onOpenPrivacy: () -> Unit = {},
 ) {
     val colors = MiuixTheme.colorScheme
     BoxWithConstraints(
@@ -184,11 +194,18 @@ internal fun LoginContent(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.weight(1f))
-            Image(
-                painter = painterResource(R.drawable.ic_brand),
-                contentDescription = null,
-                modifier = Modifier.size(if (compact) 56.dp else Control.avatarSize).clip(RoundedCornerShape(Radius.lg)),
-            )
+            Box(Modifier.size(if (compact) 56.dp else Control.avatarSize)) {
+                Image(
+                    painter = painterResource(R.drawable.ic_brand),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(Radius.lg)),
+                )
+                Image(
+                    painter = painterResource(R.drawable.ic_launcher_third_party_badge),
+                    contentDescription = "第三方应用",
+                    modifier = Modifier.align(Alignment.BottomEnd).size(if (compact) 24.dp else 30.dp),
+                )
+            }
             Spacer(Modifier.height(if (compact) Space.xs else Space.md))
             Text(
                 text = "123云盘",
@@ -196,6 +213,12 @@ internal fun LoginContent(
                 lineHeight = 32.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.onSurface,
+            )
+            Spacer(Modifier.height(Space.xxs))
+            Text(
+                text = "第三方独立客户端 · 与官方无关联",
+                fontSize = FontSize.caption,
+                color = colors.onSurfaceVariantSummary,
             )
             Spacer(Modifier.height(if (compact) Space.xl else Space.xxxl))
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(Space.md)) {
@@ -249,13 +272,33 @@ internal fun LoginContent(
                 }
             }
             Spacer(Modifier.height(Space.lg))
-            Text(
-                text = "登录即表示同意《用户协议》与《隐私政策》",
-                fontSize = FontSize.caption,
-                lineHeight = 18.sp,
-                color = colors.onSurfaceVariantSummary,
-                textAlign = TextAlign.Center,
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "隐私说明",
+                        fontSize = FontSize.caption,
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                    TextButton(
+                        text = "查看全文",
+                        onClick = onOpenPrivacy,
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color.Transparent,
+                            textColor = colors.primary,
+                            disabledColor = Color.Transparent,
+                        ),
+                        insideMargin = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
+                        minWidth = 0.dp,
+                    )
+                }
+                Text(
+                    text = "登录密码用于向云盘服务认证，不保存到本机。登录令牌会保存在应用私有存储。",
+                    fontSize = FontSize.caption,
+                    lineHeight = 18.sp,
+                    color = colors.onSurfaceVariantSummary,
+                    textAlign = TextAlign.Center,
+                )
+            }
             Spacer(Modifier.weight(1.5f))
         }
     }
