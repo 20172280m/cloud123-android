@@ -208,6 +208,25 @@ private fun MainScreen(onLogout: () -> Unit) {
     var handledLibraryScan by rememberSaveable(com.cloud123.app.core.AccountStorage.namespace) { mutableLongStateOf(0L) }
     var filesTopRequest by remember { mutableIntStateOf(0) }
     var offlineRequest by remember { mutableIntStateOf(0) }
+    var downloadRequest by remember { mutableIntStateOf(0) }
+    var uploadRequest by remember { mutableIntStateOf(0) }
+    val sharedVersion = com.cloud123.app.core.SharedUploadInbox.version
+    val mainContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(sharedVersion) {
+        if (sharedVersion == 0) return@LaunchedEffect
+        val uris = com.cloud123.app.core.SharedUploadInbox.take()
+        if (uris.isEmpty()) return@LaunchedEffect
+        var ok = 0
+        runCatching { AppGraph.uploads.requireCapacity(uris.size) }
+            .onSuccess { uris.forEach { uri -> runCatching { AppGraph.uploads.enqueue(uri, "0") }.onSuccess { ok++ } } }
+        tab = 2
+        uploadRequest++
+        android.widget.Toast.makeText(
+            mainContext,
+            if (ok > 0) "已加入上传 $ok 项（根目录）" else "分享文件上传准备失败",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+    }
     var playerFile by remember { mutableStateOf<PanFile?>(null) }
     var playerParent by remember { mutableStateOf("0") }
     var playerAudio by remember { mutableStateOf(false) }
@@ -400,6 +419,10 @@ private fun MainScreen(onLogout: () -> Unit) {
                         tab = 2
                         offlineRequest++
                     },
+                    onOpenDownloads = {
+                        tab = 2
+                        downloadRequest++
+                    },
                     pendingFolder = pendingFolder,
                     onPendingFolderConsumed = { pendingFolder = null },
                     pendingOpenFile = pendingOpenFile,
@@ -436,7 +459,7 @@ private fun MainScreen(onLogout: () -> Unit) {
                     },
                     onImmersiveChange = { if (page == tab) mediaImmersive = it },
                 )
-                2 -> TransferScreen(offlineRequest = offlineRequest, bottomClearance = bottomClearance, active = page == tab)
+                2 -> TransferScreen(offlineRequest = offlineRequest, downloadRequest = downloadRequest, uploadRequest = uploadRequest, bottomClearance = bottomClearance, active = page == tab)
                 else -> MineScreen(
                     bottomClearance = bottomClearance,
                     onLogout = onLogout,

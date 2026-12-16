@@ -85,8 +85,9 @@ internal enum class TransferTab(val label: String) {
 
 /** 传输中心：保留历史系统下载，新下载支持暂停继续与目录保存。 */
 @Composable
-fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, active: Boolean = true) {
+fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest: Int = 0, uploadRequest: Int = 0, active: Boolean = true) {
     val repository = AppGraph.downloads
+    val context = androidx.compose.ui.platform.LocalContext.current
     var tab by remember { mutableStateOf(TransferTab.UPLOAD) }
     var snapshots by remember { mutableStateOf<List<DownloadSnapshot>>(emptyList()) }
     var offlineTasks by remember { mutableStateOf<List<OfflineTask>>(emptyList()) }
@@ -116,6 +117,12 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, active: Boolean
 
     LaunchedEffect(offlineRequest) {
         if (offlineRequest > 0) tab = TransferTab.OFFLINE
+    }
+    LaunchedEffect(downloadRequest) {
+        if (downloadRequest > 0) tab = TransferTab.DOWNLOAD
+    }
+    LaunchedEffect(uploadRequest) {
+        if (uploadRequest > 0) tab = TransferTab.UPLOAD
     }
 
     LaunchedEffect(tab, active) {
@@ -201,6 +208,9 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, active: Boolean
                         onClearFinished = {
                             runCatching { repository.clearFinished() }.onFailure { downloadMessage = it.message ?: "清理记录失败" }
                             snapshots = repository.snapshots()
+                        },
+                        onOpen = { task ->
+                            if (!openDownloadedFile(context, task)) downloadMessage = "没有可打开此文件的应用，或文件已被移动"
                         },
                     )
                 }
@@ -291,6 +301,7 @@ private fun TransferCard(
     progress: Float?,
     completed: Boolean,
     failed: Boolean,
+    onClick: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit,
     extra: @Composable () -> Unit = {},
 ) {
@@ -298,6 +309,8 @@ private fun TransferCard(
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = Space.xxs),
         insideMargin = PaddingValues(horizontal = Space.sm, vertical = Space.sm),
+        onClick = onClick,
+        showIndication = onClick != null,
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             FileTypeIcon(fileName = name, size = 40.dp)
@@ -422,6 +435,7 @@ internal fun DownloadList(
     onRetry: (Long) -> Unit,
     onCancel: (Long) -> Unit,
     onClearFinished: () -> Unit,
+    onOpen: (DownloadSnapshot) -> Unit = {},
 ) {
     if (snapshots.isEmpty()) {
         EmptyTransfer("暂无下载任务", "在文件列表三点菜单中选择「下载」")
@@ -438,13 +452,13 @@ internal fun DownloadList(
         if (active.isNotEmpty()) {
             item { GroupHeader("进行中 ${active.size}") }
             items(active, key = { it.id }) { task ->
-                DownloadRow(task, onCancel, onPause, onRetry, onVerify)
+                DownloadRow(task, onCancel, onPause, onRetry, onVerify, onOpen)
             }
         }
         if (needsAttention.isNotEmpty()) {
             item { GroupHeader("待处理 ${needsAttention.size}") }
             items(needsAttention, key = { it.id }) { task ->
-                DownloadRow(task, onCancel, onPause, onRetry, onVerify)
+                DownloadRow(task, onCancel, onPause, onRetry, onVerify, onOpen)
             }
         }
         if (done.isNotEmpty()) {
@@ -465,7 +479,7 @@ internal fun DownloadList(
                 }
             }
             items(done, key = { it.id }) { task ->
-                DownloadRow(task, onCancel, onPause, onRetry, onVerify)
+                DownloadRow(task, onCancel, onPause, onRetry, onVerify, onOpen)
             }
         }
     }
@@ -486,7 +500,7 @@ private fun GroupHeader(title: String, action: @Composable (() -> Unit)? = null)
 }
 
 @Composable
-private fun DownloadRow(task: DownloadSnapshot, onCancel: (Long) -> Unit, onPause: (Long) -> Unit, onRetry: (Long) -> Unit, onVerify: (Long) -> Unit) {
+private fun DownloadRow(task: DownloadSnapshot, onCancel: (Long) -> Unit, onPause: (Long) -> Unit, onRetry: (Long) -> Unit, onVerify: (Long) -> Unit, onOpen: (DownloadSnapshot) -> Unit = {}) {
     TransferCard(
         name = task.name,
         status = task.statusLabel(),
@@ -496,6 +510,7 @@ private fun DownloadRow(task: DownloadSnapshot, onCancel: (Long) -> Unit, onPaus
         progress = task.progress.takeUnless { task.successful || task.failed || task.legacyFinished },
         completed = task.successful,
         failed = task.failed,
+        onClick = if (task.successful && task.localUri.isNotBlank()) ({ onOpen(task) }) else null,
         actions = {
             if (task.legacyFinished && !task.verifying && !task.successful) {
                 TransferControl("校验") { onVerify(task.id) }
@@ -668,4 +683,41 @@ internal fun UploadMenuContent(
             onUpload(arrayOf("*/*"))
         },
     )
+}
+
+
+/** 已下载文件用系统选择器打开：content Uri 直接用，file 路径走 FileProvider。 */
+private fun openDownloadedFile(context: android.content.Context, task: DownloadSnapshot): Boolean {
+    val raw = task.localUri.trim()
+    if (raw.isEmpty()) return false
+    val parsed = android.net.Uri.parse(raw)
+    val uri = when (parsed.scheme) {
+        "content" -> parsed
+        "file" -> runCatching {
+            androidx.core.content.FileProvider.getUriForFile(
+                context,
+                context.packageName + ".fileprovider",
+                java.io.File(parsed.path.orEmpty()),
+            )
+        }.getOrNull() ?: return false
+        else -> runCatching {
+            androidx.core.content.FileProvider.getUriForFile(
+                context,
+                context.packageName + ".fileprovider",
+                java.io.File(raw),
+            )
+        }.getOrNull() ?: return false
+    }
+    val ext = task.name.substringAfterLast('.', "").lowercase()
+    val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        ?: "*/*"
+    val view = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mime)
+        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    return runCatching {
+        context.startActivity(android.content.Intent.createChooser(view, "选择用什么应用打开"))
+        true
+    }.getOrDefault(false)
 }

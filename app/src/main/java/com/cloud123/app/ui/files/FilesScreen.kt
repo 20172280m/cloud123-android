@@ -187,6 +187,7 @@ fun FilesScreen(
     onOpenArchive: (PanFile) -> Unit = {},
     onOpenOrganize: (List<PanFile>) -> Unit = {},
     onOpenOffline: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
     onPlayMedia: (PanFile, String) -> Unit = { _, _ -> },
     pendingFolder: PanFile? = null,
     onPendingFolderConsumed: () -> Unit = {},
@@ -298,7 +299,13 @@ fun FilesScreen(
     var safeBoxBusy by remember { mutableStateOf(false) }
     var safeBoxError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    var toastAction by remember { mutableStateOf(false) }
     fun toast(message: String) {
+        toastAction = false
+        toastMessage = message
+    }
+    fun toastDownload(message: String) {
+        toastAction = true
         toastMessage = message
     }
 
@@ -431,7 +438,7 @@ fun FilesScreen(
 
     fun download(file: PanFile) {
         AppGraph.downloads.enqueue(file)
-            .onSuccess { toast(if(file.liveSize>0) "已加入原图和配套视频下载；相册动态识别取决于系统" else "已加入下载") }
+            .onSuccess { toastDownload(if(file.liveSize>0) "已加入原图和配套视频下载；相册动态识别取决于系统" else "已加入下载") }
             .onFailure { toast(it.message ?: "下载失败") }
     }
 
@@ -529,7 +536,11 @@ fun FilesScreen(
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
         ) {
-            PageMessage(toastMessage)
+            PageMessage(
+                toastMessage,
+                actionLabel = if (toastAction) "查看下载" else null,
+                onAction = if (toastAction) ({ toastMessage = ""; onOpenDownloads() }) else null,
+            )
         }
 
         if (batchRename.isNotEmpty()) {
@@ -874,7 +885,7 @@ fun FilesScreen(
                         AppGraph.downloads.enqueue(file).onSuccess { ok++ }.onFailure { fail++ }
                     }
                     sheet = null
-                    if (ok > 0) toast(if (fail == 0) "已加入下载 $ok 项" else "已加入 $ok 项，$fail 项失败")
+                    if (ok > 0) toastDownload(if (fail == 0) "已加入下载 $ok 项" else "已加入 $ok 项，$fail 项失败")
                     else toast("没有可下载的文件")
                 },
                 onUnfavorite = {

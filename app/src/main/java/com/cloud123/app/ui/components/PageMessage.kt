@@ -10,17 +10,22 @@ import top.yukonga.miuix.kmp.basic.SnackbarVisuals
 
 /** The screen owns the message lifetime. No second timer or queue is needed. */
 @Composable
-internal fun PageMessage(message: String, modifier: Modifier = Modifier) {
-    val data = remember(message) {
+internal fun PageMessage(
+    message: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val data = remember(message, actionLabel) {
         object : SnackbarData {
             override val visuals = SnackbarVisuals(
                 message = message,
-                actionLabel = null,
+                actionLabel = actionLabel,
                 withDismissAction = false,
                 duration = SnackbarDuration.Indefinite,
             )
             override suspend fun dismiss() = Unit
-            override suspend fun performAction() = Unit
+            override suspend fun performAction() { onAction?.invoke() }
         }
     }
     Snackbar(data = data, modifier = modifier)
