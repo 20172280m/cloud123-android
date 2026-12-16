@@ -2,14 +2,11 @@ package com.cloud123.app.data
 
 import com.cloud123.app.model.FilePage
 import com.cloud123.app.model.PanFile
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
@@ -42,18 +39,23 @@ class MediaLibraryScanner(
         val candidates = collectCandidates(rootId)
         if (candidates.isEmpty()) return emptyList()
         val oldByKey = existing.associateBy { it.key }
-        val out = java.util.Collections.synchronizedList(mutableListOf<LibraryItem>())
+        // Keep result slots in source order while bounding coroutine count to the actual network
+        // concurrency. A Semaphore around one async per file still allocates thousands of jobs.
+        val results = arrayOfNulls<LibraryItem>(candidates.size)
+        val nextIndex = AtomicInteger(0)
         val done = AtomicInteger(0)
         val failures = AtomicInteger(0)
         val partialLock = Mutex()
-        // 大库按 6 路并发请求 TMDB：5000 个条目串行会拖到几小时，
-        // 6 路既能压满常用带宽，又低于 TMDB 约 50 次/秒的限流。
-        val gate = Semaphore(6)
+        var lastPartialDone = 0
+        val workerCount = minOf(MAX_CONCURRENCY, candidates.size)
         coroutineScope {
-            candidates.map { candidate ->
-                async {
-                    gate.withPermit {
+            repeat(workerCount) {
+                launch {
+                    while (true) {
                         coroutineContext.ensureActive()
+                        val index = nextIndex.getAndIncrement()
+                        if (index >= candidates.size) break
+                        val candidate = candidates[index]
                         val item = try {
                             resolveCandidate(apiKey, candidate, oldByKey[candidate.key()], force) ?: oldByKey[candidate.key()]
                         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -63,24 +65,26 @@ class MediaLibraryScanner(
                             oldByKey[candidate.key()]
                         }
                         coroutineContext.ensureActive()
-                        onProgress(Progress(done.incrementAndGet(), candidates.size, candidate.file.name))
-                        if (item != null) {
-                            out.add(item)
-                            if (out.size % 20 == 0) {
-                                partialLock.withLock {
-                                    val snapshot = synchronized(out) { out.toList() }
-                                    onPartial(snapshot)
+                        results[index] = item
+                        val completed = done.incrementAndGet()
+                        onProgress(Progress(completed, candidates.size, candidate.file.name))
+                        if (completed % PARTIAL_BATCH == 0) {
+                            partialLock.withLock {
+                                val latest = done.get()
+                                if (latest - lastPartialDone >= PARTIAL_BATCH) {
+                                    onPartial(results.filterNotNull())
+                                    lastPartialDone = latest
                                 }
                             }
                         }
-                        item
                     }
                 }
-            }.awaitAll()
+            }
         }
-        onPartial(synchronized(out) { out.toList() })
+        val finalResults = results.filterNotNull()
+        onPartial(finalResults)
         check(failures.get() == 0) { "${failures.get()} 个条目读取失败；已保留原有媒体库，未把本次结果当成完整重扫，请稍后重试" }
-        return synchronized(out) { out.toList() }
+        return finalResults
     }
 
     /** 文件详情「加入媒体库」：只匹配当前条目，不扫描整个目录。 */
@@ -331,5 +335,7 @@ class MediaLibraryScanner(
     private companion object {
         const val MAX_ITEMS = 5000
         const val MAX_FILES_PER_ITEM = 3000
+        private const val MAX_CONCURRENCY = 6
+        private const val PARTIAL_BATCH = 20
     }
 }
