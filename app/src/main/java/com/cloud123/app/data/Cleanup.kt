@@ -18,11 +18,16 @@ object CleanupClassifier {
     fun classify(entries: List<Pair<PanFile, String>>, truncated: Boolean = false): CleanupReport {
         val files = entries.filter { !it.first.isFolder }
         val folders = entries.filter { it.first.isFolder }
-        // 空目录：其路径下没有任何文件（子目录全空也算空，删父级即可，但逐个列出由服务端处理）
+        // 空目录：其路径下没有任何文件；只报最上层，子空目录随父级一起进回收站，
+        // 避免父子同批删除时服务端因父级已删而整批报错
         val filePaths = files.map { it.second }
         // 扫描被截断时文件清单不全，空目录判定不可靠，宁可不报也不能误删
-        val emptyFolders = if (truncated) emptyList() else folders.filter { (_, path) ->
+        val emptyPaths = if (truncated) emptyList() else folders.filter { (_, path) ->
             filePaths.none { it.startsWith("$path/") }
+        }
+        val emptyPathSet = emptyPaths.map { it.second }
+        val emptyFolders = emptyPaths.filter { (_, path) ->
+            emptyPathSet.none { other -> other != path && path.startsWith("$other/") }
         }.map { it.first }
         // 重复文件：同 etag 同大小保留路径最短一份，其余为多余副本
         val duplicateExtras = files

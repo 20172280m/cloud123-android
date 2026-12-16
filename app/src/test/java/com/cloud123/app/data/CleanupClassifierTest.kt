@@ -28,4 +28,22 @@ class CleanupClassifierTest {
         assertEquals(listOf("zero.txt"), report.zeroByteFiles.map { it.name })
         assertEquals(200L, report.totalSize)
     }
+
+    @Test
+    fun emptyFoldersOnlyTopmostAndSuppressedWhenTruncated() {
+        val entries = listOf(
+            file("空", folder = true) to "空",
+            file("子空", folder = true) to "空/子空",
+            file("孙空", folder = true) to "空/子空/孙空",
+            file("另一空", folder = true) to "另一空",
+        )
+        assertEquals(
+            listOf("空", "另一空"),
+            CleanupClassifier.classify(entries).emptyFolders.map { it.name },
+        )
+        assertEquals(
+            emptyList<String>(),
+            CleanupClassifier.classify(entries, truncated = true).emptyFolders.map { it.name },
+        )
+    }
 }
