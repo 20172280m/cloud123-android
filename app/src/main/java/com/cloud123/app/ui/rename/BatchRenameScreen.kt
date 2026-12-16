@@ -183,7 +183,8 @@ fun BatchRenameScreen(
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     progress = "正在重命名 ${done + 1}/${active.size}"
                     try {
-                        com.cloud123.app.data.RenameOperations.apply(row, gateway) {
+                        val snapshot = files.firstOrNull { it.id == row.id } ?: error("文件已从改名列表移除，请重新预览")
+                        com.cloud123.app.data.RenameOperations.apply(row, gateway, expected = snapshot) {
                             historyEntries = RenamePresetStore.checkpoint(context, batchTime, row, account)
                         }
                         done++

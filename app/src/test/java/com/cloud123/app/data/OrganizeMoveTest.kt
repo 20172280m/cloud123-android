@@ -34,6 +34,18 @@ class OrganizeMoveTest {
         reject { OrganizeMove.apply(original,"q","new.mkv",api,emptyList()) { fail("journal") } }
         assertTrue(api.actions.isEmpty())
     }
+    @Test fun refusesToMoveFileReplacedAfterScanEvenIfIdNameAndParentMatch()=runBlocking {
+        val api=Fake();var checkpointed=false
+        api.file=original.copy(size=2, etag="replacement-etag")
+        reject { OrganizeMove.apply(original,"q","new.mkv",api,emptyList()) { checkpointed=true } }
+        assertFalse(checkpointed)
+        assertTrue(api.actions.isEmpty())
+
+        api.file=original.copy(modifiedAt=123)
+        reject { OrganizeMove.apply(original,"q","new.mkv",api,emptyList()) { checkpointed=true } }
+        assertFalse(checkpointed)
+        assertTrue(api.actions.isEmpty())
+    }
     @Test fun failedCheckpointNeverMovesAndExternalChangeAfterMoveNeverRenames()=runBlocking {
         val api=Fake()
         reject { OrganizeMove.apply(original,"q","new.mkv",api,emptyList()) { error("disk") } }

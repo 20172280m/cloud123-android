@@ -14,7 +14,14 @@ internal object OrganizeMove {
         OrganizeNaming.requireOutput(targetName)
         require(targetParent.isNotBlank()) { "整理目标目录无效" }
         val current = api.info(file.id) ?: error("文件已不存在，请重新扫描")
-        require(current.id == file.id && !current.trashed && current.isFolder == file.isFolder && current.name == file.name && current.parentId == file.parentId) { "文件已被移动或改名，请重新扫描；未覆盖后续修改" }
+        val sameFileVersion = file.isFolder || (
+            current.size == file.size && current.etag == file.etag &&
+                (file.etag.isNotBlank() || current.modifiedAt == file.modifiedAt)
+            )
+        require(current.id == file.id && !current.trashed && current.isFolder == file.isFolder &&
+            current.name == file.name && current.parentId == file.parentId && sameFileVersion) {
+            "文件已被移动、改名或替换内容，请重新扫描；未覆盖后续修改"
+        }
         if (current.parentId == targetParent && current.name == targetName) return false
         if (current.isFolder && current.parentId != targetParent) FolderMoveGuard.check(current.id, targetParent, api::info)
         val siblings = api.list(targetParent)

@@ -32,6 +32,16 @@ class RenameOperationsTest {
         api.names = emptyList(); api.file = api.file.copy(name = "old.txt")
         reject { RenameOperations.apply(item, api) { error("disk full") } }; assertEquals(0, api.writes)
     }
+    @Test fun batchRenameRejectsReplacedFileBeforeCheckpoint() = runBlocking {
+        val api = Fake()
+        val snapshot = api.file.copy(size = 1, etag = "old-etag")
+        api.file = api.file.copy(size = 2, etag = "new-etag")
+        var checkpointed = false
+        reject { RenameOperations.apply(item, api, expected = snapshot) { checkpointed = true } }
+        assertFalse(checkpointed)
+        assertEquals(0, api.writes)
+    }
+
     @Test fun checkpointPrecedesCloudWrite() = runBlocking {
         val api = Fake(); api.file = api.file.copy(name = "old.txt")
         var checkpoint = false
