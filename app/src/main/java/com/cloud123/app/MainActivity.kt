@@ -23,10 +23,10 @@ import com.cloud123.app.ui.theme.Cloud123Theme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        handleSharedUpload(intent)
         installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        handleSharedUpload(intent)
         setContent {
             val dark = when (AppearanceStore.mode) {
                 ThemeMode.DARK -> true
@@ -56,13 +56,23 @@ class MainActivity : ComponentActivity() {
     /** 分享 / 打开方式选 123云盘：收集文件 Uri，主界面登录后快捷上传到根目录。 */
     private fun handleSharedUpload(intent: Intent?) {
         if (intent == null) return
-        val uris = when (intent.action) {
-            Intent.ACTION_SEND -> listOfNotNull(intent.streamExtra())
-            Intent.ACTION_SEND_MULTIPLE -> intent.streamListExtra()
+        val candidates = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.streamExtra()) + intent.clipDataUris()
+            Intent.ACTION_SEND_MULTIPLE -> intent.streamListExtra() + intent.clipDataUris()
             Intent.ACTION_VIEW -> listOfNotNull(intent.data)
             else -> emptyList()
-        }
+        }.distinct()
+        // A file:// Uri is not an authorization to read another app's private paths.
+        // Accept provider Uris only; ACTION_VIEW's manifest filter is content-only as well.
+        val uris = candidates.filter { it.scheme.equals("content", ignoreCase = true) }
         if (uris.isNotEmpty()) SharedUploadInbox.offer(uris)
+        if (uris.size < candidates.size) {
+            android.widget.Toast.makeText(
+                this,
+                "已忽略不安全的本地路径；请通过文件管理器分享 content URI。",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 
     private fun Intent.streamExtra(): Uri? =
@@ -78,6 +88,11 @@ class MainActivity : ComponentActivity() {
         } else {
             @Suppress("DEPRECATION") getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
         }
+
+    private fun Intent.clipDataUris(): List<Uri> = buildList {
+        val clip = clipData ?: return@buildList
+        repeat(clip.itemCount) { index -> clip.getItemAt(index).uri?.let(::add) }
+    }
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

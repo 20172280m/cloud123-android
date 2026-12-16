@@ -214,16 +214,27 @@ private fun MainScreen(onLogout: () -> Unit) {
     val mainContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(sharedVersion) {
         if (sharedVersion == 0) return@LaunchedEffect
-        val uris = com.cloud123.app.core.SharedUploadInbox.take()
+        val uris = com.cloud123.app.core.SharedUploadInbox.snapshot()
         if (uris.isEmpty()) return@LaunchedEffect
-        var ok = 0
-        runCatching { AppGraph.uploads.requireCapacity(uris.size) }
-            .onSuccess { uris.forEach { uri -> runCatching { AppGraph.uploads.enqueue(uri, "0") }.onSuccess { ok++ } } }
+        val accepted = mutableListOf<android.net.Uri>()
+        val capacity = runCatching { AppGraph.uploads.requireCapacity(uris.size) }
+        if (capacity.isSuccess) {
+            uris.forEach { uri ->
+                if (runCatching { AppGraph.uploads.enqueue(uri, "0") }.isSuccess) accepted += uri
+            }
+        }
+        com.cloud123.app.core.SharedUploadInbox.acknowledge(accepted)
+        val failed = uris.size - accepted.size
         tab = 2
-        uploadRequest++
+        if (accepted.isNotEmpty()) uploadRequest++
         android.widget.Toast.makeText(
             mainContext,
-            if (ok > 0) "已加入上传 $ok 项（根目录）" else "分享文件上传准备失败",
+            when {
+                failed == 0 -> "已加入上传 ${accepted.size} 项（根目录）"
+                accepted.isNotEmpty() -> "已加入上传 ${accepted.size} 项；$failed 项保留待重试"
+                capacity.isFailure -> "上传队列容量不足；${failed} 项分享文件保留待重试"
+                else -> "分享上传未入队；${failed} 项已保留，可重新分享后重试"
+            },
             android.widget.Toast.LENGTH_LONG,
         ).show()
     }

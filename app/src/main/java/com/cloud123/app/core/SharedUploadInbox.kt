@@ -13,18 +13,20 @@ object SharedUploadInbox {
     var version by mutableIntStateOf(0)
         private set
 
-    private val pending = mutableListOf<Uri>()
+    private val pending = linkedSetOf<Uri>()
 
     fun offer(uris: List<Uri>) {
-        val fresh = uris.filter { it.toString().isNotBlank() }
+        val fresh = uris.filter { it.scheme.equals("content", ignoreCase = true) && it.toString().isNotBlank() }
         if (fresh.isEmpty()) return
         pending += fresh
+        // Even an already pending Uri can be explicitly re-shared to retry a prior failure.
         version++
     }
 
-    fun take(): List<Uri> {
-        val result = pending.toList()
-        pending.clear()
-        return result
+    fun snapshot(): List<Uri> = pending.toList()
+
+    /** Remove only Uris that were successfully added to the durable upload queue. */
+    fun acknowledge(accepted: Collection<Uri>) {
+        pending.removeAll(accepted.toSet())
     }
 }
