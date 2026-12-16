@@ -24,6 +24,10 @@ data class ToolAuthorization(val appId: Long, val appName: String, val logo: Str
 
 data class WebdavList(val accounts: List<WebdavAccount>, val serverAddress: String, val passport: String)
 
+class MountCreatePending(cause: Throwable? = null) : Exception(
+    "WebDAV 创建请求可能已受理；请刷新账号列表核对，未自动重复创建", cause,
+)
+
 class MountApi(private val client: OpenApiClient) {
 
     suspend fun list(): WebdavList {
@@ -34,9 +38,24 @@ class MountApi(private val client: OpenApiClient) {
 
     suspend fun create(app: String, fileId: Long, permission: Int): WebdavAccount {
         val body = accountBody(null, app, fileId, permission)
-        val data = client.post("/restful/goapi/v1/webdav/account/create", body)
-            ?: throw ApiException("创建 WebDAV 账号失败")
-        return data.toAccount()
+        val data = try {
+            client.post("/restful/goapi/v1/webdav/account/create", body)
+                ?: throw MountCreatePending(ApiException("创建响应未返回账号信息"))
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (pending: MountCreatePending) {
+            throw pending
+        } catch (expired: com.cloud123.app.core.AuthExpiredException) {
+            throw expired
+        } catch (error: ApiException) {
+            if (error.code == 0 || error.code == 408 || error.code in 500..599) throw MountCreatePending(error)
+            throw error
+        } catch (error: Exception) {
+            throw MountCreatePending(error)
+        }
+        return try { data.toAccount() }
+        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (error: Exception) { throw MountCreatePending(error) }
     }
 
     suspend fun update(id: Long, app: String, fileId: Long, permission: Int) {

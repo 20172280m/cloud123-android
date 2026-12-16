@@ -99,7 +99,14 @@ class OfflineBatchRunner internal constructor(
                 submit(resource.resourceId, resource.fileIds)
                 update(index, Phase.OK, "已创建")
                 return
-            } catch (cancel: CancellationException) { throw cancel }
+            } catch (cancel: CancellationException) {
+                if (submitting) {
+                    update(index, Phase.UNKNOWN, "提交已开始但任务结果未确认，请刷新离线列表核对；未自动重发")
+                } else {
+                    update(index, Phase.WAITING, "已停止，未提交")
+                }
+                throw cancel
+            }
             catch (error: AuthExpiredException) { update(index, Phase.FAILED, error.message.orEmpty()); stop(); return }
             catch (error: Exception) {
                 if (error is OfflineSubmitPending || submitting && error !is ApiException) {

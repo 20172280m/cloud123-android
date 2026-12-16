@@ -117,13 +117,18 @@ class MediaLibraryStore(context: Context) {
         }
     }
 
-    fun snapshot(): Pair<Long, List<LibraryItem>> = synchronized(FILE_LOCK) { revision to load() }
+    private val revisionKey: String = file.absolutePath
+
+    private fun currentRevision(): Long = revisions[revisionKey] ?: 0L
+    private fun bumpRevision() { revisions[revisionKey] = currentRevision() + 1L }
+
+    fun snapshot(): Pair<Long, List<LibraryItem>> = synchronized(FILE_LOCK) { currentRevision() to load() }
 
     /** 扫描基于旧快照；期间手工修改/导入/清空后必须停止，不能回写旧结果。 */
     fun saveIfUnchanged(items: List<LibraryItem>, expectedRevision: Long): Long = synchronized(FILE_LOCK) {
-        check(revision == expectedRevision) { "媒体库已被导入或手工修改，本次扫描已停止，请重新扫描" }
+        check(currentRevision() == expectedRevision) { "媒体库已被导入或手工修改，本次扫描已停止，请重新扫描" }
         save(items)
-        revision
+        currentRevision()
     }
 
     fun update(transform: (List<LibraryItem>) -> List<LibraryItem>) = synchronized(FILE_LOCK) { save(transform(load())) }
@@ -174,7 +179,7 @@ class MediaLibraryStore(context: Context) {
         BackupValidation.validate("cloud123_media_library", "library_items", text)
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
-        try { stream.write(text.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream); revision++ }
+        try { stream.write(text.toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream); bumpRevision() }
         catch (error: Exception) { atomic.failWrite(stream); throw error }
         check(prefs.edit().putLong(KEY_LAST_SCAN, System.currentTimeMillis()).commit()) { "媒体库已保存，但扫描时间写入失败" }
     }
@@ -190,7 +195,7 @@ class MediaLibraryStore(context: Context) {
 
     fun clear() = synchronized(FILE_LOCK) {
         AtomicFile(file).delete()
-        revision++
+        bumpRevision()
         prefs.edit().remove(KEY_LAST_SCAN).remove(KEY_AUTO_SCAN).apply()
     }
 
@@ -200,9 +205,11 @@ class MediaLibraryStore(context: Context) {
 
     companion object {
         internal val FILE_LOCK = Any()
-        internal var revision = 0L
-            private set
-        internal fun externalWrite() = synchronized(FILE_LOCK) { revision++ }
+        /** Ordinary writes are scoped by media-library file; account switches explicitly invalidate live scans. */
+        private val revisions = mutableMapOf<String, Long>()
+        internal fun externalWrite() = synchronized(FILE_LOCK) {
+            revisions.keys.toList().forEach { key -> revisions[key] = (revisions[key] ?: 0L) + 1L }
+        }
         const val KEY_LAST_SCAN = "last_scan_at"
         const val KEY_AUTO_SCAN = "auto_scan_attempted"
     }

@@ -62,6 +62,7 @@ import com.cloud123.app.AppGraph
 import com.cloud123.app.core.formatShortDateTime
 import com.cloud123.app.data.WebdavAccount
 import com.cloud123.app.data.ToolAuthorization
+import com.cloud123.app.data.MountCreatePending
 import com.cloud123.app.model.Crumb
 import com.cloud123.app.model.rootCrumb
 import com.cloud123.app.ui.files.AppSheet
@@ -322,6 +323,7 @@ private fun CreateWebdavSheet(initial: WebdavAccount?, onDismiss: () -> Unit, on
     var permission by remember(initial?.id) { mutableStateOf(initial?.permission ?: 1) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var createOutcomeUnknown by remember(initial?.id) { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -397,12 +399,15 @@ private fun CreateWebdavSheet(initial: WebdavAccount?, onDismiss: () -> Unit, on
                             }
                             onCreated(result)
                         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                        catch (failure: Exception) { error = failure.message ?: "保存失败" }
+                        catch (failure: Exception) {
+                            if (initial == null && failure is MountCreatePending) createOutcomeUnknown = true
+                            error = failure.message ?: "保存失败"
+                        }
                         finally { busy = false }
                     }
                 },
                 modifier = Modifier.weight(1f).height(Control.buttonHeight),
-                enabled = !busy && app.isNotBlank(),
+                enabled = !busy && !createOutcomeUnknown && app.isNotBlank(),
                 colors = ButtonDefaults.textButtonColorsPrimary(),
                 insideMargin = PaddingValues(horizontal = 8.dp),
                 minWidth = 0.dp,

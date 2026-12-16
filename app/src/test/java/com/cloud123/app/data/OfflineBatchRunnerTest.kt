@@ -48,6 +48,24 @@ class OfflineBatchRunnerTest {
             runner.start(); assertEquals(1, submits)
         } finally { scope.cancel() }
     }
+    @Test fun cancellationAfterSubmitMarksResultUnknown() = runBlocking {
+        val scope = scope()
+        val entered = CompletableDeferred<Unit>()
+        val runner = OfflineBatchRunner(::resolved, { _, _ ->
+            entered.complete(Unit)
+            awaitCancellation()
+        }, scope, { yield() })
+        try {
+            runner.setText("https://host/one")
+            runner.start()
+            entered.await()
+            scope.cancel()
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.join()
+            assertFalse(runner.state.value.running)
+            assertEquals(OfflineBatchRunner.Phase.UNKNOWN, runner.state.value.items.single().phase)
+        } finally { scope.cancel() }
+    }
+
     @Test fun resetCancelsBlockedResolveAndClearsInput() = runBlocking {
         val scope = scope()
         val runner = OfflineBatchRunner({ awaitCancellation() }, { _, _ -> fail("must not submit") }, scope, { yield() })
