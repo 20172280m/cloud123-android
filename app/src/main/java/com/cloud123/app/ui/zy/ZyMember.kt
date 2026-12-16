@@ -62,6 +62,7 @@ internal class ZyMember {
     var busy by mutableStateOf(false)
     var loading by mutableStateOf(true)
     var checking by mutableStateOf(false)
+    var cookieBlocked by mutableStateOf(false)
     var loadProgress by mutableIntStateOf(0)
     var canGoBack by mutableStateOf(false)
     var canGoForward by mutableStateOf(false)
@@ -80,6 +81,7 @@ internal class ZyMember {
         if (page !== view) return
         checkSerial++
         checking = false
+        cookieBlocked = false
         ready = false
         loading = true
         loadProgress = 0
@@ -92,9 +94,33 @@ internal class ZyMember {
         checkSerial++
         verifyAfterLoad = false
         checking = false
+        cookieBlocked = false
         loading = false
         ready = false
         status = "页面加载失败，请检查网络后重试"
+    }
+
+    internal fun pageFinished(view: WebView) {
+        if (page !== view || !ZySite.sameSite(view.url.orEmpty())) return
+        loading = false
+        loadProgress = 100
+        syncNavigation(view)
+        runCatching { CookieManager.getInstance().flush() }
+        view.evaluateJavascript(WORDPRESS_COOKIE_ERROR_SCRIPT) { result ->
+            if (page !== view) return@evaluateJavascript
+            cookieBlocked = result == "true"
+            if (cookieBlocked) {
+                verifyAfterLoad = false
+                checkSerial++
+                checking = false
+                ready = false
+                status = "WordPress 未读到测试 Cookie；应用已开启 Cookie，请刷新重试或用系统浏览器对比。"
+            } else {
+                val verify = verifyAfterLoad
+                verifyAfterLoad = false
+                checkLogin(view, force = verify)
+            }
+        }
     }
 
     fun goBack() {
@@ -145,6 +171,7 @@ internal class ZyMember {
         }
         ready = false
         checking = false
+        cookieBlocked = false
         loading = true
         verifyAfterLoad = true
         status = "正在刷新并检查登录状态…"
@@ -254,6 +281,9 @@ internal class ZyMember {
 
     private companion object {
         const val LOGIN_CHECK_TIMEOUT_MS = 10_000L
+        // Read only whether WordPress rendered its known failure notice. Never inspect cookie values.
+        const val WORDPRESS_COOKIE_ERROR_SCRIPT =
+            "(function(){const t=(document.body&&document.body.innerText||'').toLowerCase();return t.includes('cookies are blocked')||t.includes('cookies are not supported')||t.includes('cookies 被阻止')||t.includes('您必须启用 cookies')||t.includes('必须启用cookies');})()"
         // 只读取站点公开注入的状态对象；不读取 document.cookie、不建立 JS bridge。
         const val LOGIN_CHECK_SCRIPT =
             "!!(window.ZY_THEME && [true,1,'1','true'].includes(window.ZY_THEME.loggedIn) && window.ZY_THEME.ajaxUrl && window.ZY_THEME.nonce)"
@@ -267,11 +297,11 @@ internal fun MemberPane(member: ZyMember) {
     DisposableEffect(member) {
         onDispose { member.disposePage() }
     }
-    LaunchedEffect(member.visible, member.ready, member.loading) {
+    LaunchedEffect(member.visible, member.ready, member.loading, member.cookieBlocked) {
         // 登录完成后站点通常会通过页面脚本更新状态而不跳转；低频轮询只在
         // 浏览器打开且尚未登录时运行，用于给用户即时反馈，不触碰登录凭据。
-        if (!member.visible || member.ready) return@LaunchedEffect
-        while (isActive && member.visible && !member.ready) {
+        if (!member.visible || member.ready || member.cookieBlocked) return@LaunchedEffect
+        while (isActive && member.visible && !member.ready && !member.cookieBlocked) {
             delay(1200)
             member.checkLogin(silent = true)
         }
@@ -406,7 +436,11 @@ private fun ZyMemberLoginDialog(member: ZyMember) {
                 )
             }
             Text(
-                "登录状态使用官网站点会话 Cookie；会尝试保留会话，不保存账号密码。",
+                if (member.cookieBlocked) {
+                    "WordPress 没读到测试 Cookie；可点刷新重试，或先在系统浏览器对比。"
+                } else {
+                    "登录状态使用官网站点会话 Cookie；不保存账号密码。"
+                },
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 color = colors.onSurfaceVariantSummary,
                 fontSize = 11.sp,
@@ -419,13 +453,15 @@ private fun ZyMemberLoginDialog(member: ZyMember) {
 @SuppressLint("SetJavaScriptEnabled")
 private fun obtainMemberPage(context: Context, member: ZyMember): WebView {
     member.page?.let { return it }
+    val cookies = CookieManager.getInstance().apply { setAcceptCookie(true) }
     return WebView(context).apply {
         member.page = this
         isFocusable = true
         isFocusableInTouchMode = true
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
-        CookieManager.getInstance().setAcceptCookie(true)
+        // WordPress may use an embedded login/captcha flow; scope third-party cookie access to this site WebView.
+        cookies.setAcceptThirdPartyCookies(this, true)
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = false
         settings.setSupportZoom(true)
@@ -441,15 +477,7 @@ private fun obtainMemberPage(context: Context, member: ZyMember): WebView {
                 member.pageStarted(view)
             }
             override fun onPageFinished(view: WebView, url: String?) {
-                if (member.page !== view || !ZySite.sameSite(view.url.orEmpty())) return
-                member.loading = false
-                member.loadProgress = 100
-                member.syncNavigation(view)
-                // Flush the WebView-managed website session after login redirects and normal page loads.
-                runCatching { CookieManager.getInstance().flush() }
-                val verify = member.verifyAfterLoad
-                member.verifyAfterLoad = false
-                member.checkLogin(view, force = verify)
+                member.pageFinished(view)
             }
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 member.syncNavigation(view)

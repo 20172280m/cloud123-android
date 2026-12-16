@@ -1291,9 +1291,9 @@ fun OrganizeScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(MiuixTheme.colorScheme.error.copy(alpha = 0.13f))
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
+                            .padding(horizontal = Space.md, vertical = Space.sm),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
@@ -1304,9 +1304,9 @@ fun OrganizeScreen(
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("还不能开始整理", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.error)
+                            Text("还不能开始整理", fontSize = FontSize.sub, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.error)
                             Spacer(Modifier.height(2.dp))
-                            Text("先选择媒体库目录，才能开始整理", fontSize = 13.sp, color = MiuixTheme.colorScheme.error)
+                            Text("先选择媒体库目录，才能开始整理", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                         }
                         TextButton(
                             text = "去选择",
@@ -1399,9 +1399,9 @@ fun OrganizeScreen(
                         }
                     }
                     item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.lg))
-                                .background(MiuixTheme.colorScheme.surface).padding(Space.md),
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
                         ) {
                             BasicComponent(
                                 title = "TMDB API Key",
@@ -1442,9 +1442,9 @@ fun OrganizeScreen(
                         }
                     }
                     item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.lg))
-                                .background(MiuixTheme.colorScheme.surface).padding(Space.md),
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
                         ) {
                             Text(
                                 "归档目录",
@@ -1505,40 +1505,45 @@ fun OrganizeScreen(
                         }
                     }
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.lg))
-                                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.09f)).padding(Space.md),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.defaultColors(color = MiuixTheme.colorScheme.tertiaryContainer),
+                            insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
                         ) {
-                            Icon(MiuixSymbols.ai, null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.width(Space.sm))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    when {
-                                        scanning -> progress.ifEmpty { "正在扫描…" }
-                                        scanned -> "已识别 ${items.count { it.tmdbId > 0 }}/${items.size} 项"
-                                        else -> "扫描媒体库"
-                                    },
-                                    fontSize = FontSize.sub, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    if (scanning) "逐个查询 TMDB，请稍候" else if (config.archiveMode) "匹配影片，并按分类 / 合集 / 季归档" else "按文件夹名匹配影片，生成标准名称",
-                                    fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(MiuixSymbols.ai, null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(Space.sm))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        when {
+                                            scanning -> progress.ifEmpty { "正在扫描…" }
+                                            scanned -> "已识别 ${items.count { it.tmdbId > 0 }}/${items.size} 项"
+                                            else -> "扫描媒体库"
+                                        },
+                                        fontSize = FontSize.sub, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        if (scanning) "逐个查询 TMDB，请稍候" else if (config.archiveMode) "匹配影片，并按分类 / 合集 / 季归档" else "按文件夹名匹配影片，生成标准名称",
+                                        fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                                TextButton(
+                                    text = if (scanning) "扫描中" else if (scanned) "重新扫描" else "开始扫描",
+                                    onClick = { scan() },
+                                    enabled = !scanning && !executing,
+                                    colors = ButtonDefaults.textButtonColors(
+                                        color = Color.Transparent,
+                                        textColor = MiuixTheme.colorScheme.primary,
+                                        disabledColor = Color.Transparent,
+                                    ),
+                                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 8.dp),
+                                    minWidth = 0.dp,
+                                    minHeight = 34.dp,
                                 )
                             }
-                            TextButton(
-                                text = if (scanning) "扫描中" else if (scanned) "重新扫描" else "开始扫描",
-                                onClick = { scan() },
-                                enabled = !scanning && !executing,
-                                colors = ButtonDefaults.textButtonColors(
-                                    color = Color.Transparent,
-                                    textColor = MiuixTheme.colorScheme.primary,
-                                    disabledColor = Color.Transparent,
-                                ),
-                                insideMargin = PaddingValues(horizontal = Space.md, vertical = 8.dp),
-                                minWidth = 0.dp,
-                                minHeight = 34.dp,
-                            )
                         }
                     }
                     if (scanned) {
@@ -2409,47 +2414,54 @@ internal fun OrganizeSettingsOverview(
                     .padding(start = Space.md, end = Space.md, top = Space.sm, bottom = Space.xl),
                 verticalArrangement = Arrangement.spacedBy(Space.md),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.lg))
-                        .background(if (ready) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f) else MiuixTheme.colorScheme.error.copy(alpha = 0.13f))
-                        .padding(Space.md),
-                    verticalAlignment = Alignment.CenterVertically,
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.defaultColors(
+                        color = if (ready) MiuixTheme.colorScheme.tertiaryContainer
+                            else MiuixTheme.colorScheme.error.copy(alpha = 0.10f),
+                    ),
+                    insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
                 ) {
-                    Icon(
-                        if (ready) MiuixSymbols.ok else MiuixSymbols.error1,
-                        null,
-                        tint = if (ready) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
-                        modifier = Modifier.size(24.dp),
-                    )
-                    Spacer(Modifier.width(Space.sm))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            readinessTitle,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (ready) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (ready) MiuixSymbols.ok else MiuixSymbols.error1,
+                            null,
+                            tint = if (ready) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
+                            modifier = Modifier.size(Control.iconMd),
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            readinessDetail,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                    if (!rootSelected) {
-                        TextButton(
-                            text = "去选择",
-                            onClick = onPickRoot,
-                            colors = ButtonDefaults.textButtonColors(
-                                color = Color.Transparent,
-                                textColor = MiuixTheme.colorScheme.primary,
-                                disabledColor = Color.Transparent,
-                            ),
-                            insideMargin = PaddingValues(horizontal = Space.xs, vertical = 6.dp),
-                            minWidth = 0.dp,
-                            minHeight = 34.dp,
-                        )
+                        Spacer(Modifier.width(Space.sm))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                readinessTitle,
+                                fontSize = FontSize.sub,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (ready) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                readinessDetail,
+                                fontSize = FontSize.caption,
+                                lineHeight = 17.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                        if (!rootSelected) {
+                            TextButton(
+                                text = "去选择",
+                                onClick = onPickRoot,
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = Color.Transparent,
+                                    textColor = MiuixTheme.colorScheme.primary,
+                                    disabledColor = Color.Transparent,
+                                ),
+                                insideMargin = PaddingValues(horizontal = Space.xs, vertical = 6.dp),
+                                minWidth = 0.dp,
+                                minHeight = 34.dp,
+                            )
+                        }
                     }
                 }
 

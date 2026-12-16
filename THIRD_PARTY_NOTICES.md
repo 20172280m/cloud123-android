@@ -16,3 +16,32 @@ The application resolves the following modules from Maven Central. Miuix source 
 ## Gradle Wrapper
 
 The project includes the [Gradle Wrapper](https://docs.gradle.org/current/userguide/gradle_wrapper.html) for Gradle 9.9.3. Gradle is distributed under the [Apache License 2.0](https://github.com/gradle/gradle/blob/master/LICENSE).
+
+## Android libass Media3 extension 0.5.1
+
+`io.github.peerless2012:ass-media:0.5.1` and its `ass-kt`/native `ass` dependency provide full ASS/SSA script parsing and rendering for the existing ExoPlayer (Media3 1.8.0) player. The library is distributed under the MIT License.
+
+Source: https://github.com/peerless2012/libass-android
+Maven Central: https://central.sonatype.com/artifact/io.github.peerless2012/ass-media/0.5.1
+
+MIT License notice:
+
+Copyright (c) 2025 peerless2012
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

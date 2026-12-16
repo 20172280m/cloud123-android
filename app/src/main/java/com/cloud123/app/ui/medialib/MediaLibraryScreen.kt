@@ -855,6 +855,71 @@ private fun MediaDetailScreen(
     }
 }
 
+internal data class LibrarySeasonGroup(val season: Int, val files: List<LibraryFile>)
+
+internal fun groupLibraryFilesBySeason(files: List<LibraryFile>): List<LibrarySeasonGroup> =
+    files.groupBy { it.season.coerceAtLeast(0) }
+        .toSortedMap()
+        .map { (season, rows) ->
+            LibrarySeasonGroup(season, rows.sortedWith(compareBy({ it.episode }, { it.name }, { it.id })))
+        }
+
+@Composable
+private fun SeasonGroupHeader(
+    season: Int,
+    count: Int,
+    expanded: Boolean,
+    onClick: () -> Unit,
+) {
+    val seasonNumber = if (season == 0) "S0" else "S$season"
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xxs),
+        colors = CardDefaults.defaultColors(
+            color = if (expanded) MiuixTheme.colorScheme.tertiaryContainer
+                else MiuixTheme.colorScheme.secondaryContainer,
+        ),
+        onClick = onClick,
+        showIndication = true,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(Radius.sm))
+                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    seasonNumber,
+                    fontSize = FontSize.sub,
+                    fontWeight = FontWeight.Bold,
+                    color = MiuixTheme.colorScheme.primary,
+                )
+            }
+            Spacer(Modifier.width(Space.sm))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = if (season == 0) "特别篇" else "第 $season 季",
+                    fontSize = FontSize.sub,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "$count 集 · ${if (expanded) "点击收起" else "点击查看"}",
+                    fontSize = FontSize.caption,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            Icon(
+                imageVector = if (expanded) MiuixSymbols.expandLess else MiuixSymbols.expandMore1,
+                contentDescription = if (expanded) "收起$seasonNumber" else "展开$seasonNumber",
+                tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+            )
+        }
+    }
+}
+
 @Composable
 private fun EpisodeRow(file: LibraryFile, record: PlaybackRecord?, onClick: () -> Unit) {
     val name = if (file.season > 0 && file.episode > 0) {
@@ -1274,6 +1339,10 @@ internal fun MediaDetailContent(
     onRematch: () -> Unit,
 ) {
     var overviewExpanded by remember(item.key) { mutableStateOf(false) }
+    val seasonGroups = remember(item.files) { groupLibraryFilesBySeason(item.files) }
+    var openSeason by remember(item.key, seasonGroups.map { it.season }) {
+        mutableStateOf(seasonGroups.singleOrNull()?.season)
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 40.dp),
@@ -1549,18 +1618,45 @@ internal fun MediaDetailContent(
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
-                        text = "${item.files.size} 个",
+                        text = if (item.mediaType == "tv" && seasonGroups.size > 1) {
+                            "${seasonGroups.size} 季 · ${item.files.size} 集"
+                        } else "${item.files.size} 个",
                         fontSize = FontSize.caption,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
             }
-            itemsIndexed(item.files.sortedWith(compareBy({ it.season }, { it.episode }, { it.name }))) { _, file ->
-                EpisodeRow(
-                    file = file,
-                    record = recordFor(file.id),
-                    onClick = { onPlay(file) },
-                )
+            if (item.mediaType == "tv") {
+                seasonGroups.forEach { group ->
+                    item(key = "${item.key}-season-${group.season}") {
+                        SeasonGroupHeader(
+                            season = group.season,
+                            count = group.files.size,
+                            expanded = openSeason == group.season,
+                            onClick = { openSeason = if (openSeason == group.season) null else group.season },
+                        )
+                    }
+                    if (openSeason == group.season) {
+                        itemsIndexed(
+                            items = group.files,
+                            key = { _, file -> "${item.key}-episode-${file.id}" },
+                        ) { _, file ->
+                            EpisodeRow(
+                                file = file,
+                                record = recordFor(file.id),
+                                onClick = { onPlay(file) },
+                            )
+                        }
+                    }
+                }
+            } else {
+                itemsIndexed(item.files.sortedWith(compareBy({ it.season }, { it.episode }, { it.name }))) { _, file ->
+                    EpisodeRow(
+                        file = file,
+                        record = recordFor(file.id),
+                        onClick = { onPlay(file) },
+                    )
+                }
             }
         }
     }

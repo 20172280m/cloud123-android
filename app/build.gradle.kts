@@ -117,7 +117,10 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.datasource.okhttp)
-    implementation("androidx.media3:media3-database:1.4.1")
+    implementation(libs.androidx.media3.database)
+    // MIT libass/Media3 integration: full ASS/SSA rendering, including Matroska attachments.
+    implementation("io.github.peerless2012:ass-media:0.5.1")
+    implementation(libs.androidx.media3.effect)
 
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")

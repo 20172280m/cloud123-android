@@ -15,10 +15,12 @@ import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.view.View
+import android.util.TypedValue
 import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,6 +51,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,9 +86,12 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.text.TextOutput
 import com.cloud123.app.data.PlaybackProgress
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.DeviceIdentity
 import com.cloud123.app.core.FileCategory
@@ -110,6 +116,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
+import io.github.peerless2012.ass.media.AssHandler
+import io.github.peerless2012.ass.media.AssHandlerConfig
+import io.github.peerless2012.ass.media.parser.AssSubtitleParserFactory
+import io.github.peerless2012.ass.media.type.AssRenderType
+import io.github.peerless2012.ass.media.kt.withAssMkvSupport
+import io.github.peerless2012.ass.media.kt.withAssSupport as withAssRenderersSupport
+import io.github.peerless2012.ass.media.kt.withAssSupport as withAssSubtitleSupport
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -166,6 +179,8 @@ private fun PlayerRuntime(
     var episodes by remember(file.id) { mutableStateOf<List<PanFile>>(emptyList()) }
     var episodeIndex by remember(file.id) { mutableIntStateOf(-1) }
     var player by remember(file.id) { mutableStateOf<ExoPlayer?>(null) }
+    var playerView by remember(file.id) { mutableStateOf<PlayerView?>(null) }
+    var assHandler by remember(file.id) { mutableStateOf<AssHandler?>(null) }
     val playbackStore = remember { AppGraph.playback }
     var record by remember(file.id) { mutableStateOf(playbackStore.load(file.etag.ifEmpty { file.id })) }
     var menu by remember { mutableStateOf(PlayerMenu.NONE) }
@@ -234,16 +249,18 @@ private fun PlayerRuntime(
     }
 
     // ===== 播放内核 =====
-    LaunchedEffect(file.id, source) {
+    LaunchedEffect(file.id, source, playerView) {
         val src = source ?: return@LaunchedEffect
+        if (!audioOnly && playerView == null) return@LaunchedEffect
         ui.loading = true
         val startMs = progress.startMs
         val extSubtitles = src.subtitles
         // 选择和关闭音轨本身也会触发 onTracksChanged。只在各类轨道首次就绪时自动选择。
         var audioInitialized = false
         var subtitleInitialized = false
-        val engine = buildPlayer(
+        val built = buildPlayer(
             context = context,
+            subtitleView = if (audioOnly) null else playerView?.subtitleView,
             file = file,
             ui = ui,
             hwdec = hwdec,
@@ -277,6 +294,8 @@ private fun PlayerRuntime(
             onCues = { lines -> ui.cues = lines },
             onBandwidth = { bandwidth -> ui.bandwidth = bandwidth },
         )
+        val engine = built.player
+        assHandler = built.assHandler
         player = engine
         val item = buildMediaItem(src, extSubtitles).buildUpon().setCustomCacheKey(file.etag.ifEmpty { file.id }).build()
         engine.setMediaItem(item, startMs)
@@ -292,6 +311,8 @@ private fun PlayerRuntime(
             runCatching { saveProgress(engine) }
             player = null
             engine.release()
+            runCatching { built.assHandler?.release() }
+            if (assHandler === built.assHandler) assHandler = null
         }
     }
 
@@ -614,18 +635,37 @@ private fun PlayerRuntime(
         Box(Modifier.fillMaxSize()) {
             if (audioOnly) {
                 AudioArtwork(file.name)
-            } else AndroidView(
+            } else key(file.id) {
+                AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                         setShutterBackgroundColor(android.graphics.Color.BLACK)
                         setKeepContentOnPlayerReset(true)
-                        subtitleView?.visibility = View.GONE
+                        subtitleView?.visibility = View.VISIBLE
+                        playerView = this
                     }
                 },
                 update = { view ->
                     if (view.player !== player) view.player = player
+                    view.subtitleView?.apply {
+                        visibility = View.VISIBLE
+                        setApplyEmbeddedStyles(false)
+                        setApplyEmbeddedFontSizes(false)
+                        setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, (subtitleFontSize / 2f).coerceIn(11f, 34f))
+                        setBottomPaddingFraction(0.03f + (subtitlePosition.coerceIn(0, 100) / 100f) * 0.62f)
+                        setStyle(
+                            CaptionStyleCompat(
+                                android.graphics.Color.WHITE,
+                                if (subtitleBackdrop) android.graphics.Color.argb(153, 0, 0, 0) else android.graphics.Color.TRANSPARENT,
+                                android.graphics.Color.TRANSPARENT,
+                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                android.graphics.Color.BLACK,
+                                Typeface.DEFAULT,
+                            ),
+                        )
+                    }
                     view.resizeMode = when (fillMode) {
                         FillMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                         FillMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -635,7 +675,8 @@ private fun PlayerRuntime(
                     (view.getChildAt(0) as? AspectRatioFrameLayout)?.setAspectRatio(ratio)
                 },
                 modifier = Modifier.fillMaxSize(),
-            )
+                )
+            }
         }
 
         // 手势层（控制层在其上，按钮优先命中）
@@ -692,14 +733,6 @@ private fun PlayerRuntime(
                         }
                     },
                 ),
-        )
-
-        // 字幕（自绘，支持字号 / 位置 / 延迟 / 底色）
-        SubtitleOverlay(
-            lines = ui.cues,
-            fontSize = subtitleFontSize,
-            position = subtitlePosition,
-            backdrop = subtitleBackdrop,
         )
 
         // 中央转圈：取源 / 准备 / 缓冲
@@ -1143,9 +1176,12 @@ private fun PlayerRuntime(
 
 // ===== 播放器构建 =====
 
+private data class BuiltPlayer(val player: ExoPlayer, val assHandler: AssHandler?)
+
 @OptIn(UnstableApi::class)
 private fun buildPlayer(
     context: Context,
+    subtitleView: SubtitleView?,
     file: PanFile,
     ui: PlayerUi,
     hwdec: Boolean,
@@ -1157,7 +1193,7 @@ private fun buildPlayer(
     onTracksChanged: (Tracks) -> Unit,
     onCues: (List<CueLine>) -> Unit,
     onBandwidth: (Long) -> Unit,
-): ExoPlayer {
+): BuiltPlayer {
     val headers = DeviceIdentity.headers().toMutableMap().apply {
         put("Referer", "https://www.123pan.com/")
         put("Accept", "*/*")
@@ -1207,30 +1243,55 @@ private fun buildPlayer(
     trackSelector.parameters = trackSelector.parameters.buildUpon()
         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
         .build()
-    val player = ExoPlayer.Builder(context, renderers)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+    val assHandler = subtitleView?.let {
+        AssHandler(
+            AssRenderType.OVERLAY_OPEN_GL,
+            AssHandlerConfig(maxRenderPixels = 1920 * 1080),
+        )
+    }
+    val activeRenderers = if (assHandler != null) renderers.withAssRenderersSupport(assHandler) else renderers
+    val mediaSourceFactory = if (assHandler != null) {
+        val parserFactory = AssSubtitleParserFactory(assHandler)
+        DefaultMediaSourceFactory(
+            dataSourceFactory,
+            DefaultExtractorsFactory().withAssMkvSupport(parserFactory, assHandler),
+        ).apply { setSubtitleParserFactory(parserFactory) }
+    } else {
+        DefaultMediaSourceFactory(dataSourceFactory)
+    }
+    val engine = ExoPlayer.Builder(context, activeRenderers)
+        .setMediaSourceFactory(mediaSourceFactory)
         .setTrackSelector(trackSelector)
         .setLoadControl(loadControl)
         .build()
-    player.setAudioAttributes(
+    if (assHandler != null) {
+        subtitleView?.withAssSubtitleSupport(assHandler)
+        assHandler.init(engine)
+        // Preserve the existing subtitle-sync control for the libass overlay.
+        val renderCallback = assHandler.videoTimeCallback
+        assHandler.videoTimeCallback = { mediaTimeMs ->
+            renderCallback?.invoke(subtitleClock.positionUs(mediaTimeMs * 1000L) / 1000L)
+        }
+    }
+    engine.setAudioAttributes(
         androidx.media3.common.AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build(),
         true,
     )
-    player.setPlaybackSpeed(PlayerSettings.defaultSpeed)
+    engine.setPlaybackSpeed(PlayerSettings.defaultSpeed)
     ui.speed = PlayerSettings.defaultSpeed
 
-    player.addListener(object : Player.Listener {
+    engine.addListener(object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
             when (state) {
                 Player.STATE_BUFFERING -> ui.buffering = true
                 Player.STATE_READY -> {
                     ui.buffering = false
                     ui.loading = false
-                    ui.paused = !player.isPlaying
-                    if (player.duration > 0) ui.durationMs = player.duration
+                    ui.paused = !engine.isPlaying
+                    if (engine.duration > 0) ui.durationMs = engine.duration
                 }
                 Player.STATE_ENDED -> {
                     ui.completed = true
@@ -1242,7 +1303,7 @@ private fun buildPlayer(
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             ui.playing = isPlaying
-            ui.paused = !isPlaying && player.playbackState == Player.STATE_READY
+            ui.paused = !isPlaying && engine.playbackState == Player.STATE_READY
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -1269,7 +1330,7 @@ private fun buildPlayer(
         }
 
     })
-    player.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+    engine.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
         override fun onBandwidthEstimate(
             eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
             elapsedMs: Int,
@@ -1279,7 +1340,7 @@ private fun buildPlayer(
             onBandwidth(bitrateEstimate)
         }
     })
-    return player
+    return BuiltPlayer(engine, assHandler)
 }
 
 @OptIn(UnstableApi::class)
