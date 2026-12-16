@@ -12,6 +12,13 @@ class BusinessRequestPolicyTest {
         assertFalse(BusinessRequestPolicy.isSharePasswordRejection("/share/get", 20101, "提取码错误"))
     }
 
+    @Test fun recognizesHttpAndBusinessTokenExpiryForStreamingRequests() {
+        assertTrue(BusinessRequestPolicy.isAuthExpired(401, 0))
+        assertTrue(BusinessRequestPolicy.isAuthExpired(200, 20101))
+        assertFalse(BusinessRequestPolicy.isAuthExpired(200, 0))
+        assertFalse(BusinessRequestPolicy.isAuthExpired(403, 0))
+    }
+
     @Test fun retriesOnlyReadOnceAfterExplicitRateLimit() {
         assertTrue(BusinessRequestPolicy.retry("GET", false, true))
         assertFalse(BusinessRequestPolicy.retry("GET", true, true))

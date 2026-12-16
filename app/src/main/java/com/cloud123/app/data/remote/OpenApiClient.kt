@@ -46,6 +46,7 @@ class OpenApiClient(
 ) {
     private val writeHttp by lazy { Http.client.newBuilder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build() }
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private class AuthExpiredSignal : Exception()
 
     suspend fun get(path: String, query: Map<String, String> = emptyMap()): JsonObject? =
         request("GET", path, query, null)
@@ -240,27 +241,39 @@ class OpenApiClient(
             auth.loginUuid().takeIf { it.isNotEmpty() }?.let { header("loginuuid", it) }
             DeviceIdentity.headers().forEach { (key, value) -> header(key, value) }
         }.get().build()
-        CancellableHttp.use(Http.client.newCall(request)) { response, job ->
-            auth.ensureCurrent(token)
-            if (!response.isSuccessful) throw ApiException("123 统计流连接失败（HTTP ${response.code}）", response.code)
-            val source = response.body?.source() ?: throw ApiException("123 统计流为空")
-            val data = StringBuilder()
-            while (!source.exhausted()) {
-                job.ensureActive()
+        try {
+            CancellableHttp.use(Http.client.newCall(request)) { response, job ->
                 auth.ensureCurrent(token)
-                val line = source.readUtf8LineStrict(1024L * 1024)
-                when {
-                    line.isEmpty() -> if (data.isNotEmpty()) {
-                        val keep = onEvent(data.toString()); data.clear()
-                        if (!keep) break
-                    }
-                    line.startsWith("data:") -> {
-                        require(data.length + line.length <= 1024 * 1024) { "统计流事件超过大小上限" }
-                        if (data.isNotEmpty()) data.append('\n')
-                        data.append(line.removePrefix("data:").trim())
+                if (BusinessRequestPolicy.isAuthExpired(response.code, 0)) throw AuthExpiredSignal()
+                if (!response.isSuccessful) throw ApiException("123 统计流连接失败（HTTP ${response.code}）", response.code)
+                val source = response.body?.source() ?: throw ApiException("123 统计流为空")
+                val data = StringBuilder()
+                while (!source.exhausted()) {
+                    job.ensureActive()
+                    auth.ensureCurrent(token)
+                    val line = source.readUtf8LineStrict(1024L * 1024)
+                    when {
+                        line.isEmpty() -> if (data.isNotEmpty()) {
+                            val event = data.toString()
+                            data.clear()
+                            val eventCode = runCatching {
+                                json.parseToJsonElement(event).jsonObject["code"]?.jsonPrimitive?.intOrNull ?: 0
+                            }.getOrDefault(0)
+                            if (BusinessRequestPolicy.isAuthExpired(0, eventCode)) throw AuthExpiredSignal()
+                            val keep = onEvent(event)
+                            if (!keep) break
+                        }
+                        line.startsWith("data:") -> {
+                            require(data.length + line.length <= 1024 * 1024) { "统计流事件超过大小上限" }
+                            if (data.isNotEmpty()) data.append('\n')
+                            data.append(line.removePrefix("data:").trim())
+                        }
                     }
                 }
             }
+        } catch (_: AuthExpiredSignal) {
+            auth.invalidate(token)
+            throw AuthExpiredException()
         }
     }
 

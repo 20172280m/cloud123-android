@@ -5,6 +5,9 @@ internal object BusinessRequestPolicy {
     fun retry(method: String, alreadyRetried: Boolean, rateLimited: Boolean): Boolean =
         method == "GET" && !alreadyRetried && rateLimited
 
+    fun isAuthExpired(httpCode: Int, businessCode: Int): Boolean =
+        httpCode == 401 || businessCode == 20101
+
     /** A share-password rejection is a business error, not evidence that the account token expired. */
     fun isSharePasswordRejection(path: String, code: Int, message: String): Boolean =
         code == 401 && path in setOf("/share/get", "/search/link") &&
