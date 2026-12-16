@@ -45,8 +45,7 @@ sealed interface AuthState {
 }
 
 /**
- * 登录态门面：官方鸿蒙明文账密登录（user.123pan.cn），token 直接作 Bearer。
- * 与鸿蒙端 AuthService 的差异只有存储实现，协议一致。
+ * 登录态门面：官方 Android 原生登录（api.123278.com/api + Android 签名与设备头），token 直接作 Bearer。
  */
 class AuthRepository(private val store: SessionPersistence) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -79,12 +78,24 @@ class AuthRepository(private val store: SessionPersistence) {
         val account = passport.trim()
         if (account.isEmpty() || password.isEmpty()) return@withContext LoginOutcome.Failure("请输入账号和密码")
         try {
-            // 已实测口径（鸿蒙规格/我们旧版）：手机号与邮箱统一 passport 字段，不带 type/gray。
-            val body = buildJsonObject {
-                put("passport", account)
-                put("password", password)
-                put("remember", true)
-                put("verifyType", 0)
+            // Android 原生登录：手机号 passport + type=1；邮箱 mail + type=2 + operateType=2。
+            val body = if (account.contains('@')) {
+                buildJsonObject {
+                    put("mail", account)
+                    put("password", password)
+                    put("type", 2)
+                    put("operateType", 2)
+                    put("remember", true)
+                    put("gray", true)
+                }
+            } else {
+                buildJsonObject {
+                    put("passport", account)
+                    put("password", password)
+                    put("type", 1)
+                    put("remember", true)
+                    put("gray", true)
+                }
             }
             val root = postLogin("/user/sign_in", body)
             parseLoginOutcome(root, account)
@@ -94,7 +105,7 @@ class AuthRepository(private val store: SessionPersistence) {
         }
     }
 
-    /** 登录安全验证发短信：登录中心带签名，operation=15。 */
+    /** 登录安全验证发短信：Android 业务宿主带签名，operation=15。 */
     suspend fun sendLoginSmsCode(passport: String, captcha: String): Unit = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("operation", 15)
@@ -238,26 +249,28 @@ class AuthRepository(private val store: SessionPersistence) {
         _state.value = AuthState.LoggedIn(next)
     }
 
-    /** 登录中心签名 URL：签名 path 不带 /api 前缀（与我们旧版 Net.signedQuery 一致）。 */
+    /** Android 原生登录 URL：签名 path 必须带 /api 前缀，与业务 profile 一致。 */
     private fun signedLoginUrl(path: String, extraQuery: String = ""): String {
         val signed = ApiSigner.signed(
             now = System.currentTimeMillis(),
             random = (Math.random() * 10_000_000).toLong(),
-            path = path,
-            platform = AppConfig.LOGIN_PLATFORM,
-            signVersion = AppConfig.LOGIN_VERSION,
+            path = "${AppConfig.API_PATH}$path",
+            platform = AppConfig.PLATFORM,
+            signVersion = AppConfig.SIGN_VERSION,
             fractionalTimestamp = true,
         )
         val query = listOf(extraQuery, "${signed.key}=${signed.value}")
             .filter { it.isNotEmpty() }.joinToString("&")
-        return "${AppConfig.LOGIN_BASE}$path?$query"
+        return "${AppConfig.API_BASE}$path?$query"
     }
 
     private fun Request.Builder.loginHeaders(): Request.Builder = apply {
-        header("platform", AppConfig.LOGIN_PLATFORM)
-        header("app-version", AppConfig.LOGIN_VERSION)
-        header("origin", AppConfig.LOGIN_ORIGIN)
-        header("referer", AppConfig.LOGIN_REFERER)
+        header("platform", AppConfig.PLATFORM)
+        header("app-version", AppConfig.SIGN_VERSION)
+        header("x-app-version", AppConfig.APP_VERSION)
+        header("x-channel", AppConfig.CHANNEL)
+        header("origin", AppConfig.ORIGIN)
+        header("referer", AppConfig.REFERER)
         header("accept", "application/json, text/plain, */*")
         header("accept-language", "zh-CN")
         DeviceIdentity.headers().forEach { (key, value) -> header(key, value) }

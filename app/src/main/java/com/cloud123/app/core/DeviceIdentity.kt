@@ -3,7 +3,7 @@ package com.cloud123.app.core
 import android.os.Build
 
 /**
- * 请求设备头，口径与官方 Android 端一致（官方 H5 profile 使用 Redmi 22101317C 的设备值）。
+ * 请求设备头，口径与官方 Android 端一致（Android profile 使用 Redmi 22101317C 的设备值）。
  * 真机取 Build 值，模拟器也能给出合理型号。
  */
 object DeviceIdentity {

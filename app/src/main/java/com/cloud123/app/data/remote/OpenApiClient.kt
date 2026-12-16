@@ -208,7 +208,7 @@ class OpenApiClient(
 
     /**
      * SSE 流：逐条 `data:` 事件回调；回调返回 false 时主动断开。
-     * 仅用于网页 detail profile 的 /file/detail/query 统计流。
+     * 用于 Android 业务 profile 的 /file/detail/query 统计流。
      */
     suspend fun streamSse(
         path: String,
@@ -224,10 +224,6 @@ class OpenApiClient(
             header("accept", "text/event-stream")
             header("cache-control", "no-cache")
             header("accept-language", "zh-CN")
-            if (platform == "web") {
-                header("origin", "https://yun.123pan.cn")
-                header("referer", "https://yun.123pan.cn/")
-            }
             header("Authorization", "Bearer $token")
             header("app-version", signVersion)
             if (platform == "android") {

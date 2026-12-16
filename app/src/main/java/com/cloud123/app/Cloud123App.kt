@@ -86,30 +86,6 @@ object AppGraph {
     val sessionStore: SessionStore by lazy { SessionStore(appContext) }
     val auth: AuthRepository by lazy { AuthRepository(sessionStore) }
     val api: OpenApiClient by lazy { OpenApiClient(auth) }
-    val webApi: OpenApiClient by lazy {
-        OpenApiClient(
-            auth = auth,
-            apiBase = "https://yun.123pan.com/b/api",
-            apiPath = "/b/api",
-            platform = "web",
-            signVersion = "3",
-            origin = "https://yun.123pan.com",
-            referer = "https://yun.123pan.com/",
-        )
-    }
-
-    /** 网页 detail profile：v2/download_info 等详情接口走 api.123278.com/b/api。 */
-    val webDetail: OpenApiClient by lazy {
-        OpenApiClient(
-            auth = auth,
-            apiBase = "https://api.123278.com/b/api",
-            apiPath = "/b/api",
-            platform = "web",
-            signVersion = "3",
-            origin = "https://www.123pan.com",
-            referer = "https://www.123pan.com/",
-        )
-    }
     val files: FileApi by lazy { FileApi(api) }
     val fastlink: FastlinkRepository by lazy { FastlinkRepository(files, UploadApi(api)) }
     val users: UserApi by lazy { UserApi(api) }
@@ -123,13 +99,13 @@ object AppGraph {
     }
     val introOutro: com.cloud123.app.data.IntroOutroApi by lazy { com.cloud123.app.data.IntroOutroApi() }
     val safeBox: com.cloud123.app.data.SafeBoxApi by lazy { com.cloud123.app.data.SafeBoxApi(api) }
-    val archives: ArchiveApi by lazy { ArchiveApi(webApi) }
+    val archives: ArchiveApi by lazy { ArchiveApi(api) }
     val devices: DeviceApi by lazy { DeviceApi(api) }
     val verify: VerifyApi by lazy { VerifyApi(api) }
-    val mounts: MountApi by lazy { MountApi(webApi) }
+    val mounts: MountApi by lazy { MountApi(api) }
     private val uploadStores = mutableMapOf<String, UploadRepository>()
     val uploads: UploadRepository get() = synchronized(uploadStores) { uploadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { UploadRepository(appContext) } }
-    val offline: com.cloud123.app.data.OfflineApi by lazy { com.cloud123.app.data.OfflineApi(api, webApi) }
+    val offline: com.cloud123.app.data.OfflineApi by lazy { com.cloud123.app.data.OfflineApi(api) }
     val offlineBatch: com.cloud123.app.data.OfflineBatchRunner by lazy { com.cloud123.app.data.OfflineBatchRunner(offline) }
     private val playbackStores = mutableMapOf<String, PlaybackStore>()
     val playback: PlaybackStore get() = synchronized(playbackStores) { playbackStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { PlaybackStore(appContext) } }

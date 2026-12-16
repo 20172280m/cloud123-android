@@ -147,15 +147,14 @@ class FileApi(private val client: OpenApiClient) {
         }
         val auth = com.cloud123.app.AppGraph.auth
         val token = auth.requireToken()
-        val web = com.cloud123.app.AppGraph.webApi
         CopyTask.run(body, object : CopyTask.Gateway {
             override suspend fun submit(body: JsonObject): JsonObject? {
                 auth.ensureCurrent(token)
-                return web.post("/restful/goapi/v1/file/copy/async", body).also { auth.ensureCurrent(token) }
+                return client.post("/restful/goapi/v1/file/copy/async", body).also { auth.ensureCurrent(token) }
             }
             override suspend fun status(id: String): JsonObject? {
                 auth.ensureCurrent(token)
-                return web.get("/restful/goapi/v1/file/copy/task", mapOf("taskId" to id)).also { auth.ensureCurrent(token) }
+                return client.get("/restful/goapi/v1/file/copy/task", mapOf("taskId" to id)).also { auth.ensureCurrent(token) }
             }
         })
     }
@@ -303,19 +302,19 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /**
-     * 文件夹递归大小：网页端 `/file/details` 建任务，大目录按 taskId 订阅 SSE，
+     * 文件夹递归大小：Android 原生 `/file/details` 建任务，大目录按 taskId 订阅 SSE，
      * 收到 completed 的 totalSize 即返回；与鸿蒙 folderTotalSize 同一条链路。
      */
     suspend fun folderStats(fileId: String): FolderStats {
         numericId(fileId)
-        return folderStatsFromWeb(fileId)
+        return folderStatsFromNative(fileId)
     }
 
-    private suspend fun folderStatsFromWeb(fileId: String): FolderStats {
+    private suspend fun folderStatsFromNative(fileId: String): FolderStats {
         val numericId = numericId(fileId)
         val auth = com.cloud123.app.AppGraph.auth
         val token = auth.requireToken()
-        val init = com.cloud123.app.AppGraph.webApi.post(
+        val init = client.post(
             "/restful/goapi/v1/file/details",
             buildJsonObject { put("file_ids", buildJsonArray { add(JsonPrimitive(numericId)) }) },
         ) ?: throw ApiException("文件夹统计未返回数据")
@@ -332,7 +331,7 @@ class FileApi(private val client: OpenApiClient) {
         var stats: FolderStats? = null
         withTimeout(45_000) {
             auth.ensureCurrent(token)
-            com.cloud123.app.AppGraph.webDetail.streamSse(
+            client.streamSse(
                 "/restful/goapi/v1/file/detail/query",
                 mapOf("taskId" to taskId),
             ) { raw ->

@@ -21,7 +21,7 @@ data class MediaSource(
     val episodeIndex: Int,
 )
 
-/** 视频播放源通过现有列表直链或网页 v2 download_info 获取；字幕与剧集来自同目录文件列表。 */
+/** 视频播放源通过现有列表直链或 Android 原生 v2 download_info 获取；字幕与剧集来自同目录文件列表。 */
 object MediaSourceRepository {
 
     suspend fun resolve(source: PanFile, parentId: String): MediaSource {
@@ -67,7 +67,7 @@ object MediaSourceRepository {
             put("FileName", file.name)
             put("Size", file.size.toString())
         }
-        val data = AppGraph.webDetail.post("/v2/file/download_info", body)
+        val data = AppGraph.api.post("/v2/file/download_info", body)
             ?: throw ApiException("下载信息未返回数据")
         val path = data.stringOfKeys("downloadPath", "DownloadPath")
         if (path.isEmpty()) throw ApiException("下载信息未返回直链")

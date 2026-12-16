@@ -29,9 +29,8 @@ data class OfflineTask(
     val success: Boolean get() = status == 2
 }
 
-/** 离线下载：列表走 App profile，resolve/submit/abort/delete 走网页 profile（与鸿蒙一致）。 */
-class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient) {
-    private val client get() = web
+/** 离线下载：列表与 resolve/submit/abort/delete 统一走 Android 业务 profile。 */
+class OfflineApi(private val client: OpenApiClient) {
 
     suspend fun listPage(page: Int, pageSize: Int = 15, statuses: List<Int> = emptyList()): Pair<List<OfflineTask>, Boolean> {
         val body = buildJsonObject {
@@ -39,7 +38,7 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
             put("page_size", pageSize)
             if (statuses.isNotEmpty()) put("status_arr", JsonArray(statuses.map { kotlinx.serialization.json.JsonPrimitive(it) }))
         }
-        val data = app.post("/offline_download/task/list", body) ?: throw ApiException("离线任务列表未返回数据")
+        val data = client.post("/offline_download/task/list", body) ?: throw ApiException("离线任务列表未返回数据")
         val list = data["list"] as? JsonArray ?: throw ApiException("离线任务列表格式无效")
         val tasks = list.map { (it as? JsonObject)?.toTask() ?: throw ApiException("离线任务项目格式无效") }
         require(page >= 1 && pageSize in 1..100 && tasks.size <= pageSize) { "离线任务分页参数或长度异常" }
