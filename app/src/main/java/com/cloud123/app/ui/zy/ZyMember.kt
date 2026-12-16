@@ -68,7 +68,7 @@ internal class ZyMember {
     var zoomPercent by mutableIntStateOf(100)
 
     private var checkSerial = 0L
-    private var verifyAfterLoad = false
+    internal var verifyAfterLoad = false
 
     internal fun syncNavigation(view: WebView? = page) {
         if (view == null) return

@@ -49,6 +49,27 @@ class FileApi(private val client: OpenApiClient) {
         return FilePage(files = files, hasMore = hasMore, nextPage = if (hasMore) page + 1 else 1)
     }
 
+    /** 全量分页读取目录；不把达到上限当成空目录。 */
+    suspend fun listAll(parentId: String, maxPages: Int = 1000, maxEntries: Int = 20_000): List<PanFile> {
+        require(maxPages in 1..1000 && maxEntries in 1..20_000)
+        val output = mutableListOf<PanFile>()
+        val ids = mutableSetOf<String>()
+        var page = 1
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            require(page <= maxPages) { "目录分页达到上限，未完成读取" }
+            val batch = list(parentId, page)
+            for (file in batch.files) {
+                require(file.id.isNotBlank() && ids.add(file.id)) { "目录分页出现重复文件，请刷新后重试" }
+                output += file
+                require(output.size <= maxEntries) { "目录项目超过支持上限，未完成读取" }
+            }
+            if (!batch.hasMore) return output
+            require(batch.files.isNotEmpty()) { "目录分页为空但仍有后续页" }
+            page = batch.nextPage
+        }
+    }
+
     /** fileTypes[] 有跨层结果，按普通目录列表翻页，在本地只取直属子文件夹。 */
     internal suspend fun browseFolders(parentId: String, page: Int): FolderBrowser.Page {
         val data = requestList(parentId, page, SortKey.NAME, true, null, "", FolderBrowser.LIMIT)

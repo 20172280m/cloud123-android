@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.medialib
 
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
