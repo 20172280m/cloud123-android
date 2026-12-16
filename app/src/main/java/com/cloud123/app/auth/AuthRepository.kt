@@ -71,7 +71,17 @@ class AuthRepository(private val store: SessionPersistence) {
             storageWarning.set("无法读取登录信息，请检查设备存储后重新登录")
             Session("", 0)
         }
-        session = if (loaded.isValid()) loaded else Session("", 0)
+        val valid = loaded.isValid()
+        session = if (valid) loaded else Session("", 0)
+        if (!valid && (loaded.token.isNotEmpty() || loaded.expiresAt != 0L || loaded.loginUuid.isNotEmpty())) {
+            try {
+                withContext(Dispatchers.IO) { store.clear() }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                storageWarning.set("已忽略失效登录凭证，但设备上的旧信息未能清除")
+            }
+        }
         _state.value = if (session.token.isNotEmpty()) AuthState.LoggedIn(session) else AuthState.LoggedOut
     }
 

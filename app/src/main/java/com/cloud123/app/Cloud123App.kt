@@ -71,6 +71,12 @@ object AppGraph {
             com.cloud123.app.data.MediaMetaRepository.clearSession()
             com.cloud123.app.data.InstallerIconRepository.clearSession()
         }
+        attempt("账号本地数据") {
+            com.cloud123.app.core.AccountStorage.resetToGuest()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.cloud123.app.data.LocalLibraryStore.init(appContext)
+            }
+        }
         errors
     }
 

@@ -42,6 +42,25 @@ class SessionRecoveryTest {
         assertEquals(0, fake.clears)
     }
 
+    @Test fun expiredStoredTokenIsClearedBeforeShowingLogin() = runBlocking {
+        val fake = Fake(Session("expired-token", 1, "old-uuid"))
+        val auth = AuthRepository(fake)
+        auth.restore()
+        assertEquals(AuthState.LoggedOut, auth.state.value)
+        assertNull(auth.currentTokenOrNull())
+        assertEquals(1, fake.clears)
+        assertEquals(Session("", 0), fake.saved)
+    }
+
+    @Test fun failedExpiredTokenClearWarnsButKeepsExpiredSessionOutOfMemory() = runBlocking {
+        val fake = Fake(Session("expired-token", 1, "old-uuid")).apply { clearError = true }
+        val auth = AuthRepository(fake)
+        auth.restore()
+        assertEquals(AuthState.LoggedOut, auth.state.value)
+        assertNull(auth.currentTokenOrNull())
+        assertNotNull(auth.takeStorageWarning())
+    }
+
     @Test fun storageReadFailureLeavesLoginAvailable() = runBlocking {
         val fake = Fake(Session("", 0)).apply { readError = IOException("unreadable") }
         val auth = AuthRepository(fake)

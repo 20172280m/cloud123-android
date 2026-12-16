@@ -60,6 +60,12 @@ internal object AccountStorage {
         return binding.uid.takeIf { registry.getBoolean("ready:$account", false) }
     }
 
+    /** Logged-out state must not keep default reads pointed at the previous account partition. */
+    @Synchronized fun resetToGuest() = synchronized(MediaLibraryStore.FILE_LOCK) {
+        namespace = "guest"
+        MediaLibraryStore.externalWrite()
+    }
+
     /** Call only after the server UID has been checked and its local partition activated. */
     @Synchronized fun rememberVerifiedSession(context: Context, session: Session, uid: Long, checkSession: () -> Unit): Boolean {
         checkSession()
