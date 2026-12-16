@@ -282,6 +282,7 @@ private fun UploadList(bottomClearance: Dp) {
     UploadTasks(
         bottomClearance = bottomClearance,
         tasks = tasks,
+        canRetry = repository::canRetry,
         onRetry = { repository.retry(it) },
         onConflict = { id, policy -> repository.resolveConflict(id, policy) },
         onPause = { repository.pause(it) },
@@ -393,7 +394,7 @@ private fun RemoveControl(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun UploadRow(task: UploadTask, onRetry: () -> Unit, onConflict: (UploadConflictPolicy) -> Unit, onCancel: () -> Unit) {
+private fun UploadRow(task: UploadTask, retryAvailable: Boolean, onRetry: () -> Unit, onConflict: (UploadConflictPolicy) -> Unit, onCancel: () -> Unit) {
     val failed = task.phase == UploadPhase.ERROR
     val paused = task.phase == UploadPhase.PAUSED
     TransferCard(
@@ -411,7 +412,7 @@ private fun UploadRow(task: UploadTask, onRetry: () -> Unit, onConflict: (Upload
                     Icon(MiuixSymbols.pause, "暂停上传", Modifier.size(22.dp), tint = MiuixTheme.colorScheme.primary)
                 }
             } else {
-                if (paused || failed) TransferControl(if (paused) "继续" else "重试", onRetry)
+                if ((paused || failed) && retryAvailable) TransferControl(if (paused) "继续" else "重试", onRetry)
                 RemoveControl("移除记录", onCancel)
             }
         },
@@ -609,6 +610,7 @@ internal fun TransferContent(
 internal fun UploadTasks(
     bottomClearance: Dp,
     tasks: List<UploadTask>,
+    canRetry: (Long) -> Boolean,
     onRetry: (Long) -> Unit,
     onConflict: (Long, UploadConflictPolicy) -> Unit,
     onPause: (Long) -> Unit,
@@ -627,13 +629,13 @@ internal fun UploadTasks(
         if (active.isNotEmpty()) {
             item { GroupHeader("进行中 ${active.size}") }
             items(active, key = { it.id }) { task ->
-                UploadRow(task, onRetry = { onRetry(task.id) }, onConflict = { onConflict(task.id, it) }) { onPause(task.id) }
+                UploadRow(task, retryAvailable = canRetry(task.id), onRetry = { onRetry(task.id) }, onConflict = { onConflict(task.id, it) }) { onPause(task.id) }
             }
         }
         if (attention.isNotEmpty()) {
             item { GroupHeader("待处理 ${attention.size}") }
             items(attention, key = { it.id }) { task ->
-                UploadRow(task, onRetry = { onRetry(task.id) }, onConflict = { onConflict(task.id, it) }) { onRemove(task.id) }
+                UploadRow(task, retryAvailable = canRetry(task.id), onRetry = { onRetry(task.id) }, onConflict = { onConflict(task.id, it) }) { onRemove(task.id) }
             }
         }
         if (done.isNotEmpty() || hasFailures) {
@@ -658,7 +660,7 @@ internal fun UploadTasks(
                 }
             }
             items(done, key = { it.id }) { task ->
-                UploadRow(task, onRetry = { onRetry(task.id) }, onConflict = { onConflict(task.id, it) }) { onRemove(task.id) }
+                UploadRow(task, retryAvailable = canRetry(task.id), onRetry = { onRetry(task.id) }, onConflict = { onConflict(task.id, it) }) { onRemove(task.id) }
             }
         }
     }

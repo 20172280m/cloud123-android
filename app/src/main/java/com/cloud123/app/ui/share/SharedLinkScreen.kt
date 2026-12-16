@@ -24,6 +24,7 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.graphics.Color
@@ -127,7 +128,7 @@ fun SharedLinkScreen(onClose: () -> Unit) {
     // id 作为稳定键，目录切换和搜索结果变化都不清除已勾选项。
     val selected = remember { mutableStateMapOf<String, SelectedSharedFile>() }
     var saveOutcomeUnknown by remember { mutableStateOf(false) }
-    var blockedSaveShareKeys by remember { mutableStateOf(emptySet<String>()) }
+    var confirmClearSavePending by remember { mutableStateOf(false) }
     var generating by remember { mutableStateOf(false) }
     var generatedLink by remember { mutableStateOf("") }
     var generatedJson by remember { mutableStateOf("") }
@@ -182,7 +183,8 @@ fun SharedLinkScreen(onClose: () -> Unit) {
         pwdRequired = false
         pwdInput = ""
         selected.clear()
-        saveOutcomeUnknown = parsed.shareKey in blockedSaveShareKeys
+        saveOutcomeUnknown = AppGraph.sharedLinks.isSavePending(parsed.shareKey)
+        confirmClearSavePending = false
         crumbs.clear()
         crumbs.add(Pair(0L, "分享根目录"))
         loading = true
@@ -279,14 +281,16 @@ fun SharedLinkScreen(onClose: () -> Unit) {
             return
         }
         saving = true
+        val saveAccount = com.cloud123.app.core.AccountStorage.namespace
         scope.launch {
             var requestAccepted = false
             runCatching {
                 val picked = AppGraph.sharedLinks.normalizeSelection(target, snapshot.map { it.file })
                 require(picked.isNotEmpty()) { "没有可转存的选中项" }
-                val taskId = AppGraph.sharedLinks.save(target, picked, saveTarget)
+                val taskId = AppGraph.sharedLinks.save(target, picked, saveTarget, saveAccount)
                 requestAccepted = true
                 AppGraph.sharedLinks.awaitSave(taskId)
+                AppGraph.sharedLinks.clearSavePending(target.shareKey, saveAccount)
                 picked
             }.onSuccess { picked ->
                 toast = "已转存 ${picked.size} 项到我的云盘"
@@ -296,7 +300,6 @@ fun SharedLinkScreen(onClose: () -> Unit) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 if (requestAccepted || error is com.cloud123.app.data.SaveResultPending) {
                     saveOutcomeUnknown = true
-                    blockedSaveShareKeys = blockedSaveShareKeys + target.shareKey
                     toast = "${error.message ?: "转存结果不明"}；请核对云盘后再决定下一步"
                 } else {
                     toast = "转存失败：${error.message ?: "请稍后重试"}"
@@ -528,7 +531,7 @@ fun SharedLinkScreen(onClose: () -> Unit) {
             },
             onSave = {
                 if (saveOutcomeUnknown) {
-                    toast = "上次转存结果不明；先检查目标目录，再重新打开分享"
+                    toast = "上次转存结果不明；先检查目标目录，再解除保护"
                 } else if (selected.isEmpty()) {
                     toast = "请先选择要转存的内容"
                 } else {
@@ -538,6 +541,7 @@ fun SharedLinkScreen(onClose: () -> Unit) {
                     loadPicker(0)
                 }
             },
+            onClearSavePending = { confirmClearSavePending = true },
             onGenerateFastlink = ::generateFastlink,
             onImportInput = { value ->
                 importInput = value
@@ -560,6 +564,50 @@ fun SharedLinkScreen(onClose: () -> Unit) {
             onRetryImport = { runImport(importTargetFolderId, retry = true) },
             onResetImport = ::resetImport,
         )
+
+        if (confirmClearSavePending) {
+            OverlayDialog(
+                show = true,
+                title = "解除转存重复提交保护？",
+                onDismissRequest = { confirmClearSavePending = false },
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text("只有在检查目标目录并确认上次没有转存结果后，才解除此保护。否则再次提交可能产生重复文件。", color = MiuixTheme.colorScheme.onSurface)
+                    Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TextButton(
+                            modifier = Modifier.weight(1f), text = "保留保护",
+                            onClick = { confirmClearSavePending = false },
+                            colors = ButtonDefaults.textButtonColors(),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                        )
+                        TextButton(
+                            modifier = Modifier.weight(1f), text = "确认后解除",
+                            onClick = {
+                                val shareKey = ref?.shareKey
+                                if (shareKey == null) {
+                                    toast = "当前分享已关闭，未解除保护"
+                                } else {
+                                    try {
+                                        val cleared = AppGraph.sharedLinks.clearSavePending(shareKey)
+                                        saveOutcomeUnknown = AppGraph.sharedLinks.isSavePending(shareKey)
+                                        toast = when {
+                                            !saveOutcomeUnknown && cleared -> "已解除保护；请再次确认目标目录后再提交"
+                                            !saveOutcomeUnknown -> "待核对记录已不存在，保护已解除"
+                                            else -> "未能解除保护，请稍后重试"
+                                        }
+                                    } catch (failure: Exception) {
+                                        toast = failure.message ?: "解除保护失败，请重试"
+                                    }
+                                }
+                                confirmClearSavePending = false
+                            },
+                            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.error),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                        )
+                    }
+                }
+            }
+        }
 
         if (pickerOpen) {
             AppSheet(onDismiss = { if (!saving) pickerOpen = false }, allowDismiss = !saving) {
@@ -775,6 +823,7 @@ internal fun SharedLinkContent(
     onFolder: (SharedLinkFile) -> Unit,
     onSelectAll: () -> Unit,
     onSave: () -> Unit,
+    onClearSavePending: () -> Unit,
     onGenerateFastlink: () -> Unit,
     onImportInput: (String) -> Unit,
     onImportPaste: () -> Unit,
@@ -1005,12 +1054,21 @@ internal fun SharedLinkContent(
             }
 
             if (saveOutcomeUnknown) {
-                Text(
-                    "上次转存已受理但结果不明。请先检查目标目录；当前分享会话已禁用再次提交。",
-                    modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface).padding(horizontal = Space.md, vertical = Space.xs),
-                    fontSize = FontSize.caption,
-                    color = MiuixTheme.colorScheme.error,
-                )
+                Column(Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface).padding(horizontal = Space.md, vertical = Space.xs)) {
+                    Text(
+                        "上次转存结果不明。请检查目标目录；当前分享会话已禁用再次提交。",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                    TextButton(
+                        text = "已检查目标目录，解除保护…",
+                        onClick = onClearSavePending,
+                        enabled = !saving,
+                        colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.error),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        minWidth = 0.dp,
+                    )
+                }
             }
             Row(
                 modifier = Modifier

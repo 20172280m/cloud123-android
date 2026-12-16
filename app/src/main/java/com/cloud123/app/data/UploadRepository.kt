@@ -205,6 +205,8 @@ class UploadRepository(context: Context) {
         update(id) { it.copy(phase = UploadPhase.ERROR, error = "已取消") }
         persist()
     }
+    fun canRetry(id: Long): Boolean = id in sources
+
     fun retry(id: Long) {
         if (tasks.firstOrNull { it.id == id }?.active == true || id !in sources) return
         start(id)

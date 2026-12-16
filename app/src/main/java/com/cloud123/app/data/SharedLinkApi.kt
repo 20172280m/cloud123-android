@@ -22,6 +22,13 @@ import java.net.URLEncoder
 /** 他人分享引用：shareKey 原样透传，提取码可空。 */
 data class SharedLinkRef(val shareKey: String, val sharePwd: String)
 
+internal fun sharedSavePendingKey(shareKey: String): String {
+    require(shareKey.isNotBlank() && shareKey.length <= 1024) { "分享标识无效" }
+    return java.security.MessageDigest.getInstance("SHA-256")
+        .digest("cloud123-shared-save:$shareKey".toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
+
 /** 分享内的文件行，只保留浏览/勾选/转存消费的字段。 */
 data class SharedLinkFile(
     val id: String,
@@ -75,6 +82,76 @@ internal fun parseSharedLinkPage(data: JsonObject, page: Int, limit: Int = 100):
  * 参数大小写与鸿蒙 SharedLinkRepository / ShareApi 完全一致。
  */
 class SharedLinkApi(private val client: OpenApiClient) {
+    private fun pendingSavePrefs(account: String = com.cloud123.app.core.AccountStorage.namespace) =
+        com.cloud123.app.core.AccountStorage.preferences(
+            com.cloud123.app.AppGraph.appContext, "cloud123_shared_save_pending", account,
+        )
+
+    private fun pendingSaveKeys(account: String = com.cloud123.app.core.AccountStorage.namespace): MutableSet<String> {
+        return pendingSavePrefs(account).getStringSet("keys", emptySet()).orEmpty().toMutableSet().apply {
+            addAll(memorySavePending.filter { it.first == account }.map { it.second })
+        }
+    }
+
+    private fun persistPendingSaveKeys(
+        keys: Set<String>, account: String = com.cloud123.app.core.AccountStorage.namespace,
+    ) {
+        require(keys.size <= 10_000) { "待核对分享数量超过上限" }
+        val editor = pendingSavePrefs(account).edit()
+        if (keys.isEmpty()) editor.remove("keys") else editor.putStringSet("keys", keys.toSet())
+        check(editor.commit()) { "转存核对状态保存失败；为避免重复操作，当前分享仍受保护" }
+    }
+
+    fun isSavePending(
+        shareKey: String, account: String = com.cloud123.app.core.AccountStorage.namespace,
+    ): Boolean {
+        val key = sharedSavePendingKey(shareKey)
+        return synchronized(SAVE_PENDING_LOCK) {
+            try { key in pendingSaveKeys(account) }
+            catch (_: Exception) {
+                memorySavePending.add(account to key)
+                true
+            }
+        }
+    }
+
+    /** Only call after the user has checked the destination for an uncertain previous save. */
+    fun clearSavePending(
+        shareKey: String, account: String = com.cloud123.app.core.AccountStorage.namespace,
+    ): Boolean {
+        val key = sharedSavePendingKey(shareKey)
+        return synchronized(SAVE_PENDING_LOCK) {
+            val pending = pendingSaveKeys(account)
+            if (key !in pending) return@synchronized false
+            persistPendingSaveKeys(pending - key, account)
+            memorySavePending.remove(account to key)
+            true
+        }
+    }
+
+    private fun reserveSavePending(shareKey: String, account: String) {
+        val key = sharedSavePendingKey(shareKey)
+        synchronized(SAVE_PENDING_LOCK) {
+            val pending = try { pendingSaveKeys(account) }
+            catch (error: Exception) {
+                memorySavePending.add(account to key)
+                throw SaveResultPending("未知", error)
+            }
+            if (key in pending) throw SaveResultPending("未知", ApiException("上次转存结果尚未核对"))
+            try {
+                persistPendingSaveKeys(pending + key, account)
+            } catch (error: Exception) {
+                memorySavePending.add(account to key)
+                throw SaveResultPending("未知", error)
+            }
+            memorySavePending.add(account to key)
+        }
+    }
+
+    private fun releaseDefiniteSaveFailure(shareKey: String, account: String) {
+        try { clearSavePending(shareKey, account) }
+        catch (error: Exception) { throw SaveResultPending("未知", error) }
+    }
 
     suspend fun info(ref: SharedLinkRef): SharedLinkInfo {
         val data = client.get("/share/info", mapOf("shareKey" to ref.shareKey))
@@ -111,6 +188,9 @@ class SharedLinkApi(private val client: OpenApiClient) {
         collectPages { page -> listPage(ref, parentFileId, page) }
 
     companion object {
+        private val SAVE_PENDING_LOCK = Any()
+        private val memorySavePending = mutableSetOf<Pair<String, String>>()
+
         internal suspend fun collectPages(fetch: suspend (Int) -> SharedLinkPage): List<SharedLinkFile> {
             val output = mutableListOf<SharedLinkFile>()
             val pages = mutableSetOf<Int>()
@@ -235,7 +315,12 @@ class SharedLinkApi(private val client: OpenApiClient) {
         }
 
     /** 转存到我的云盘目录：返回 taskID，mode=4 表示同步完成无需轮询。 */
-    suspend fun save(ref: SharedLinkRef, items: List<SharedLinkFile>, targetFolderId: Long): String {
+    suspend fun save(
+        ref: SharedLinkRef,
+        items: List<SharedLinkFile>,
+        targetFolderId: Long,
+        account: String = com.cloud123.app.core.AccountStorage.namespace,
+    ): String {
         require(items.isNotEmpty()) { "请先选择要转存的内容" }
         require(targetFolderId >= 0 && items.all { it.id.toLongOrNull()?.let { id -> id > 0 } == true && it.size >= 0 }) { "转存文件或目标目录信息无效" }
         val body = buildJsonObject {
@@ -257,6 +342,7 @@ class SharedLinkApi(private val client: OpenApiClient) {
             put("current_level", 0)
             put("event", "transfer")
         }
+        reserveSavePending(ref.shareKey, account)
         val data = try {
             client.post("/restful/goapi/v1/file/copy/save", body)
                 ?: throw SaveResultPending("未知", ApiException("转存请求未返回受理结果"))
@@ -265,15 +351,20 @@ class SharedLinkApi(private val client: OpenApiClient) {
         } catch (pending: SaveResultPending) {
             throw pending
         } catch (expired: com.cloud123.app.core.AuthExpiredException) {
+            releaseDefiniteSaveFailure(ref.shareKey, account)
             throw expired
         } catch (error: ApiException) {
             if (error.code in 500..599 || error.code == 0) throw SaveResultPending("未知", error)
+            releaseDefiniteSaveFailure(ref.shareKey, account)
             throw error
         } catch (error: Exception) {
             // 写请求的网络异常无法证明服务端未受理；调用方必须禁止盲目重发。
             throw SaveResultPending("未知", error)
         }
-        if (data.longAny("mode") == 4L) return ""
+        if (data.longAny("mode") == 4L) {
+            releaseDefiniteSaveFailure(ref.shareKey, account)
+            return ""
+        }
         val taskId = data.stringAny("taskID", "taskId").orEmpty()
         if (taskId.isEmpty()) throw SaveResultPending("未知", ApiException("转存请求已返回但缺少 taskID"))
         return taskId
