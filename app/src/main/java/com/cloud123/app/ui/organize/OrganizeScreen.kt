@@ -2,6 +2,21 @@ package com.cloud123.app.ui.organize
 
 import top.yukonga.miuix.kmp.basic.Badge
 import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.PreferenceGroup
+import com.cloud123.app.ui.components.PreferenceIcon
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Ai
+import top.yukonga.miuix.kmp.icon.symbol.Delete
+import top.yukonga.miuix.kmp.icon.symbol.Edit
+import top.yukonga.miuix.kmp.icon.symbol.Error1
+import top.yukonga.miuix.kmp.icon.symbol.Favorites
+import top.yukonga.miuix.kmp.icon.symbol.Folder
+import top.yukonga.miuix.kmp.icon.symbol.FolderFill
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Tags
+import top.yukonga.miuix.kmp.icon.symbol.Tv
+import top.yukonga.miuix.kmp.icon.symbol.Undo
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import androidx.compose.ui.state.ToggleableState
@@ -25,7 +40,6 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
-import top.yukonga.miuix.kmp.basic.SwitchDefaults
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
@@ -47,6 +61,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1280,18 +1295,17 @@ fun OrganizeScreen(
                 )
             },
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
                 Text("TMDB 匹配 · 标准命名", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }
 
             if (!config.ready) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
-                    verticalArrangement = Arrangement.spacedBy(Space.md),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = Space.sm),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(Radius.md))
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)
+                            .clip(RoundedCornerShape(Radius.lg))
                             .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
                             .padding(horizontal = Space.md, vertical = Space.sm),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1326,7 +1340,7 @@ fun OrganizeScreen(
                         ArrowPreference(
                             title = "媒体库根目录",
                             summary = config.rootLabel,
-                            startAction = { SettingsIcon(MiuixSymbols.folderFill); Spacer(Modifier.width(Space.sm)) },
+                            startAction = { SettingsIcon(MiuixIcons.Symbol.FolderFill) },
                             onClick = { pickerOpen = true },
                             enabled = !scanning && !executing && !strategyBusy,
                         )
@@ -1335,11 +1349,12 @@ fun OrganizeScreen(
                         BasicComponent(
                             title = "TMDB API Key",
                             summary = if (config.apiKey.isBlank()) "未填写，仅按文件名整理" else "已保存 · 点击修改",
-                            startAction = { SettingsIcon(MiuixSymbols.ai); Spacer(Modifier.width(Space.sm)) },
+                            startAction = { SettingsIcon(MiuixIcons.Symbol.Ai) },
                             endActions = { Icon(if (expandedApi) MiuixSymbols.expandLess else MiuixSymbols.expandMore1, null) },
                             onClick = { expandedApi = !expandedApi },
                         )
                         if (expandedApi) {
+                            Column(Modifier.padding(horizontal = Space.md)) {
                             OrganizeTextField(apiDraft, { apiDraft = it; testMessage = "" }, "粘贴 TMDB v3 API Key", KeyboardType.Password, password = true)
                             Spacer(Modifier.height(Space.sm))
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1369,14 +1384,17 @@ fun OrganizeScreen(
                                     minWidth = 0.dp,
                                 )
                             }
+                            }
                         }
                         if (testMessage.isNotEmpty()) {
-                            Text(testMessage, fontSize = FontSize.caption, color = if (testOk) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
+                            Text(testMessage, fontSize = FontSize.caption, color = if (testOk) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = Space.md, vertical = Space.xs))
                         }
                     }
                     Text(
                         "命名规则：{标题} ({年份}) {tmdb-编号}，整理前可逐项预览。",
-                        fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.sm),
                     )
                 }
             } else {
@@ -1387,34 +1405,31 @@ fun OrganizeScreen(
                     contentPadding = PaddingValues(start = Space.md, end = Space.md, top = Space.sm, bottom = Space.md),
                     verticalArrangement = Arrangement.spacedBy(Space.sm),
                 ) {
-                    item { SmallTitle("媒体库") }
+                    item { SmallTitle(text = "媒体库", modifier = Modifier.offset(x = -Space.md).padding(top = Space.xs)) }
                     item {
                         Card(modifier = Modifier.fillMaxWidth()) {
                             ArrowPreference(
                                 title = "媒体库根目录",
                                 summary = config.rootLabel,
-                                startAction = { SettingsIcon(MiuixSymbols.folderFill); Spacer(Modifier.width(Space.sm)) },
-                                endActions = { Text("更改", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                startAction = { SettingsIcon(MiuixIcons.Symbol.FolderFill) },
+                                endActions = { Text("更改", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 onClick = { pickerOpen = true },
                                 enabled = !scanning && !executing && !strategyBusy,
                             )
                         }
                     }
-                    item { SmallTitle("识别与匹配") }
+                    item { SmallTitle(text = "识别与匹配", modifier = Modifier.offset(x = -Space.md).padding(top = Space.xs)) }
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
-                        ) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
                             BasicComponent(
                                 title = "TMDB API Key",
                                 summary = if (config.apiKey.isBlank()) "未填写" else "已配置 · 点击展开",
-                                startAction = { SettingsIcon(MiuixSymbols.ai); Spacer(Modifier.width(Space.sm)) },
+                                startAction = { SettingsIcon(MiuixIcons.Symbol.Ai) },
                                 endActions = { Icon(if (expandedApi) MiuixSymbols.expandLess else MiuixSymbols.expandMore1, null) },
                                 onClick = { expandedApi = !expandedApi },
                             )
                             if (expandedApi) {
-                                Spacer(Modifier.height(Space.sm))
+                                Column(Modifier.padding(horizontal = Space.md)) {
                                 OrganizeTextField(apiDraft, { apiDraft = it; testMessage = "" }, "粘贴 TMDB v3 API Key", KeyboardType.Password, password = true)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(
@@ -1442,22 +1457,21 @@ fun OrganizeScreen(
                                 if (testMessage.isNotEmpty()) {
                                     Text(testMessage, fontSize = FontSize.caption, color = if (testOk) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.error)
                                 }
+                                Spacer(Modifier.height(Space.xs))
+                                }
                             }
                         }
                     }
-                    item { SmallTitle("归档目录") }
+                    item { SmallTitle(text = "归档目录", modifier = Modifier.offset(x = -Space.md).padding(top = Space.xs)) }
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
-                        ) {
+                        Card(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 "开启后按分类 / 合集 / Season 建立目录并移动文件；关闭则只原地改名。",
                                 fontSize = FontSize.caption,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 lineHeight = 17.sp,
+                                modifier = Modifier.padding(horizontal = Space.md).padding(top = Space.sm),
                             )
-                            Spacer(Modifier.height(Space.xs))
                             ArchiveSwitchRow(
                                 title = "移动到媒体库分类目录",
                                 subtitle = if (config.rootName in ORGANIZE_CATEGORIES) {
@@ -1488,7 +1502,6 @@ fun OrganizeScreen(
                                 onChecked = { persist(config.copy(seasonFolder = it)) },
                             )
                             if (config.archiveMode) {
-                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = if (config.rootName in ORGANIZE_CATEGORIES) {
                                         "目标：${config.rootName} / [合集] / 片名 (年份) {tmdb-编号}" +
@@ -1499,35 +1512,22 @@ fun OrganizeScreen(
                                     },
                                     fontSize = FontSize.caption,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.padding(horizontal = Space.md).padding(bottom = Space.sm),
                                 )
                             }
                         }
                     }
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SettingsIcon(MiuixSymbols.ai)
-                                Spacer(Modifier.width(Space.sm))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        when {
-                                            scanning -> progress.ifEmpty { "正在扫描…" }
-                                            scanned -> "已识别 ${items.count { it.tmdbId > 0 }}/${items.size} 项"
-                                            else -> "扫描媒体库"
-                                        },
-                                        fontSize = FontSize.sub, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        if (scanning) "逐个查询 TMDB，请稍候" else if (config.archiveMode) "匹配影片，并按分类 / 合集 / 季归档" else "按文件夹名匹配影片，生成标准名称",
-                                        fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    )
-                                }
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            BasicComponent(
+                                title = when {
+                                    scanning -> progress.ifEmpty { "正在扫描…" }
+                                    scanned -> "已识别 ${items.count { it.tmdbId > 0 }}/${items.size} 项"
+                                    else -> "扫描媒体库"
+                                },
+                                summary = if (scanning) "逐个查询 TMDB，请稍候" else if (config.archiveMode) "匹配影片，并按分类 / 合集 / 季归档" else "按文件夹名匹配影片，生成标准名称",
+                                startAction = { SettingsIcon(MiuixIcons.Symbol.Ai) },
+                                endActions = {
                                 TextButton(
                                     text = if (scanning) "扫描中" else if (scanned) "重新扫描" else "开始扫描",
                                     onClick = { scan() },
@@ -1541,7 +1541,8 @@ fun OrganizeScreen(
                                     minWidth = 0.dp,
                                     minHeight = 34.dp,
                                 )
-                            }
+                                },
+                            )
                         }
                     }
                     if (scanned) {
@@ -2409,19 +2410,18 @@ internal fun OrganizeSettingsOverview(
 
             Column(
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())
-                    .padding(start = Space.md, end = Space.md, top = Space.sm, bottom = Space.xl),
-                verticalArrangement = Arrangement.spacedBy(Space.md),
+                    .padding(bottom = Space.xl),
             ) {
+                Spacer(Modifier.height(Space.xs))
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.sm),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SettingsIcon(
-                            if (ready) MiuixSymbols.ok else MiuixSymbols.error1,
+                            if (ready) MiuixIcons.Symbol.Ok else MiuixIcons.Symbol.Error1,
                             danger = !ready,
                         )
                         Spacer(Modifier.width(Space.sm))
@@ -2460,7 +2460,7 @@ internal fun OrganizeSettingsOverview(
                 SettingsSectionTitle("媒体库")
                 SettingsCardContent {
                     SettingsEntryRow(
-                        icon = MiuixSymbols.folderFill,
+                        icon = MiuixIcons.Symbol.FolderFill,
                         label = "媒体库目录",
                         value = config.rootLabel,
                         onClick = onPickRoot,
@@ -2470,14 +2470,7 @@ internal fun OrganizeSettingsOverview(
                         checked = config.collectionFolder,
                         onCheckedChange = onToggleCollection,
                         title = "按合集分目录",
-                        titleColor = BasicComponentDefaults.titleColor(MiuixTheme.colorScheme.onSurface),
-                        startAction = { SettingsIcon(MiuixSymbols.favorites) },
-                        switchColors = SwitchDefaults.switchColors(
-                            checkedThumbColor = MiuixTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MiuixTheme.colorScheme.primary,
-                            uncheckedThumbColor = MiuixTheme.colorScheme.surface,
-                            uncheckedTrackColor = MiuixTheme.colorScheme.secondaryContainer,
-                        ),
+                        startAction = { SettingsIcon(MiuixIcons.Symbol.Favorites) },
                     )
                 }
 
@@ -2487,11 +2480,12 @@ internal fun OrganizeSettingsOverview(
                         title = "TMDB API Key",
                         summary = statusText,
                         summaryColor = BasicComponentDefaults.summaryColor(statusColor),
-                        startAction = { SettingsIcon(MiuixSymbols.ai); Spacer(Modifier.width(Space.sm)) },
+                        startAction = { SettingsIcon(MiuixIcons.Symbol.Ai) },
                         endActions = { Icon(if (tmdbExpanded) MiuixSymbols.expandLess else MiuixSymbols.expandMore1, null) },
                         onClick = { tmdbExpanded = !tmdbExpanded },
                     )
                     if (tmdbExpanded) {
+                        Column(Modifier.padding(horizontal = Space.md)) {
                         OrganizeTextField(
                             apiDraft,
                             onApiDraftChange,
@@ -2525,38 +2519,39 @@ internal fun OrganizeSettingsOverview(
                             )
                         }
                         Spacer(Modifier.height(Space.xs))
+                        }
                     }
 
                     SettingsEntryRow(
-                        icon = MiuixSymbols.folder,
+                        icon = MiuixIcons.Symbol.Folder,
                         label = "二级分类",
                         value = "${config.categoryRules.size} 条",
                         onClick = onOpenCategories,
                     )
 
                     SettingsEntryRow(
-                        icon = MiuixSymbols.edit,
+                        icon = MiuixIcons.Symbol.Edit,
                         label = "识别词",
                         value = "${config.wordRules.count { it.isNotBlank() }} 条",
                         onClick = onOpenWordRules,
                     )
 
                     SettingsEntryRow(
-                        icon = MiuixSymbols.tv,
+                        icon = MiuixIcons.Symbol.Tv,
                         label = "固定映射",
                         value = "${config.fixedMappings.size} 条",
                         onClick = onOpenFixedMappings,
                     )
 
                     SettingsEntryRow(
-                        icon = MiuixSymbols.favorites,
+                        icon = MiuixIcons.Symbol.Favorites,
                         label = "特殊发布组",
                         value = "${config.specialGroups.size} 组",
                         onClick = onOpenSpecialGroups,
                     )
 
                     SettingsEntryRow(
-                        icon = MiuixSymbols.tags,
+                        icon = MiuixIcons.Symbol.Tags,
                         label = "特别篇关键词",
                         value = "${config.specialKinds.size} 类",
                         onClick = onOpenSpecialKinds,
@@ -2566,13 +2561,13 @@ internal fun OrganizeSettingsOverview(
                 SettingsSectionTitle("命名与清理")
                 SettingsCardContent {
                     SettingsEntryRow(
-                        icon = MiuixSymbols.edit,
+                        icon = MiuixIcons.Symbol.Edit,
                         label = "文件名与文件夹名",
                         onClick = onOpenNaming,
                     )
 
                     SettingsEntryRow(
-                        icon = MiuixSymbols.delete,
+                        icon = MiuixIcons.Symbol.Delete,
                         label = "清理规则",
                         value = if (config.cleanupSourceFolders) "自动回收" else "保留空目录",
                         onClick = onOpenCleanup,
@@ -2582,7 +2577,7 @@ internal fun OrganizeSettingsOverview(
                 SettingsSectionTitle("维护")
                 SettingsCardContent {
                     SettingsEntryRow(
-                        icon = MiuixSymbols.undo,
+                        icon = MiuixIcons.Symbol.Undo,
                         label = "恢复默认规则",
                         danger = true,
                         onClick = { confirmRestore = true },
@@ -2632,39 +2627,31 @@ internal fun OrganizeSettingsOverview(
     }
 }
 
+// 整理设置/预览与「我的」页共用同一套 PreferenceGroup/PreferenceIcon：
+// 黑色粗线条图标、无圆底、卡片左右 Space.md、行内边距用组件默认值。
 @Composable
 private fun SettingsSectionTitle(title: String, detail: String = "") {
-    SmallTitle(title)
-    if (detail.isNotEmpty()) Text(detail, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+    SmallTitle(text = title, modifier = Modifier.padding(top = Space.xs))
+    if (detail.isNotEmpty()) Text(detail, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         modifier = Modifier.padding(start = Space.lg, bottom = Space.xs))
 }
 
 @Composable
 private fun SettingsCardContent(content: @Composable ColumnScope.() -> Unit) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        insideMargin = PaddingValues(horizontal = Space.md, vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
         content = content,
     )
 }
 
 @Composable
-private fun SettingsIcon(icon: ImageVector, danger: Boolean = false) {
-    Box(
-        modifier = Modifier.size(32.dp).clip(CircleShape).background(MiuixTheme.colorScheme.secondaryContainer),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon, null,
-            tint = if (danger) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            modifier = Modifier.size(Control.iconMd),
-        )
-    }
+private fun SettingsIcon(icon: VariableSymbol, danger: Boolean = false) {
+    PreferenceIcon(icon, tint = if (danger) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onBackground)
 }
 
 @Composable
 private fun SettingsEntryRow(
-    icon: ImageVector,
+    icon: VariableSymbol,
     label: String,
     value: String = "",
     danger: Boolean = false,
@@ -2673,11 +2660,8 @@ private fun SettingsEntryRow(
     ArrowPreference(
         title = label,
         titleColor = BasicComponentDefaults.titleColor(if (danger) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurface),
-        endActions = { if (value.isNotEmpty()) Text(value, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        startAction = {
-            SettingsIcon(icon, danger = danger)
-            Spacer(Modifier.width(Space.sm))
-        },
+        endActions = { if (value.isNotEmpty()) Text(value, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        startAction = { SettingsIcon(icon, danger = danger) },
         onClick = onClick,
     )
 }
@@ -2701,9 +2685,8 @@ private fun SettingsActionButton(
 }
 
 @Composable
-private fun SettingsCard(title: String, content: @Composable () -> Unit) {
-    SmallTitle(title)
-    Card(modifier = Modifier.fillMaxWidth()) { content() }
+private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    PreferenceGroup(title, content)
 }
 
 @Composable
@@ -2718,15 +2701,8 @@ private fun ArchiveSwitchRow(
         checked = checked,
         onCheckedChange = onChecked,
         title = title,
-        titleColor = BasicComponentDefaults.titleColor(if (enabled) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantActions),
         summary = subtitle,
         enabled = enabled,
-        switchColors = SwitchDefaults.switchColors(
-            checkedThumbColor = MiuixTheme.colorScheme.onPrimary,
-            checkedTrackColor = MiuixTheme.colorScheme.primary,
-            uncheckedThumbColor = MiuixTheme.colorScheme.surface,
-            uncheckedTrackColor = MiuixTheme.colorScheme.secondaryContainer,
-        ),
     )
 }
 
@@ -3083,7 +3059,7 @@ internal fun OrganizeDetailScreen(
                     item {
                         if (item.file.isFolder) {
                             DetailFileCard(
-                                icon = MiuixSymbols.folder,
+                                icon = MiuixIcons.Symbol.Folder,
                                 original = item.file.name,
                                 target = previewName,
                                 note = "媒体文件夹",

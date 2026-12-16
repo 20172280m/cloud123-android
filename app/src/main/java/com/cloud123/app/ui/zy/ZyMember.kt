@@ -69,6 +69,7 @@ internal class ZyMember {
     var zoomPercent by mutableIntStateOf(100)
 
     private var checkSerial = 0L
+    private var memberReloadAt = 0L
     internal var verifyAfterLoad = false
 
     internal fun syncNavigation(view: WebView? = page) {
@@ -229,10 +230,34 @@ internal class ZyMember {
                 handler.removeCallbacks(timeout)
                 if (page !== view || serial != checkSerial) return@evaluateJavascript
                 checking = false
-                val loggedIn = result == "true"
-                ready = loggedIn
-                status = if (loggedIn) "登录成功，可继续操作" else "请在网页中完成登录"
-                if (loggedIn) runCatching { CookieManager.getInstance().flush() }
+                when (result) {
+                    // 主题状态对象已确认登录且带 ajax nonce，可直接继续操作。
+                    "\"theme\"" -> {
+                        ready = true
+                        status = "登录成功，可继续操作"
+                        runCatching { CookieManager.getInstance().flush() }
+                    }
+                    // 页面已是登录态（body.logged-in/管理栏）但当前页没有主题状态对象
+                    // （如登录后落在首页/后台，或拿到缓存的未登录 HTML）：去会员页
+                    // 重新确认一次，拿到 nonce 后才算就绪。15 秒内只自动跳一次防循环。
+                    "\"page\"" -> {
+                        ready = false
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - memberReloadAt > 15_000L) {
+                            memberReloadAt = now
+                            status = "已登录，正在确认会员状态…"
+                            verifyAfterLoad = true
+                            runCatching { CookieManager.getInstance().flush() }
+                            view.loadUrl(ZySite.MEMBER)
+                        } else {
+                            status = "已登录，请点检查登录确认"
+                        }
+                    }
+                    else -> {
+                        ready = false
+                        status = "请在网页中完成登录"
+                    }
+                }
             }
         } catch (_: Exception) {
             handler.removeCallbacks(timeout)
@@ -301,9 +326,15 @@ internal class ZyMember {
         // Read only whether WordPress rendered its known failure notice. Never inspect cookie values.
         const val WORDPRESS_COOKIE_ERROR_SCRIPT =
             "(function(){const t=(document.body&&document.body.innerText||'').toLowerCase();return t.includes('cookies are blocked')||t.includes('cookies are not supported')||t.includes('cookies 被阻止')||t.includes('您必须启用 cookies')||t.includes('必须启用cookies');})()"
-        // 只读取站点公开注入的状态对象；不读取 document.cookie、不建立 JS bridge。
+        // 只读取站点公开注入的状态对象和 WordPress 登录态页面标志；
+        // 不读取 document.cookie、不建立 JS bridge。
+        // loggedIn 未登录时是空字符串，登录后可能是 true/1/'1' 或用户标识，
+        // 故按“非空且非 0/false”判断；主题对象缺失时用 body.logged-in 兜底。
         const val LOGIN_CHECK_SCRIPT =
-            "!!(window.ZY_THEME && [true,1,'1','true'].includes(window.ZY_THEME.loggedIn) && window.ZY_THEME.ajaxUrl && window.ZY_THEME.nonce)"
+            "(function(){var t=window.ZY_THEME;var v=t&&t.loggedIn;" +
+                "if(t&&v&&v!=='0'&&v!=='false'&&t.ajaxUrl&&t.nonce)return 'theme';" +
+                "if(document.body&&(document.body.classList.contains('logged-in')||document.getElementById('wpadminbar')))return 'page';" +
+                "return 'none';})()"
     }
 }
 
@@ -477,6 +508,10 @@ private fun obtainMemberPage(context: Context, member: ZyMember): WebView {
         isFocusableInTouchMode = true
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
+        // 站点 HTML 带 Cache-Control: public, max-age=600，WebView 会缓存未登录版
+        // 页面，登录后仍读到 loggedIn 为空的旧 HTML。登录 WebView 禁用缓存，
+        // 每次都拿服务器按 Cookie 生成的最新页面。
+        settings.cacheMode = WebSettings.LOAD_NO_CACHE
         // WordPress may use an embedded login/captcha flow; scope third-party cookie access to this site WebView.
         cookies.setAcceptThirdPartyCookies(this, true)
         settings.useWideViewPort = true
