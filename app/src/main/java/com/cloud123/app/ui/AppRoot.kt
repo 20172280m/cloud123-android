@@ -230,33 +230,52 @@ private fun MainScreen(onLogout: () -> Unit) {
     var offlineRequest by remember { mutableIntStateOf(0) }
     var downloadRequest by remember { mutableIntStateOf(0) }
     var uploadRequest by remember { mutableIntStateOf(0) }
+    var sharedUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+    var sharedUploadMessage by remember { mutableStateOf("") }
     val sharedVersion = com.cloud123.app.core.SharedUploadInbox.version
     val mainContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(sharedVersion) {
         if (sharedVersion == 0) return@LaunchedEffect
-        val uris = com.cloud123.app.core.SharedUploadInbox.snapshot()
-        if (uris.isEmpty()) return@LaunchedEffect
-        val accepted = mutableListOf<android.net.Uri>()
+        val incoming = com.cloud123.app.core.SharedUploadInbox.snapshot()
+        if (incoming.isNotEmpty()) {
+            sharedUploadUris = (sharedUploadUris + incoming).distinct()
+            sharedUploadMessage = ""
+        }
+    }
+
+    fun dismissSharedUploads() {
+        val declined = sharedUploadUris
+        com.cloud123.app.core.SharedUploadInbox.acknowledge(declined)
+        sharedUploadUris = emptyList()
+        sharedUploadMessage = ""
+    }
+
+    fun acceptSharedUploads() {
+        val uris = sharedUploadUris
+        if (uris.isEmpty()) return
         val capacity = runCatching { AppGraph.uploads.requireCapacity(uris.size) }
-        if (capacity.isSuccess) {
-            uris.forEach { uri ->
-                if (runCatching { AppGraph.uploads.enqueue(uri, "0", allowEphemeralSource = true) }.isSuccess) accepted += uri
-            }
+        if (capacity.isFailure) {
+            sharedUploadMessage = "上传队列容量不足；未上传任何分享文件，可稍后重试或取消。"
+            return
+        }
+        val accepted = mutableListOf<android.net.Uri>()
+        var firstFailure = ""
+        for (uri in uris) {
+            val result = runCatching { AppGraph.uploads.enqueue(uri, "0", allowEphemeralSource = true) }
+            if (result.isSuccess) accepted += uri
+            else if (firstFailure.isBlank()) firstFailure = result.exceptionOrNull()?.message.orEmpty()
         }
         com.cloud123.app.core.SharedUploadInbox.acknowledge(accepted)
-        val failed = uris.size - accepted.size
-        tab = 2
-        if (accepted.isNotEmpty()) uploadRequest++
-        android.widget.Toast.makeText(
-            mainContext,
-            when {
-                failed == 0 -> "已加入上传 ${accepted.size} 项（根目录）"
-                accepted.isNotEmpty() -> "已加入上传 ${accepted.size} 项；$failed 项保留待重试"
-                capacity.isFailure -> "上传队列容量不足；${failed} 项分享文件保留待重试"
-                else -> "分享上传未入队；${failed} 项已保留，可重新分享后重试"
-            },
-            android.widget.Toast.LENGTH_LONG,
-        ).show()
+        if (accepted.isNotEmpty()) {
+            tab = 2
+            uploadRequest++
+        }
+        sharedUploadUris = com.cloud123.app.core.SharedUploadInbox.snapshot()
+        sharedUploadMessage = when {
+            sharedUploadUris.isEmpty() -> ""
+            accepted.isNotEmpty() -> "已加入上传 ${accepted.size} 项；${sharedUploadUris.size} 项失败并保留待处理：$firstFailure"
+            else -> "未上传任何分享文件：$firstFailure"
+        }
     }
     var playerFile by remember { mutableStateOf<PanFile?>(null) }
     var playerParent by remember { mutableStateOf("0") }
@@ -573,6 +592,43 @@ private fun MainScreen(onLogout: () -> Unit) {
             }
         }
     }
+    }
+
+    if (sharedUploadUris.isNotEmpty()) {
+        top.yukonga.miuix.kmp.overlay.OverlayDialog(
+            show = true,
+            title = "上传其他应用分享的文件？",
+            onDismissRequest = ::dismissSharedUploads,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    "收到 ${sharedUploadUris.size} 个文件 URI。确认后会将文件上传到 123 云盘根目录；临时分享授权可能无法在应用重启后续传。",
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                if (sharedUploadMessage.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(sharedUploadMessage, color = MiuixTheme.colorScheme.error)
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    top.yukonga.miuix.kmp.basic.TextButton(
+                        modifier = Modifier.weight(1f),
+                        text = "取消上传",
+                        onClick = ::dismissSharedUploads,
+                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(),
+                        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        minWidth = 0.dp,
+                    )
+                    top.yukonga.miuix.kmp.basic.TextButton(
+                        modifier = Modifier.weight(1f),
+                        text = "确认上传",
+                        onClick = ::acceptSharedUploads,
+                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
+                        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        minWidth = 0.dp,
+                    )
+                }
+            }
+        }
     }
 }
 

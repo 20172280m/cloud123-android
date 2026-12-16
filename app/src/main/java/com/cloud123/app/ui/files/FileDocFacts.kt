@@ -18,6 +18,9 @@ import androidx.compose.ui.unit.dp
 import com.cloud123.app.core.fileExtOf
 import com.cloud123.app.data.MediaSourceRepository
 import com.cloud123.app.data.RemoteZip
+import com.cloud123.app.data.BoundedInput
+import com.cloud123.app.core.CancellableHttp
+import kotlinx.coroutines.ensureActive
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Space
@@ -26,6 +29,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
+import java.io.InputStream
 
 internal data class DocFact(val label: String, val value: String)
 
@@ -54,39 +58,86 @@ fun DocumentFactsSection(file: PanFile) {
     DocumentFactsContent("NFO 信息", facts)
 }
 
-private fun readNfo(file: PanFile): List<DocFact> {
-    val url = file.downloadUrl.takeIf { it.startsWith("http", true) }
-        ?: kotlinx.coroutines.runBlocking { MediaSourceRepository.downloadInfo(file) }
-    val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
-    val request = Request.Builder().url(url).header("Range", "bytes=0-131071").build()
-    client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
-        val text = response.body?.bytes()?.toString(Charsets.UTF_8)?.trimStart('\uFEFF').orEmpty()
-        if (text.isBlank()) return emptyList()
-        fun tag(name: String): String = Regex("(?is)<$name[^>]*>(.*?)</$name>")
-            .find(text)?.groupValues?.get(1)
-            ?.replace(Regex("<[^>]+>"), " ")
-            ?.replace(Regex("\\s+"), " ")
-            ?.trim()
-            .orEmpty()
-        val facts = mutableListOf<DocFact>()
-        fun add(label: String, value: String, max: Int = 160) {
-            if (value.isNotBlank()) facts += DocFact(label, value.take(max))
-        }
-        add("标题", tag("title"))
-        add("原名", tag("originaltitle"))
-        add("年份", tag("year"))
-        add("评分", tag("rating").ifBlank { tag("voteaverage") })
-        add("类型", tag("genre"))
-        add("制片公司", tag("studio"))
-        add("片长", tag("runtime").let { if (it.isNotBlank()) "$it 分钟" else "" })
-        add("导演", tag("director"))
-        val actors = Regex("(?is)<actor[^>]*>.*?<name[^>]*>(.*?)</name>.*?</actor>")
-            .findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.take(3).toList()
-        add("演员", actors.joinToString(" / "))
-        add("简介", tag("plot"), max = 220)
-        return facts.take(10)
+internal const val NFO_MAX_WINDOW_BYTES = 128 * 1024
+
+internal fun readNfoWindow(
+    status: Int,
+    contentRange: String?,
+    contentLength: Long,
+    contentEncoding: String?,
+    input: InputStream,
+    checkActive: () -> Unit = {},
+): ByteArray {
+    require(contentEncoding.isNullOrBlank() || contentEncoding.equals("identity", ignoreCase = true)) {
+        "NFO 响应使用了不支持的压缩编码"
     }
+    require(contentLength < 0 || contentLength <= NFO_MAX_WINDOW_BYTES) {
+        "NFO 响应超过128KiB预览上限，未整文件读取"
+    }
+    val expectedRangeLength = when (status) {
+        206 -> {
+            val match = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
+                .matchEntire(contentRange.orEmpty()) ?: error("NFO Range 响应无效")
+            val start = match.groupValues[1].toLongOrNull() ?: error("NFO Range 起点无效")
+            val end = match.groupValues[2].toLongOrNull() ?: error("NFO Range 终点无效")
+            val total = match.groupValues[3].toLongOrNull() ?: error("NFO Range 总长无效")
+            require(start == 0L && end >= start && end < NFO_MAX_WINDOW_BYTES && total > end) {
+                "NFO Range 响应超出请求范围"
+            }
+            end - start + 1
+        }
+        200 -> null // Some providers ignore Range; the hard stream limit still prevents whole-file reads.
+        else -> error("HTTP $status")
+    }
+    if (expectedRangeLength != null && contentLength >= 0) {
+        require(contentLength == expectedRangeLength) { "NFO Range 响应长度不匹配" }
+    }
+    val bytes = BoundedInput.read(input, NFO_MAX_WINDOW_BYTES.toLong(), checkActive)
+    if (expectedRangeLength != null) require(bytes.size.toLong() == expectedRangeLength) { "NFO Range 响应被截断" }
+    return bytes
+}
+
+private suspend fun readNfo(file: PanFile): List<DocFact> {
+    val url = file.downloadUrl.takeIf { it.startsWith("http", true) }
+        ?: MediaSourceRepository.downloadInfo(file)
+    val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+    val request = Request.Builder().url(url)
+        .header("Range", "bytes=0-${NFO_MAX_WINDOW_BYTES - 1}")
+        .header("Accept-Encoding", "identity")
+        .build()
+    val text = CancellableHttp.use(client.newCall(request)) { response, job ->
+        readNfoWindow(
+            status = response.code,
+            contentRange = response.header("Content-Range"),
+            contentLength = response.body?.contentLength() ?: -1L,
+            contentEncoding = response.header("Content-Encoding"),
+            input = response.body?.byteStream() ?: error("NFO 响应为空"),
+            checkActive = { job.ensureActive() },
+        ).toString(Charsets.UTF_8).trimStart('\uFEFF')
+    }
+    fun tag(name: String): String = Regex("(?is)<$name[^>]*>(.*?)</$name>")
+        .find(text)?.groupValues?.get(1)
+        ?.replace(Regex("<[^>]+>"), " ")
+        ?.replace(Regex("\\s+"), " ")
+        ?.trim()
+        .orEmpty()
+    val facts = mutableListOf<DocFact>()
+    fun add(label: String, value: String, max: Int = 160) {
+        if (value.isNotBlank()) facts += DocFact(label, value.take(max))
+    }
+    add("标题", tag("title"))
+    add("原名", tag("originaltitle"))
+    add("年份", tag("year"))
+    add("评分", tag("rating").ifBlank { tag("voteaverage") })
+    add("类型", tag("genre"))
+    add("制片公司", tag("studio"))
+    add("片长", tag("runtime").let { if (it.isNotBlank()) "$it 分钟" else "" })
+    add("导演", tag("director"))
+    val actors = Regex("(?is)<actor[^>]*>.*?<name[^>]*>(.*?)</name>.*?</actor>")
+        .findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.take(3).toList()
+    add("演员", actors.joinToString(" / "))
+    add("简介", tag("plot"), max = 220)
+    return facts.take(10)
 }
 
 private val archiveExts = setOf("zip", "cbz")
