@@ -240,7 +240,7 @@ private fun MainScreen(onLogout: () -> Unit) {
         val capacity = runCatching { AppGraph.uploads.requireCapacity(uris.size) }
         if (capacity.isSuccess) {
             uris.forEach { uri ->
-                if (runCatching { AppGraph.uploads.enqueue(uri, "0") }.isSuccess) accepted += uri
+                if (runCatching { AppGraph.uploads.enqueue(uri, "0", allowEphemeralSource = true) }.isSuccess) accepted += uri
             }
         }
         com.cloud123.app.core.SharedUploadInbox.acknowledge(accepted)

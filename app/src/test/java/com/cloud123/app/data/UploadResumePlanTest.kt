@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UploadResumePlanTest {
+    @Test fun explicitlySharedUriCanContinueOnlyForCurrentProcess() {
+        val granted = mutableListOf<String>()
+        val durable = acquirePersistableReadSources(
+            listOf("shared-uri"),
+            hasReadGrant = { false },
+            take = { error("temporary share grant cannot be persisted") },
+            release = { granted.remove(it) },
+            allowTransient = true,
+        )
+        assertFalse(durable)
+        assertTrue(granted.isEmpty())
+    }
+
     @Test fun failedPersistableSourceGrantRollsBackEarlierGrants() {
         val granted = mutableListOf<String>()
         try {

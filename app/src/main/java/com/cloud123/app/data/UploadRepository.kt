@@ -49,7 +49,8 @@ internal fun <T> acquirePersistableReadSources(
     hasReadGrant: (T) -> Boolean,
     take: (T) -> Unit,
     release: (T) -> Unit,
-) {
+    allowTransient: Boolean = false,
+): Boolean {
     val acquiredHere = mutableListOf<T>()
     try {
         sources.distinct().forEach { source ->
@@ -57,8 +58,10 @@ internal fun <T> acquirePersistableReadSources(
             take(source)
             if (!wasGranted) acquiredHere += source
         }
+        true
     } catch (error: Exception) {
         acquiredHere.asReversed().forEach { source -> runCatching { release(source) } }
+        if (allowTransient) return false
         throw IllegalArgumentException("所选文件来源不支持持久读取授权，未创建上传任务；请从系统文件选择器重新选择", error)
     }
 }
@@ -103,6 +106,7 @@ class UploadRepository(context: Context) {
         var videoBytes: Long = 0,
         var videoMd5: String = "",
         var videoName: String = "",
+        val durablePermission: Boolean = true,
 
     )
 
@@ -120,17 +124,23 @@ class UploadRepository(context: Context) {
         require(count >= 0 && tasks.size <= 10_000 - count) { "上传任务最多10000个，请先清理已完成记录或分批上传" }
     }
 
-    fun enqueue(uri: Uri, parentId: String, detectMotion: Boolean = false): Long {
+    fun enqueue(
+        uri: Uri,
+        parentId: String,
+        detectMotion: Boolean = false,
+        allowEphemeralSource: Boolean = false,
+    ): Long {
         requireCapacity(1)
-        acquirePersistableReadSources(
+        val durablePermission = acquirePersistableReadSources(
             listOf(uri),
             hasReadGrant = { source -> context.contentResolver.persistedUriPermissions.any { it.uri == source && it.isReadPermission } },
             take = { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
             release = { context.contentResolver.releasePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
+            allowTransient = allowEphemeralSource,
         )
         val (name, size) = queryMeta(uri)
         val id = ++sequence
-        sources[id] = Source(uri, detectMotion = detectMotion)
+        sources[id] = Source(uri, detectMotion = detectMotion, durablePermission = durablePermission)
         tasks = tasks + UploadTask(id, name.ifBlank { "upload_$id" }, size, parentId)
         try { persist(required = true) } catch (error: Exception) {
             update(id) { it.copy(phase = UploadPhase.ERROR, error = error.message.orEmpty()) }; throw error
@@ -549,7 +559,8 @@ class UploadRepository(context: Context) {
                 .put("phase", task.phase.name).put("bytes", task.bytes).put("error", task.error).put("fileId", task.fileId)
             sources[task.id]?.let { source ->
                 row.put("uri", source.uri.toString()).put("md5", source.md5).put("parts", source.completedParts).put("policy", source.policy.name).put("savedAt", source.savedAt)
-                row.put("motion", source.detectMotion).put("videoUri", source.videoUri?.toString().orEmpty())
+                row.put("motion", source.detectMotion).put("durablePermission", source.durablePermission)
+                    .put("videoUri", source.videoUri?.toString().orEmpty())
                     .put("imageBytes", source.imageBytes).put("videoOffset", source.videoOffset).put("videoBytes", source.videoBytes)
                     .put("videoMd5", source.videoMd5).put("videoName", source.videoName)
                 source.session?.let { row.put("session", sessionJson(it)) }
@@ -579,19 +590,33 @@ class UploadRepository(context: Context) {
                 val phase = UploadPhase.valueOf(row.getString("phase"))
                 if (row.has("uri")) {
                     val uri = row.getString("uri").also { require(it.isNotBlank()) { "上传来源为空" } }
-                    val source = Source(Uri.parse(uri), row.optString("md5"), completedParts = row.optInt("parts"),
+                    val durablePermission = row.optBoolean("durablePermission", true)
+                    val source = Source(
+                        uri = Uri.parse(uri),
+                        md5 = row.optString("md5"),
+                        completedParts = row.optInt("parts"),
                         policy = UploadConflictPolicy.valueOf(row.optString("policy", UploadConflictPolicy.ASK.name)),
-                        detectMotion = row.optBoolean("motion"), videoUri = row.optString("videoUri").takeIf { it.isNotBlank() }?.let(Uri::parse))
+                        detectMotion = row.optBoolean("motion"),
+                        videoUri = row.optString("videoUri").takeIf { it.isNotBlank() }?.let(Uri::parse),
+                        durablePermission = durablePermission,
+                    )
                     row.optJSONObject("session")?.let { source.session = sessionFromJson(it) }
                     source.savedAt = row.optLong("savedAt", 0)
                     source.imageBytes = row.optLong("imageBytes", 0); source.videoOffset = row.optLong("videoOffset", 0)
                     source.videoBytes = row.optLong("videoBytes", 0); source.videoMd5 = row.optString("videoMd5"); source.videoName = row.optString("videoName")
                     require(source.completedParts >= 0 && source.imageBytes >= 0 && source.videoOffset >= 0 && source.videoBytes >= 0) { "上传会话范围无效" }
-                    restoredSources[id] = source
+                    if (durablePermission) restoredSources[id] = source
                 } else require(phase in setOf(UploadPhase.DONE, UploadPhase.ERROR)) { "上传任务来源缺失" }
+                val durableSourceMissing = row.has("uri") && !row.optBoolean("durablePermission", true)
                 UploadTask(id, row.getString("name"), size, parent,
-                    if (phase in setOf(UploadPhase.DONE, UploadPhase.ERROR, UploadPhase.CONFLICT)) phase else UploadPhase.PAUSED,
-                    row.optLong("bytes").also { require(it >= 0) }, error = row.optString("error"), fileId = row.optString("fileId"))
+                    when {
+                        durableSourceMissing -> UploadPhase.ERROR
+                        phase in setOf(UploadPhase.DONE, UploadPhase.ERROR, UploadPhase.CONFLICT) -> phase
+                        else -> UploadPhase.PAUSED
+                    },
+                    row.optLong("bytes").also { require(it >= 0) },
+                    error = if (durableSourceMissing) "外部分享来源授权已过期，请重新选择文件" else row.optString("error"),
+                    fileId = row.optString("fileId"))
             }
             sequence = restoredSequence; sources.putAll(restoredSources); tasks = restoredTasks
         } catch (error: Exception) {
