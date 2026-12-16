@@ -144,7 +144,11 @@ class UploadRepository(context: Context) {
         val gate = taskLocks.getOrPut(id) { kotlinx.coroutines.sync.Mutex() }
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try { gate.withLock { slots.withPermit { runUpload(id) } } }
-            finally { if (jobs[id] === coroutineContext[Job]) jobs.remove(id) }
+            finally {
+                val current = coroutineContext[Job]
+                if (jobs[id] === current) jobs.remove(id)
+                if (jobs[id] == null) clearRuntimeState(id)
+            }
         }
         jobs[id] = job
         job.start()
@@ -176,10 +180,12 @@ class UploadRepository(context: Context) {
         } else start(id)
     }
     fun remove(id: Long) {
-        jobs.remove(id)?.cancel()
+        val running = jobs.remove(id)
+        running?.cancel()
         sources.remove(id)
-        // 锁保留到旧任务完全退出，不在取消和立即重试之间并行读取同一来源。
+        // 活动任务在 finally 中清理；未运行任务立即清理，避免已移除ID的状态表常驻。
         tasks = tasks.filterNot { it.id == id }
+        if (running == null) clearRuntimeState(id)
         persist()
     }
     /** 等旧请求完全退出再允许重登。保留来源、已确认分片和只查询合并结果的状态。 */
@@ -432,6 +438,13 @@ class UploadRepository(context: Context) {
 
     private var lastSampleAt = mutableMapOf<Long, Long>()
     private var lastSampleBytes = mutableMapOf<Long, Long>()
+
+    private fun clearRuntimeState(id: Long) {
+        if (jobs[id] != null) return
+        taskLocks.remove(id)
+        lastSampleAt.remove(id)
+        lastSampleBytes.remove(id)
+    }
     private fun update(id: Long, block: (UploadTask) -> UploadTask) {
         val now = System.currentTimeMillis()
         tasks = tasks.map { task ->

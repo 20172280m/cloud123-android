@@ -41,7 +41,8 @@ class MediaLibraryScanController(
     private var job: Job? = null
 
     fun start(force: Boolean = false) {
-        if (job?.isActive == true) return
+        // A canceled job is not necessarily finished running its finally block yet.
+        if (job?.isCompleted == false) return
         val config = OrganizePrefs.load(context)
         if (!config.ready) {
             _state.value = State(error = "先在整理设置里选择媒体库目录并填写 TMDB Key")
@@ -59,6 +60,7 @@ class MediaLibraryScanController(
                 "媒体库目录已更换，本次扫描结果已丢弃"
             }
         }
+        var ownedJob: Job? = null
         val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val result = scanner.scan(
@@ -107,9 +109,10 @@ class MediaLibraryScanController(
                     finishedAt = System.currentTimeMillis(),
                 )
             } finally {
-                job = null
+                if (job === ownedJob) job = null
             }
         }
+        ownedJob = work
         job = work
         work.start()
     }
@@ -117,8 +120,9 @@ class MediaLibraryScanController(
     suspend fun stopAndJoin() {
         val running = job
         running?.cancel(); running?.join()
-        job = null
-        _state.value = State()
+        if (job === running) job = null
+        // start() may have installed a new job while join resumed on another dispatcher.
+        if (job == null) _state.value = State()
     }
 
     fun cancel() {

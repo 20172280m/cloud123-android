@@ -60,6 +60,20 @@ data class FastlinkGeneratedData(val link: String, val json: String, val fileCou
 
 private data class RawFastlinkEntry(val path: String, val etag: String, val size: Long)
 private data class FastlinkPrefix(val text: String, val hasCommonPath: Boolean, val base62Etag: Boolean)
+internal data class FastlinkLeafPlan(val entries: List<FastlinkEntry>, val conflicts: List<FastlinkEntry>)
+
+/** Identical duplicate records collapse; any differing record invalidates that entire path. */
+internal fun planFastlinkLeaves(entries: List<FastlinkEntry>): FastlinkLeafPlan {
+    val grouped = linkedMapOf<String, MutableList<FastlinkEntry>>()
+    entries.forEach { entry -> grouped.getOrPut(entry.path) { mutableListOf() } += entry }
+    val accepted = mutableListOf<FastlinkEntry>()
+    val conflicts = mutableListOf<FastlinkEntry>()
+    for (group in grouped.values) {
+        val distinct = group.distinct()
+        if (distinct.size == 1) accepted += distinct.single() else conflicts += group
+    }
+    return FastlinkLeafPlan(accepted, conflicts)
+}
 
 private val FASTLINK_PREFIXES = listOf(
     FastlinkPrefix("123FLCPV2\$", hasCommonPath = true, base62Etag = true),
@@ -445,16 +459,11 @@ class FastlinkImporter(
 
         for (entry in parsed.files) expand(entry, 0)
         require(leaves.size <= MAX_FASTLINK_FILES) { "展开种子后文件数超过 $MAX_FASTLINK_FILES 项限制" }
-        val uniqueLeaves = linkedMapOf<String, FastlinkEntry>()
-        for (entry in leaves) {
-            val prior = uniqueLeaves[entry.path]
-            if (prior == null) uniqueLeaves[entry.path] = entry
-            else if (prior != entry) {
-                uniqueLeaves.remove(entry.path)
-                seedResults += FastlinkImportItemResult(entry, FastlinkImportStatus.FAILED, "种子展开后出现同路径不同校验值，已跳过")
-            }
+        val leafPlan = planFastlinkLeaves(leaves)
+        leafPlan.conflicts.forEach { entry ->
+            seedResults += FastlinkImportItemResult(entry, FastlinkImportStatus.FAILED, "种子展开后出现同路径不同校验值，已跳过")
         }
-        val imported = importEntries(uniqueLeaves.values.toList(), targetFolderId, onProgress)
+        val imported = importEntries(leafPlan.entries, targetFolderId, onProgress)
         return FastlinkImportResult(seedResults + imported, invalid, retainedSeeds)
     }
 

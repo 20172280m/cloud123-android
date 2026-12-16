@@ -81,6 +81,16 @@ class FastlinkImportTest {
     }
 
     @Test
+    fun seedPathConflictRejectsEveryConflictingRecord() {
+        val first = FastlinkEntry("same.mkv", etag, 10)
+        val different = FastlinkEntry("same.mkv", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 10)
+        val plan = planFastlinkLeaves(listOf(first, different, first))
+        assertTrue(plan.entries.isEmpty())
+        assertEquals(3, plan.conflicts.size)
+        assertEquals(listOf(first), planFastlinkLeaves(listOf(first, first)).entries)
+    }
+
+    @Test
     fun parentAndSearchChildSelectionIsDeduplicated() = runBlocking {
         val folder = SharedLinkFile("10", "folder", true, 0, "")
         val nestedFolder = SharedLinkFile("11", "nested", true, 0, "")
