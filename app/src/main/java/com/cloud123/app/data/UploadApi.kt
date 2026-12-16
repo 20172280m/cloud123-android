@@ -43,6 +43,8 @@ class UploadApi(private val client: OpenApiClient) {
         duplicate: Int = 1,
         overwriteOnDuplicate: Boolean = false,
         live: LiveUploadInfo? = null,
+        /** 秒传导入时省略 NotReuse，让服务端尝试复用同校验值文件。 */
+        notReuse: Boolean = true,
     ): UploadSession {
         require(size >= 0 && duplicate in 0..2 && parentId.toLongOrNull()?.let { it >= 0 && parentId == it.toString() } == true) { "上传大小、目录ID或同名策略无效" }
         require(md5.matches(Regex("[0-9a-fA-F]{32}"))) { "上传文件校验值无效" }
@@ -54,7 +56,7 @@ class UploadApi(private val client: OpenApiClient) {
             put("parentFileId", parentId.toLong())
             put("size", size)
             put("type", 0)
-            put("NotReuse", true)
+            if (notReuse) put("NotReuse", true)
             put("duplicate", value)
             live?.let { video ->
                 put("liveInfo", buildJsonObject {

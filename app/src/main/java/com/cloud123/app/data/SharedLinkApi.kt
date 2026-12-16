@@ -214,6 +214,16 @@ class SharedLinkApi(private val client: OpenApiClient) {
         throw ApiException("分享搜索分页超过上限，请缩小关键词范围")
     }
 
+    /**
+     * 规整用户跨目录/搜索勾选：父目录被选中时，递归发现并剔除其已选子项，
+     * 避免父目录和子文件在一次保存请求中重复提交。目录读取不完整时整个操作停止。
+     */
+    suspend fun normalizeSelection(ref: SharedLinkRef, items: List<SharedLinkFile>): List<SharedLinkFile> =
+        normalizeSharedSelection(items) { folderId ->
+            val id = folderId.toLongOrNull() ?: throw ApiException("分享文件夹 ID 无效")
+            listAll(ref, id)
+        }
+
     /** 转存到我的云盘目录：返回 taskID，mode=4 表示同步完成无需轮询。 */
     suspend fun save(ref: SharedLinkRef, items: List<SharedLinkFile>, targetFolderId: Long): String {
         require(items.isNotEmpty()) { "请先选择要转存的内容" }
@@ -237,11 +247,25 @@ class SharedLinkApi(private val client: OpenApiClient) {
             put("current_level", 0)
             put("event", "transfer")
         }
-        val data = client.post("/restful/goapi/v1/file/copy/save", body)
-            ?: throw ApiException("转存请求未返回受理结果")
+        val data = try {
+            client.post("/restful/goapi/v1/file/copy/save", body)
+                ?: throw SaveResultPending("未知", ApiException("转存请求未返回受理结果"))
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (pending: SaveResultPending) {
+            throw pending
+        } catch (expired: com.cloud123.app.core.AuthExpiredException) {
+            throw expired
+        } catch (error: ApiException) {
+            if (error.code in 500..599 || error.code == 0) throw SaveResultPending("未知", error)
+            throw error
+        } catch (error: Exception) {
+            // 写请求的网络异常无法证明服务端未受理；调用方必须禁止盲目重发。
+            throw SaveResultPending("未知", error)
+        }
         if (data.longAny("mode") == 4L) return ""
         val taskId = data.stringAny("taskID", "taskId").orEmpty()
-        if (taskId.isEmpty()) throw ApiException("转存任务未返回 taskID")
+        if (taskId.isEmpty()) throw SaveResultPending("未知", ApiException("转存请求已返回但缺少 taskID"))
         return taskId
     }
 
@@ -254,7 +278,7 @@ class SharedLinkApi(private val client: OpenApiClient) {
                 client.get("/restful/goapi/v1/file/copy/save/get", mapOf("taskID" to taskId))
                     ?: throw ApiException("转存进度未返回数据")
             } catch (error: kotlinx.coroutines.CancellationException) { throw error }
-            catch (error: com.cloud123.app.core.AuthExpiredException) { throw error }
+            catch (error: com.cloud123.app.core.AuthExpiredException) { throw SaveResultPending(taskId, error) }
             catch (error: Exception) { throw SaveResultPending(taskId, error) }
             when (task.longAny("status")) {
                 4L -> return
@@ -263,6 +287,37 @@ class SharedLinkApi(private val client: OpenApiClient) {
         }
         throw SaveResultPending(taskId)
     }
+}
+
+/** 可在单测中验证的父子勾选规整；children 失败时不会返回不完整选择结果。 */
+internal suspend fun normalizeSharedSelection(
+    items: List<SharedLinkFile>,
+    children: suspend (folderId: String) -> List<SharedLinkFile>,
+): List<SharedLinkFile> {
+    val selected = items.distinctBy { it.id }
+    val visitedFolders = mutableSetOf<String>()
+    val coveredIds = mutableSetOf<String>()
+    val queue = java.util.ArrayDeque<Pair<String, Int>>()
+    selected.filter { it.isFolder }.forEach { folder ->
+        require(folder.id.toLongOrNull()?.let { it > 0 } == true) { "分享文件夹 ID 无效" }
+        queue.addLast(folder.id to 0)
+        visitedFolders += folder.id
+    }
+    var scanned = 0
+    while (queue.isNotEmpty()) {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        val (folderId, depth) = queue.removeFirst()
+        require(depth < 32) { "分享目录超过32层，无法安全去重" }
+        val rows = children(folderId)
+        scanned += rows.size
+        require(scanned <= 20_000) { "父子勾选去重扫描超过20000项，操作已停止" }
+        for (child in rows) {
+            require(child.id.toLongOrNull()?.let { it > 0 } == true) { "分享目录返回无效文件 ID" }
+            coveredIds += child.id
+            if (child.isFolder && visitedFolders.add(child.id)) queue.addLast(child.id to depth + 1)
+        }
+    }
+    return selected.filterNot { it.id in coveredIds }
 }
 
 /** 已受理任务可能仍在服务端执行；UI 应提示检查目标目录，避免建议盲目重复转存。 */

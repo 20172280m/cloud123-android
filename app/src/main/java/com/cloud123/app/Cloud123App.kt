@@ -14,6 +14,7 @@ import com.cloud123.app.data.PlaybackStore
 import com.cloud123.app.data.DownloadRepository
 import com.cloud123.app.data.FileApi
 import com.cloud123.app.data.FastlinkRepository
+import com.cloud123.app.data.FastlinkImporter
 import com.cloud123.app.data.UploadApi
 import com.cloud123.app.data.ShareApi
 import com.cloud123.app.data.SharedLinkApi
@@ -115,6 +116,7 @@ object AppGraph {
     }
     val files: FileApi by lazy { FileApi(api) }
     val fastlink: FastlinkRepository by lazy { FastlinkRepository(files, UploadApi(api)) }
+    val fastlinkImporter: FastlinkImporter by lazy { FastlinkImporter(files, UploadApi(api)) }
     val users: UserApi by lazy { UserApi(api) }
     private val downloadStores = mutableMapOf<String, DownloadRepository>()
     val downloads: DownloadRepository get() = synchronized(downloadStores) { downloadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { DownloadRepository(appContext) } }

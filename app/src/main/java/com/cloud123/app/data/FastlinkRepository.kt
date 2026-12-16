@@ -118,6 +118,32 @@ class FastlinkRepository(
         }
     }
 
+    /** 从分享元数据直接生成二级链接与 JSON；不转存分享文件本身。 */
+    suspend fun generateFromEntries(name: String, entries: List<FastlinkEntry>): FastlinkGeneratedData {
+        require(entries.isNotEmpty()) { "没有可生成的文件（可能缺少可靠 etag）" }
+        require(entries.size <= 10_000) { "文件数量超过10000项限制" }
+        val seen = mutableSetOf<String>()
+        val records = entries.map { entry ->
+            require(cleanImportPath(entry.path) == entry.path) { "导出路径无效：${entry.path}" }
+            val path = cleanFastlinkPath(entry.path)
+            require(path.isNotBlank() && path == entry.path) { "导出路径含秒传格式保留字符：${entry.path}" }
+            require(validEtag(entry.etag) && entry.size >= 0) { "文件校验信息无效：$path" }
+            require(seen.add(path)) { "存在重复导出路径：$path" }
+            FastlinkFileRecord(
+                path = path,
+                fileName = path.substringAfterLast('/'),
+                etag = entry.etag.lowercase(),
+                size = entry.size,
+            )
+        }
+        val safeName = cleanPathPart(name).ifBlank { "123FastLink_Export" }
+        val seedName = "$safeName.123fastlink.json"
+        val json = buildSeedJson(records)
+        val seed = uploadSeed(seedName, json)
+        val link = buildLink(FastlinkFileRecord(seedName, seedName, seed.etag, seed.size))
+        return FastlinkGeneratedData(link, json, records.size)
+    }
+
     private suspend fun collect(
         root: PanFile,
         out: MutableList<FastlinkFileRecord>,
