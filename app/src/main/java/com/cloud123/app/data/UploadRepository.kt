@@ -43,6 +43,26 @@ enum class UploadConflictPolicy(val label: String, val duplicate: Int) {
     ASK("询问", 0), KEEP_BOTH("保留两者", 1), OVERWRITE("覆盖", 2), SKIP("跳过", 0),
 }
 
+/** Queue entries are persisted for process-death recovery, so every source needs durable read access. */
+internal fun <T> acquirePersistableReadSources(
+    sources: List<T>,
+    hasReadGrant: (T) -> Boolean,
+    take: (T) -> Unit,
+    release: (T) -> Unit,
+) {
+    val acquiredHere = mutableListOf<T>()
+    try {
+        sources.distinct().forEach { source ->
+            val wasGranted = hasReadGrant(source)
+            take(source)
+            if (!wasGranted) acquiredHere += source
+        }
+    } catch (error: Exception) {
+        acquiredHere.asReversed().forEach { source -> runCatching { release(source) } }
+        throw IllegalArgumentException("所选文件来源不支持持久读取授权，未创建上传任务；请从系统文件选择器重新选择", error)
+    }
+}
+
 data class UploadTask(
     val id: Long,
     val name: String,
@@ -102,7 +122,12 @@ class UploadRepository(context: Context) {
 
     fun enqueue(uri: Uri, parentId: String, detectMotion: Boolean = false): Long {
         requireCapacity(1)
-        runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        acquirePersistableReadSources(
+            listOf(uri),
+            hasReadGrant = { source -> context.contentResolver.persistedUriPermissions.any { it.uri == source && it.isReadPermission } },
+            take = { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
+            release = { context.contentResolver.releasePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
+        )
         val (name, size) = queryMeta(uri)
         val id = ++sequence
         sources[id] = Source(uri, detectMotion = detectMotion)
@@ -122,7 +147,12 @@ class UploadRepository(context: Context) {
         val (videoName, videoSize) = queryMeta(video)
         require(name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "heic", "heif", "png")) { "请选择 JPEG、HEIF 或 PNG 图片" }
         require(videoName.substringAfterLast('.', "").lowercase() in setOf("mp4", "mov", "m4v")) { "请选择 MP4 或 MOV 短视频" }
-        listOf(image, video).forEach { uri -> runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+        acquirePersistableReadSources(
+            listOf(image, video),
+            hasReadGrant = { source -> context.contentResolver.persistedUriPermissions.any { it.uri == source && it.isReadPermission } },
+            take = { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
+            release = { context.contentResolver.releasePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
+        )
         val id = ++sequence
         sources[id] = Source(image, videoUri = video, videoName = videoName)
         tasks = tasks + UploadTask(id, name, (size + videoSize).coerceAtLeast(0), parentId)

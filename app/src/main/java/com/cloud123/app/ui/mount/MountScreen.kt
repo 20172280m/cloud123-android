@@ -372,6 +372,21 @@ private fun CreateWebdavSheet(initial: WebdavAccount?, onDismiss: () -> Unit, on
             Spacer(Modifier.height(Space.xs))
             Text(error, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
         }
+        if (createOutcomeUnknown && initial == null) {
+            TextButton(
+                text = "已刷新并确认不存在，仍要重试",
+                onClick = {
+                    val folderId = target.id.toLongOrNull() ?: return@TextButton
+                    if (AppGraph.mounts.clearPendingCreate(app, folderId, permission)) {
+                        createOutcomeUnknown = false
+                        error = "已解除创建保护，请再次确认后提交"
+                    }
+                },
+                colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
+                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                minWidth = 0.dp,
+            )
+        }
         Spacer(Modifier.height(Space.md))
         Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
             TextButton(
@@ -400,8 +415,12 @@ private fun CreateWebdavSheet(initial: WebdavAccount?, onDismiss: () -> Unit, on
                             onCreated(result)
                         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                         catch (failure: Exception) {
-                            if (initial == null && failure is MountCreatePending) createOutcomeUnknown = true
-                            error = failure.message ?: "保存失败"
+                            if (initial == null && failure is MountCreatePending) {
+                                createOutcomeUnknown = true
+                                error = failure.message ?: "创建结果未知"
+                            } else {
+                                error = failure.message ?: "保存失败"
+                            }
                         }
                         finally { busy = false }
                     }

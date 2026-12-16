@@ -4,6 +4,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UploadResumePlanTest {
+    @Test fun failedPersistableSourceGrantRollsBackEarlierGrants() {
+        val granted = mutableListOf<String>()
+        try {
+            acquirePersistableReadSources(
+                listOf("image", "video"),
+                hasReadGrant = { false },
+                take = { source -> if (source == "video") error("not persistable") else granted += source },
+                release = { source -> granted.remove(source) },
+            )
+            fail("must reject source without durable permission")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty().contains("未创建上传任务"))
+        }
+        assertTrue(granted.isEmpty())
+    }
+
+    @Test fun acquiresPersistableSourceGrantsBeforeQueueing() {
+        val granted = mutableListOf<String>()
+        acquirePersistableReadSources(listOf("image", "video"), { false }, { granted += it }, { granted -= it })
+        assertEquals(listOf("image", "video"), granted)
+    }
+
+    @Test fun rollbackDoesNotReleasePermissionGrantedBeforeThisAttempt() {
+        val preexisting = mutableSetOf("image")
+        try {
+            acquirePersistableReadSources(
+                listOf("image", "video"),
+                hasReadGrant = { it in preexisting },
+                take = { source -> if (source == "video") error("not persistable") else preexisting += source },
+                release = { source -> preexisting.remove(source) },
+            )
+            fail("must reject second source")
+        } catch (_: IllegalArgumentException) { }
+        assertEquals(setOf("image"), preexisting)
+    }
+
     @Test fun acceptsOnlyServerConfirmedExactLengths() {
         assertEquals(setOf(0, 2), UploadResumePlan.validParts(25, 10, listOf(RemoteUploadPart(1, 10), RemoteUploadPart(2, 9), RemoteUploadPart(3, 5))))
     }

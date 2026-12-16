@@ -14,6 +14,11 @@ class ArchiveApiTest {
         reject { ArchiveApi.parseArchiveNodes(JsonObject(emptyMap())) }
     }
 
+    @Test fun acceptsExplicitEmptyArchiveListAsEmpty() {
+        val result = ArchiveApi.parseArchiveNodes(JsonObject(mapOf("list" to JsonArray(emptyList()))))
+        assertTrue(result.isEmpty())
+    }
+
     @Test fun parsesNestedDirectoryAndPreservesServicePayload() {
         val json = Json.parseToJsonElement("""{"list":[{"fileName":"folder","fileType":1,"childFiles":[{"fileName":"a.txt","fileSize":12,"key":"opaque"}]}]}""").jsonObject
         val root = ArchiveApi.parseArchiveNodes(json).single()

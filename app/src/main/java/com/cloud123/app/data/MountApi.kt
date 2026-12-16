@@ -3,6 +3,8 @@ package com.cloud123.app.data
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.data.remote.OpenApiClient
 import kotlinx.serialization.json.JsonArray
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
@@ -28,7 +30,35 @@ class MountCreatePending(cause: Throwable? = null) : Exception(
     "WebDAV 创建请求可能已受理；请刷新账号列表核对，未自动重复创建", cause,
 )
 
+internal fun mountCreatePendingKey(app: String, fileId: Long, permission: Int): String {
+    val normalized = app.trim()
+    require(normalized.isNotEmpty() && normalized.length <= 25 && fileId >= 0 && permission in 1..2) { "WebDAV 创建参数无效" }
+    val bytes = "$normalized\u0000$fileId\u0000$permission".toByteArray(Charsets.UTF_8)
+    return java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it) }
+}
+
 class MountApi(private val client: OpenApiClient) {
+    private fun pendingPrefs() = com.cloud123.app.core.AccountStorage.preferences(
+        com.cloud123.app.AppGraph.appContext, "cloud123_mount_create_pending",
+    )
+
+    private fun pendingKeys(): MutableSet<String> =
+        pendingPrefs().getStringSet("keys", emptySet()).orEmpty().toMutableSet()
+
+    private fun persistPending(keys: Set<String>) {
+        val editor = pendingPrefs().edit()
+        if (keys.isEmpty()) editor.remove("keys") else editor.putStringSet("keys", keys.toSet())
+        check(editor.commit()) { "WebDAV 创建核对状态保存失败，未提交请求" }
+    }
+
+    fun clearPendingCreate(app: String, fileId: Long, permission: Int): Boolean {
+        val key = mountCreatePendingKey(app, fileId, permission)
+        val keys = pendingKeys()
+        if (!keys.remove(key)) return false
+        persistPending(keys)
+        return true
+    }
 
     suspend fun list(): WebdavList {
         val data = client.get("/restful/goapi/v1/webdav/account/list") ?: throw ApiException("WebDAV 账号列表未返回数据")
@@ -36,26 +66,52 @@ class MountApi(private val client: OpenApiClient) {
         return WebdavList(accounts, data.stringAny("serverAddress"), data.stringAny("passport"))
     }
 
-    suspend fun create(app: String, fileId: Long, permission: Int): WebdavAccount {
+    suspend fun create(app: String, fileId: Long, permission: Int): WebdavAccount = CREATE_LOCK.withLock {
         val body = accountBody(null, app, fileId, permission)
+        val normalizedApp = app.trim()
+        val key = mountCreatePendingKey(normalizedApp, fileId, permission)
+        val pending = pendingKeys()
+        if (key in pending) {
+            val existing = try {
+                list().accounts.firstOrNull {
+                    it.app == normalizedApp && it.folderId == fileId && it.permission == permission
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                throw MountCreatePending(error)
+            }
+            if (existing != null) {
+                persistPending(pending - key)
+                return@withLock existing
+            }
+            throw MountCreatePending()
+        }
+
+        persistPending(pending + key) // Persist before the non-idempotent POST.
         val data = try {
             client.post("/restful/goapi/v1/webdav/account/create", body)
                 ?: throw MountCreatePending(ApiException("创建响应未返回账号信息"))
         } catch (cancel: kotlinx.coroutines.CancellationException) {
+            // Cancellation can happen after the server has accepted the request. Keep the fence.
             throw cancel
-        } catch (pending: MountCreatePending) {
-            throw pending
+        } catch (pendingError: MountCreatePending) {
+            throw pendingError
         } catch (expired: com.cloud123.app.core.AuthExpiredException) {
+            persistPending(pending - key)
             throw expired
         } catch (error: ApiException) {
             if (error.code == 0 || error.code == 408 || error.code in 500..599) throw MountCreatePending(error)
+            persistPending(pending - key)
             throw error
         } catch (error: Exception) {
             throw MountCreatePending(error)
         }
-        return try { data.toAccount() }
+        val created = try { data.toAccount() }
         catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
         catch (error: Exception) { throw MountCreatePending(error) }
+        persistPending(pending - key)
+        created
     }
 
     suspend fun update(id: Long, app: String, fileId: Long, permission: Int) {
@@ -90,6 +146,7 @@ class MountApi(private val client: OpenApiClient) {
     private fun JsonObject.toAccount(): WebdavAccount = parseAccount(this)
 
     companion object {
+        private val CREATE_LOCK = Mutex()
         internal fun accountBody(id: Long?, app: String, fileId: Long, permission: Int): JsonObject {
             require(app.trim().isNotEmpty() && app.trim().length <= 25) { "应用名称应为1至25个字符" }
             require(fileId >= 0 && permission in 1..2 && (id == null || id > 0)) { "WebDAV 授权参数无效" }

@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MountApiTest {
+    @Test fun pendingCreateKeyIsStablePerAccountAction() {
+        val key = mountCreatePendingKey("  Infuse  ", 34, 2)
+        assertEquals(key, mountCreatePendingKey("Infuse", 34, 2))
+        assertNotEquals(key, mountCreatePendingKey("Infuse", 35, 2))
+        assertNotEquals(key, mountCreatePendingKey("Infuse", 34, 1))
+    }
+
     @Test fun editorUsesExactDirectoryAndReadOnlyPermission() {
         val body = MountApi.accountBody(12L, "  Infuse  ", 34, 2)
         assertEquals("12", body["id"].toString())

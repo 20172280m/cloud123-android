@@ -84,7 +84,8 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
     var passwordInput by remember { mutableStateOf("") }
     var passwordError by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
-    var submitOutcomeUnknown by remember(file.id) { mutableStateOf(false) }
+    var submitOutcomeUnknown by remember(file.id) { mutableStateOf(AppGraph.archives.isUncompressPending(file.id)) }
+    var confirmClearPending by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf<Crumb>(rootCrumb()) }
     var showPicker by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf("") }
@@ -154,7 +155,9 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
         }
         if (path.isNotEmpty()) path = path.dropLast(1) else onClose()
     }
-    BackHandler { back() }
+    BackHandler {
+        if (confirmClearPending) confirmClearPending = false else back()
+    }
 
     ArchiveContent(
         file = file,
@@ -175,6 +178,7 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
         toggle = ::toggle,
         onRetry = { load(password) },
         onPick = { showPicker = true },
+        onClearPending = { confirmClearPending = true },
         onExtract = {
             if (submitOutcomeUnknown) {
                 showToast("上次解压结果尚未确认；请先检查目标目录，当前会话不会重复提交")
@@ -214,6 +218,40 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
             }
         },
     )
+
+    if (confirmClearPending) {
+        OverlayDialog(
+            show = true,
+            title = "解除解压重复提交保护？",
+            onDismissRequest = { confirmClearPending = false },
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text("只有在刷新并检查目标目录、确认上次没有解压结果后，才解除此保护。否则再次提交可能产生重复文件。", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onSurface)
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(
+                        modifier = Modifier.weight(1f), text = "保留保护",
+                        onClick = { confirmClearPending = false },
+                        colors = ButtonDefaults.textButtonColors(),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                    )
+                    TextButton(
+                        modifier = Modifier.weight(1f), text = "确认后解除",
+                        onClick = {
+                            if (AppGraph.archives.clearPendingUncompress(file.id)) {
+                                submitOutcomeUnknown = false
+                                showToast("已解除保护，请确认目标目录后再提交")
+                            } else {
+                                showToast("未找到待核对的解压记录")
+                            }
+                            confirmClearPending = false
+                        },
+                        colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                    )
+                }
+            }
+        }
+    }
 
     if (showPicker) {
         MovePickerSheet(
@@ -321,6 +359,7 @@ internal fun ArchiveContent(
     toggle: (ArchiveNode) -> Unit,
     onRetry: () -> Unit,
     onPick: () -> Unit,
+    onClearPending: () -> Unit,
     onExtract: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
@@ -457,6 +496,11 @@ internal fun ArchiveContent(
                 Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm)) {
                     if (submitOutcomeUnknown) {
                         Text("上次解压结果不明。请先检查目标目录；当前压缩包会话已禁用再次提交。", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                        TextButton(
+                            text = "已核对目标目录，解除保护…", onClick = onClearPending,
+                            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.error),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                        )
                     }
                     ArrowPreference(
                         title = "解压至",

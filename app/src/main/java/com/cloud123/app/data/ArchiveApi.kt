@@ -3,6 +3,8 @@ package com.cloud123.app.data
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.data.remote.OpenApiClient
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -31,6 +33,31 @@ class ArchiveSubmitPending(val taskId: Long = 0L, cause: Throwable? = null) : Ex
 
 /** 云解压：archive 接口（默认安卓 profile，备份开关开时走网页 profile），列目录与解压都按 task 轮询。 */
 class ArchiveApi(private val client: OpenApiClient) {
+    private fun pendingPrefs() = com.cloud123.app.core.AccountStorage.preferences(
+        com.cloud123.app.AppGraph.appContext, "cloud123_archive_uncompress_pending",
+    )
+
+    private fun pendingArchiveIds(): MutableSet<String> =
+        pendingPrefs().getStringSet("file_ids", emptySet()).orEmpty().toMutableSet()
+
+    private fun persistPending(ids: Set<String>) {
+        val editor = pendingPrefs().edit()
+        if (ids.isEmpty()) editor.remove("file_ids") else editor.putStringSet("file_ids", ids.toSet())
+        check(editor.commit()) { "解压核对状态保存失败，未提交请求" }
+    }
+
+    fun isUncompressPending(fileId: String): Boolean = fileId in pendingArchiveIds()
+
+    /** Only the explicit confirmation UI may clear an unknown submission fence. */
+    fun clearPendingUncompress(fileId: String): Boolean {
+        val id = fileId.toLongOrNull()?.takeIf { it > 0 && fileId == it.toString() } ?: return false
+        val pending = pendingArchiveIds()
+        if (!pending.remove(id.toString())) return false
+        persistPending(pending)
+        return true
+    }
+
+    private val submitLock = Mutex()
 
     suspend fun list(fileId: String, password: String = ""): ArchiveListResult {
         var data = client.get(
@@ -71,12 +98,16 @@ class ArchiveApi(private val client: OpenApiClient) {
         targetFileId: String,
         payloads: List<JsonObject>,
         taskId: Long,
-    ): Long {
+    ): Long = submitLock.withLock {
         val archiveId = fileId.toLongOrNull()?.takeIf { it > 0 && fileId == it.toString() }
             ?: throw IllegalArgumentException("压缩包 ID 无效")
         val targetId = targetFileId.toLongOrNull()?.takeIf { it >= 0 && targetFileId == it.toString() }
             ?: throw IllegalArgumentException("解压目标目录无效，请重新选择")
         require(taskId >= 0 && payloads.isNotEmpty() && payloads.size <= 20_000) { "解压任务或所选条目无效" }
+        val archiveKey = archiveId.toString()
+        val pending = pendingArchiveIds()
+        require(archiveKey !in pending) { "上次解压结果尚未确认；请先检查目标目录，确认后再解除重复提交保护" }
+        persistPending(pending + archiveKey)
         val body = buildJsonObject {
             put("fileId", archiveId)
             put("password", password)
@@ -89,17 +120,25 @@ class ArchiveApi(private val client: OpenApiClient) {
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (expired: com.cloud123.app.core.AuthExpiredException) {
+            persistPending(pending)
             throw expired
         } catch (error: ApiException) {
             if (error.code == 0 || error.code == 408 || error.code in 500..599) throw ArchiveSubmitPending(cause = error)
+            persistPending(pending)
             if (error.code in setOf(6003, 7003)) throw ArchivePasswordRequired(error.message ?: "需要压缩包密码")
             throw error
         } catch (error: Exception) {
             throw ArchiveSubmitPending(cause = error)
         } ?: throw ArchiveSubmitPending()
         val submitError = data.intAny("errCode")
-        if (submitError in setOf(6003, 7003)) throw ArchivePasswordRequired(businessMessage(data, "需要压缩包密码"))
-        if (submitError != 0) throw ApiException(businessMessage(data, "解压失败"))
+        if (submitError in setOf(6003, 7003)) {
+            persistPending(pending)
+            throw ArchivePasswordRequired(businessMessage(data, "需要压缩包密码"))
+        }
+        if (submitError != 0) {
+            persistPending(pending)
+            throw ApiException(businessMessage(data, "解压失败"))
+        }
         val newTask = data.longAny("taskId")
         if (newTask <= 0) throw ArchiveSubmitPending(cause = ApiException("解压响应未返回任务 ID"))
         repeat(60) {
@@ -118,10 +157,16 @@ class ArchiveApi(private val client: OpenApiClient) {
             if (err == 6003 || err == 7003) {
                 throw ArchiveSubmitPending(newTask, ArchivePasswordRequired(status.stringAny("errMsg").ifBlank { "需要压缩包密码" }))
             }
-            if (err == 6004) return newTask
+            if (err == 6004) {
+                persistPending(pending)
+                return@withLock newTask
+            }
             if (err != 0) throw ArchiveSubmitPending(newTask, ApiException(businessMessage(status, "解压任务未成功确认")))
             when (status.intAny("state")) {
-                2 -> return newTask
+                2 -> {
+                    persistPending(pending)
+                    return@withLock newTask
+                }
                 3 -> throw ArchiveSubmitPending(newTask, ApiException(businessMessage(status, "解压任务失败，可能已有部分文件写入")))
             }
         }

@@ -12,8 +12,12 @@ import java.io.File
 internal object AccountStorage {
     private val scoped = setOf("search_history", "local_library", "cloud123_playback", "cloud123_organize_prefs",
         "cloud123_organize_records", "cloud123_rename_presets", "cloud123_browser", "cloud123_media_library", "folder_sizes",
-        "cloud123_uploads", "cloud123_managed_downloads", "cloud123_downloads", "cloud123_music", "cloud123_zy")
-    private val portableLegacy = scoped - setOf("cloud123_uploads", "cloud123_managed_downloads")
+        "cloud123_uploads", "cloud123_managed_downloads", "cloud123_downloads", "cloud123_music", "cloud123_zy",
+        "cloud123_mount_create_pending", "cloud123_archive_uncompress_pending")
+    private val portableLegacy = scoped - setOf(
+        "cloud123_uploads", "cloud123_managed_downloads",
+        "cloud123_mount_create_pending", "cloud123_archive_uncompress_pending",
+    )
     @Volatile var namespace: String = "guest"
         private set
     private const val REGISTRY = "cloud123_account_storage"
