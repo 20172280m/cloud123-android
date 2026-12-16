@@ -13,9 +13,14 @@ internal object OrganizeRestore {
         val renameOnlyLegacy = row.sourceParentId.isBlank() && row.targetParentId.isBlank()
         val original = info.name == row.originalName && (renameOnlyLegacy || info.parentId == row.sourceParentId)
         val organized = info.name == row.targetName && (renameOnlyLegacy || info.parentId == row.targetParentId)
+        // Move can succeed while the following rename fails or its reply is lost. The journal
+        // records both parents, so the old name in the target folder is a known intermediate state.
+        val movedBeforeRename = row.sourceParentId.isNotBlank() && row.targetParentId.isNotBlank() &&
+            row.sourceParentId != row.targetParentId && info.name == row.originalName &&
+            info.parentId == row.targetParentId
         return when {
             original && !info.trashed -> State.ALREADY
-            original || organized -> State.RESTORE
+            original || organized || movedBeforeRename -> State.RESTORE
             else -> State.CHANGED
         }
     }

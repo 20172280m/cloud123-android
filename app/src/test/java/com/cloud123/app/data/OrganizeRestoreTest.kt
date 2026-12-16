@@ -49,6 +49,17 @@ class OrganizeRestoreTest {
         assertEquals(OrganizeRestore.State.ALREADY, OrganizeRestore.restore(row, api))
         assertEquals(2, api.writes.size)
     }
+    @Test fun restoresMoveThatSucceededBeforeRenameFailed() = runBlocking {
+        val api = ready()
+        // The forward move succeeded, but the target rename never ran.
+        api.files["f"] = file("f", row.originalName, row.targetParentId)
+        assertEquals(OrganizeRestore.State.RESTORE, OrganizeRestore.state(row, api.files.getValue("f")))
+        assertEquals(OrganizeRestore.State.RESTORE, OrganizeRestore.restore(row, api))
+        assertEquals(listOf("move:f/source"), api.writes)
+        assertEquals(row.originalName, api.files.getValue("f").name)
+        assertEquals(row.sourceParentId, api.files.getValue("f").parentId)
+    }
+
     @Test fun leavesUserRenamedOrMovedFileUntouched() = runBlocking {
         val api = ready()
         api.files["f"] = api.files.getValue("f").copy(name = "personal.mkv")
@@ -57,14 +68,14 @@ class OrganizeRestoreTest {
         assertEquals(OrganizeRestore.State.CHANGED, OrganizeRestore.restore(row, api))
         assertTrue(api.writes.isEmpty())
     }
-    @Test fun skipsCrossedNamesAndParentsForFilesAndFolders() = runBlocking {
+    @Test fun acceptsKnownMoveBeforeRenameButRejectsOtherCrossedState() = runBlocking {
         for (folder in listOf(false, true)) {
             val log = row.copy(isFolder = folder)
             val api = ready()
-            for ((name, parent) in listOf(row.originalName to row.targetParentId, row.targetName to row.sourceParentId)) {
-                api.files["f"] = file("f", name, parent, folder)
-                assertEquals(OrganizeRestore.State.CHANGED, OrganizeRestore.restore(log, api))
-            }
+            api.files["f"] = file("f", row.originalName, row.targetParentId, folder)
+            assertEquals(OrganizeRestore.State.RESTORE, OrganizeRestore.state(log, api.files.getValue("f")))
+            api.files["f"] = file("f", row.targetName, row.sourceParentId, folder)
+            assertEquals(OrganizeRestore.State.CHANGED, OrganizeRestore.restore(log, api))
             assertTrue(api.writes.isEmpty())
         }
     }

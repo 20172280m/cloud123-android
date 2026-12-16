@@ -8,6 +8,30 @@ import com.cloud123.app.core.AccountStorage
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * 单文件播放状态：断点、看完标记、片头/片尾、文件元数据（播放记录页展示与跳回）。
+ * 不读写会过期的下载直链，历史回放用 fileId 重新解析。
+ * etag 是 123 网盘文件的稳定身份（同名改名不变），作记录主键。
+ */
+data class PlaybackRecord(
+    val etag: String = "",
+    val fileId: String = "",
+    val name: String = "",
+    val parentId: String = "",
+    val size: Long = 0,
+    val positionMs: Long = 0,
+    val finished: Boolean = false,
+    /** 片头结束秒数（从片头开始跳到这里）。 */
+    val introSeconds: Int = 0,
+    /** 片头开始秒数；0 = 从开头（手动标记与旧记录都是 0，在线数据有 start 时才存）。 */
+    val introStartSeconds: Int = 0,
+    /** 片尾距结尾秒数。 */
+    val outroSeconds: Int = 0,
+    val durationMs: Long = 0,
+    val subtitlesDisabled: Boolean = false,
+    val updatedAt: Long = 0,
+)
+
 /** 播放历史 JSON 的纯解码结果；损坏时保留原始字节对应的文本并禁止写入。 */
 internal data class PlaybackHistoryDecode(
     val records: List<PlaybackRecord>,
