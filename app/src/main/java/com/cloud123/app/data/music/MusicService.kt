@@ -1,0 +1,231 @@
+package com.cloud123.app.data.music
+
+import android.app.*
+import android.content.Intent
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.IBinder
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.cloud123.app.AppGraph
+import com.cloud123.app.MainActivity
+import com.cloud123.app.core.DeviceIdentity
+import com.cloud123.app.data.AudioTagRepository
+import com.cloud123.app.data.MediaSourceRepository
+import com.cloud123.app.ui.preview.decodeText
+import com.cloud123.app.ui.preview.downloadPreviewBytes
+import com.cloud123.app.ui.preview.resolvePreviewUrl
+import kotlinx.coroutines.*
+import com.cloud123.app.data.music.MusicDeck as Deck
+
+/** 一个前台服务拥有唯一的播放器。曲目切换时取消上一首的地址解析、封面和歌词请求。 */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+class MusicService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var trackJob: Job? = null
+    private lateinit var player: ExoPlayer
+    private lateinit var session: MediaSession
+    private var active: Song? = null
+    private var requested = true
+    private var retryUrl = false
+    private val channel = "cloud123_music_playback"
+    private val notificationId = 12304
+    private val sessionActions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+        PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO or PlaybackState.ACTION_SKIP_TO_NEXT or
+        PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, "音乐播放", NotificationManager.IMPORTANCE_LOW))
+        session = MediaSession(this, "cloud123_music").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() = Deck.resume()
+                override fun onPause() = Deck.pause()
+                override fun onSkipToNext() = Deck.skip(1)
+                override fun onSkipToPrevious() = Deck.skip(-1)
+                override fun onStop() = Deck.close()
+                override fun onSeekTo(pos: Long) = Deck.seek(pos)
+            })
+            isActive = true
+        }
+        startForeground(notificationId, notification())
+        val http = OkHttpDataSource.Factory(AppGraph.http).setDefaultRequestProperties(
+            DeviceIdentity.headers() + mapOf("Referer" to "https://www.123pan.com/", "Accept" to "*/*"))
+        player = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build().apply {
+            setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
+            setHandleAudioBecomingNoisy(true)
+            setWakeMode(C.WAKE_MODE_NETWORK)
+            addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (active == null) return
+                    when (playbackState) {
+                        Player.STATE_ENDED -> Deck.skip(1, automatic = true)
+                        Player.STATE_BUFFERING -> Deck.loading = true
+                        Player.STATE_READY -> { Deck.loading = false; publish() }
+                    }
+                }
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (active == null) return
+                    Deck.playing = isPlaying
+                    publish()
+                }
+                override fun onPlayerError(error: PlaybackException) {
+                    val song = active ?: return
+                    if (retryUrl && error.errorCode in 2000..2999) {
+                        load(song, refresh = true)
+                    } else fail("播放失败，检查网络或音频格式后重试")
+                }
+            })
+        }
+        Deck.service = this
+        scope.launch {
+            while (isActive) {
+                delay(350)
+                if (active != null) {
+                    Deck.position = player.currentPosition.coerceAtLeast(0L)
+                    Deck.duration = player.duration.coerceAtLeast(0L)
+                    Deck.tick()
+                }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val song = Deck.current
+        if (song == null) finishPlayback()
+        else when (intent?.action) {
+            "prev" -> Deck.skip(-1)
+            "next" -> Deck.skip(1)
+            "play" -> Deck.toggle()
+            "close" -> Deck.close()
+            else -> if (active != song) load(song)
+        }
+        return START_NOT_STICKY
+    }
+
+    internal fun load(song: Song, refresh: Boolean = false) {
+        trackJob?.cancel()
+        active = null
+        player.stop()
+        player.clearMediaItems()
+        active = song
+        requested = true
+        Deck.playing = false
+        Deck.loading = true
+        Deck.readingLyrics = song.lrc != null
+        publish()
+        trackJob = scope.launch {
+            try {
+                val token = AppGraph.auth.requireToken()
+                val url = if (refresh) {
+                    MediaSourceRepository.downloadInfo(song.file)
+                } else resolvePreviewUrl(song.file)
+                ensureActive()
+                AppGraph.auth.ensureCurrent(token)
+                retryUrl = !refresh && url == song.file.downloadUrl
+                // Signed CDN URLs need not end in .flac. Use the actual filename, not the URL suffix.
+                player.setMediaItem(MediaItem.Builder().setUri(url)
+                    .setMimeType(MusicFormats.playbackMimeType(song.file.name)).build())
+                player.prepare()
+                player.playWhenReady = requested
+                launch {
+                    Deck.tags = AudioTagRepository.read(song.file, url)
+                    publish()
+                }
+                val lyric = song.lrc ?: return@launch
+                Deck.lyrics = try {
+                    withContext(Dispatchers.IO) {
+                        val data = downloadPreviewBytes(lyric, 512L * 1024)
+                        val text = decodeText(data).let { if ('\uFFFD' in it) String(data, charset("GB18030")) else it }
+                        MusicLibrary.lyrics(text)
+                    }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                Deck.readingLyrics = false
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { fail("无法读取音频，请刷新后重试") }
+        }
+    }
+
+    private fun fail(message: String) {
+        Deck.loading = false
+        Deck.readingLyrics = false
+        Deck.playing = false
+        Deck.error = message
+        publish()
+    }
+
+    internal fun pauseTrack() { requested = false; player.pause(); publish() }
+    internal fun resumeTrack() {
+        requested = true
+        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+        player.play()
+    }
+    internal fun seekTrack(ms: Long) { player.seekTo(ms); publish() }
+    internal fun finishPlayback() {
+        active = null
+        if (Deck.service === this) Deck.service = null
+        scope.cancel()
+        player.stop()
+        session.isActive = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun publish() {
+        val song = active ?: return
+        val state = when {
+            Deck.error.isNotBlank() -> PlaybackState.STATE_ERROR
+            Deck.loading -> PlaybackState.STATE_BUFFERING
+            player.isPlaying -> PlaybackState.STATE_PLAYING
+            else -> PlaybackState.STATE_PAUSED
+        }
+        session.setMetadata(MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, Deck.tags.title.ifBlank { song.title })
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, Deck.tags.artist.ifBlank { song.artist })
+            .putString(MediaMetadata.METADATA_KEY_ALBUM, Deck.tags.album.ifBlank { song.album })
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, player.duration.coerceAtLeast(0L)).build())
+        session.setPlaybackState(PlaybackState.Builder().setActions(sessionActions)
+            .setState(state, player.currentPosition, if (player.isPlaying) 1f else 0f).build())
+        getSystemService(NotificationManager::class.java).notify(notificationId, notification())
+    }
+
+    private fun notification(): Notification {
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        fun button(action: String, title: String, icon: Int): Notification.Action {
+            val intent = PendingIntent.getService(this, 0, Intent(this, MusicService::class.java).setAction(action), flags)
+            return Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, icon), title, intent).build()
+        }
+        val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        return Notification.Builder(this, channel)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(Deck.tags.title.ifBlank { Deck.current?.title ?: "音乐库" })
+            .setContentText(Deck.error.ifBlank { Deck.tags.artist.ifBlank { Deck.current?.artist.orEmpty() } })
+            .setContentIntent(PendingIntent.getActivity(this, notificationId, open, flags))
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setOngoing(true)
+            .addAction(button("prev", "上一首", android.R.drawable.ic_media_previous))
+            .addAction(if (Deck.playing) button("play", "暂停", android.R.drawable.ic_media_pause)
+                else button("play", "继续", android.R.drawable.ic_media_play))
+            .addAction(button("next", "下一首", android.R.drawable.ic_media_next))
+            .addAction(button("close", "关闭", android.R.drawable.ic_menu_close_clear_cancel))
+            .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
+            .build()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onDestroy() {
+        active = null
+        scope.cancel()
+        if (Deck.service === this) { Deck.service = null; Deck.close() }
+        player.release()
+        session.release()
+        super.onDestroy()
+    }
+}

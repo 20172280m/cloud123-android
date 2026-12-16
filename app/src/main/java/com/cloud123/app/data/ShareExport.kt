@@ -1,0 +1,39 @@
+package com.cloud123.app.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import java.io.File
+
+/**
+ * 分享 CSV 落盘：Android 10+ 直接写系统「下载」目录（MediaStore，免权限）；
+ * 旧系统回退到应用外部目录，返回给 UI 的路径用于提示。
+ */
+object ShareExport {
+    const val FILE_NAME = "123pan_my_shares.csv"
+
+    fun writeToDownloads(context: Context, content: String): String {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, FILE_NAME)
+                put(MediaStore.Downloads.MIME_TYPE, "text/csv")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("无法创建下载文件")
+            resolver.openOutputStream(uri)?.use { output -> output.write(bytes) }
+                ?: throw IllegalStateException("无法写入下载文件")
+            return "下载/$FILE_NAME"
+        }
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: context.filesDir
+        if (!dir.exists()) dir.mkdirs()
+        val file = File(dir, FILE_NAME)
+        file.writeBytes(bytes)
+        return file.absolutePath
+    }
+}

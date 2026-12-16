@@ -1,0 +1,338 @@
+package com.cloud123.app.data
+
+import com.cloud123.app.core.ApiException
+import com.cloud123.app.data.remote.OpenApiClient
+import com.cloud123.app.model.PanFile
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+
+/**
+ * 分享域：列表（游标透传 + 服务端搜索）、逐文件创建/复用、取消、CSV 导出。
+ * 口径与鸿蒙端 openapi/ShareApi.ets + CloudRepository.createSharesForFiles 一致。
+ */
+data class ShareRecord(
+    val shareId: String,
+    val shareName: String,
+    val shareKey: String,
+    val sharePwd: String,
+    val fileCount: Int,
+    val createdAt: Long,
+    val expiration: String = "",
+    val expired: Boolean = false,
+    val previewCount: Int,
+    val downloadCount: Int,
+    val saveCount: Int,
+    val fileIds: List<String> = emptyList(),
+) {
+    /** 不带提取码的规范链接，CSV 第一列同口径。 */
+    val plainUrl: String get() = ShareApi.shareUrl(shareKey, "")
+
+    /** 带提取码的链接。 */
+    val url: String get() = ShareApi.shareUrl(shareKey, sharePwd)
+
+    /** 已失效 / 永久有效 / 限时有效。 */
+    val typeLabel: String get() = when {
+        expired -> "已失效"
+        expiration.isBlank() || expiration.startsWith("2099") -> "永久有效"
+        else -> "限时有效"
+    }
+}
+
+data class SharePage(
+    val records: List<ShareRecord>,
+    /** 服务端 Next 游标原样透传；空串表示没有下一页。 */
+    val nextCursor: String,
+    val hasMore: Boolean,
+)
+
+/** 全量翻页结果；complete=false 表示中途失败，只含已读到的部分。 */
+data class SharesFetchResult(
+    val records: List<ShareRecord>,
+    val complete: Boolean,
+)
+
+/** 单文件分享结果：同名且只有该文件 id 时复用，否则新建。 */
+data class ShareResultItem(
+    val name: String,
+    val url: String,
+    val copyText: String,
+    val reused: Boolean,
+    val fileId: String = "",
+)
+
+class ShareApi(private val client: OpenApiClient) {
+
+    /**
+     * GET /share/list：服务端按 share_id 倒序；Next 为不透明游标必须原样透传。
+     * 搜索走服务端 SearchData（与网页端一致的 shareListFile）。
+     */
+    suspend fun list(cursor: String = "", keyword: String = "", limit: Int = PAGE_LIMIT): SharePage {
+        val query = linkedMapOf(
+            "driveId" to "0",
+            "limit" to limit.toString(),
+            "next" to cursor.ifEmpty { "0" },
+            "orderBy" to "share_id",
+            "orderDirection" to "desc",
+            "operateType" to "1",
+        )
+        val trimmed = keyword.trim()
+        if (trimmed.isNotEmpty()) {
+            query["event"] = "shareListFile"
+            query["SearchData"] = trimmed
+        }
+        val data = client.get("/share/list", query)
+            ?: throw ApiException("分享列表未返回数据")
+        val batch = data.arrayAny("InfoList", "infoList")
+        val records = batch.mapNotNull { element -> element.toShareRecord() }
+        val next = data.stringAny("Next", "next").ifBlank { "-1" }
+        val hasMore = batch.isNotEmpty() && next.isNotEmpty() && next != "-1"
+        return SharePage(records, if (hasMore) next else "", hasMore)
+    }
+
+    private fun JsonElement.toShareRecord(): ShareRecord? {
+        val item = this as? JsonObject ?: return null
+        val key = item.stringAny("ShareKey", "shareKey")
+            .ifBlank {
+                (item["ShareKeyList"] as? JsonArray)
+                    ?.firstOrNull()
+                    ?.let { it as? JsonPrimitive }
+                    ?.contentOrNull
+                    .orEmpty()
+            }
+        if (key.isBlank()) return null
+        val expiredFlag = item.boolAny("Expired", "expired") ||
+            item.intAny("Status", "status") == 2
+        return ShareRecord(
+            shareId = item.stringAny("ShareId", "shareId"),
+            shareName = item.stringAny("ShareName", "shareName"),
+            shareKey = key,
+            sharePwd = item.stringAny("SharePwd", "sharePwd"),
+            fileCount = item.intAny("FileCount", "fileCount").takeIf { it > 0 } ?: 1,
+            createdAt = parseDateTime(item.stringAny("CreateAt", "createAt")),
+            expiration = item.stringAny("Expiration", "expiration"),
+            expired = expiredFlag,
+            previewCount = item.intAny("PreviewCount", "previewCount"),
+            downloadCount = item.intAny("DownloadCount", "downloadCount"),
+            saveCount = item.intAny("SaveCount", "saveCount"),
+            fileIds = item.fileIdsOf(),
+        )
+    }
+
+    /** FileIdList 实测为逗号分隔字符串，也兼容数字数组与 {FileId} 对象数组。 */
+    private fun JsonObject.fileIdsOf(): List<String> {
+        val raw = this["FileIdList"] ?: this["fileIdList"] ?: return emptyList()
+        if (raw is JsonPrimitive) {
+            return raw.contentOrNull.orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        }
+        val array = raw as? JsonArray ?: return emptyList()
+        return array.mapNotNull { entry ->
+            when (entry) {
+                is JsonPrimitive -> entry.contentOrNull?.takeIf { it.isNotBlank() }
+                is JsonObject -> entry.longAny("FileId", "fileId").takeIf { it > 0 }?.toString()
+                else -> null
+            }
+        }
+    }
+
+    suspend fun cancel(shareId: String) {
+        val body = buildJsonObject {
+            put("shareInfoList", buildJsonArray { add(buildJsonObject { put("shareId", shareId.toLongOrNull() ?: 0L) }) })
+            put("driveId", 0)
+            put("event", "shareCancel")
+            put("isPayShare", false)
+            put("operatePlace", 1)
+            put("shareId", shareId.toLongOrNull() ?: 0L)
+        }
+        client.post("/share/delete", body)
+    }
+
+    /** 返回 shareKey；链接由 UI 拼成 https://www.123865.com/s/{key}?pwd=。 */
+    suspend fun create(name: String, fileIds: List<String>, password: String): String {
+        if (fileIds.isEmpty()) throw ApiException("没有可分享的文件")
+        val body = buildJsonObject {
+            put("fileIdList", fileIds.joinToString(","))
+            put("shareName", name)
+            put("sharePwd", password)
+            put("expiration", "2099-12-12T08:00:00+08:00")
+            put("driveId", 0)
+            put("event", "shareCreate")
+            put("fileNum", fileIds.size)
+            put("fillPwdSwitch", 0)
+            put("isPayShare", false)
+            put("renameVisible", false)
+            put("shareModality", 4)
+            put("trafficLimitSwitch", 1)
+            put("trafficSwitch", 1)
+        }
+        val data = client.post("/share/create", body)
+            ?: throw ApiException("创建分享失败：接口未返回数据")
+        val key = data.stringAny("ShareKey", "shareKey")
+            .ifBlank { (data["Info"] as? JsonObject)?.stringAny("ShareKey", "shareKey").orEmpty() }
+        if (key.isBlank()) throw ApiException("创建分享未返回分享链接")
+        return key
+    }
+
+    /**
+     * 仅复用同名且只含当前文件 ID 的有效分享，避免单项分享带出其他文件。
+     * 否则新建永久分享（2099 到期、4 位随机提取码）。每处理完一个立即回调，UI 渐进展示。
+     */
+    suspend fun createSharesForFiles(
+        files: List<PanFile>,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+        onResult: ((ShareResultItem) -> Unit)? = null,
+    ): List<ShareResultItem> {
+        val results = mutableListOf<ShareResultItem>()
+        val byName = mutableMapOf<String, List<ShareRecord>>()
+        var done = 0
+        for (file in files) {
+            val candidates = byName.getOrPut(file.name) { listSharesByName(file.name) }
+            val existing = candidates.firstOrNull { record ->
+                !record.expired && record.shareName == file.name && record.fileCount == 1 && record.fileIds.singleOrNull() == file.id
+            }
+            val url: String
+            val reused: Boolean
+            if (existing != null) {
+                url = ShareApi.shareUrl(existing.shareKey, existing.sharePwd)
+                reused = true
+            } else {
+                val password = randomPassword(PASSWORD_LENGTH)
+                val shareKey = create(file.name, listOf(file.id), password)
+                url = ShareApi.shareUrl(shareKey, password)
+                reused = false
+            }
+            val item = ShareResultItem(
+                name = file.name,
+                url = url,
+                copyText = copyText(file.name, url),
+                reused = reused,
+                fileId = file.id,
+            )
+            results += item
+            onResult?.invoke(item)
+            done += 1
+            onProgress?.invoke(done, files.size)
+        }
+        return results
+    }
+
+    /** 服务端按分享名搜索（复用检查），候选极少，最多 20 页。 */
+    private suspend fun listSharesByName(name: String): List<ShareRecord> {
+        val all = mutableListOf<ShareRecord>()
+        var cursor = ""
+        var page = 0
+        while (page < NAME_SEARCH_MAX_PAGES) {
+            val result = list(cursor, name)
+            all += result.records
+            if (!result.hasMore || result.nextCursor == cursor) break
+            cursor = result.nextCursor
+            page += 1
+            delay(PAGE_DELAY_MS)
+        }
+        return all
+    }
+
+    /** 导出用全量拉取：单页 500、页间停顿防限流；单页失败保留已读内容。 */
+    suspend fun listAll(keyword: String = ""): SharesFetchResult {
+        val all = mutableListOf<ShareRecord>()
+        var cursor = ""
+        val cursors = mutableSetOf<String>()
+        repeat(MAX_PAGES) {
+            val result = try {
+                list(cursor, keyword, EXPORT_PAGE_LIMIT)
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException || error is com.cloud123.app.core.AuthExpiredException) throw error
+                return SharesFetchResult(all, complete = false)
+            }
+            all += result.records
+            if (!result.hasMore) return SharesFetchResult(all, complete = true)
+            if (result.nextCursor == cursor || !cursors.add(result.nextCursor)) return SharesFetchResult(all, complete = false)
+            cursor = result.nextCursor
+            delay(PAGE_DELAY_MS)
+        }
+        return SharesFetchResult(all, complete = false)
+    }
+
+    private fun JsonObject.arrayAny(vararg keys: String): List<JsonElement> {
+        for (key in keys) {
+            val array = this[key] as? JsonArray
+            if (array != null) return array
+        }
+        return emptyList()
+    }
+
+    companion object {
+        const val PAGE_LIMIT = 200
+        const val EXPORT_PAGE_LIMIT = 500
+        const val NAME_SEARCH_MAX_PAGES = 20
+        const val MAX_PAGES = 200
+        const val PAGE_DELAY_MS = 600L
+        private const val PASSWORD_LENGTH = 4
+        private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        private val CSV_HEADERS = listOf(
+            "名称", "分享链接", "提取码", "带密码链接", "预览人数", "下载人数", "转存人数", "创建时间", "过期时间",
+        )
+
+        fun randomPassword(length: Int = PASSWORD_LENGTH): String {
+            val size = length.coerceAtLeast(1)
+            return buildString(size) {
+                repeat(size) { append(ALPHABET.random()) }
+            }
+        }
+
+        fun shareUrl(shareKey: String, password: String): String {
+            val key = shareKey.trim()
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .substringAfterLast('/')
+                .removeSuffix(".html")
+            val base = "https://www.123865.com/s/$key"
+            return if (password.isBlank()) base else "$base?pwd=$password"
+        }
+
+        fun copyText(name: String, url: String): String = "🎬：$name\n🔗：$url"
+
+        /** 导出 CSV：列与鸿蒙 common/ShareExport.ets 逐字一致，带 UTF-8 BOM。 */
+        fun buildCsv(records: List<ShareRecord>): String {
+            val rows = records.mapNotNull { record ->
+                val link = record.plainUrl
+                if (link.isBlank()) return@mapNotNull null
+                listOf(
+                    record.shareName,
+                    link,
+                    record.sharePwd,
+                    record.url,
+                    record.previewCount.toString(),
+                    record.downloadCount.toString(),
+                    record.saveCount.toString(),
+                    if (record.createdAt > 0) formatDateTime(record.createdAt) else "",
+                    record.expiration,
+                ).joinToString(",") { csvCell(it) }
+            }
+            return "\uFEFF" + CSV_HEADERS.joinToString(",") + "\n" +
+                rows.joinToString("\n") + if (rows.isNotEmpty()) "\n" else ""
+        }
+
+        private fun csvCell(value: String): String {
+            val text = value.replace("\"", "\"\"")
+            return if (text.contains(',') || text.contains('"') || text.contains('\n')) {
+                "\"$text\""
+            } else {
+                text
+            }
+        }
+
+        private fun formatDateTime(timestamp: Long): String =
+            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
+                .format(java.util.Date(timestamp))
+    }
+}

@@ -1,0 +1,161 @@
+package com.cloud123.app.ui.trash
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.cloud123.app.data.FileApi
+import com.cloud123.app.model.PanFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+
+data class TrashUiState(
+    val items: List<PanFile> = emptyList(),
+    val loading: Boolean = true,
+    val refreshing: Boolean = false,
+    val loadingMore: Boolean = false,
+    val hasMore: Boolean = false,
+    val error: String = "",
+    val filter: String = "",
+    val selectionMode: Boolean = false,
+    val selectedIds: Set<String> = emptySet(),
+    val busy: Boolean = false,
+    val actionError: String = "",
+) {
+    val visibleItems: List<PanFile>
+        get() = if (filter.isBlank()) items else items.filter { it.name.contains(filter, ignoreCase = true) }
+}
+
+/** 回收站：列表 / 还原 / 彻底删除 / 清空，选择集与文件页同口径。 */
+class TrashViewModel(private val api: FileApi) : ViewModel() {
+    var state by mutableStateOf(TrashUiState())
+        private set
+
+    private var page = 1
+    private var job: Job? = null
+    private var moreJob: Job? = null
+    private var generation = 0
+
+    fun reload() = load(reset = true, refreshing = false)
+
+    fun refresh() = load(reset = true, refreshing = true)
+
+    fun loadMore() {
+        val current = state
+        if (current.loading || current.refreshing || current.loadingMore || !current.hasMore) return
+        val token = generation
+        val requestedPage = page
+        state = state.copy(loadingMore = true)
+        moreJob = viewModelScope.launch {
+            try {
+                val result = api.trashList(requestedPage)
+                if (token != generation) return@launch
+                val merged = com.cloud123.app.data.FilePagination.append(state.items, result, requestedPage)
+                page = result.nextPage
+                state = state.copy(items = merged, hasMore = result.hasMore, loadingMore = false)
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                if (token == generation) state = state.copy(loadingMore = false, hasMore = false, error = error.message ?: "回收站分页失败")
+            }
+        }
+    }
+
+    fun setFilter(text: String) {
+        state = state.copy(filter = text)
+    }
+
+    fun toggleSelection(file: PanFile) {
+        val next = if (file.id in state.selectedIds) state.selectedIds - file.id else state.selectedIds + file.id
+        state = state.copy(selectionMode = next.isNotEmpty(), selectedIds = next)
+    }
+
+    fun enterSelection(file: PanFile) {
+        state = state.copy(selectionMode = true, selectedIds = setOf(file.id))
+    }
+
+    fun selectAll() {
+        state = state.copy(selectionMode = true, selectedIds = state.visibleItems.map { it.id }.toSet())
+    }
+
+    fun clearSelection() {
+        state = state.copy(selectionMode = false, selectedIds = emptySet())
+    }
+
+    fun restore(ids: List<String> = state.selectedIds.toList(), onResult: (Result<Unit>) -> Unit = {}) {
+        if (ids.isEmpty() || state.busy) return
+        mutate({ api.restore(ids) }, onResult)
+    }
+
+    fun deleteForever(ids: List<String> = state.selectedIds.toList(), onResult: (Result<Unit>) -> Unit = {}) {
+        if (ids.isEmpty() || state.busy) return
+        mutate({ api.deleteForever(ids) }, onResult)
+    }
+
+    fun clearAll(onResult: (Result<Unit>) -> Unit = {}) {
+        if (state.busy) return
+        mutate({ api.clearTrash() }, onResult)
+    }
+
+    /** 安全验证通过后的带 vCode 重试，由 SafetyVerifySheet 直接 await。 */
+    suspend fun deleteForeverVerified(ids: List<String>, vCode: String): Result<Unit> =
+        perform { api.deleteForever(ids, vCode) }
+
+    suspend fun clearAllVerified(vCode: String): Result<Unit> =
+        perform { api.clearTrash(vCode) }
+
+    private fun mutate(block: suspend () -> Unit, onResult: (Result<Unit>) -> Unit) {
+        if (state.busy) return
+        viewModelScope.launch { onResult(perform(block)) }
+    }
+
+    private suspend fun perform(block: suspend () -> Unit): Result<Unit> {
+        state = state.copy(busy = true, actionError = "")
+        try {
+            val result = try { Result.success(block()) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { Result.failure(error) }
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            state = state.copy(actionError = result.exceptionOrNull()?.message.orEmpty())
+            if (result.isSuccess) {
+                state = state.copy(selectionMode = false, selectedIds = emptySet())
+                reload()
+            }
+            return result
+        } finally { state = state.copy(busy = false) }
+    }
+
+    private fun load(reset: Boolean, refreshing: Boolean) {
+        val token = ++generation
+        moreJob?.cancel(); job?.cancel()
+        page = 1
+        state = state.copy(loading = !refreshing, refreshing = refreshing, loadingMore = false, error = "", actionError = "")
+        job = viewModelScope.launch {
+            runCatching { api.trashList(1) }
+                .onSuccess { result ->
+                    if (token != generation) return@onSuccess
+                    page = result.nextPage
+                    val remaining = state.selectedIds.intersect(result.files.map { it.id }.toSet())
+                    state = state.copy(
+                        items = result.files,
+                        hasMore = result.hasMore,
+                        loading = false,
+                        refreshing = false,
+                        selectedIds = remaining,
+                        selectionMode = state.selectionMode && remaining.isNotEmpty(),
+                    )
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    if (token != generation) return@onFailure
+                    state = state.copy(
+                        loading = false,
+                        refreshing = false,
+                        error = error.message?.takeIf { it.isNotBlank() } ?: "加载失败",
+                    )
+                }
+        }
+    }
+}

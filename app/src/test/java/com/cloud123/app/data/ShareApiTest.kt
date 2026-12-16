@@ -1,0 +1,68 @@
+package com.cloud123.app.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ShareApiTest {
+
+    private fun record(
+        name: String = "电影.mkv",
+        key: String = "abcd",
+        pwd: String = "K9X2",
+        expiration: String = "2099-12-12T08:00:00+08:00",
+        expired: Boolean = false,
+    ) = ShareRecord(
+        shareId = "1",
+        shareName = name,
+        shareKey = key,
+        sharePwd = pwd,
+        fileCount = 1,
+        createdAt = 0,
+        expiration = expiration,
+        expired = expired,
+        previewCount = 2,
+        downloadCount = 3,
+        saveCount = 4,
+        fileIds = listOf("42"),
+    )
+
+    @Test
+    fun shareUrlUsesCanonicalOriginAndPassword() {
+        assertEquals("https://www.123865.com/s/abcd", ShareApi.shareUrl("abcd", ""))
+        assertEquals("https://www.123865.com/s/abcd?pwd=K9X2", ShareApi.shareUrl("abcd", "K9X2"))
+        assertEquals("https://www.123865.com/s/abcd", ShareApi.shareUrl("https://www.123.com/s/abcd.html", ""))
+    }
+
+    @Test
+    fun copyTextMatchesHarmonyFormat() {
+        assertEquals("🎬：电影.mkv\n🔗：https://www.123865.com/s/abcd?pwd=K9X2",
+            ShareApi.copyText("电影.mkv", "https://www.123865.com/s/abcd?pwd=K9X2"))
+    }
+
+    @Test
+    fun typeLabelDistinguishesPermanentLimitedAndExpired() {
+        assertEquals("永久有效", record().typeLabel)
+        assertEquals("限时有效", record(expiration = "2026-12-31T23:59:59+08:00").typeLabel)
+        assertEquals("已失效", record(expired = true).typeLabel)
+    }
+
+    @Test
+    fun csvHasBomHeadersAndBothLinks() {
+        val csv = ShareApi.buildCsv(listOf(record(name = "a,b.mkv")))
+        assertTrue(csv.startsWith("\uFEFF名称,分享链接,提取码,带密码链接"))
+        assertTrue(csv.contains("\"a,b.mkv\""))
+        assertTrue(csv.contains("https://www.123865.com/s/abcd,K9X2"))
+        assertTrue(csv.contains("https://www.123865.com/s/abcd?pwd=K9X2"))
+        assertTrue(csv.contains(",2,3,4,"))
+    }
+
+    @Test
+    fun randomPasswordUsesFourAlphanumerics() {
+        repeat(20) {
+            val password = ShareApi.randomPassword(4)
+            assertEquals(4, password.length)
+            assertTrue(password.all { it.isUpperCase() || it.isDigit() })
+        }
+    }
+}

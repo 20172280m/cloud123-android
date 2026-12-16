@@ -1,0 +1,463 @@
+package com.cloud123.app.ui.archive
+
+import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.theme.MiuixSymbols
+import top.yukonga.miuix.kmp.basic.BreadcrumbBar
+import top.yukonga.miuix.kmp.basic.BreadcrumbItem
+import top.yukonga.miuix.kmp.basic.TextFieldDefaults
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.cloud123.app.ui.components.PageScaffold
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.cloud123.app.AppGraph
+import com.cloud123.app.core.formatSize
+import com.cloud123.app.data.ArchiveListResult
+import com.cloud123.app.data.ArchiveNode
+import com.cloud123.app.data.ArchivePasswordRequired
+import com.cloud123.app.model.Crumb
+import com.cloud123.app.model.PanFile
+import com.cloud123.app.model.rootCrumb
+import com.cloud123.app.ui.components.FileTypeIcon
+import com.cloud123.app.ui.files.MovePickerSheet
+import com.cloud123.app.ui.components.SelectionCheck
+import com.cloud123.app.ui.theme.Control
+import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.Radius
+import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.launch
+
+/** 云解压：列包内文件树 → 勾选 → 选目标目录 → 提交并轮询。 */
+@Composable
+fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit = {}) {
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf<ArchiveListResult?>(null) }
+    var path by remember { mutableStateOf<List<ArchiveNode>>(emptyList()) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var password by remember { mutableStateOf("") }
+    var needPassword by remember { mutableStateOf(false) }
+    var passwordInput by remember { mutableStateOf("") }
+    var passwordError by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    var target by remember { mutableStateOf<Crumb>(rootCrumb()) }
+    var showPicker by remember { mutableStateOf(false) }
+    var toast by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    fun showToast(message: String) {
+        toast = message
+        onToast(message)
+    }
+
+    fun load(pwd: String) {
+        loading = true
+        error = ""
+        scope.launch {
+            runCatching { AppGraph.archives.list(file.id, pwd) }
+                .onSuccess {
+                    result = it
+                    password = pwd
+                    needPassword = false
+                    passwordError = ""
+                    loading = false
+                }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    loading = false
+                    if (it is ArchivePasswordRequired) {
+                        needPassword = true
+                        passwordError = ""
+                    } else {
+                        error = it.message ?: "获取压缩包列表失败"
+                    }
+                }
+        }
+    }
+
+    LaunchedEffect(file.id) { load("") }
+    LaunchedEffect(toast) {
+        if (toast.isNotEmpty()) {
+            kotlinx.coroutines.delay(2000)
+            toast = ""
+        }
+    }
+
+    val allNodes = result?.nodes.orEmpty()
+    val level = path.fold(allNodes) { nodes, node -> nodes.firstOrNull { it.key == node.key }?.children.orEmpty() }
+    val levelKeys = level.map { it.key }
+    val allSelected = levelKeys.isNotEmpty() && levelKeys.all { it in selected }
+
+    fun toggle(node: ArchiveNode) {
+        selected = if (node.key in selected) selected - node.key else selected + node.key
+    }
+
+    fun toggleAll() {
+        selected = if (allSelected) selected - levelKeys.toSet() else selected + levelKeys.toSet()
+    }
+
+    fun collect(nodes: List<ArchiveNode>, out: MutableList<kotlinx.serialization.json.JsonObject>) {
+        for (node in nodes) {
+            if (node.key in selected) out += node.payload else collect(node.children, out)
+        }
+    }
+
+    fun back() {
+        if (path.isNotEmpty()) path = path.dropLast(1) else onClose()
+    }
+    BackHandler { back() }
+
+    ArchiveContent(
+        file = file,
+        path = path,
+        allNodes = allNodes,
+        level = level,
+        selected = selected,
+        allSelected = allSelected,
+        loading = loading,
+        error = error,
+        submitting = submitting,
+        target = target,
+        toast = toast,
+        back = ::back,
+        onPath = { path = it },
+        toggleAll = ::toggleAll,
+        toggle = ::toggle,
+        onRetry = { load(password) },
+        onPick = { showPicker = true },
+        onExtract = {
+            submitting = true
+            val payloads = mutableListOf<kotlinx.serialization.json.JsonObject>()
+            collect(allNodes, payloads)
+            scope.launch {
+                runCatching {
+                    AppGraph.archives.uncompress(
+                        fileId = file.id,
+                        password = password,
+                        targetFileId = target.id,
+                        payloads = payloads,
+                        taskId = result?.taskId ?: 0L,
+                    )
+                }.onSuccess {
+                    submitting = false
+                    showToast("解压完成，文件已保存到「${target.name}」")
+                }.onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    submitting = false
+                    showToast(it.message ?: "解压失败")
+                }
+            }
+        },
+    )
+
+    if (showPicker) {
+        MovePickerSheet(
+            fileName = file.name,
+            startCrumbs = listOf(rootCrumb()),
+            busy = false,
+            serverError = "",
+            onDismiss = { showPicker = false },
+            onMove = { id ->
+                target = Crumb(id, if (id == "0") "全部文件" else "已选目录")
+                showPicker = false
+            },
+            title = "解压至",
+            confirmText = "解压到这里",
+        )
+    }
+
+    if (needPassword) {
+        OverlayDialog(
+            show = true,
+            title = "请输入压缩包密码",
+            onDismissRequest = { if (!submitting) needPassword = false },
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    Column {
+                        TextField(
+                            value = passwordInput,
+                            onValueChange = { passwordInput = it; passwordError = "" },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            label = "压缩包密码",
+                            useLabelAsPlaceholder = true,
+                            colors = TextFieldDefaults.textFieldColors(borderColor = if (passwordError.isNotBlank()) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary),
+                        )
+                        if (passwordError.isNotBlank()) {
+                            Spacer(Modifier.height(Space.xxs))
+                            Text(passwordError, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                        }
+                        if (error.isNotBlank()) {
+                            Spacer(Modifier.height(Space.xxs))
+                            Text(error, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.weight(1f)) {
+                        TextButton(modifier = Modifier.fillMaxWidth(), 
+                            text = "取消",
+                            onClick = { needPassword = false },
+                            colors = ButtonDefaults.textButtonColors(),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            minWidth = 0.dp,
+                        )
+                    }
+                    Box(Modifier.weight(1f)) {
+                        TextButton(modifier = Modifier.fillMaxWidth(), 
+                            text = "确定",
+                            enabled = passwordInput.isNotBlank(),
+                            onClick = {
+                                passwordError = ""
+                                load(passwordInput)
+                            },
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            minWidth = 0.dp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (submitting) {
+        OverlayDialog(show = true, title = "解压中", onDismissRequest = { }) {
+            Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    Text("正在解压到「${target.name}」，请稍候…")
+                }
+            }
+        }
+    }
+}
+
+private fun countFiles(nodes: List<ArchiveNode>): Int =
+    nodes.sumOf { node -> if (node.isFolder) countFiles(node.children) else 1 }
+
+@Composable
+internal fun ArchiveContent(
+    file: PanFile,
+    path: List<ArchiveNode>,
+    allNodes: List<ArchiveNode>,
+    level: List<ArchiveNode>,
+    selected: Set<String>,
+    allSelected: Boolean,
+    loading: Boolean,
+    error: String,
+    submitting: Boolean,
+    target: Crumb,
+    toast: String,
+    back: () -> Unit,
+    onPath: (List<ArchiveNode>) -> Unit,
+    toggleAll: () -> Unit,
+    toggle: (ArchiveNode) -> Unit,
+    onRetry: () -> Unit,
+    onPick: () -> Unit,
+    onExtract: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+        PageScaffold(
+            title = "云解压",
+            onBack = { back() },
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
+                Text(
+                    text = file.name,
+                    fontSize = FontSize.caption,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (path.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BreadcrumbBar(
+                        items = listOf(BreadcrumbItem(path = "/", text = "压缩包根目录")) +
+                            path.map { BreadcrumbItem(path = it.key, text = it.name) },
+                        onItemClick = { index -> onPath(path.take(index)) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (level.isNotEmpty()) {
+                        TextButton(
+                            text = if (allSelected) "取消全选" else "全选",
+                            onClick = { toggleAll() },
+                            colors = ButtonDefaults.textButtonColors(
+                                color = Color.Transparent,
+                                textColor = MiuixTheme.colorScheme.primary,
+                                disabledColor = Color.Transparent,
+                            ),
+                            insideMargin = PaddingValues(Space.xxs),
+                            minWidth = 0.dp,
+                            minHeight = 34.dp,
+                        )
+                    }
+                }
+            } else if (level.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "共 ${countFiles(allNodes)} 个文件",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = if (allSelected) "取消全选" else "全选",
+                        onClick = { toggleAll() },
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color.Transparent,
+                            textColor = MiuixTheme.colorScheme.primary,
+                            disabledColor = Color.Transparent,
+                        ),
+                        insideMargin = PaddingValues(Space.xxs),
+                        minWidth = 0.dp,
+                        minHeight = 34.dp,
+                    )
+                }
+            }
+
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(26.dp),
+                            strokeWidth = 2.dp,
+                            colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                                foregroundColor = MiuixTheme.colorScheme.primary,
+                            ),
+                            size = 26.dp,
+                        )
+                        Spacer(Modifier.height(Space.sm))
+                        Text("正在读取压缩包…", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                }
+                error.isNotEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(error, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        TextButton(
+                            text = "重试",
+                            onClick = onRetry,
+                            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            minWidth = 0.dp,
+                        )
+                    }
+                }
+                level.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("压缩包内没有可显示的文件", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+                else -> LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(bottom = 90.dp),
+                ) {
+                    items(level, key = { it.key }) { node ->
+                        if (node.isFolder) {
+                            ArrowPreference(
+                                title = node.name,
+                                summary = "文件夹 · ${node.children.size} 项",
+                                startAction = { Icon(MiuixSymbols.compress, null, Modifier.padding(end = Space.sm)) },
+                                onClick = { onPath(path + node) },
+                            )
+                        } else {
+                            BasicComponent(
+                                title = node.name,
+                                summary = formatSize(node.size),
+                                startAction = {
+                                    FileTypeIcon(fileName = node.name, size = 44.dp)
+                                    Spacer(Modifier.width(Space.sm))
+                                },
+                                endActions = { SelectionCheck(node.key in selected) { toggle(node) } },
+                                onClick = { toggle(node) },
+                            )
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = Space.md + 44.dp + Space.sm, end = Space.md),
+                            thickness = Control.hairline,
+                            color = MiuixTheme.colorScheme.dividerLine,
+                        )
+                    }
+                }
+            }
+
+            if (!loading && error.isEmpty() && level.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm)) {
+                    ArrowPreference(
+                        title = "解压至",
+                        summary = target.name,
+                        startAction = { Icon(MiuixSymbols.compress, null, Modifier.padding(end = 12.dp), tint = MiuixTheme.colorScheme.primary) },
+                        endActions = { Text("选择目录", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        onClick = onPick,
+                    )
+                    TextButton(
+                        text = when {
+                            submitting -> "解压中…"
+                            selected.isEmpty() -> "请勾选要解压的文件"
+                            else -> "解压 ${selected.size} 项"
+                        },
+                        onClick = onExtract,
+                        modifier = Modifier.fillMaxWidth().height(Control.buttonHeight),
+                        enabled = !submitting && selected.isNotEmpty(),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        insideMargin = PaddingValues(horizontal = 8.dp),
+                        minWidth = 0.dp,
+                    )
+                }
+            }
+        }
+
+        if (toast.isNotEmpty()) {
+            PageMessage(toast, Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp))
+        }
+    }
+}

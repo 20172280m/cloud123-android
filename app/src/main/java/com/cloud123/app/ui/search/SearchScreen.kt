@@ -1,0 +1,939 @@
+package com.cloud123.app.ui.search
+
+import androidx.compose.foundation.lazy.LazyListState
+import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.theme.MiuixSymbols
+import top.yukonga.miuix.kmp.basic.Button
+import com.cloud123.app.ui.files.SelectionTopBar
+import androidx.compose.foundation.layout.navigationBarsPadding
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.ui.graphics.Color
+import com.cloud123.app.ui.components.CloudSearch
+import com.cloud123.app.ui.components.PageScaffold
+import com.cloud123.app.ui.components.FullScreenLayer
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.lifecycle.viewmodel.initializer
+import com.cloud123.app.AppGraph
+import com.cloud123.app.core.SearchHistoryStore
+import com.cloud123.app.data.LocalLibraryStore
+import com.cloud123.app.data.TagRecord
+import com.cloud123.app.model.FileTypeFilter
+import com.cloud123.app.model.PanFile
+import com.cloud123.app.model.rootCrumb
+import com.cloud123.app.ui.components.FileListRow
+import com.cloud123.app.ui.files.BatchDeleteSheet
+import com.cloud123.app.ui.files.BatchMoreSheet
+import com.cloud123.app.ui.files.DeleteConfirmSheet
+import com.cloud123.app.ui.files.SelectionBottomBar
+import com.cloud123.app.ui.files.FileActionSheet
+import com.cloud123.app.ui.files.FileDetailSheet
+import com.cloud123.app.ui.files.FastlinkSheet
+import com.cloud123.app.ui.files.MovePickerSheet
+import com.cloud123.app.ui.files.NameInputSheet
+import com.cloud123.app.ui.files.SafeBoxMoveSheet
+import com.cloud123.app.ui.files.ShareSheet
+import com.cloud123.app.ui.library.TagPickerSheet
+import com.cloud123.app.ui.rename.BatchRenameScreen
+import com.cloud123.app.ui.safebox.SafeBoxSession
+import com.cloud123.app.ui.theme.Control
+import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.Radius
+import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private sealed interface SearchSheet {
+    data class Actions(val file: PanFile) : SearchSheet
+    data class Detail(val file: PanFile) : SearchSheet
+    data class Rename(val file: PanFile) : SearchSheet
+    data class Move(val file: PanFile) : SearchSheet
+    data class Delete(val file: PanFile) : SearchSheet
+    data class Share(val file: PanFile) : SearchSheet
+    data class BatchShare(val files: List<PanFile>) : SearchSheet
+    data object BatchMove : SearchSheet
+    data class BatchCopy(val files: List<PanFile>) : SearchSheet
+    data class BatchMore(val files: List<PanFile>) : SearchSheet
+    data object BatchDelete : SearchSheet
+    data class BatchTags(val files: List<PanFile>) : SearchSheet
+}
+
+/** 整页搜索：返回 + 搜索框 + 历史词 + 结果列表（结果复用文件行的图标与操作）。 */
+@Composable
+fun SearchScreen(
+    onClose: () -> Unit,
+    onOpenFolder: (PanFile) -> Unit = {},
+    onOrganize: (List<PanFile>) -> Unit = {},
+) {
+    val vm: SearchViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer { SearchViewModel(AppGraph.files, SearchHistoryStore(AppGraph.appContext)) }
+        },
+    )
+    val state = vm.state
+    var zyQuery by remember { mutableStateOf<String?>(null) }
+    zyQuery?.let { keyword -> com.cloud123.app.ui.zy.ZySearch(keyword) { zyQuery = null } }
+    val listState = rememberLazyListState()
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    var sheet by remember { mutableStateOf<SearchSheet?>(null) }
+    var toast by remember { mutableStateOf("") }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
+    val scope = rememberCoroutineScope()
+    val selectedFiles = state.results.filter { it.id in selectedIds }
+    val tags = LocalLibraryStore.tags().take(10)
+    var batchRenameFiles by remember { mutableStateOf<List<PanFile>?>(null) }
+    var safeBoxTargets by remember { mutableStateOf<List<PanFile>>(emptyList()) }
+    var safeBoxBusy by remember { mutableStateOf(false) }
+    var safeBoxError by remember { mutableStateOf("") }
+
+    fun closeSheet() {
+        sheet = null
+    }
+
+    fun download(file: PanFile) {
+        AppGraph.downloads.enqueue(file)
+            .onSuccess { toast = "已加入下载" }
+            .onFailure { toast = it.message ?: "下载失败" }
+    }
+
+    fun moveToSafeBox(files: List<PanFile>, password: String? = null) {
+        if (files.isEmpty() || safeBoxBusy) return
+        scope.launch {
+            safeBoxBusy = true
+            safeBoxError = ""
+            val result = runCatching {
+                val boxId = if (SafeBoxSession.unlocked) {
+                    SafeBoxSession.fileId
+                } else {
+                    AppGraph.safeBox.unlock(password.orEmpty()).also { SafeBoxSession.fileId = it }
+                }
+                AppGraph.files.move(files.map { it.id }, boxId.toString())
+            }
+            safeBoxBusy = false
+            result.onSuccess {
+                safeBoxTargets = emptyList()
+                selectedIds = emptySet()
+                toast = "已移入保险箱 ${files.size} 项"
+                vm.search()
+            }.onFailure {
+                safeBoxError = it.message ?: "移入保险箱失败"
+            }
+        }
+    }
+
+    LaunchedEffect(state.query) {
+        selectedIds = emptySet()
+        val text = state.query
+        if (text.isBlank() || state.searched) return@LaunchedEffect
+        delay(320)
+        // A history tap starts an immediate request; don't send the same request again
+        // when the debounce window expires.
+        if (vm.state.query == text && !vm.state.searched) vm.search(text)
+    }
+
+    LaunchedEffect(listState, state.results.size, state.hasMore) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            .collect { last -> if (last >= vm.state.results.size - 4) vm.loadMore() }
+    }
+
+    BackHandler {
+        if (selectedIds.isNotEmpty()) selectedIds = emptySet() else onClose()
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+        SearchContent(
+            state = state,
+            selectedIds = selectedIds,
+            tags = tags,
+            history = vm.history,
+            listState = listState,
+            onClose = onClose,
+            onOpenFolder = onOpenFolder,
+            onSelection = { selectedIds = it },
+            onActions = { sheet = SearchSheet.Actions(it) },
+            onZy = { zyQuery = it },
+            onRemember = { vm.rememberTerm() },
+            onSearch = { vm.search() },
+            onSearchTerm = { vm.search(it) },
+            onLoadMore = { vm.loadMore() },
+            onRetryMore = { vm.loadMore(retry = true) },
+            onHideKeyboard = { keyboard?.hide() },
+            onSetQuery = vm::setQuery,
+            onSetFileTypeFilter = vm::setFileTypeFilter,
+            onClearHistory = vm::clearHistory,
+        )
+
+        if (selectedIds.isNotEmpty()) {
+            SelectionBottomBar(
+                onMove = { sheet = SearchSheet.BatchMove },
+                onDelete = { sheet = SearchSheet.BatchDelete },
+                onShare = { sheet = SearchSheet.BatchShare(selectedFiles) },
+                onOrganize = { onOrganize(selectedFiles) },
+                onFastlink = { fastlinkTargets = selectedFiles },
+                onMore = { if (selectedFiles.isNotEmpty()) sheet = SearchSheet.BatchMore(selectedFiles) },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding().padding(bottom = 12.dp),
+            )
+        }
+
+        if (toast.isNotEmpty()) {
+            PageMessage(toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp))
+        }
+    }
+
+    LaunchedEffect(toast) {
+        if (toast.isNotEmpty()) {
+            delay(1800)
+            toast = ""
+        }
+    }
+
+    when (val target = sheet) {
+        null -> Unit
+        is SearchSheet.Actions -> FileActionSheet(
+            file = target.file,
+            onDismiss = ::closeSheet,
+            onDetail = { sheet = SearchSheet.Detail(target.file) },
+            onRename = { sheet = SearchSheet.Rename(target.file) },
+            onMove = { sheet = SearchSheet.Move(target.file) },
+            onDelete = { sheet = SearchSheet.Delete(target.file) },
+            onDownload = {
+                val file = target.file
+                closeSheet()
+                download(file)
+            },
+            onShare = { sheet = SearchSheet.Share(target.file) },
+        )
+
+        is SearchSheet.Detail -> FileDetailSheet(
+            file = target.file,
+            location = "搜索结果",
+            onDismiss = ::closeSheet,
+        )
+
+        is SearchSheet.Share -> ShareSheet(
+            files = listOf(target.file),
+            onDismiss = ::closeSheet,
+        )
+
+        is SearchSheet.Rename -> NameInputSheet(
+            title = "重命名",
+            initial = target.file.name,
+            placeholder = "请输入新名称",
+            confirmText = "保存",
+            busy = state.busy,
+            serverError = state.actionError,
+            onDismiss = ::closeSheet,
+            onConfirm = { name ->
+                vm.rename(target.file, name) { result ->
+                    if (result.isSuccess) {
+                        toast = "已重命名"
+                        closeSheet()
+                    }
+                }
+            },
+        )
+
+        is SearchSheet.Move -> MovePickerSheet(
+            fileName = target.file.name,
+            excludeIds = setOf(target.file.id),
+            sourceParentId = target.file.parentId,
+            startCrumbs = listOf(rootCrumb()),
+            busy = state.busy,
+            serverError = state.actionError,
+            onDismiss = ::closeSheet,
+            onMove = { targetId ->
+                vm.move(target.file, targetId) { result ->
+                    if (result.isSuccess) {
+                        toast = "已移动"
+                        closeSheet()
+                    }
+                }
+            },
+        )
+
+        is SearchSheet.BatchShare -> ShareSheet(
+            files = target.files,
+            onDismiss = ::closeSheet,
+        )
+
+        SearchSheet.BatchMove -> MovePickerSheet(
+            fileName = "${selectedIds.size} 个文件",
+            excludeIds = selectedIds,
+            sourceParentId = null,
+            startCrumbs = listOf(rootCrumb()),
+            busy = false,
+            serverError = "",
+            onDismiss = ::closeSheet,
+            onMove = { targetId ->
+                val ids = selectedIds.toList()
+                scope.launch {
+                    val result = try { Result.success(AppGraph.files.move(ids, targetId)) }
+                    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (error: Exception) { Result.failure(error) }
+                    closeSheet()
+                    if (result.isSuccess) {
+                        selectedIds = emptySet()
+                        toast = "已移动 ${ids.size} 项"
+                        vm.search()
+                    } else {
+                        toast = result.exceptionOrNull()?.message ?: "移动失败"
+                    }
+                }
+            },
+        )
+
+        is SearchSheet.BatchCopy -> MovePickerSheet(
+            fileName = "${target.files.size} 个文件",
+            excludeIds = target.files.map { it.id }.toSet(),
+            sourceParentId = null,
+            startCrumbs = listOf(rootCrumb()),
+            busy = false,
+            serverError = "",
+            title = "复制到",
+            confirmText = "复制到这里",
+            onDismiss = ::closeSheet,
+            onMove = { targetId ->
+                val files = target.files
+                scope.launch {
+                    val result = try { Result.success(AppGraph.files.copyBatch(files, targetId)) }
+                    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (error: Exception) { Result.failure(error) }
+                    closeSheet()
+                    if (result.isSuccess) {
+                        selectedIds = emptySet()
+                        toast = "已复制 ${files.size} 项"
+                        vm.search()
+                    } else {
+                        toast = result.exceptionOrNull()?.message ?: "复制失败"
+                    }
+                }
+            },
+        )
+
+        is SearchSheet.BatchMore -> BatchMoreSheet(
+            files = target.files,
+            onDismiss = ::closeSheet,
+            onDownload = {
+                val files = target.files
+                val videos = files.filterNot { it.isFolder }
+                closeSheet()
+                if (videos.isEmpty()) {
+                    toast = "没有可下载的文件"
+                } else {
+                    var ok = 0
+                    var fail = 0
+                    videos.forEach { file ->
+                        AppGraph.downloads.enqueue(file).onSuccess { ok++ }.onFailure { fail++ }
+                    }
+                    toast = if (fail == 0) "已加入下载 $ok 项" else "已加入 $ok 项，$fail 项失败"
+                }
+            },
+            onFavorite = {
+                val result = LocalLibraryStore.addFavorites(target.files)
+                closeSheet()
+                toast = when {
+                    result.added > 0 -> "已收藏 ${result.added} 项"
+                    result.moved > 0 -> "已更新 ${result.moved} 项收藏分组"
+                    else -> "所选文件都已在收藏中"
+                }
+            },
+            onRename = {
+                val files = target.files
+                closeSheet()
+                if (files.isNotEmpty()) batchRenameFiles = files
+            },
+            onMoveToSafeBox = {
+                val files = target.files
+                closeSheet()
+                if (SafeBoxSession.unlocked) {
+                    moveToSafeBox(files)
+                } else {
+                    safeBoxError = ""
+                    safeBoxTargets = files
+                }
+            },
+            onUnfavorite = {
+                val files = target.files
+                LocalLibraryStore.removeFavorites(files.map { it.id })
+                closeSheet()
+                toast = "已取消收藏 ${files.size} 项"
+            },
+            onCopy = { sheet = SearchSheet.BatchCopy(target.files) },
+            onTags = { sheet = SearchSheet.BatchTags(target.files) },
+            onDelete = { sheet = SearchSheet.BatchDelete },
+            onEnableDirectLink = {
+                val targets = target.files.filter { it.directLink == 2 || it.directLink == 3 }
+                closeSheet()
+                if (targets.isEmpty()) {
+                    toast = "所选项目不支持直链空间"
+                } else {
+                    scope.launch {
+                        var ok = 0
+                        var fail = 0
+                        targets.forEach { file ->
+                            runCatching { AppGraph.files.enableDirectLink(file.id) }
+                                .onSuccess { ok++ }.onFailure { fail++ }
+                        }
+                        toast = if (fail == 0) "已开启 $ok 项直链空间" else "开启 $ok 项，失败 $fail 项"
+                        vm.search()
+                    }
+                }
+            },
+            onDisableDirectLink = {
+                val targets = target.files.filter { it.directLink == 1 }
+                closeSheet()
+                if (targets.isEmpty()) {
+                    toast = "所选项目没有已开启的直链"
+                } else {
+                    scope.launch {
+                        var ok = 0
+                        var fail = 0
+                        targets.forEach { file ->
+                            runCatching { AppGraph.files.disableDirectLink(file.id) }
+                                .onSuccess { ok++ }.onFailure { fail++ }
+                        }
+                        toast = if (fail == 0) "已关闭 $ok 项直链空间" else "关闭 $ok 项，失败 $fail 项"
+                        vm.search()
+                    }
+                }
+            },
+        )
+
+        SearchSheet.BatchDelete -> BatchDeleteSheet(
+            count = selectedIds.size,
+            busy = false,
+            error = "",
+            onDismiss = ::closeSheet,
+            onConfirm = {
+                val ids = selectedIds.toList()
+                scope.launch {
+                    val result = runCatching { AppGraph.files.trash(ids) }
+                    closeSheet()
+                    if (result.isSuccess) {
+                        selectedIds = emptySet()
+                        toast = "已移入回收站 ${ids.size} 项"
+                        vm.search()
+                    } else {
+                        toast = result.exceptionOrNull()?.message ?: "删除失败"
+                    }
+                }
+            },
+        )
+
+        is SearchSheet.BatchTags -> TagPickerSheet(
+            files = target.files,
+            onDismiss = ::closeSheet,
+        )
+
+        is SearchSheet.Delete -> DeleteConfirmSheet(
+            file = target.file,
+            busy = state.busy,
+            error = state.actionError,
+            onDismiss = ::closeSheet,
+            onConfirm = {
+                vm.trash(target.file) { result ->
+                    if (result.isSuccess) {
+                        toast = "已移入回收站"
+                        closeSheet()
+                    }
+                }
+            },
+        )
+    }
+
+    fastlinkTargets?.let { files ->
+        FastlinkSheet(
+            files = files,
+            onDismiss = { fastlinkTargets = null },
+            onToast = { toast = it },
+        )
+    }
+
+    if (safeBoxTargets.isNotEmpty()) {
+        SafeBoxMoveSheet(
+            fileName = "${safeBoxTargets.size} 项",
+            busy = safeBoxBusy,
+            error = safeBoxError,
+            onDismiss = { if (!safeBoxBusy) safeBoxTargets = emptyList() },
+            onConfirm = { password -> moveToSafeBox(safeBoxTargets, password) },
+        )
+    }
+
+    batchRenameFiles?.let { files ->
+        FullScreenLayer(onClose = { batchRenameFiles = null }) {
+            BatchRenameScreen(
+                files = files,
+                folderName = "搜索结果",
+                parentFolderName = "",
+                onClose = { batchRenameFiles = null },
+                onDone = { vm.search() },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchHistory(
+    selectedType: FileTypeFilter?,
+    onType: (FileTypeFilter?) -> Unit,
+    history: List<String> = emptyList(),
+    onHistory: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    tags: List<TagRecord> = emptyList(),
+    onTag: (TagRecord) -> Unit = {},
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = Space.md, end = Space.md, top = 28.dp, bottom = Space.md),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "搜索历史",
+                fontSize = FontSize.sub,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            if (history.isNotEmpty()) {
+                TextButton(
+                    text = "清空",
+                    onClick = onClearHistory,
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = MiuixTheme.colorScheme.primary,
+                        disabledColor = Color.Transparent,
+                    ),
+                    insideMargin = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
+                    minWidth = 0.dp,
+                    minHeight = 34.dp,
+                )
+            }
+        }
+        Spacer(Modifier.height(Space.sm))
+        if (history.isEmpty()) {
+            Text("暂无搜索记录", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantActions)
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                history.take(10).forEach { term ->
+                    Button(
+                        onClick = { onHistory(term) },
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.surface),
+                        minWidth = 0.dp,
+                        insideMargin = PaddingValues(horizontal = Space.sm, vertical = Space.xs),
+                    ) {
+                        Text(
+                            text = term,
+                            fontSize = FontSize.body,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier,
+                        )
+                    }
+                }
+            }
+        }
+        if (tags.isNotEmpty()) {
+            Spacer(Modifier.height(28.dp))
+            Text(
+                text = "标签",
+                fontSize = FontSize.sub,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(Space.sm))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                tags.forEach { tag ->
+                    Button(
+                        onClick = { onTag(tag) },
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.surface),
+                        insideMargin = PaddingValues(horizontal = Space.sm, vertical = Space.xs),
+                        minWidth = 0.dp,
+                        minHeight = 32.dp,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    runCatching { androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(tag.color)) }
+                                        .getOrDefault(MiuixTheme.colorScheme.primary),
+                                ),
+                        )
+                        Spacer(Modifier.width(Space.xxs))
+                        Text(
+                            text = tag.name,
+                            fontSize = FontSize.body,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(28.dp))
+        // 搜索指定内容：按文件类型直接搜（等同筛选，不填关键词也生效），五列三行。
+        Text(
+            text = "搜索指定内容",
+            fontSize = FontSize.sub,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(Space.sm))
+        SEARCH_TYPES.chunked(5).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                row.forEach { type ->
+                    val selected = selectedType == type.filter
+                    val color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface
+                    Button(
+                        onClick = { onType(if (selected) null else type.filter) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(color = Color.Transparent, disabledColor = Color.Transparent),
+                        insideMargin = PaddingValues(vertical = 14.dp),
+                        minWidth = 0.dp,
+                        minHeight = 32.dp,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = type.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(28.dp),
+                                tint = color,
+                            )
+                            Spacer(Modifier.height(Space.xs))
+                            Text(
+                                text = type.label,
+                                fontSize = 13.sp,
+                                color = color,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+
+    }
+}
+
+private data class SearchTypeEntry(
+    val label: String,
+    val icon: ImageVector,
+    val filter: FileTypeFilter,
+)
+
+private val SEARCH_TYPES = listOf(
+    SearchTypeEntry("图片", MiuixSymbols.image, FileTypeFilter.IMAGE),
+    SearchTypeEntry("视频", MiuixSymbols.play, FileTypeFilter.VIDEO),
+    SearchTypeEntry("音频", MiuixSymbols.music1, FileTypeFilter.AUDIO),
+    SearchTypeEntry("压缩包", MiuixSymbols.compress, FileTypeFilter.ARCHIVE),
+    SearchTypeEntry("文档", MiuixSymbols.document, FileTypeFilter.DOCUMENT),
+    SearchTypeEntry("文件夹", MiuixSymbols.folder, FileTypeFilter.FOLDER),
+    SearchTypeEntry("程序", MiuixSymbols.appData, FileTypeFilter.APPLICATION),
+    SearchTypeEntry("光盘", MiuixSymbols.album1, FileTypeFilter.DISC),
+    SearchTypeEntry("字幕", MiuixSymbols.editSubtitle, FileTypeFilter.SUBTITLE),
+    SearchTypeEntry("游戏", MiuixSymbols.gameConsole, FileTypeFilter.GAME),
+    SearchTypeEntry("设计", MiuixSymbols.doodlePen, FileTypeFilter.DESIGN),
+    SearchTypeEntry("系统", MiuixSymbols.settings, FileTypeFilter.SYSTEM),
+    SearchTypeEntry("代码", MiuixSymbols.htmlViewer, FileTypeFilter.CODE),
+    SearchTypeEntry("种子", MiuixSymbols.moreConnections, FileTypeFilter.TORRENT),
+    SearchTypeEntry("其他", MiuixSymbols.more, FileTypeFilter.OTHER),
+)
+
+@Composable
+internal fun SearchContent(
+    state: SearchUiState,
+    selectedIds: Set<String>,
+    tags: List<TagRecord>,
+    history: List<String>,
+    listState: LazyListState = rememberLazyListState(),
+    onClose: () -> Unit,
+    onOpenFolder: (PanFile) -> Unit,
+    onSelection: (Set<String>) -> Unit,
+    onActions: (PanFile) -> Unit,
+    onZy: (String) -> Unit,
+    onRemember: () -> Unit,
+    onSearch: () -> Unit,
+    onSearchTerm: (String) -> Unit,
+    onLoadMore: () -> Unit,
+    onRetryMore: () -> Unit,
+    onHideKeyboard: () -> Unit,
+    onSetQuery: (String) -> Unit,
+    onSetFileTypeFilter: (FileTypeFilter?) -> Unit,
+    onClearHistory: () -> Unit,
+) {
+    PageScaffold(
+        title = "搜索",
+        onBack = onClose,
+        showTitle = selectedIds.isEmpty(),
+    ) {
+        if (selectedIds.isNotEmpty()) {
+            val all = state.results.isNotEmpty() && state.results.all { it.id in selectedIds }
+            SelectionTopBar(
+                count = selectedIds.size,
+                allSelected = all,
+                onClose = { onSelection(emptySet()) },
+                onToggleAll = {
+                    onSelection(if (all) emptySet() else state.results.map { it.id }.toSet())
+                },
+            )
+        } else {
+            CloudSearch(
+                query = state.query,
+                onQueryChange = onSetQuery,
+                label = "搜索文件",
+                onSearch = {
+                    onRemember()
+                    onSearch()
+                    onHideKeyboard()
+                },
+            )
+        }
+
+        TextButton(
+            text = if (state.query.isBlank()) "在臻影搜索影片" else "去臻影搜「${state.query.take(25)}」",
+            onClick = {
+                onHideKeyboard()
+                onZy(state.query.trim())
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            minWidth = 0.dp,
+        )
+        if (state.query.isBlank() && state.fileTypeFilter == null) {
+            SearchHistory(
+                selectedType = state.fileTypeFilter,
+                onType = onSetFileTypeFilter,
+                history = history,
+                onHistory = { term ->
+                    onSetQuery(term)
+                    onSearchTerm(term)
+                    onHideKeyboard()
+                },
+                onClearHistory = onClearHistory,
+                tags = tags,
+                onTag = { tag ->
+                    onSetQuery("#${tag.name}")
+                    onHideKeyboard()
+                },
+            )
+        } else {
+            when {
+                state.loading && state.results.isEmpty() -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) { CircularProgressIndicator(
+                    strokeWidth = 2.5.dp,
+                    colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.primary),
+                ) }
+
+                state.error.isNotEmpty() && state.results.isEmpty() -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(state.error, color = MiuixTheme.colorScheme.error, fontSize = FontSize.sub)
+                        Spacer(Modifier.height(Space.sm))
+                        TextButton(
+                            text = "重试",
+                            onClick = { onSearch() },
+                            colors = ButtonDefaults.textButtonColors(
+                                color = Color.Transparent,
+                                textColor = MiuixTheme.colorScheme.primary,
+                                disabledColor = Color.Transparent,
+                            ),
+                            modifier = Modifier.height(Control.touch),
+                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = Space.xs),
+                            minWidth = 0.dp,
+                            minHeight = Control.touch,
+                        )
+                    }
+                }
+
+                state.results.isEmpty() && state.searched && !state.loading -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        state.tagHint.ifBlank { "没有找到相关文件" },
+                        fontSize = FontSize.sub,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+
+                state.results.isEmpty() && !state.searched && !state.loading -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "输入关键词开始搜索",
+                        fontSize = FontSize.sub,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+
+                else -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                    contentPadding = PaddingValues(bottom = if (selectedIds.isEmpty()) 0.dp else 76.dp),
+                ) {
+                    item {
+                        Text(
+                            text = "找到 ${state.results.size} 项",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(horizontal = Space.md, vertical = Space.xs),
+                        )
+                    }
+                    items(state.results, key = { it.id }) { file ->
+                        FileListRow(
+                            file = file,
+                            onClick = {
+                                if (selectedIds.isNotEmpty()) {
+                                    onSelection(if (file.id in selectedIds) selectedIds - file.id else selectedIds + file.id)
+                                } else {
+                                    onRemember()
+                                    if (file.isFolder) onOpenFolder(file) else onActions(file)
+                                }
+                            },
+                            onLongClick = {
+                                onSelection(if (file.id in selectedIds) selectedIds - file.id else selectedIds + file.id)
+                            },
+                            onMore = if (selectedIds.isEmpty()) ({
+                                onRemember()
+                                onActions(file)
+                            }) else null,
+                            selected = if (selectedIds.isEmpty()) null else file.id in selectedIds,
+                        )
+                    }
+                    if (state.loading) {
+                        item {
+                            Box(
+                                Modifier.fillMaxWidth().padding(Space.md),
+                                contentAlignment = Alignment.Center,
+                            ) { CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                size = 20.dp,
+                            ) }
+                        }
+                    } else if (state.paginationError.isNotEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = Space.md),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    "加载更多失败：${state.paginationError}",
+                                    color = MiuixTheme.colorScheme.error,
+                                    fontSize = FontSize.caption,
+                                    textAlign = TextAlign.Center,
+                                )
+                                TextButton(
+                                    text = "重试加载",
+                                    onClick = onRetryMore,
+                                    modifier = Modifier.height(Control.touch),
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.xs),
+                                    minWidth = 0.dp,
+                                )
+                            }
+                        }
+                    } else if (state.hasMore) {
+                        item {
+                            TextButton(
+                                text = "加载更多",
+                                onClick = onLoadMore,
+                                modifier = Modifier.fillMaxWidth().height(Control.touch),
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = Color.Transparent,
+                                    textColor = MiuixTheme.colorScheme.primary,
+                                ),
+                                insideMargin = PaddingValues(vertical = Space.xs),
+                                minWidth = 0.dp,
+                            )
+                        }
+                    } else {
+                        item { Spacer(Modifier.height(Space.xxl)) }
+                    }
+                }
+            }
+        }
+    }
+}

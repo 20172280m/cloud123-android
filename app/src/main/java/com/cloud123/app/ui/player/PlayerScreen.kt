@@ -1,0 +1,1690 @@
+package com.cloud123.app.ui.player
+
+import com.cloud123.app.ui.theme.MiuixSymbols
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import androidx.compose.foundation.layout.PaddingValues
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import android.app.Activity
+import androidx.activity.compose.BackHandler
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.view.View
+import android.view.WindowManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.cloud123.app.core.OrganizePrefs
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.text.TextOutput
+import com.cloud123.app.data.PlaybackProgress
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.cloud123.app.AppGraph
+import com.cloud123.app.core.DeviceIdentity
+import com.cloud123.app.core.FileCategory
+import com.cloud123.app.core.FillMode
+import com.cloud123.app.core.PlayMode
+import com.cloud123.app.core.PlayerCacheLevel
+import com.cloud123.app.core.PlayerLanguage
+import com.cloud123.app.core.PlayerOrientation
+import com.cloud123.app.core.PlayerSettings
+import com.cloud123.app.core.fileCategoryOf
+import com.cloud123.app.data.MediaSource
+import com.cloud123.app.data.MediaSourceRepository
+import com.cloud123.app.data.PlaybackRecord
+import com.cloud123.app.model.PanFile
+import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.Radius
+import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+// Photo and video overlays need the same contrast in both appearance modes.
+internal val MediaBackground: Color @Composable get() = MiuixTheme.colorScheme.windowDimming.copy(alpha = 1f)
+internal val MediaText: Color @Composable get() = MiuixTheme.colorScheme.onPrimary
+internal val MediaTextSecondary: Color @Composable get() = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.702f)
+internal val MediaOverlay: Color @Composable get() = MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.4f)
+internal val MediaScrim: Color @Composable get() = MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.651f)
+internal val MediaTrack: Color @Composable get() = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.302f)
+internal val MediaBuffered: Color @Composable get() = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.502f)
+internal val MediaSegmentIntro: Color @Composable get() = MiuixTheme.colorScheme.error.copy(alpha = 0.502f)
+internal val MediaSegmentOutro: Color @Composable get() = MiuixTheme.colorScheme.primary.copy(alpha = 0.502f)
+internal val MediaMarkIntro: Color @Composable get() = MiuixTheme.colorScheme.error
+internal val MediaMarkOutro: Color @Composable get() = MiuixTheme.colorScheme.primary
+
+private const val DOUBLE_TAP_WINDOW_MS = 280L
+private const val HUD_HIDE_MS = 700L
+private const val AUTO_NEXT_SECONDS = 5
+private const val TOUCH_SLOP = 12f
+
+/**
+ * 播放页入口：外层只负责剧集切换，播放内核与全部 UI 由 PlayerRuntime 承担。
+ * 与鸿蒙端 VideoPlayPage 同构：单击切控制层、双击分区快进退、竖滑亮度/音量、
+ * 横滑定位、长按 2x；控制层与侧边面板分层，锁定后只留退出与解锁。
+ */
+@Composable
+fun PlayerScreen(initial: PanFile, parentId: String, onClose: () -> Unit, audioOnly: Boolean = false) {
+    var current by remember(initial.id) { mutableStateOf(initial) }
+    PlayerRuntime(
+        file = current,
+        parentId = parentId,
+        audioOnly = audioOnly,
+        onClose = onClose,
+        onSwitchFile = { current = it },
+    )
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun PlayerRuntime(
+    file: PanFile,
+    parentId: String,
+    audioOnly: Boolean,
+    onClose: () -> Unit,
+    onSwitchFile: (PanFile) -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findPlayerActivity() }
+    val scope = rememberCoroutineScope()
+    val ui = remember(file.id) { PlayerUi() }
+
+    var source by remember(file.id) { mutableStateOf<MediaSource?>(null) }
+    var episodes by remember(file.id) { mutableStateOf<List<PanFile>>(emptyList()) }
+    var episodeIndex by remember(file.id) { mutableIntStateOf(-1) }
+    var player by remember(file.id) { mutableStateOf<ExoPlayer?>(null) }
+    val playbackStore = remember { AppGraph.playback }
+    var record by remember(file.id) { mutableStateOf(playbackStore.load(file.etag.ifEmpty { file.id })) }
+    var menu by remember { mutableStateOf(PlayerMenu.NONE) }
+    var quickMenu by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(false) }
+    var controlsVisible by remember(file.id) { mutableStateOf(true) }
+    var hud by remember(file.id) { mutableStateOf(HudState()) }
+    var rippleZone by remember { mutableIntStateOf(0) }
+    var rippleText by remember { mutableStateOf("") }
+    var resumeText by remember(file.id) { mutableStateOf("") }
+    var noticeText by remember { mutableStateOf("") }
+    var autoNextCountdown by remember(file.id) { mutableIntStateOf(0) }
+    var autoNextCancelled by remember(file.id) { mutableStateOf(false) }
+    var speedBeforeHold by remember(file.id) { mutableStateOf<Float?>(null) }
+    var sleepMinutes by remember { mutableIntStateOf(0) }
+    var sleepEndAfterEpisode by remember { mutableStateOf(false) }
+    var sleepJob by remember { mutableStateOf<Job?>(null) }
+    var playMode by remember { mutableStateOf(PlayerSettings.playMode) }
+    var fillMode by remember { mutableStateOf(PlayerSettings.fillMode) }
+    var aspectRatio by remember { mutableStateOf(PlayerSettings.aspectRatio) }
+    var hwdec by remember { mutableStateOf(PlayerSettings.hwdec) }
+    var progressAlways by remember { mutableStateOf(PlayerSettings.progressAlways) }
+    var autoSkip by remember { mutableStateOf(PlayerSettings.autoSkipIntro || PlayerSettings.autoSkipOutro) }
+    var subtitleFontSize by remember { mutableIntStateOf(PlayerSettings.subtitleFontSize) }
+    var subtitlePosition by remember { mutableIntStateOf(PlayerSettings.subtitlePosition) }
+    var subtitleDelay by remember { mutableIntStateOf(PlayerSettings.subtitleDelayMs) }
+    val subtitleClock = remember { SubtitleClock(subtitleDelay) }
+    var subtitleBackdrop by remember { mutableStateOf(PlayerSettings.subtitleBackdrop) }
+    var preferredSubtitleLang by remember { mutableStateOf(PlayerSettings.subtitleLang) }
+    var rememberSubtitle by remember { mutableStateOf(PlayerSettings.rememberSubtitle) }
+    var rememberAudio by remember { mutableStateOf(PlayerSettings.rememberAudioTrack) }
+    var disableSubtitleForFile by remember(file.id) { mutableStateOf(record.subtitlesDisabled) }
+    var lastStored by remember(file.id) { mutableStateOf(record) }
+    var resolutionLabel by remember { mutableStateOf("") }
+    var mediaChips by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    // ===== 取源 =====
+    LaunchedEffect(file.id) {
+        ui.reset()
+        runCatching { MediaSourceRepository.resolve(file, parentId) }
+            .onSuccess {
+                source = it
+                episodes = it.episodes.ifEmpty { listOf(file) }
+                episodeIndex = it.episodeIndex.takeIf { index -> index >= 0 } ?: 0
+            }
+            .onFailure {
+                ui.loading = false
+                ui.error = it.message ?: "未找到可播放直链"
+            }
+    }
+
+    val progress = remember(file.id, source) { PlaybackProgress(record) }
+    fun saveProgress(engine: ExoPlayer, explicitSeek: Boolean = false, completionOnly: Boolean = false) {
+        val next = progress.snapshot(
+            record, engine.currentPosition, engine.duration, PlayerSettings.completionPercent,
+            ready = engine.playbackState == Player.STATE_READY || engine.isPlaying,
+            ended = engine.playbackState == Player.STATE_ENDED, explicitSeek = explicitSeek,
+        )
+        if (completionOnly && next.finished == record.finished) return
+        // 即使还没有播放，也可能刚改过片头片尾标记或字幕开关。
+        if (next === record && record == lastStored && disableSubtitleForFile == record.subtitlesDisabled) return
+        record = next.copy(fileId = file.id, name = file.name, parentId = parentId.ifEmpty { file.parentId },
+            size = file.size, subtitlesDisabled = disableSubtitleForFile)
+        playbackStore.save(record)
+        lastStored = record
+    }
+
+    // ===== 播放内核 =====
+    LaunchedEffect(file.id, source) {
+        val src = source ?: return@LaunchedEffect
+        ui.loading = true
+        val startMs = progress.startMs
+        val extSubtitles = src.subtitles
+        // 选择和关闭音轨本身也会触发 onTracksChanged。只在各类轨道首次就绪时自动选择。
+        var audioInitialized = false
+        var subtitleInitialized = false
+        val engine = buildPlayer(
+            context = context,
+            file = file,
+            ui = ui,
+            hwdec = hwdec,
+            cacheLevel = PlayerSettings.cacheLevel,
+            subtitles = extSubtitles,
+            subtitleClock = subtitleClock,
+            onEnded = {
+                player?.let { saveProgress(it) }
+                autoNextCancelled = sleepEndAfterEpisode
+                sleepEndAfterEpisode = false
+            },
+            onVideoSize = { width, height ->
+                if (PlayerSettings.orientation == PlayerOrientation.AUTO && ui.videoWidth > 0) {
+                    applyAutoOrientation(activity, width, height)
+                }
+            },
+            onTracksChanged = { tracks ->
+                applyTrackState(ui, tracks, extSubtitles)
+                resolutionLabel = resolutionLabelOf(ui)
+                mediaChips = mediaChipsOf(ui, hwdec)
+                if (!subtitleInitialized && ui.subtitleTracks.isNotEmpty()) {
+                    subtitleInitialized = true
+                    if (disableSubtitleForFile) disableSubtitle(player)
+                    else autoSelectSubtitle(player, ui, extSubtitles, preferredSubtitleLang, file.name)
+                }
+                if (!audioInitialized && ui.audioTracks.isNotEmpty()) {
+                    audioInitialized = true
+                    autoSelectAudio(player, ui, PlayerSettings.audioLang)
+                }
+            },
+            onCues = { lines -> ui.cues = lines },
+            onBandwidth = { bandwidth -> ui.bandwidth = bandwidth },
+        )
+        player = engine
+        val item = buildMediaItem(src, extSubtitles).buildUpon().setCustomCacheKey(file.etag.ifEmpty { file.id }).build()
+        engine.setMediaItem(item, startMs)
+        engine.prepare()
+        engine.playWhenReady = true
+        if (startMs > 0) {
+            resumeText = "已从上次位置继续播放"
+            scope.launch { delay(3600); resumeText = "" }
+        }
+        try {
+            awaitCancellation()
+        } finally {
+            runCatching { saveProgress(engine) }
+            player = null
+            engine.release()
+        }
+    }
+
+    // 进度心跳
+    LaunchedEffect(player) {
+        val engine = player ?: return@LaunchedEffect
+        while (isActive) {
+            val duration = engine.duration
+            if (duration > 0) ui.durationMs = duration
+            if (engine.playbackState == Player.STATE_READY || engine.isPlaying) {
+                ui.positionMs = engine.currentPosition.coerceAtLeast(0)
+                ui.bufferedMs = engine.bufferedPosition.coerceAtLeast(0)
+            }
+            applyAutoSkipIfNeeded(engine, record, ui, autoSkip)
+            saveProgress(engine, completionOnly = true)
+            delay(250)
+        }
+    }
+
+    // 到达阈值后预取下一集头部；退出/切集时随 Compose 协程取消，不抢占当前播放。
+    LaunchedEffect(player, episodes, episodeIndex, playMode) {
+        val engine = player ?: return@LaunchedEffect
+        val percent = PlayerSettings.preloadNextPercent
+        if (percent <= 0 || PlayerSettings.cacheLevel == PlayerCacheLevel.DISABLED) return@LaunchedEffect
+        val nextIndex = if (playMode == PlayMode.SHUFFLE) null else nextPlaybackIndex(playMode, episodeIndex, episodes.size)
+        val next = nextIndex?.let { episodes.getOrNull(it) }?.takeIf { it.id != file.id } ?: return@LaunchedEffect
+        while (isActive) {
+            val duration = engine.duration
+            if (duration > 0 && engine.isPlaying && engine.currentPosition >= duration * percent / 100) {
+                runCatching {
+                    val url = next.downloadUrl.takeIf(MediaSourceRepository::isDirectMediaUrl)
+                        ?: MediaSourceRepository.downloadInfo(next)
+                    com.cloud123.app.data.PlaybackCache.preload(context, url, next.etag.ifEmpty { next.id }, PlayerSettings.cacheLevel)
+                }
+                break
+            }
+            delay(1000)
+        }
+    }
+
+    // 断点保存
+    LaunchedEffect(player) {
+        val engine = player ?: return@LaunchedEffect
+        while (isActive) {
+            delay(5000)
+            if (engine.isPlaying) saveProgress(engine)
+        }
+    }
+
+    // 自动隐藏
+    LaunchedEffect(controlsVisible, ui.playing, menu, quickMenu, locked, ui.completed, ui.error) {
+        if (!controlsVisible || !ui.playing || menu != PlayerMenu.NONE || quickMenu || locked ||
+            ui.completed || ui.error.isNotEmpty()
+        ) return@LaunchedEffect
+        val seconds = PlayerSettings.controlsAutoHideSeconds
+        if (seconds <= 0) return@LaunchedEffect
+        delay(seconds * 1000L)
+        if (ui.playing && menu == PlayerMenu.NONE && !quickMenu && !locked) controlsVisible = false
+    }
+
+    // 窗口状态：常亮 + 方向 + 亮度复位 + 状态栏隐藏
+    DisposableEffect(file.id) {
+        val window = activity?.window
+        val initialOrientation = activity?.requestedOrientation
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSystemBars(activity, true)
+        when (PlayerSettings.orientation) {
+            PlayerOrientation.LANDSCAPE -> activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            PlayerOrientation.PORTRAIT -> activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            PlayerOrientation.AUTO -> Unit
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            resetBrightness(activity)
+            activity?.requestedOrientation = initialOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            hideSystemBars(activity, false)
+        }
+    }
+
+    // 以当前文件的 PlayerUi 为唯一完成态。一次完成只选择一次随机目标，卡片和切集共用它。
+    val nextOnFinish = remember(file.id, ui.completed, playMode, episodes, episodeIndex) {
+        if (!ui.completed || playMode == PlayMode.SINGLE) null
+        else episodes.getOrNull(nextPlaybackIndex(playMode, episodeIndex, episodes.size))
+    }
+
+    fun replay() {
+        val engine = player ?: return
+        autoNextCountdown = 0
+        ui.completed = false
+        ui.positionMs = record.introSeconds * 1000L
+        controlsVisible = true
+        engine.seekTo(ui.positionMs)
+        engine.play()
+    }
+
+    fun switchEpisode(next: PanFile) {
+        if (next.id == file.id) {
+            if (ui.completed) replay()
+            return
+        }
+        autoNextCancelled = true
+        autoNextCountdown = 0
+        onSwitchFile(next)
+    }
+
+    // 切集、取消、重播、切换模式及离开页面都会取消当前倒计时。
+    LaunchedEffect(file.id, ui.completed, playMode, nextOnFinish, autoNextCancelled) {
+        autoNextCountdown = 0
+        if (!ui.completed || autoNextCancelled) return@LaunchedEffect
+        if (playMode == PlayMode.SINGLE) {
+            replay()
+            return@LaunchedEffect
+        }
+        val next = nextOnFinish ?: return@LaunchedEffect
+        for (second in AUTO_NEXT_SECONDS downTo 1) {
+            autoNextCountdown = second
+            delay(1000)
+        }
+        if (ui.completed && !autoNextCancelled) switchEpisode(next)
+    }
+
+    // ===== 动作 =====
+    fun persist() {
+        player?.let { saveProgress(it) }
+    }
+
+    fun seekTo(ms: Long) {
+        val engine = player ?: return
+        val target = ms.coerceIn(0, if (ui.durationMs > 0) ui.durationMs else Long.MAX_VALUE)
+        engine.seekTo(target)
+        ui.positionMs = target
+        saveProgress(engine, explicitSeek = true)
+    }
+
+    var resumeAfterScrub by remember(player) { mutableStateOf(false) }
+    fun startScrub() {
+        resumeAfterScrub = player?.playWhenReady == true
+        player?.pause()
+    }
+
+    fun finishScrub(ms: Long) {
+        seekTo(ms)
+        if (resumeAfterScrub) player?.play()
+        resumeAfterScrub = false
+    }
+
+    fun seekBy(deltaMs: Long) {
+        seekTo(ui.positionMs + deltaMs)
+    }
+
+    fun togglePlay() {
+        val engine = player ?: return
+        if (ui.completed) {
+            replay()
+            return
+        }
+        if (engine.isPlaying) engine.pause() else engine.play()
+        controlsVisible = true
+    }
+
+    fun beginLongPress() {
+        val engine = player ?: return
+        if (locked || !ui.controlsEnabled || ui.completed || speedBeforeHold != null) return
+        speedBeforeHold = engine.playbackParameters.speed
+        engine.setPlaybackSpeed(2f)
+        ui.speed = 2f
+        hud = HudState(kind = "speed", value = 1f, text = "2x", detail = "长按加速中", direction = 1)
+        controlsVisible = true
+    }
+
+    fun endLongPress() {
+        val engine = player ?: return
+        val speed = speedBeforeHold ?: return
+        speedBeforeHold = null
+        engine.setPlaybackSpeed(speed)
+        ui.speed = speed
+        if (hud.kind == "speed") hud = HudState()
+    }
+
+    fun openMenu(target: PlayerMenu) {
+        if (target == PlayerMenu.EPISODES && !hasEpisodes(episodes)) return
+        quickMenu = false
+        menu = target
+        controlsVisible = true
+    }
+
+    fun closeMenu() {
+        menu = PlayerMenu.NONE
+        controlsVisible = true
+    }
+
+    fun showNotice(text: String) {
+        noticeText = text
+        scope.launch {
+            delay(1800)
+            if (noticeText == text) noticeText = ""
+        }
+    }
+
+    fun toggleFullscreen() {
+        val act = activity ?: return
+        val portrait = context.resources.configuration.screenHeightDp >= context.resources.configuration.screenWidthDp
+        act.requestedOrientation = if (portrait) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+
+    fun toggleLock() {
+        locked = !locked
+        quickMenu = false
+        controlsVisible = true
+        if (locked) hud = HudState()
+    }
+
+    BackHandler {
+        when {
+            menu != PlayerMenu.NONE -> closeMenu()
+            quickMenu -> quickMenu = false
+            locked -> toggleLock()
+            else -> {
+                persist()
+                onClose()
+            }
+        }
+    }
+
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // ===== 手势 =====
+    var panMode by remember { mutableIntStateOf(0) } // 0 none 1 seek 2 brightness 3 volume
+    var panStartX by remember { mutableStateOf(0f) }
+    var seekBase by remember { mutableLongStateOf(0L) }
+    var seekTarget by remember { mutableLongStateOf(0L) }
+    var startBrightness by remember { mutableStateOf(0.5f) }
+    var startVolume by remember { mutableStateOf(0.5f) }
+    var lastTapAt by remember(file.id) { mutableLongStateOf(0L) }
+    var lastTapZone by remember { mutableIntStateOf(0) }
+    var pendingTap by remember(file.id) { mutableStateOf<Job?>(null) }
+    DisposableEffect(file.id) { onDispose { pendingTap?.cancel() } }
+    var panAreaWidth by remember { mutableStateOf(0f) }
+    var panAreaHeight by remember { mutableStateOf(0f) }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(MediaBackground)) {
+        panAreaWidth = constraints.maxWidth.toFloat()
+        panAreaHeight = constraints.maxHeight.toFloat()
+
+        fun onSingleTap(x: Float) {
+            if (pendingTap != null) return
+            if (menu != PlayerMenu.NONE) {
+                closeMenu()
+                return
+            }
+            if (quickMenu) {
+                quickMenu = false
+                return
+            }
+            if (locked) {
+                controlsVisible = true
+                return
+            }
+            controlsVisible = !controlsVisible
+        }
+
+        fun onTapAt(x: Float, y: Float = panAreaHeight / 2f) {
+            if (menu != PlayerMenu.NONE) {
+                closeMenu()
+                return
+            }
+            if (quickMenu) {
+                quickMenu = false
+                return
+            }
+            if (locked) {
+                controlsVisible = true
+                return
+            }
+            // 控制层已显示时，顶栏/底栏区域的点击交给按钮自己处理，避免手势层抢先收起控制层。
+            if (controlsVisible) {
+                val bottomBar = 130.dp.value * density.density
+                val topBar = 80.dp.value * density.density
+                if (y > panAreaHeight - bottomBar || y < topBar) return
+            }
+            val zone = tapZone(x, panAreaWidth)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (lastTapAt > 0L && now - lastTapAt <= DOUBLE_TAP_WINDOW_MS && zone == lastTapZone) {
+                pendingTap?.cancel()
+                pendingTap = null
+                lastTapAt = 0
+                if (!ui.controlsEnabled) {
+                    controlsVisible = true
+                    return
+                }
+                if (zone == 0) {
+                    togglePlay()
+                } else {
+                    val step = if (zone < 0) PlayerSettings.seekBackSeconds else PlayerSettings.seekForwardSeconds
+                    val delta = zone * step * 1000L
+                    seekBy(delta)
+                    rippleZone = zone
+                    rippleText = "${if (delta >= 0) "+" else "-"}${abs(delta / 1000)}s"
+                    scope.launch {
+                        delay(HUD_HIDE_MS)
+                        rippleZone = 0
+                        rippleText = ""
+                    }
+                    hud = HudState(kind = "seek", value = ratio(ui.positionMs, ui.durationMs), text = formatClock(ui.positionMs), detail = "", direction = zone)
+                }
+                return
+            }
+            lastTapAt = now
+            lastTapZone = zone
+            pendingTap?.cancel()
+            pendingTap = scope.launch {
+                delay(DOUBLE_TAP_WINDOW_MS)
+                pendingTap = null
+                onSingleTap(x)
+                lastTapAt = 0
+            }
+        }
+
+        // 画面层（PlayerView + 手势 + 字幕）
+        Box(Modifier.fillMaxSize()) {
+            if (audioOnly) {
+                AudioArtwork(file.name)
+            } else AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        setKeepContentOnPlayerReset(true)
+                        subtitleView?.visibility = View.GONE
+                    }
+                },
+                update = { view ->
+                    if (view.player !== player) view.player = player
+                    view.resizeMode = when (fillMode) {
+                        FillMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        FillMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        FillMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    }
+                    val ratio = aspectRatioOf(aspectRatio)
+                    (view.getChildAt(0) as? AspectRatioFrameLayout)?.setAspectRatio(ratio)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // 手势层（控制层在其上，按钮优先命中）
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .playerGestures(
+                    gestureKey = ui,
+                    onTap = { x, y -> onTapAt(x, y) },
+                    onLongPressStart = { beginLongPress() },
+                    onLongPressEnd = { endLongPress() },
+                    onPanStart = { x ->
+                        pendingTap?.cancel()
+                        pendingTap = null
+                        panMode = 0
+                        panStartX = x
+                        seekBase = ui.positionMs
+                    },
+                    onPan = { totalDx, totalDy, width, height ->
+                        if (locked || ui.completed || !ui.controlsEnabled) return@playerGestures
+                        if (panMode == 0) {
+                            if (abs(totalDx) < TOUCH_SLOP && abs(totalDy) < TOUCH_SLOP) return@playerGestures
+                            controlsVisible = true
+                            panMode = if (abs(totalDx) >= abs(totalDy)) 1 else if (panStartX < width / 2) 2 else 3
+                            if (panMode == 2) startBrightness = currentBrightness(activity)
+                            if (panMode == 3) startVolume = currentVolume(context)
+                        }
+                        if (panMode == 1) {
+                            val deltaMs = (totalDx / width * 100_000f).toLong()
+                            seekTarget = (seekBase + deltaMs).coerceIn(0, if (ui.durationMs > 0) ui.durationMs else Long.MAX_VALUE)
+                            hud = HudState(
+                                kind = "seek",
+                                value = ratio(seekTarget, ui.durationMs),
+                                text = formatClock(seekTarget),
+                                detail = "${if (deltaMs >= 0) "+" else "-"}${abs(deltaMs / 1000)}s · ${formatClock(ui.durationMs)}",
+                                direction = if (deltaMs >= 0) 1 else -1,
+                            )
+                        } else if (panMode == 2) {
+                            val value = (startBrightness - totalDy / height).coerceIn(0.05f, 1f)
+                            setBrightness(activity, value)
+                            hud = HudState("brightness", value, "亮度 ${(value * 100).roundToInt()}%", "", 1)
+                        } else if (panMode == 3) {
+                            val value = (startVolume - totalDy / height).coerceIn(0f, 1f)
+                            setVolume(context, value)
+                            hud = HudState("volume", value, "音量 ${(value * 100).roundToInt()}%", "", 1)
+                        }
+                    },
+                    onPanEnd = {
+                        if (!locked && !ui.completed && panMode == 1 && ui.controlsEnabled) seekTo(seekTarget)
+                        panMode = 0
+                        scope.launch {
+                            delay(HUD_HIDE_MS)
+                            hud = HudState()
+                        }
+                    },
+                ),
+        )
+
+        // 字幕（自绘，支持字号 / 位置 / 延迟 / 底色）
+        SubtitleOverlay(
+            lines = ui.cues,
+            fontSize = subtitleFontSize,
+            position = subtitlePosition,
+            backdrop = subtitleBackdrop,
+        )
+
+        // 中央转圈：取源 / 准备 / 缓冲
+        if (ui.loading || (ui.buffering && !ui.completed && ui.error.isEmpty())) {
+            CircularProgressIndicator(
+                modifier = Modifier.align(Alignment.Center).size(40.dp),
+                strokeWidth = 2.dp,
+                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MediaText),
+                size = 40.dp,
+            )
+        }
+
+        // 手势 HUD
+        if (hud.kind.isNotEmpty()) {
+            HudCard(hud, Modifier.align(Alignment.Center))
+        }
+
+        // 双击涟漪
+        if (rippleZone != 0) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = Space.xxl),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (rippleZone < 0) RippleBubble(MediaMarkIntro, "快退", rippleText)
+                Spacer(Modifier.weight(1f))
+                if (rippleZone > 0) RippleBubble(MediaMarkOutro, "快进", rippleText)
+            }
+        }
+
+        // 提示气泡
+        if (noticeText.isNotEmpty() || resumeText.isNotEmpty()) {
+            Text(
+                text = noticeText.ifEmpty { resumeText },
+                color = MediaText,
+                fontSize = FontSize.callout,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 72.dp)
+                    .clip(RoundedCornerShape(Radius.pill))
+                    .background(MediaScrim)
+                    .padding(horizontal = Space.md, vertical = Space.sm),
+            )
+        }
+
+        // 片头片尾跳过按钮
+        val skip = skipButtonLabel(record, ui, autoSkip)
+        if (skip.isNotEmpty() && ui.controlsEnabled && !locked) {
+            Box(Modifier.fillMaxSize().padding(end = Space.lg, bottom = 120.dp), contentAlignment = Alignment.BottomEnd) {
+                TextButton(
+                    text = skip,
+                    onClick = { skipCurrentSegment(record, player, ui) },
+                    colors = ButtonDefaults.textButtonColors(color = MediaScrim, textColor = MediaText),
+                    insideMargin = PaddingValues(horizontal = Space.lg, vertical = Space.sm),
+                    minWidth = 0.dp,
+                    minHeight = 34.dp,
+                )
+            }
+        }
+
+        // ===== 控制层 =====
+        if (!locked) {
+            if (controlsVisible && ui.error.isEmpty()) {
+                PlayerTopBar(
+                    title = file.name,
+                    bandwidth = ui.bandwidth,
+                    onClose = {
+                        persist()
+                        onClose()
+                    },
+                    onToggle = { onTapAt(panAreaWidth / 2, panAreaHeight / 2) },
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            }
+
+            if (ui.controlsEnabled && !ui.playing && !ui.completed && !ui.loading) {
+                IconButton(
+                    onClick = { togglePlay() },
+                    modifier = Modifier.align(Alignment.Center).size(80.dp),
+                ) {
+                    Icon(MiuixSymbols.play, "播放", modifier = Modifier.size(64.dp), tint = MediaText)
+                }
+            }
+
+            if (controlsVisible && ui.error.isEmpty() && !ui.completed) {
+                // 左中锁定
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(start = Space.xl),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    PlayerActionButton(MiuixSymbols.unlock, "锁定") { toggleLock() }
+                }
+                // 右中选集
+                if (hasEpisodes(episodes)) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(end = Space.md),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        PlayerActionButton(MiuixSymbols.playlist, "选集") { openMenu(PlayerMenu.EPISODES) }
+                    }
+                }
+                PlayerControlBar(
+                    ui = ui,
+                    episodes = episodes,
+                    episodeIndex = episodeIndex,
+                    speed = ui.speed,
+                    fullscreen = context.resources.configuration.screenWidthDp > context.resources.configuration.screenHeightDp,
+                    tailText = tailTimeText(ui.positionMs, ui.durationMs, PlayerSettings.progressTimeRemaining),
+                    marks = marksOf(record),
+                    onTogglePlay = { togglePlay() },
+                    onStepEpisode = { direction ->
+                        val target = episodeIndex + direction
+                        if (target in episodes.indices) switchEpisode(episodes[target])
+                    },
+                    onOpenMenu = { target -> if (target == PlayerMenu.MEDIA_INFO) quickMenu = true else openMenu(target) },
+                    onToggleFullscreen = { toggleFullscreen() },
+                    onScrubStart = ::startScrub,
+                    onScrubEnd = ::finishScrub,
+                    onSeekTap = { ms -> seekTo(ms) },
+                    onLongPressProgress = { openMenu(PlayerMenu.INTRO_OUTRO) },
+                    showTrackButtons = !audioOnly,
+                    chips = if (menu == PlayerMenu.NONE) mediaChips else emptyList(),
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
+
+        } else {
+            // 锁定态：只保留退出、标题与解锁键
+            PlayerTopBar(
+                title = file.name,
+                bandwidth = 0,
+                onClose = { persist(); onClose() },
+                onToggle = null,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+            Box(
+                modifier = Modifier.fillMaxSize().padding(start = Space.xl),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                PlayerActionButton(MiuixSymbols.lock, "解锁") { toggleLock() }
+            }
+        }
+
+        // 进度条常显
+        if (progressAlways && !controlsVisible && !locked && menu == PlayerMenu.NONE && !quickMenu &&
+            ui.error.isEmpty() && !ui.completed
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .background(MediaScrim.copy(alpha = 0.5f))
+                    .navigationBarsPadding(),
+            ) {
+                VideoProgressRow(
+                    ui = ui,
+                    marks = marksOf(record),
+                    tailText = tailTimeText(ui.positionMs, ui.durationMs, PlayerSettings.progressTimeRemaining),
+                    barOnly = true,
+                    onScrubStart = ::startScrub,
+                    onScrubEnd = ::finishScrub,
+                    onSeekTap = { ms -> seekTo(ms) },
+                    onOpenMarks = { openMenu(PlayerMenu.INTRO_OUTRO) },
+                )
+            }
+        }
+
+        // 播完卡片
+        if (ui.completed && ui.error.isEmpty()) {
+            CompletionPanel(
+                hasNext = nextOnFinish != null,
+                nextLabel = nextOnFinish?.let { MediaSourceRepository.episodeDisplayName(it.name) }.orEmpty(),
+                countdown = autoNextCountdown,
+                onNext = { nextOnFinish?.let { switchEpisode(it) } },
+                onCancelAuto = {
+                    autoNextCancelled = true
+                    autoNextCountdown = 0
+                },
+                onReplay = { replay() },
+                onMark = {
+                    replay()
+                    openMenu(PlayerMenu.INTRO_OUTRO)
+                },
+            )
+        }
+
+        // 错误面板
+        if (ui.error.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxSize().background(MediaBackground),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(MiuixSymbols.error1, null, modifier = Modifier.size(44.dp), tint = MediaTextSecondary)
+                Spacer(Modifier.height(Space.md))
+                Text(ui.error, color = MediaTextSecondary, fontSize = FontSize.sub, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = Space.xl))
+                Spacer(Modifier.height(Space.lg))
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
+                    TextButton(
+                        text = "重试",
+                        onClick = {
+                            ui.reset()
+                            source = null
+                            scope.launch {
+                                runCatching { MediaSourceRepository.resolve(file, parentId) }
+                                    .onSuccess { source = it }
+                                    .onFailure { ui.loading = false; ui.error = it.message ?: "播放失败" }
+                            }
+                        },
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        insideMargin = PaddingValues(horizontal = Space.xl, vertical = Space.sm),
+                        minWidth = 0.dp,
+                    )
+                    TextButton(
+                        text = "返回",
+                        onClick = { persist(); onClose() },
+                        colors = ButtonDefaults.textButtonColors(color = MediaOverlay, textColor = MediaText),
+                        insideMargin = PaddingValues(horizontal = Space.xl, vertical = Space.sm),
+                        minWidth = 0.dp,
+                        minHeight = 34.dp,
+                    )
+                }
+            }
+        }
+
+        // 浮层面板
+        if (menu != PlayerMenu.NONE) {
+            PlayerMenuOverlay(
+                menu = menu,
+                ui = ui,
+                record = record,
+                settings = PlayerSettingsSnapshot(
+                    hwdec = hwdec,
+                    fillMode = fillMode,
+                    aspectRatio = aspectRatio,
+                    playMode = playMode,
+                    sleepMinutes = sleepMinutes,
+                    endAfterEpisode = sleepEndAfterEpisode,
+                    autoSkip = autoSkip,
+                    progressAlways = progressAlways,
+                    subtitleFontSize = subtitleFontSize,
+                    subtitlePosition = subtitlePosition,
+                    subtitleDelay = subtitleDelay,
+                    subtitleBackdrop = subtitleBackdrop,
+                    preferredSubtitleLang = preferredSubtitleLang,
+                    rememberSubtitle = rememberSubtitle,
+                    rememberAudio = rememberAudio,
+                    disableSubtitleForFile = disableSubtitleForFile,
+                ),
+                episodes = episodes,
+                episodeIndex = episodeIndex,
+                onClose = { closeMenu() },
+                onSpeed = { speed -> player?.setPlaybackSpeed(speed); ui.speed = speed; PlayerSettings.defaultSpeed = speed },
+                onCustomSpeed = { speed -> player?.setPlaybackSpeed(speed); ui.speed = speed },
+                onSelectAudio = { option ->
+                    selectTrack(player, option)
+                    if (rememberAudio) {
+                        val lang = languageFamily(option.language)
+                        PlayerLanguage.entries.firstOrNull { it.key == lang }?.let { PlayerSettings.audioLang = it }
+                    }
+                },
+                onRememberAudio = {
+                    rememberAudio = !rememberAudio
+                    PlayerSettings.rememberAudioTrack = rememberAudio
+                },
+                onDisableAudio = { disableAudio(player) },
+                onSelectSubtitle = { option ->
+                    if (option == null) {
+                        disableSubtitleForFile = true
+                        record = record.copy(subtitlesDisabled = true)
+                        disableSubtitle(player)
+                    } else {
+                        disableSubtitleForFile = false
+                        record = record.copy(subtitlesDisabled = false)
+                        selectTrack(player, option)
+                    }
+                    if (rememberSubtitle && option != null) {
+                        val lang = languageFamily(option.language)
+                        PlayerLanguage.entries.firstOrNull { it.key == lang }?.let {
+                            preferredSubtitleLang = it
+                            PlayerSettings.subtitleLang = it
+                        }
+                    }
+                },
+                onDisableSubtitleForFile = { disabled ->
+                    disableSubtitleForFile = disabled
+                    record = record.copy(subtitlesDisabled = disabled)
+                    if (disabled) disableSubtitle(player) else autoSelectSubtitle(player, ui, source?.subtitles.orEmpty(), preferredSubtitleLang, file.name)
+                },
+                onSubtitleBackdrop = {
+                    subtitleBackdrop = !subtitleBackdrop
+                    PlayerSettings.subtitleBackdrop = subtitleBackdrop
+                },
+                onSubtitleFont = { delta ->
+                    subtitleFontSize = (subtitleFontSize + delta).coerceIn(20, 72)
+                    PlayerSettings.subtitleFontSize = subtitleFontSize
+                },
+                onSubtitlePosition = { delta ->
+                    subtitlePosition = (subtitlePosition + delta).coerceIn(0, 100)
+                    PlayerSettings.subtitlePosition = subtitlePosition
+                },
+                onSubtitleDelay = { delta ->
+                    subtitleDelay = (subtitleDelay + delta).coerceIn(-60000, 60000)
+                    PlayerSettings.subtitleDelayMs = subtitleDelay
+                    subtitleClock.setDelay(subtitleDelay)
+                },
+                onPreferredSubtitleLang = { lang ->
+                    preferredSubtitleLang = lang
+                    PlayerSettings.subtitleLang = lang
+                    if (!disableSubtitleForFile) autoSelectSubtitle(player, ui, source?.subtitles.orEmpty(), lang, file.name)
+                },
+                onRememberSubtitle = {
+                    rememberSubtitle = !rememberSubtitle
+                    PlayerSettings.rememberSubtitle = rememberSubtitle
+                },
+                onHwdec = { enabled ->
+                    hwdec = enabled
+                    PlayerSettings.hwdec = enabled
+                    showNotice(if (enabled) "已切换为硬件解码，重进播放页生效" else "已切换为软件解码，重进播放页生效")
+                },
+                onFillMode = { mode ->
+                    fillMode = mode
+                    PlayerSettings.fillMode = mode
+                    if (aspectRatio.isNotEmpty()) {
+                        aspectRatio = ""
+                        PlayerSettings.aspectRatio = ""
+                    }
+                },
+                onAspectRatio = { ratio ->
+                    aspectRatio = ratio
+                    PlayerSettings.aspectRatio = ratio
+                },
+                onPlayMode = { mode ->
+                    playMode = mode
+                    PlayerSettings.playMode = mode
+                    autoNextCancelled = false
+                },
+                onSleepMinutes = { minutes ->
+                    sleepMinutes = minutes
+                    sleepEndAfterEpisode = false
+                    sleepJob?.cancel()
+                    if (minutes > 0) {
+                        sleepJob = scope.launch {
+                            delay(minutes * 60_000L)
+                            player?.pause()
+                            sleepMinutes = 0
+                        }
+                    }
+                },
+                onSleepAfterEpisode = {
+                    sleepEndAfterEpisode = true
+                    sleepMinutes = 0
+                    sleepJob?.cancel()
+                },
+                onMarkIntro = { markIntroHere(record, ui) { updated -> record = updated } },
+                onMarkOutro = { markOutroHere(record, ui) { updated -> record = updated } },
+                onAdjustIntro = { delta ->
+                    record = adjustMarks(record, delta, 0)
+                },
+                onAdjustOutro = { delta ->
+                    record = adjustMarks(record, 0, delta)
+                },
+                onClearMarks = {
+                    record = record.copy(introSeconds = 0, outroSeconds = 0)
+                },
+                onSeekTo = { ms -> seekTo(ms) },
+                onOnlineIntro = {
+                    closeMenu()
+                    val apiKey = OrganizePrefs.load(context).apiKey
+                    if (apiKey.isBlank()) {
+                        showNotice("请先在整理设置里填写 TMDB API Key")
+                    } else {
+                        scope.launch {
+                            showNotice("正在匹配在线片头片尾…")
+                            val duration = ui.durationMs
+                            runCatching { AppGraph.introOutro.lookup(apiKey, file.name, duration) }
+                                .onSuccess { result ->
+                                    if (result == null) {
+                                        showNotice("IntroDB / TheIntroDB 暂未收录这部片")
+                                    } else {
+                                        record = record.copy(
+                                            introSeconds = result.introSeconds.takeIf { it > 0 } ?: record.introSeconds,
+                                            outroSeconds = result.outroSeconds.takeIf { it > 0 } ?: record.outroSeconds,
+                                        )
+                                        playbackStore.save(record)
+                                        lastStored = record
+                                        val parts = buildList {
+                                            if (result.introSeconds > 0) add("片头 ${result.introSeconds}s")
+                                            if (result.outroSeconds > 0) add("片尾 ${result.outroSeconds}s")
+                                        }.joinToString(" · ")
+                                        showNotice("${result.source}：$parts")
+                                    }
+                                }
+                                .onFailure { showNotice(it.message ?: "在线片头片尾匹配失败") }
+                        }
+                    }
+                },
+                onEpisode = { index ->
+                    if (index in episodes.indices) switchEpisode(episodes[index])
+                },
+                onToggleAutoSkip = {
+                    autoSkip = !autoSkip
+                    PlayerSettings.autoSkipIntro = autoSkip
+                    PlayerSettings.autoSkipOutro = autoSkip
+                },
+                onToggleProgress = {
+                    progressAlways = !progressAlways
+                    PlayerSettings.progressAlways = progressAlways
+                },
+            )
+        }
+        if (quickMenu) {
+            QuickMenuOverlay(
+                ui = ui,
+                hwdec = hwdec,
+                fillMode = fillMode,
+                playMode = playMode,
+                sleepMinutes = sleepMinutes,
+                endAfterEpisode = sleepEndAfterEpisode,
+                autoSkip = autoSkip,
+                progressAlways = progressAlways,
+                marksSummary = marksSummary(record),
+                onDismiss = { quickMenu = false },
+                onOpenMenu = { openMenu(it) },
+                onToggleAutoSkip = {
+                    autoSkip = !autoSkip
+                    PlayerSettings.autoSkipIntro = autoSkip
+                    PlayerSettings.autoSkipOutro = autoSkip
+                },
+                onToggleProgress = {
+                    progressAlways = !progressAlways
+                    PlayerSettings.progressAlways = progressAlways
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = Space.md, bottom = 112.dp),
+            )
+        }
+    }
+}
+
+// ===== 播放器构建 =====
+
+@OptIn(UnstableApi::class)
+private fun buildPlayer(
+    context: Context,
+    file: PanFile,
+    ui: PlayerUi,
+    hwdec: Boolean,
+    cacheLevel: PlayerCacheLevel,
+    subtitles: List<PanFile>,
+    subtitleClock: SubtitleClock,
+    onEnded: () -> Unit,
+    onVideoSize: (Int, Int) -> Unit,
+    onTracksChanged: (Tracks) -> Unit,
+    onCues: (List<CueLine>) -> Unit,
+    onBandwidth: (Long) -> Unit,
+): ExoPlayer {
+    val headers = DeviceIdentity.headers().toMutableMap().apply {
+        put("Referer", "https://www.123pan.com/")
+        put("Accept", "*/*")
+    }
+    val dataSourceFactory = com.cloud123.app.data.PlaybackCache.factory(context, cacheLevel)
+    // GB 档位落盘缓存；解码前堆内存缓冲独立限制，避免大缓存导致 OOM。
+    val maxBufferMs = (cacheLevel.readaheadSeconds * 1000).coerceIn(30_000, 60_000)
+    val targetBytes = cacheLevel.maxBytes.coerceAtMost(128L * 1024 * 1024).toInt()
+    val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            15_000,
+            maxBufferMs,
+            2_500,
+            5_000,
+        )
+        .setTargetBufferBytes(targetBytes)
+        .build()
+    val renderers = object : DefaultRenderersFactory(context) {
+        override fun buildTextRenderers(
+            context: Context, output: TextOutput, outputLooper: android.os.Looper,
+            extensionRendererMode: Int, out: ArrayList<Renderer>,
+        ) {
+            val first = out.size
+            super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out)
+            for (index in first until out.size) {
+                val text = out[index]
+                // 仅移动字幕时间轴，保留默认解码器、轨道选择和音视频时钟。
+                out[index] = object : Renderer by text {
+                    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+                        text.render(subtitleClock.positionUs(positionUs), elapsedRealtimeUs)
+                    }
+                }
+            }
+        }
+    }.apply {
+        setEnableDecoderFallback(true)
+        if (!hwdec) {
+            setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(
+                    mimeType, requiresSecureDecoder, requiresTunnelingDecoder,
+                ).filter { !it.hardwareAccelerated }
+            }
+        }
+    }
+    val trackSelector = DefaultTrackSelector(context)
+    // 默认不加载字幕轨：MKV 的 PGS 位图字幕解码会吃大量堆内存，等用户明确选择再开。
+    trackSelector.parameters = trackSelector.parameters.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+    val player = ExoPlayer.Builder(context, renderers)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .setTrackSelector(trackSelector)
+        .setLoadControl(loadControl)
+        .build()
+    player.setAudioAttributes(
+        androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build(),
+        true,
+    )
+    player.setPlaybackSpeed(PlayerSettings.defaultSpeed)
+    ui.speed = PlayerSettings.defaultSpeed
+
+    player.addListener(object : Player.Listener {
+        override fun onPlaybackStateChanged(state: Int) {
+            when (state) {
+                Player.STATE_BUFFERING -> ui.buffering = true
+                Player.STATE_READY -> {
+                    ui.buffering = false
+                    ui.loading = false
+                    ui.paused = !player.isPlaying
+                    if (player.duration > 0) ui.durationMs = player.duration
+                }
+                Player.STATE_ENDED -> {
+                    ui.completed = true
+                    ui.playing = false
+                    onEnded()
+                }
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            ui.playing = isPlaying
+            ui.paused = !isPlaying && player.playbackState == Player.STATE_READY
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            ui.loading = false
+            ui.buffering = false
+            ui.error = friendlyPlaybackError(error)
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            ui.videoWidth = videoSize.width
+            ui.videoHeight = videoSize.height
+            onVideoSize(videoSize.width, videoSize.height)
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            onTracksChanged(tracks)
+        }
+
+        override fun onCues(cueGroup: CueGroup) {
+            onCues(cueGroup.cues.mapNotNull { cue ->
+                val text = cue.text?.toString()?.trim().orEmpty()
+                if (text.isEmpty()) null else CueLine(text)
+            })
+        }
+
+    })
+    player.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+        override fun onBandwidthEstimate(
+            eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+            elapsedMs: Int,
+            bytes: Long,
+            bitrateEstimate: Long,
+        ) {
+            onBandwidth(bitrateEstimate)
+        }
+    })
+    return player
+}
+
+@OptIn(UnstableApi::class)
+private fun buildMediaItem(source: MediaSource, subtitles: List<PanFile>): MediaItem {
+    val subtitlesConfig = subtitles.mapNotNull { subtitle ->
+        val mime = subtitleMimeOf(subtitle.name) ?: return@mapNotNull null
+        if (subtitle.downloadUrl.isEmpty()) return@mapNotNull null
+        runCatching {
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.downloadUrl))
+                .setMimeType(mime)
+                .setLanguage(languageOfSubtitle(subtitle.name))
+                .setLabel(MediaSourceRepository.episodeDisplayName(subtitle.name))
+                .setId(subtitle.id)
+                .setSelectionFlags(0)
+                .build()
+        }.getOrNull()
+    }
+    return MediaItem.Builder()
+        .setUri(source.url)
+        .setSubtitleConfigurations(subtitlesConfig)
+        .build()
+}
+
+private fun subtitleMimeOf(name: String): String? = when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+    "srt" -> MimeTypes.APPLICATION_SUBRIP
+    "vtt" -> MimeTypes.TEXT_VTT
+    "ass", "ssa" -> MimeTypes.TEXT_SSA
+    "ttml" -> MimeTypes.APPLICATION_TTML
+    else -> null
+}
+
+private fun languageOfSubtitle(name: String): String {
+    val lower = name.lowercase(Locale.ROOT)
+    return when {
+        Regex("(zh|chs|cht|chi|简|繁|中字)").containsMatchIn(lower) -> "zh"
+        Regex("(en|eng)").containsMatchIn(lower) -> "en"
+        Regex("(ja|jpn|日)").containsMatchIn(lower) -> "ja"
+        Regex("(ko|kor|韩)").containsMatchIn(lower) -> "ko"
+        else -> ""
+    }
+}
+
+// ===== 轨道 =====
+
+@OptIn(UnstableApi::class)
+private fun applyTrackState(ui: PlayerUi, tracks: Tracks, external: List<PanFile>) {
+    val audio = mutableListOf<TrackOption>()
+    val subtitle = mutableListOf<TrackOption>()
+    var videoCount = 0
+    tracks.groups.forEachIndexed { groupIndex, group ->
+        val type = group.type
+        for (index in 0 until group.length) {
+            if (!group.isTrackSupported(index)) continue
+            val format = group.getTrackFormat(index)
+            val selected = group.isTrackSelected(index)
+            when (type) {
+                C.TRACK_TYPE_VIDEO -> videoCount += 1
+                C.TRACK_TYPE_AUDIO -> audio += TrackOption(
+                    id = format.id ?: "audio-$groupIndex-$index",
+                    label = audioLabel(format, audio.size + 1),
+                    detail = languageLabel(format.language),
+                    type = type,
+                    groupIndex = groupIndex,
+                    trackIndex = index,
+                    language = format.language.orEmpty(),
+                    selected = selected,
+                    external = false,
+                )
+                C.TRACK_TYPE_TEXT -> {
+                    val isExternal = external.any { it.id == format.id } ||
+                        external.any { MediaSourceRepository.episodeDisplayName(it.name) == format.label }
+                    subtitle += TrackOption(
+                        id = format.id ?: "text-$groupIndex-$index",
+                        label = format.label ?: subtitleLabel(format, subtitle.size + 1),
+                        detail = if (isExternal) "外挂字幕" else languageLabel(format.language),
+                        type = type,
+                        groupIndex = groupIndex,
+                        trackIndex = index,
+                        language = format.language.orEmpty(),
+                        selected = selected,
+                        external = isExternal,
+                    )
+                }
+            }
+        }
+    }
+    ui.audioTracks = audio
+    ui.subtitleTracks = subtitle
+    ui.videoTrackCount = videoCount
+    ui.audioTrackCount = audio.size
+    ui.subtitleTrackCount = subtitle.size
+    videoCount
+}
+
+@OptIn(UnstableApi::class)
+private fun selectTrack(player: ExoPlayer?, option: TrackOption) {
+    val engine = player ?: return
+    val groups = engine.currentTracks.groups
+    val group = groups.getOrNull(option.groupIndex) ?: return
+    engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
+        .setTrackTypeDisabled(option.type, false)
+        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
+        .build()
+}
+
+@OptIn(UnstableApi::class)
+private fun disableAudio(player: ExoPlayer?) {
+    val engine = player ?: return
+    engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+        .build()
+}
+
+@OptIn(UnstableApi::class)
+private fun disableSubtitle(player: ExoPlayer?) {
+    val engine = player ?: return
+    engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        .build()
+}
+
+@OptIn(UnstableApi::class)
+private fun autoSelectSubtitle(
+    player: ExoPlayer?,
+    ui: PlayerUi,
+    subtitles: List<PanFile>,
+    preferred: com.cloud123.app.core.PlayerLanguage,
+    videoName: String,
+) {
+    val engine = player ?: return
+    val options = ui.subtitleTracks
+    if (options.isEmpty()) return
+    // 同名外挂字幕优先：只有匹配分 >= 80 才自动挂载，避免把别的剧集字幕挂上来。
+    val best = subtitles.maxByOrNull { MediaSourceRepository.subtitleMatchScore(videoName, it.name) }
+        ?.takeIf { MediaSourceRepository.subtitleMatchScore(videoName, it.name) >= 80 }
+    if (best != null) {
+        val label = MediaSourceRepository.episodeDisplayName(best.name)
+        val externalOption = options.firstOrNull { it.external && it.label == label }
+        if (externalOption != null) {
+            selectTrack(engine, externalOption)
+            return
+        }
+    }
+    if (preferred != com.cloud123.app.core.PlayerLanguage.AUTO) {
+        val match = options.firstOrNull { languageFamily(it.language) == preferred.key }
+        if (match != null) {
+            selectTrack(engine, match)
+            return
+        }
+    }
+    // 没有可用外挂字幕且未指定语言：保持关闭，避免 MKV 内嵌位图字幕吃内存。
+    disableSubtitle(engine)
+}
+
+@OptIn(UnstableApi::class)
+private fun autoSelectAudio(player: ExoPlayer?, ui: PlayerUi, preferred: com.cloud123.app.core.PlayerLanguage) {
+    if (preferred == com.cloud123.app.core.PlayerLanguage.AUTO) return
+    val engine = player ?: return
+    val match = ui.audioTracks.firstOrNull { languageFamily(it.language) == preferred.key } ?: return
+    selectTrack(engine, match)
+}
+
+private fun languageFamily(code: String): String {
+    val value = code.lowercase(Locale.ROOT).replace('_', '-')
+    return when {
+        value == "en" || value == "eng" || value.startsWith("en-") -> "en"
+        value == "ja" || value == "jpn" || value.startsWith("ja-") -> "ja"
+        value == "ko" || value == "kor" || value.startsWith("ko-") -> "ko"
+        value == "zh" || value == "chi" || value == "zho" || value == "cn" || value == "cmn" || value.startsWith("zh-") -> "zh"
+        else -> ""
+    }
+}
+
+private fun languageLabel(language: String?): String = when (languageFamily(language.orEmpty())) {
+    "zh" -> "中文"
+    "en" -> "英语"
+    "ja" -> "日语"
+    "ko" -> "韩语"
+    else -> language.orEmpty().ifEmpty { "未标注" }
+}
+
+private fun audioLabel(format: Format, index: Int): String {
+    val label = format.label
+    if (!label.isNullOrEmpty()) return label
+    val lang = languageLabel(format.language)
+    return "音轨 $index · $lang"
+}
+
+private fun subtitleLabel(format: Format, index: Int): String {
+    val lang = languageLabel(format.language)
+    return "字幕 $index · $lang"
+}
+
+// ===== 记录与时间 =====
+
+private fun ratio(position: Long, duration: Long): Float =
+    if (duration <= 0) 0f else (position.toFloat() / duration).coerceIn(0f, 1f)
+
+private fun tapZone(x: Float, width: Float): Int = when {
+    width <= 0 || x < 0 -> 0
+    x < width / 3 -> -1
+    x > width * 2 / 3 -> 1
+    else -> 0
+}
+
+private fun hasEpisodes(episodes: List<PanFile>): Boolean = episodes.size > 1
+
+private fun nextPlaybackIndex(mode: PlayMode, current: Int, count: Int): Int {
+    if (count <= 0 || current < 0) return -1
+    return when (mode) {
+        PlayMode.SINGLE -> current
+        PlayMode.LOOP -> (current + 1) % count
+        PlayMode.SHUFFLE -> if (count <= 1) -1 else {
+            val slot = (Math.random() * (count - 1)).toInt()
+            if (slot >= current) slot + 1 else slot
+        }
+        PlayMode.SEQUENCE -> if (current + 1 < count) current + 1 else -1
+        PlayMode.OFF -> -1
+    }
+}
+
+// ===== 片头片尾 =====
+
+private fun marksOf(record: PlaybackRecord): IntroOutroMarks = IntroOutroMarks(
+    introMs = record.introSeconds * 1000L,
+    outroMs = record.outroSeconds * 1000L,
+)
+
+data class IntroOutroMarks(val introMs: Long, val outroMs: Long)
+
+internal fun marksSummary(record: PlaybackRecord): String {
+    if (record.introSeconds <= 0 && record.outroSeconds <= 0) return "未设置"
+    val intro = if (record.introSeconds > 0) "片头 ${record.introSeconds}s" else ""
+    val outro = if (record.outroSeconds > 0) "片尾 ${record.outroSeconds}s" else ""
+    return listOf(intro, outro).filter { it.isNotEmpty() }.joinToString(" · ")
+}
+
+private fun skipButtonLabel(record: PlaybackRecord, ui: PlayerUi, autoSkip: Boolean): String {
+    if (!ui.controlsEnabled || ui.completed || !ui.playing) return ""
+    val marks = marksOf(record)
+    if (marks.introMs > 0 && ui.positionMs < marks.introMs) return "跳过片头"
+    val outroStart = if (ui.durationMs > 0 && marks.outroMs > 0) ui.durationMs - marks.outroMs else -1
+    if (outroStart > 0 && ui.positionMs >= outroStart) return "跳过片尾"
+    return ""
+}
+
+private fun skipCurrentSegment(record: PlaybackRecord, player: ExoPlayer?, ui: PlayerUi) {
+    val marks = marksOf(record)
+    val target = if (marks.introMs > 0 && ui.positionMs < marks.introMs) marks.introMs
+    else if (ui.durationMs > 0 && marks.outroMs > 0) ui.durationMs - marks.outroMs + 500
+    else 0
+    player?.seekTo(target)
+    ui.positionMs = target
+}
+
+private fun applyAutoSkipIfNeeded(
+    player: ExoPlayer,
+    record: PlaybackRecord,
+    ui: PlayerUi,
+    autoSkip: Boolean,
+) {
+    if (!autoSkip || !player.isPlaying) return
+    val marks = marksOf(record)
+    val position = player.currentPosition
+    if (marks.introMs > 0 && position > 1000 && position < marks.introMs) {
+        player.seekTo(marks.introMs)
+    }
+}
+
+private fun markIntroHere(record: PlaybackRecord, ui: PlayerUi, update: (PlaybackRecord) -> Unit) {
+    if (ui.durationMs <= 0 || ui.completed) return
+    val limit = (ui.durationMs - record.outroSeconds * 1000L - 1000).coerceAtLeast(0)
+    val seconds = (ui.positionMs.coerceIn(0, limit) / 1000).toInt()
+    update(record.copy(introSeconds = seconds))
+}
+
+private fun markOutroHere(record: PlaybackRecord, ui: PlayerUi, update: (PlaybackRecord) -> Unit) {
+    if (ui.durationMs <= 0) return
+    val start = (record.introSeconds * 1000L + 1000).coerceAtMost(ui.positionMs.coerceIn(0, ui.durationMs))
+    val seconds = ((ui.durationMs - start) / 1000).toInt().coerceAtLeast(0)
+    update(record.copy(outroSeconds = seconds))
+}
+
+private fun adjustMarks(record: PlaybackRecord, introDelta: Int, outroDelta: Int): PlaybackRecord =
+    record.copy(
+        introSeconds = (record.introSeconds + introDelta).coerceAtLeast(0),
+        outroSeconds = (record.outroSeconds + outroDelta).coerceAtLeast(0),
+    )
+
+// ===== 小工具 =====
+
+private fun friendlyPlaybackError(error: PlaybackException): String {
+    return when {
+        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "播放失败：视频地址已失效，请返回重试"
+        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "播放失败：解码器无法播放该视频，可切换软解后重试"
+        else -> "播放失败：${error.errorCodeName}"
+    }
+}
+
+private fun resolutionLabelOf(ui: PlayerUi): String {
+    val height = ui.videoHeight
+    return when {
+        height >= 2160 -> "2160P"
+        height >= 1440 -> "1440P"
+        height >= 1080 -> "1080P"
+        height >= 720 -> "720P"
+        height >= 480 -> "480P"
+        height > 0 -> "${height}P"
+        else -> ""
+    }
+}
+
+internal fun mediaChipsOf(ui: PlayerUi, hwdec: Boolean): List<String> {
+    val chips = mutableListOf<String>()
+    chips += if (hwdec) "HW" else "SW"
+    codecLabel(ui.videoCodec).takeIf { it.isNotEmpty() }?.let { chips += it }
+    resolutionLabelOf(ui).takeIf { it.isNotEmpty() }?.let { chips += it }
+    if (ui.frameRate > 0) chips += "${ui.frameRate.roundToInt()}FPS"
+    if (ui.bitrateKbps > 0) chips += "${ui.bitrateKbps}kbps"
+    return chips.take(5)
+}
+
+private fun codecLabel(codecs: String): String {
+    val value = codecs.lowercase(Locale.ROOT)
+    return when {
+        value.startsWith("avc") || value.startsWith("h264") -> "H264"
+        value.startsWith("hev") || value.startsWith("hvc") || value.startsWith("h265") -> "H265"
+        value.startsWith("av01") -> "AV1"
+        value.startsWith("vp09") || value.startsWith("vp9") -> "VP9"
+        value.startsWith("mp4a") -> "AAC"
+        value.startsWith("opus") -> "OPUS"
+        value.startsWith("flac") -> "FLAC"
+        else -> codecs.substringBefore('.').uppercase(Locale.ROOT).take(8)
+    }
+}
+
+private fun aspectRatioOf(value: String): Float {
+    if (value.isEmpty()) return 0f
+    val parts = value.split(":")
+    if (parts.size != 2) return 0f
+    val left = parts[0].toFloatOrNull() ?: return 0f
+    val right = parts[1].toFloatOrNull() ?: return 0f
+    if (left <= 0 || right <= 0) return 0f
+    return left / right
+}
+
+private fun Context.findPlayerActivity(): Activity? {
+    var current: Context = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}
+
+private fun hideSystemBars(activity: Activity?, hidden: Boolean) {
+    val act = activity ?: return
+    val controller = androidx.core.view.WindowCompat.getInsetsController(act.window, act.window.decorView)
+    if (hidden) {
+        controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior =
+            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    } else {
+        controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+private fun currentBrightness(activity: Activity?): Float {
+    val value = activity?.window?.attributes?.screenBrightness ?: -1f
+    return if (value < 0f) 0.5f else value.coerceIn(0.05f, 1f)
+}
+
+private fun setBrightness(activity: Activity?, value: Float) {
+    val window = activity?.window ?: return
+    val attributes = window.attributes
+    attributes.screenBrightness = value.coerceIn(0.05f, 1f)
+    window.attributes = attributes
+}
+
+private fun resetBrightness(activity: Activity?) {
+    val window = activity?.window ?: return
+    val attributes = window.attributes
+    attributes.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    window.attributes = attributes
+}
+
+private fun currentVolume(context: Context): Float {
+    val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    return manager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+}
+
+private fun setVolume(context: Context, value: Float) {
+    val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    manager.setStreamVolume(AudioManager.STREAM_MUSIC, (value * max).roundToInt().coerceIn(0, max), 0)
+}
+
+private fun applyAutoOrientation(activity: Activity?, width: Int, height: Int) {
+    val act = activity ?: return
+    if (width <= 0 || height <= 0) return
+    act.requestedOrientation = if (width >= height) {
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    } else {
+        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+}

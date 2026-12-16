@@ -1,0 +1,16 @@
+.gradle/
+build/
+*/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+.kotlin/
+keystore.properties
+keystore/
+
+*.keystore
+*.jks
+settings.gradle.kts.bak*
+
+dist/

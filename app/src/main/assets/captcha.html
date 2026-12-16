@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <title>captcha</title>
+  <script>
+    // 与网页端 bundle 同源：region/prefix + SceneId 由 initAliyunCaptcha 传入。
+    window.AliyunCaptchaConfig = { region: 'cn', prefix: '1gkapk' };
+  </script>
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; padding: 0; background: transparent; overflow: hidden; }
+    #captcha-element { width: 100%; height: 100%; }
+    #captcha-button { display: none; }
+    #netease-captcha { width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <div id="captcha-element"></div>
+  <button id="captcha-button">验证</button>
+  <script>
+    (function () {
+    'use strict';
+    var port = null;
+    var pending = Object.create(null);
+    var startSeq = 0;
+    var verifySeq = 0;
+
+    function notify(payload) {
+      if (port) port.postMessage(JSON.stringify(payload));
+    }
+
+    // 原生侧回填短信结果：ok=true 验证通过；false 保持验证码 challenge（展示滑块）。
+    function resolveSms(key, ok) {
+      var resolve = pending[key];
+      if (!resolve) return;
+      delete pending[key];
+      resolve({ captchaResult: ok === true });
+    };
+
+    function destroyInstance() {
+      var instance = window.__captchaInstance;
+      window.__captchaInstance = null;
+      if (!instance) return;
+      try {
+        if (typeof instance.destroy === 'function') {
+          instance.destroy();
+        } else if (typeof instance.destroyCaptcha === 'function') {
+          instance.destroyCaptcha();
+        }
+      } catch (e) { /* 忽略销毁异常 */ }
+    }
+
+    // SDK 可能因网络/缓存未加载：重新插一次脚本（网页端同款重载策略）。
+    function loadSdk(onReady) {
+      var script = document.createElement('script');
+      script.src = 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js?_ts=' + Date.now();
+      script.onload = function () {
+        if (typeof window.initAliyunCaptcha === 'function') {
+          onReady();
+        } else {
+          notify({ type: 'error', message: '验证码组件未加载' });
+        }
+      };
+      script.onerror = function () {
+        notify({ type: 'error', message: '验证码组件加载失败，请检查网络' });
+      };
+      document.head.appendChild(script);
+    }
+
+    // 每次重新拉起都先销毁旧实例并重载 SDK（网页端同款），避免同一元素重复初始化。
+    function prepareSdk(onReady) {
+      if (window.__captchaInstance) {
+        destroyInstance();
+        var element = document.getElementById('captcha-element');
+        if (element) element.innerHTML = '';
+        var scripts = document.querySelectorAll('script[src*="captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"]');
+        for (var i = 0; i < scripts.length; i++) {
+          if (scripts[i].parentNode) scripts[i].parentNode.removeChild(scripts[i]);
+        }
+        try { delete window.initAliyunCaptcha; } catch (e) { window.initAliyunCaptcha = undefined; }
+      }
+      if (typeof window.initAliyunCaptcha === 'function') {
+        onReady();
+        return;
+      }
+      loadSdk(onReady);
+    }
+
+    // 拉起无痕验证：SDK 静默拿到 CaptchaVerifyParam 交回原生发短信；
+    // 服务端要求滑块时原生回 false，SDK 在当前卡面内展示滑块。
+    function startCaptcha() {
+      startSeq += 1;
+      var clicked = false;
+      prepareSdk(function () {
+        try {
+          window.initAliyunCaptcha({
+            SceneId: 'unts8f61',
+            mode: 'embed',
+            element: '#captcha-element',
+            button: '#captcha-button',
+            immediate: true,
+            getInstance: function (instance) {
+              window.__captchaInstance = instance;
+              notify({ type: 'show' });
+              // 网页端同款：隐藏按钮触发无痕验证（每次拉起只触发一次，避免成功后的刷新再次发短信）。
+              if (!clicked) {
+                clicked = true;
+                var button = document.getElementById('captcha-button');
+                if (button) {
+                  try { button.click(); } catch (e) { /* 忽略 */ }
+                }
+              }
+            },
+            captchaVerifyCallback: function (param) {
+              var key = 'req-' + startSeq + '-' + (++verifySeq);
+              return new Promise(function (resolve) {
+                pending[key] = resolve;
+                notify({ type: 'captcha', param: param, key: key });
+              });
+            },
+            onError: function (err) {
+              notify({ type: 'error', message: String(err && err.message ? err.message : err) });
+            }
+          });
+        } catch (e) {
+          notify({ type: 'error', message: String(e && e.message ? e.message : e) });
+        }
+      });
+    };
+
+    // 设置页重置密码：网易易盾滑块（官方 H5 / 安卓 App 同款）。
+    // 点击获取验证码先完成易盾，validate 随发码请求提交。
+    var neteaseDone = false;
+    var neteaseStartedAt = 0;
+
+    function loadNeteaseSdk(onReady) {
+      if (typeof window.initNECaptcha === 'function') {
+        onReady();
+        return;
+      }
+      var script = document.createElement('script');
+      script.src = 'https://cstaticdun.126.net/load.min.js?_ts=' + Date.now();
+      script.onload = function () {
+        if (typeof window.initNECaptcha === 'function') {
+          onReady();
+        } else {
+          notify({ type: 'error', message: '验证码组件未加载' });
+        }
+      };
+      script.onerror = function () {
+        notify({ type: 'error', message: '验证码组件加载失败，请检查网络' });
+      };
+      document.head.appendChild(script);
+    }
+
+    function ensureNeteaseElement() {
+      var host = document.getElementById('netease-captcha');
+      if (!host) {
+        host = document.createElement('div');
+        host.id = 'netease-captcha';
+        document.body.appendChild(host);
+      }
+      return host;
+    }
+
+    function verifyNetease(instance) {
+      window.__neteaseInstance = instance;
+      // 官方 H5 在 init/refresh 后至少等 1s 才 verify，立即拉起会被易盾判失败。
+      var wait = Math.max(0, 1000 - (Date.now() - neteaseStartedAt));
+      setTimeout(function () {
+        if (typeof instance.verify === 'function') {
+          try {
+            instance.verify();
+            notify({ type: 'show' });
+          } catch (e) {
+            notify({ type: 'error', message: '滑块验证未通过，请重试' });
+          }
+        }
+      }, wait);
+    }
+
+    function startNeteaseCaptcha() {
+      document.getElementById('captcha-element').style.display = 'none';
+      neteaseDone = false;
+      neteaseStartedAt = Date.now();
+      ensureNeteaseElement();
+      loadNeteaseSdk(function () {
+        try {
+          if (window.__neteaseInstance) {
+            if (typeof window.__neteaseInstance.refresh === 'function') {
+              window.__neteaseInstance.refresh();
+            }
+            verifyNetease(window.__neteaseInstance);
+            return;
+          }
+          window.initNECaptcha({
+            captchaId: '006272c25a2d4d6382cb2fec7e097c4b',
+            element: '#netease-captcha',
+            mode: 'popup',
+            width: '320px',
+            apiVersion: 2,
+            popupStyles: { position: 'fixed', top: '20%' },
+            onVerify: function (err, data) {
+              if (!err && data && data.validate) {
+                neteaseDone = true;
+                notify({ type: 'netease', validate: data.validate });
+              } else {
+                neteaseDone = true;
+                notify({ type: 'error', message: '滑块验证未通过，请重试' });
+              }
+            },
+            onClose: function () {
+              if (!neteaseDone) {
+                neteaseDone = true;
+                notify({ type: 'error', message: '已取消安全验证' });
+              }
+              if (window.__neteaseInstance && typeof window.__neteaseInstance.refresh === 'function') {
+                window.__neteaseInstance.refresh();
+              }
+            }
+          }, verifyNetease, function (err) {
+            neteaseDone = true;
+            notify({ type: 'error', message: String(err && err.message ? err.message : err) });
+          });
+        } catch (e) {
+          neteaseDone = true;
+          notify({ type: 'error', message: String(e && e.message ? e.message : e) });
+        }
+      });
+    };
+
+    // 顶层本地页面先接收一次专用端口，再加载选定的 SDK。
+    function connect(event) {
+      if (port || window !== window.top || !event.ports || event.ports.length !== 1) return;
+      if (event.data !== 'aliyun' && event.data !== 'netease') return;
+      window.removeEventListener('message', connect);
+      port = event.ports[0];
+      port.onmessage = function (event) {
+        var reply;
+        try { reply = JSON.parse(event.data); } catch (_) { return; }
+        if (reply && typeof reply.key === 'string' && typeof reply.ok === 'boolean') {
+          resolveSms(reply.key, reply.ok);
+        }
+      };
+      if (event.data === 'aliyun') startCaptcha();
+      else startNeteaseCaptcha();
+    }
+    window.addEventListener('message', connect);
+    }());
+  </script>
+</body>
+</html>

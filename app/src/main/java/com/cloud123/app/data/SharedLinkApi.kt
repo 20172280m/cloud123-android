@@ -1,0 +1,264 @@
+package com.cloud123.app.data
+
+import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.Http
+import com.cloud123.app.data.remote.OpenApiClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.Request
+import java.net.URLEncoder
+
+/** 他人分享引用：shareKey 原样透传，提取码可空。 */
+data class SharedLinkRef(val shareKey: String, val sharePwd: String)
+
+/** 分享内的文件行，只保留浏览/勾选/转存消费的字段。 */
+data class SharedLinkFile(
+    val id: String,
+    val name: String,
+    val isFolder: Boolean,
+    val size: Long,
+    val etag: String,
+)
+
+data class SharedLinkPage(val files: List<SharedLinkFile>, val nextPage: Int)
+
+/** 分享信息：分享人、到期状态与是否需要提取码。 */
+data class SharedLinkInfo(
+    val shareName: String,
+    val sharerName: String,
+    val sharerAvatar: String,
+    val hasPwd: Boolean,
+    val expired: Boolean,
+    val expiration: String,
+)
+
+/**
+ * 他人分享域：目录浏览 GET /share/get、转存 POST copy/save 与任务轮询。
+ * 参数大小写与鸿蒙 SharedLinkRepository / ShareApi 完全一致。
+ */
+class SharedLinkApi(private val client: OpenApiClient) {
+
+    suspend fun info(ref: SharedLinkRef): SharedLinkInfo {
+        val data = client.get("/share/info", mapOf("shareKey" to ref.shareKey))
+            ?: throw ApiException("分享不存在或已失效")
+        return SharedLinkInfo(
+            shareName = data.stringAny("ShareName", "shareName"),
+            sharerName = data.stringAny("UserNickName", "userNickName"),
+            sharerAvatar = data.stringAny("HeadImage", "headImage"),
+            hasPwd = data.boolAny("HasPwd", "hasPwd"),
+            expired = data.boolAny("Expired", "expired"),
+            expiration = data.stringAny("Expiration", "expiration"),
+        )
+    }
+
+    suspend fun listPage(ref: SharedLinkRef, parentFileId: Long, page: Int): SharedLinkPage {
+        val query = linkedMapOf(
+            "limit" to "100",
+            "next" to "0",
+            "orderBy" to "file_name",
+            "orderDirection" to "asc",
+            "ParentFileId" to parentFileId.toString(),
+            "Page" to page.toString(),
+            "event" to "homeListFile",
+            "operateType" to if (parentFileId > 0 && page == 1) "4" else "1",
+            "shareKey" to ref.shareKey,
+        )
+        if (ref.sharePwd.isNotEmpty()) query["SharePwd"] = ref.sharePwd
+        val data = client.get("/share/get", query) ?: throw ApiException("分享内容为空")
+        val batch = data["InfoList"] as? JsonArray ?: JsonArray(emptyList())
+        val files = batch.mapNotNull { element ->
+            val item = element as? JsonObject ?: return@mapNotNull null
+            val id = item.stringAny("FileId", "fileId")
+            require(id.toLongOrNull()?.let { it > 0 } == true) { "分享文件 ID 无效" }
+            val name = item.stringAny("FileName", "fileName").orEmpty()
+            if (name.isEmpty()) return@mapNotNull null
+            SharedLinkFile(
+                id = id,
+                name = name,
+                isFolder = item.longAny("Type", "type") == 1L,
+                size = item.longAny("Size", "size"),
+                etag = item.stringAny("Etag", "etag").orEmpty(),
+            )
+        }
+        val next = data.stringAny("Next", "next").orEmpty().ifEmpty { "-1" }
+        val hasMore = next != "-1" && files.isNotEmpty()
+        return SharedLinkPage(files, if (hasMore) page + 1 else 0)
+    }
+
+    /** 目录完整读取后再显示，分页循环/重复 ID 不伪装成完整目录。 */
+    suspend fun listAll(ref: SharedLinkRef, parentFileId: Long): List<SharedLinkFile> =
+        collectPages { page -> listPage(ref, parentFileId, page) }
+
+    companion object {
+        internal suspend fun collectPages(fetch: suspend (Int) -> SharedLinkPage): List<SharedLinkFile> {
+            val output = mutableListOf<SharedLinkFile>()
+            val pages = mutableSetOf<Int>()
+            val ids = mutableSetOf<String>()
+            var page = 1
+            while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                require(pages.size < 1000 && pages.add(page)) { "分享分页异常或超过上限" }
+                val batch = fetch(page)
+                for (file in batch.files) {
+                    require(file.id.toLongOrNull()?.let { it > 0 } == true && ids.add(file.id)) { "分享目录含无效或重复文件，请刷新后重试" }
+                    output += file
+                    require(output.size <= 20_000) { "分享目录超过20000项，请缩小范围" }
+                }
+                if (batch.nextPage == 0) return output
+                require(batch.files.isNotEmpty() && batch.nextPage > 0) { "分享目录分页结果异常" }
+                page = batch.nextPage
+            }
+        }
+    }
+
+    /** 分享内搜索：GET app.share.123pan.cn/api/search/link，游标分页（Next=-1 结束）。 */
+    suspend fun search(ref: SharedLinkRef, keyword: String, next: String): Pair<List<SharedLinkFile>, String> =
+        withContext(Dispatchers.IO) {
+            val params = mutableListOf(
+                "share_key=${URLEncoder.encode(ref.shareKey, "UTF-8")}",
+                "query=${URLEncoder.encode(keyword, "UTF-8")}",
+                "limit=100",
+                "next=${URLEncoder.encode(next, "UTF-8")}",
+            )
+            if (ref.sharePwd.isNotEmpty()) params.add("share_pwd=${URLEncoder.encode(ref.sharePwd, "UTF-8")}")
+            val request = Request.Builder()
+                .url("https://app.share.123pan.cn/api/search/link?" + params.joinToString("&"))
+                .header("platform", "web")
+                .header("App-Version", "3")
+                .build()
+            val body = com.cloud123.app.core.CancellableHttp.use(Http.client.newCall(request)) { response, job ->
+                if (!response.isSuccessful) throw ApiException("搜索失败，请稍后重试")
+                response.body?.byteStream()?.use { input -> BoundedInput.read(input, 16L * 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8) }.orEmpty()
+            }
+            val payload = runCatching { Json.parseToJsonElement(body) as JsonObject }
+                .getOrElse { throw ApiException("搜索失败，请稍后重试") }
+            if (payload.stringAny("code").ifEmpty { "0" } != "0") {
+                throw ApiException(payload.stringAny("message").ifEmpty { "搜索失败，请稍后重试" })
+            }
+            val data = payload["data"] as? JsonObject ?: throw ApiException("搜索失败，请稍后重试")
+            val batch = data["InfoList"] as? JsonArray ?: JsonArray(emptyList())
+            val files = batch.mapNotNull { element ->
+                val item = element as? JsonObject ?: return@mapNotNull null
+                val id = item.stringAny("FileId", "fileId")
+            require(id.toLongOrNull()?.let { it > 0 } == true) { "分享文件 ID 无效" }
+                val name = item.stringAny("FileName", "fileName").orEmpty()
+                if (name.isEmpty()) return@mapNotNull null
+                SharedLinkFile(
+                    id = id,
+                    name = name,
+                    isFolder = item.longAny("Type", "type") == 1L,
+                    size = item.longAny("Size", "size"),
+                    etag = item.stringAny("Etag", "etag").orEmpty(),
+                )
+            }
+            files to data.stringAny("Next", "next").ifEmpty { "-1" }
+        }
+
+    suspend fun searchAll(ref: SharedLinkRef, keyword: String): List<SharedLinkFile> {
+        val all = mutableListOf<SharedLinkFile>()
+        val cursors = mutableSetOf<String>()
+        val ids = mutableSetOf<String>()
+        var cursor = "-1"
+        repeat(1000) {
+            require(cursors.add(cursor)) { "分享搜索分页循环，请重试" }
+            val (batch, next) = search(ref, keyword, cursor)
+            for (file in batch) {
+                require(ids.add(file.id)) { "分享搜索返回重复项目，请重试" }
+                all += file
+                require(all.size <= 20_000) { "搜索结果超过20000项，请缩小关键词范围" }
+            }
+            if (next.isBlank() || next == "-1") return all
+            require(batch.isNotEmpty()) { "分享搜索分页为空但仍有下一页" }
+            cursor = next
+        }
+        throw ApiException("分享搜索分页超过上限，请缩小关键词范围")
+    }
+
+    /** 转存到我的云盘目录：返回 taskID，mode=4 表示同步完成无需轮询。 */
+    suspend fun save(ref: SharedLinkRef, items: List<SharedLinkFile>, targetFolderId: Long): String {
+        require(items.isNotEmpty()) { "请先选择要转存的内容" }
+        require(targetFolderId >= 0 && items.all { it.id.toLongOrNull()?.let { id -> id > 0 } == true && it.size >= 0 }) { "转存文件或目标目录信息无效" }
+        val body = buildJsonObject {
+            put("share_key", ref.shareKey)
+            put("share_pwd", ref.sharePwd)
+            put("file_list", buildJsonArray {
+                items.forEach { file ->
+                    add(buildJsonObject {
+                        put("drive_id", 0)
+                        put("etag", file.etag)
+                        put("file_id", file.id.toLongOrNull() ?: 0L)
+                        put("file_name", file.name)
+                        put("parent_file_id", targetFolderId)
+                        put("size", file.size)
+                        put("type", if (file.isFolder) 1 else 0)
+                    })
+                }
+            })
+            put("current_level", 0)
+            put("event", "transfer")
+        }
+        val data = client.post("/restful/goapi/v1/file/copy/save", body)
+            ?: throw ApiException("转存请求未返回受理结果")
+        if (data.longAny("mode") == 4L) return ""
+        val taskId = data.stringAny("taskID", "taskId").orEmpty()
+        if (taskId.isEmpty()) throw ApiException("转存任务未返回 taskID")
+        return taskId
+    }
+
+    /** 只在明确完成时返回；已受理但网络失败/超时不能伪报转存成功。 */
+    suspend fun awaitSave(taskId: String) {
+        if (taskId.isEmpty()) return
+        repeat(30) {
+            delay(500)
+            val task = try {
+                client.get("/restful/goapi/v1/file/copy/save/get", mapOf("taskID" to taskId))
+                    ?: throw ApiException("转存进度未返回数据")
+            } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+            catch (error: com.cloud123.app.core.AuthExpiredException) { throw error }
+            catch (error: Exception) { throw SaveResultPending(taskId, error) }
+            when (task.longAny("status")) {
+                4L -> return
+                6L -> throw ApiException(task.stringAny("reason").ifEmpty { "转存失败" })
+            }
+        }
+        throw SaveResultPending(taskId)
+    }
+}
+
+/** 已受理任务可能仍在服务端执行；UI 应提示检查目标目录，避免建议盲目重复转存。 */
+class SaveResultPending(val taskId: String, cause: Throwable? = null) : Exception("转存已受理，但结果尚未确认，请检查目标目录后再决定是否重试（任务 $taskId）", cause)
+
+private val SHARE_HOST = Regex(
+    "https?://(?:[A-Za-z0-9-]+\\.)*(?:123pan\\.(?:com|cn)|123912\\.com|123635\\.com|123865\\.com|123684\\.com)/(?:s|ps|123pan)/([0-9a-zA-Z]+(?:-[0-9a-zA-Z]+)*)(?:\\.html)?([^\\s]*)",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * 从任意文本解析 123 分享链接；提取码优先级：?pwd/p= > ?提取码= > 文案「提取码：」。
+ * 无有效 123 域名或 key 时返回 null。
+ */
+fun parseSharedLink(text: String): SharedLinkRef? {
+    val match = SHARE_HOST.find(text) ?: return null
+    val key = match.groupValues[1]
+    val tail = match.groupValues[2]
+    val pwdPatterns = listOf(
+        Regex("[?&](?:pwd|p)=([0-9a-zA-Z]{1,16})", RegexOption.IGNORE_CASE),
+        Regex("提取码\\s*[:：=]\\s*([0-9a-zA-Z]{1,16})"),
+        Regex("提取码\\s*[:：=]?\\s*([0-9a-zA-Z]{4,8})"),
+    )
+    val pwd = pwdPatterns.firstNotNullOfOrNull { pattern ->
+        pattern.find(tail)?.groupValues?.get(1)
+            ?: pattern.find(text)?.groupValues?.get(1)
+    }.orEmpty()
+    return SharedLinkRef(key, pwd)
+}

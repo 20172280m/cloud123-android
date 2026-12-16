@@ -1,0 +1,3 @@
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keep class com.cloud123.app.data.remote.dto.** { *; }

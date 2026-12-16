@@ -1,0 +1,695 @@
+package com.cloud123.app.ui.player
+
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.onLongClick
+import com.cloud123.app.ui.theme.MiuixSymbols
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
+import top.yukonga.miuix.kmp.basic.Slider
+import top.yukonga.miuix.kmp.basic.SliderDefaults
+import androidx.compose.foundation.layout.PaddingValues
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cloud123.app.core.formatSpeed
+import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.Radius
+import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** 音频封面占位：与鸿蒙端 FileAudioStage 的圆形封面同构。 */
+@Composable
+fun AudioArtwork(fileName: String) {
+    Column(
+        modifier = Modifier.fillMaxSize().background(MediaBackground),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(180.dp)
+                .clip(CircleShape)
+                .background(MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.122f))
+                .border(1.dp, MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.149f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(MiuixSymbols.music1, null, tint = MediaText, modifier = Modifier.size(64.dp))
+        }
+        Spacer(Modifier.height(Space.xl))
+        Text(
+            fileName,
+            color = MediaText,
+            fontSize = FontSize.body,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = Space.xxl),
+        )
+    }
+}
+
+/** 顶部信息条：关闭 / 标题 / 网速。整条可点，用于收放控制层。 */
+@Composable
+fun PlayerTopBar(
+    title: String,
+    bandwidth: Long,
+    onClose: () -> Unit,
+    onToggle: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(MediaScrim, Color.Transparent)))
+            .statusBarsPadding()
+            .height(52.dp)
+            .padding(horizontal = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onClose) { Icon(MiuixSymbols.close1, "关闭", tint = MediaText) }
+        Button(
+            onClick = { onToggle?.invoke() },
+            modifier = Modifier.weight(1f),
+            enabled = onToggle != null,
+            colors = ButtonDefaults.buttonColors(color = Color.Transparent, disabledColor = Color.Transparent),
+            minWidth = 0.dp,
+            insideMargin = PaddingValues(horizontal = Space.sm),
+        ) {
+            Text(
+                text = title,
+                color = MediaText,
+                fontSize = FontSize.callout,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier,
+            )
+        }
+        Text(
+            text = if (bandwidth > 0) formatSpeed(bandwidth) else "",
+            color = MediaTextSecondary,
+            fontSize = FontSize.caption,
+            modifier = Modifier.padding(horizontal = Space.sm),
+        )
+    }
+}
+
+/** 锁定和选集操作。 */
+@Composable
+fun PlayerActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(44.dp), backgroundColor = MediaOverlay) {
+        Icon(icon, label, Modifier.size(22.dp), tint = MediaText)
+    }
+}
+
+/** 底部控制层：进度行 + 动作行，与 VideoControlLayer 的两行结构一致。 */
+@Composable
+fun PlayerControlBar(
+    ui: PlayerUi,
+    episodes: List<com.cloud123.app.model.PanFile>,
+    episodeIndex: Int,
+    speed: Float,
+    fullscreen: Boolean,
+    tailText: String,
+    marks: IntroOutroMarks,
+    onTogglePlay: () -> Unit,
+    onStepEpisode: (Int) -> Unit,
+    onOpenMenu: (PlayerMenu) -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onScrubStart: () -> Unit,
+    onScrubEnd: (Long) -> Unit,
+    onSeekTap: (Long) -> Unit,
+    onLongPressProgress: () -> Unit,
+    showTrackButtons: Boolean = true,
+    chips: List<String> = emptyList(),
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.851f))))
+            .navigationBarsPadding()
+            .padding(bottom = Space.xs),
+    ) {
+        if (chips.isNotEmpty()) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.md).padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(Space.xxs),
+            ) {
+                chips.forEach { chip ->
+                    Text(
+                        chip,
+                        color = MediaTextSecondary,
+                        fontSize = FontSize.caption,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Radius.xs))
+                            .background(MediaOverlay)
+                            .padding(horizontal = Space.xs, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+        VideoProgressRow(
+            ui = ui,
+            marks = marks,
+            tailText = tailText,
+            barOnly = false,
+            onScrubStart = onScrubStart,
+            onScrubEnd = onScrubEnd,
+            onSeekTap = onSeekTap,
+            onOpenMarks = onLongPressProgress,
+        )
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.xs)) {
+            val wideText = LocalDensity.current.fontScale > 1.15f
+            val controlsWidth = if (showTrackButtons) 340.dp else 260.dp
+            val stacked = maxWidth < controlsWidth + (if (wideText) 32.dp else 0.dp)
+            val transport: @Composable () -> Unit = {
+                ControlIcon(
+                    icon = MiuixSymbols.back,
+                    label = "上一集",
+                    enabled = episodeIndex > 0,
+                ) { onStepEpisode(-1) }
+                IconButton(onClick = onTogglePlay, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = if (ui.playing) MiuixSymbols.pause else MiuixSymbols.play,
+                        contentDescription = if (ui.playing) "暂停" else "播放",
+                        tint = MediaText,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+                ControlIcon(
+                    icon = MiuixSymbols.forward,
+                    label = "下一集",
+                    enabled = episodeIndex >= 0 && episodeIndex + 1 < episodes.size,
+                ) { onStepEpisode(1) }
+            }
+            val options: @Composable () -> Unit = {
+                if (showTrackButtons) {
+                    ControlIcon(icon = MiuixSymbols.earphones, label = "音轨") { onOpenMenu(PlayerMenu.AUDIO) }
+                    ControlIcon(icon = MiuixSymbols.editSubtitle, label = "字幕") { onOpenMenu(PlayerMenu.SUBTITLE) }
+                }
+                val speedText = speedChipLabel(speed)
+                TextButton(
+                    text = speedText,
+                    modifier = Modifier.semantics { contentDescription = "播放倍速 $speedText" },
+                    minWidth = 48.dp,
+                    insideMargin = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    colors = ButtonDefaults.textButtonColors(color = MediaTrack, textColor = MediaText),
+                    onClick = { onOpenMenu(PlayerMenu.SPEED) },
+                )
+                ControlIcon(icon = MiuixSymbols.more, label = "更多") { onOpenMenu(PlayerMenu.MEDIA_INFO) }
+                ControlIcon(
+                    icon = if (fullscreen) MiuixSymbols.fitToScreen else MiuixSymbols.fullScreen,
+                    label = if (fullscreen) "退出全屏" else "全屏",
+                ) { onToggleFullscreen() }
+            }
+            if (stacked) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) { transport() }
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        Arrangement.SpaceEvenly,
+                        Alignment.CenterVertically,
+                    ) { options() }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+                    transport()
+                    Spacer(Modifier.weight(1f))
+                    options()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlIcon(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(40.dp)) {
+        Icon(icon, label, Modifier.size(22.dp), tint = if (enabled) MediaText else MediaTextSecondary.copy(alpha = 0.35f))
+    }
+}
+
+/** 进度行：起止时间 + 可拖动进度条；「常显」模式只画进度条。 */
+@Composable
+fun VideoProgressRow(
+    ui: PlayerUi,
+    marks: IntroOutroMarks,
+    tailText: String,
+    barOnly: Boolean,
+    onScrubStart: () -> Unit,
+    onScrubEnd: (Long) -> Unit,
+    onSeekTap: (Long) -> Unit,
+    onOpenMarks: () -> Unit,
+) {
+    if (!barOnly) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(22.dp).padding(horizontal = Space.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(formatClock(ui.positionMs), color = MediaText, fontSize = FontSize.caption)
+            Spacer(Modifier.weight(1f))
+            Text(tailText, color = MediaTextSecondary, fontSize = FontSize.caption)
+        }
+    }
+    VideoProgressBar(
+        positionMs = ui.positionMs,
+        durationMs = ui.durationMs,
+        bufferedMs = ui.bufferedMs,
+        marks = marks,
+        onScrubStart = onScrubStart,
+        onScrubEnd = onScrubEnd,
+        onSeekTap = onSeekTap,
+        onLongPress = onOpenMarks,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
+    )
+}
+
+@Composable
+private fun VideoProgressBar(
+    positionMs: Long,
+    durationMs: Long,
+    bufferedMs: Long,
+    marks: IntroOutroMarks,
+    onScrubStart: () -> Unit,
+    onScrubEnd: (Long) -> Unit,
+    onSeekTap: (Long) -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var dragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(0f) }
+    val duration = durationMs.coerceAtLeast(1)
+    val played = if (dragging) dragValue else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
+    val buffered = (bufferedMs.toFloat() / duration).coerceIn(0f, 1f)
+    val latestDuration by rememberUpdatedState(durationMs.coerceAtLeast(0L))
+    val latestPosition by rememberUpdatedState(positionMs)
+    val startScrub by rememberUpdatedState(onScrubStart)
+    val finishScrub by rememberUpdatedState(onScrubEnd)
+    val seek by rememberUpdatedState(onSeekTap)
+    val openMarks by rememberUpdatedState(onLongPress)
+
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .clearAndSetSemantics {
+                contentDescription = "播放进度"
+                if (durationMs > 0) {
+                    stateDescription = "${formatClock((played * durationMs).toLong())}，共 ${formatClock(durationMs)}"
+                    progressBarRangeInfo = ProgressBarRangeInfo(played, 0f..1f)
+                    setProgress { fraction ->
+                        seek((fraction.coerceIn(0f, 1f) * latestDuration).toLong())
+                        true
+                    }
+                }
+                onLongClick(label = "标记片头片尾") { openMarks(); true }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { offset ->
+                        if (latestDuration > 0) seek((offset.x / size.width * latestDuration).toLong())
+                    },
+                    onLongPress = { openMarks() },
+                )
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        dragValue = (offset.x / size.width).coerceIn(0f, 1f)
+                        startScrub()
+                    },
+                    onDrag = { change, _ ->
+                        dragValue = (change.position.x / size.width).coerceIn(0f, 1f)
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        finishScrub((dragValue * latestDuration).toLong())
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        finishScrub(latestPosition)
+                    },
+                )
+            },
+    ) {
+        // The Miuix slider draws played time. Its parent owns gestures to support
+        // long-press marks, tap-to-seek and cancellation without a second seek.
+        LinearProgressIndicator(
+            progress = buffered,
+            modifier = Modifier.fillMaxWidth().align(Alignment.Center),
+            height = 6.dp,
+            colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                foregroundColor = MediaBuffered, backgroundColor = MediaTrack,
+            ),
+        )
+        if (durationMs > 0) {
+            if (marks.introMs > 0) Box(Modifier.align(Alignment.CenterStart).height(6.dp)
+                .fillMaxWidth((marks.introMs / durationMs.toFloat()).coerceIn(0f, 1f)).background(MediaSegmentIntro))
+            if (marks.outroMs > 0) Box(Modifier.align(Alignment.CenterEnd).height(6.dp)
+                .fillMaxWidth((marks.outroMs / durationMs.toFloat()).coerceIn(0f, 1f)).background(MediaSegmentOutro))
+        }
+        Slider(
+            value = played,
+            onValueChange = {},
+            enabled = false,
+            height = if (dragging) 9.dp else 6.dp,
+            modifier = Modifier.fillMaxWidth().align(Alignment.Center),
+            colors = SliderDefaults.sliderColors(disabledForegroundColor = MediaText, backgroundColor = Color.Transparent),
+        )
+        if (dragging) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(bottom = 0.dp),
+            ) {
+                Text(
+                    formatClock((dragValue * durationMs).toLong()),
+                    color = MediaText,
+                    fontSize = FontSize.caption,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radius.xs))
+                        .background(MediaScrim)
+                        .padding(horizontal = Space.xs, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 使用已按字幕时钟同步的文字，布局层仅负责样式。 */
+@Composable
+fun SubtitleOverlay(
+    lines: List<CueLine>,
+    fontSize: Int,
+    position: Int,
+    backdrop: Boolean,
+) {
+    val text = lines.joinToString("\n") { it.text }
+    if (text.isEmpty()) return
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val bottomFraction = 0.03f + (position.coerceIn(0, 100) / 100f) * 0.62f
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = Space.xxl,
+                    end = Space.xxl,
+                    bottom = (maxHeight * bottomFraction),
+                ),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Text(
+                text = text,
+                color = MiuixTheme.colorScheme.onPrimary,
+                fontSize = (fontSize / 2f).coerceIn(11f, 34f).sp,
+                lineHeight = (fontSize / 1.6f).sp,
+                textAlign = TextAlign.Center,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Radius.xs))
+                    .then(if (backdrop) Modifier.background(MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.6f)) else Modifier)
+                    .padding(horizontal = if (backdrop) Space.xs else 0.dp, vertical = if (backdrop) 2.dp else 0.dp),
+            )
+        }
+    }
+}
+
+/** 手势 HUD：亮度 / 音量 / 进度 / 长按加速。 */
+@Composable
+fun HudCard(hud: HudState, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .width(200.dp)
+            .clip(RoundedCornerShape(Radius.md))
+            .background(MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.8f))
+            .border(1.dp, MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.122f), RoundedCornerShape(Radius.md))
+            .padding(horizontal = Space.md, vertical = Space.sm),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val icon = when (hud.kind) {
+            "brightness" -> MiuixSymbols.displayBrightness
+            "volume" -> MiuixSymbols.volumeUp
+            "speed" -> MiuixSymbols.playbackSpeed
+            else -> if (hud.direction >= 0) MiuixSymbols.forward else MiuixSymbols.back
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+            Icon(icon, null, tint = MediaText, modifier = Modifier.size(18.dp))
+            Text(hud.text, color = MediaText, fontSize = FontSize.sub, fontWeight = FontWeight.Medium)
+        }
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = hud.value.coerceIn(0f, 1f),
+            modifier = Modifier.fillMaxWidth(),
+            height = 4.dp,
+            colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MediaText, backgroundColor = MediaTrack),
+        )
+        if (hud.detail.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(hud.detail, color = MediaTextSecondary, fontSize = 10.sp)
+        }
+    }
+}
+
+/** 双击两侧的分区反馈气泡。 */
+@Composable
+fun RippleBubble(color: Color, title: String, text: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(color.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text, color = color, fontSize = FontSize.headline, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(title, color = MediaTextSecondary, fontSize = FontSize.caption)
+    }
+}
+
+/** 播完面板：下一集倒计时 / 重播 / 标记片尾。 */
+@Composable
+fun CompletionPanel(
+    hasNext: Boolean,
+    nextLabel: String,
+    countdown: Int,
+    onNext: () -> Unit,
+    onCancelAuto: () -> Unit,
+    onReplay: () -> Unit,
+    onMark: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.8f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(
+            modifier = Modifier.padding(Space.md).widthIn(max = 320.dp).fillMaxWidth(),
+            insideMargin = PaddingValues(Space.lg),
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("播放完成", modifier = Modifier.align(Alignment.CenterHorizontally), color = MiuixTheme.colorScheme.onSurface, fontSize = FontSize.title, fontWeight = FontWeight.SemiBold)
+            if (hasNext && nextLabel.isNotEmpty()) {
+                Spacer(Modifier.height(Space.xs))
+                Text(
+                    if (nextLabel.startsWith("下一集")) nextLabel else "下一集：$nextLabel",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = FontSize.sub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (countdown > 0) {
+                Spacer(Modifier.height(Space.xs))
+                Text("$countdown 秒后自动播放下一集", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = FontSize.caption)
+            }
+            Spacer(Modifier.height(Space.lg))
+            if (hasNext) {
+                PanelButton("下一集", primary = true, onClick = onNext, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(Space.xs))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                PanelButton("重播", primary = !hasNext, onClick = onReplay, modifier = Modifier.weight(1f))
+                PanelButton("标记片尾", primary = false, onClick = onMark, modifier = Modifier.weight(1f))
+            }
+            if (countdown > 0) {
+                Spacer(Modifier.height(Space.sm))
+                TextButton(
+                    text = "取消自动播放",
+                    onClick = { onCancelAuto() },
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        disabledColor = Color.Transparent,
+                    ),
+                    insideMargin = PaddingValues(Space.xs),
+                    minWidth = 0.dp,
+                    minHeight = 34.dp,
+                )
+            }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PanelButton(text: String, primary: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    TextButton(
+        text = text,
+        modifier = modifier,
+        onClick = onClick,
+        colors = if (primary) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
+    )
+}
+
+
+
+/**
+ * 播放页手势：单击 / 双击（由调用方判定）/ 长按 / 横竖滑。
+ * 超过系统触摸阈值后拖动。静止按住也会在系统长按超时后触发。
+ */
+fun Modifier.playerGestures(
+    gestureKey: Any,
+    onTap: (x: Float, y: Float) -> Unit,
+    onLongPressStart: () -> Unit,
+    onLongPressEnd: () -> Unit,
+    onPanStart: (Float) -> Unit,
+    onPan: (totalDx: Float, totalDy: Float, width: Float, height: Float) -> Unit,
+    onPanEnd: () -> Unit,
+): Modifier = this.then(
+    Modifier.pointerInput(gestureKey) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            val start = down.position
+            onPanStart(start.x)
+            var panning = false
+            var held = false
+            var tapped = false
+            try {
+                // 使用 AwaitPointerEventScope 的超时。细小抖动不会重新计时。
+                val decided = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    while (!panning) {
+                        val changes = awaitPointerEvent().changes
+                        val change = changes.singleOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed || changes.size != 1) break
+                        if (!change.pressed) {
+                            tapped = true
+                            break
+                        }
+                        val delta = change.position - start
+                        if (delta.getDistance() > viewConfiguration.touchSlop) {
+                            panning = true
+                            onPan(delta.x, delta.y, size.width.toFloat(), size.height.toFloat())
+                            change.consume()
+                        }
+                    }
+                    true
+                }
+                if (decided == null) {
+                    held = true
+                    onLongPressStart()
+                }
+                if (tapped) onTap(start.x, start.y)
+                while (panning || held) {
+                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                    if (change.id != down.id || !change.pressed || change.isConsumed) break
+                    if (panning) {
+                        val delta = change.position - start
+                        onPan(delta.x, delta.y, size.width.toFloat(), size.height.toFloat())
+                    }
+                    change.consume()
+                }
+            } finally {
+                if (held) onLongPressEnd()
+                if (panning) onPanEnd()
+            }
+        }
+    }
+)
+
+/** 播放页「更多」快捷菜单的展示参数。 */
+data class QuickMenuState(
+    val hwdec: Boolean,
+    val fillMode: com.cloud123.app.core.FillMode,
+    val playMode: com.cloud123.app.core.PlayMode,
+    val sleepMinutes: Int,
+    val endAfterEpisode: Boolean,
+    val autoSkip: Boolean,
+    val progressAlways: Boolean,
+    val marksSummary: String,
+)

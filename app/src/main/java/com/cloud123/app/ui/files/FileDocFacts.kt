@@ -1,0 +1,196 @@
+package com.cloud123.app.ui.files
+
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.cloud123.app.core.fileExtOf
+import com.cloud123.app.data.MediaSourceRepository
+import com.cloud123.app.data.RemoteZip
+import com.cloud123.app.model.PanFile
+import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+internal data class DocFact(val label: String, val value: String)
+
+/** NFO 结构化字段：只读文件头，不整包下载。 */
+@Composable
+fun DocumentFactsSection(file: PanFile) {
+    val ext = fileExtOf(file.name).lowercase()
+    if (file.isFolder || ext != "nfo") return
+    var facts by remember(file.id) { mutableStateOf<List<DocFact>>(emptyList()) }
+    var loading by remember(file.id) { mutableStateOf(true) }
+    var error by remember(file.id) { mutableStateOf("") }
+
+    LaunchedEffect(file.id) {
+        loading = true
+        error = ""
+        facts = withContext(Dispatchers.IO) {
+            runCatching { readNfo(file) }
+                .onFailure { error = it.message ?: "读取失败" }
+                .getOrDefault(emptyList())
+        }
+        loading = false
+    }
+
+    if (loading || error.isNotEmpty() || facts.isEmpty()) return
+
+    DocumentFactsContent("NFO 信息", facts)
+}
+
+private fun readNfo(file: PanFile): List<DocFact> {
+    val url = file.downloadUrl.takeIf { it.startsWith("http", true) }
+        ?: kotlinx.coroutines.runBlocking { MediaSourceRepository.downloadInfo(file) }
+    val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+    val request = Request.Builder().url(url).header("Range", "bytes=0-131071").build()
+    client.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+        val text = response.body?.bytes()?.toString(Charsets.UTF_8)?.trimStart('\uFEFF').orEmpty()
+        if (text.isBlank()) return emptyList()
+        fun tag(name: String): String = Regex("(?is)<$name[^>]*>(.*?)</$name>")
+            .find(text)?.groupValues?.get(1)
+            ?.replace(Regex("<[^>]+>"), " ")
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        val facts = mutableListOf<DocFact>()
+        fun add(label: String, value: String, max: Int = 160) {
+            if (value.isNotBlank()) facts += DocFact(label, value.take(max))
+        }
+        add("标题", tag("title"))
+        add("原名", tag("originaltitle"))
+        add("年份", tag("year"))
+        add("评分", tag("rating").ifBlank { tag("voteaverage") })
+        add("类型", tag("genre"))
+        add("制片公司", tag("studio"))
+        add("片长", tag("runtime").let { if (it.isNotBlank()) "$it 分钟" else "" })
+        add("导演", tag("director"))
+        val actors = Regex("(?is)<actor[^>]*>.*?<name[^>]*>(.*?)</name>.*?</actor>")
+            .findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.take(3).toList()
+        add("演员", actors.joinToString(" / "))
+        add("简介", tag("plot"), max = 220)
+        return facts.take(10)
+    }
+}
+
+private val archiveExts = setOf("zip", "cbz")
+private val officeExts = setOf("docx", "xlsx", "pptx")
+
+/** 压缩包目录 / Office 文档结构：远程读 ZIP 中央目录与指定条目，不解压整包。 */
+@Composable
+fun ArchiveFactsSection(file: PanFile) {
+    val ext = fileExtOf(file.name).lowercase()
+    if (file.isFolder || ext !in archiveExts && ext !in officeExts) return
+    var facts by remember(file.id) { mutableStateOf<List<DocFact>>(emptyList()) }
+    var title by remember(file.id) { mutableStateOf("") }
+    var loading by remember(file.id) { mutableStateOf(true) }
+
+    LaunchedEffect(file.id) {
+        loading = true
+        var computedTitle = ""
+        facts = withContext(Dispatchers.IO) {
+            runCatching {
+                val url = file.downloadUrl.takeIf { it.startsWith("http", true) }
+                    ?: kotlinx.coroutines.runBlocking { MediaSourceRepository.downloadInfo(file) }
+                val entries = RemoteZip.entries(url)
+                if (entries.isEmpty()) return@runCatching emptyList()
+                if (ext in archiveExts) {
+                    computedTitle = "压缩包目录"
+                    val total = entries.sumOf { it.uncompressedSize.coerceAtLeast(0) }
+                    val names = entries.take(8).joinToString(" / ") { it.name }
+                    buildList {
+                        add(DocFact("条目数量", "${entries.size} 个文件"))
+                        if (total > 0) add(DocFact("解压后大小", formatDocSize(total)))
+                        add(DocFact("文件列表", names + if (entries.size > 8) " 等" else ""))
+                    }
+                } else {
+                    computedTitle = "文档信息"
+                    val core = entries.firstOrNull { it.name == "docProps/core.xml" }
+                        ?.let { RemoteZip.readText(url, it) }.orEmpty()
+                    fun coreTag(name: String): String = Regex("(?is)<$name[^>]*>(.*?)</$name>")
+                        .find(core)?.groupValues?.get(1)?.trim().orEmpty()
+                    buildList {
+                        coreTag("dc:title").takeIf { it.isNotBlank() }?.let { add(DocFact("标题", it)) }
+                        coreTag("dc:creator").takeIf { it.isNotBlank() }?.let { add(DocFact("作者", it)) }
+                        coreTag("cp:lastModifiedBy").takeIf { it.isNotBlank() }?.let { add(DocFact("最后修改者", it)) }
+                        coreTag("dcterms:created").takeIf { it.isNotBlank() }?.let { add(DocFact("创建时间", it.take(16).replace('T', ' '))) }
+                        coreTag("dcterms:modified").takeIf { it.isNotBlank() }?.let { add(DocFact("修改时间", it.take(16).replace('T', ' '))) }
+                        when (ext) {
+                            "docx" -> {
+                                val doc = entries.firstOrNull { it.name == "word/document.xml" }
+                                    ?.let { RemoteZip.readText(url, it, 3_000_000) }.orEmpty()
+                                val text = Regex("(?is)<w:t[^>]*>(.*?)</w:t>").findAll(doc)
+                                    .joinToString("") { it.groupValues[1] }
+                                if (text.isNotBlank()) {
+                                    add(DocFact("字数", "${text.count { !it.isWhitespace() }} 字"))
+                                    add(DocFact("段落", "${Regex("<w:p[ >]").findAll(doc).count()} 段"))
+                                }
+                            }
+                            "xlsx" -> {
+                                val book = entries.firstOrNull { it.name == "xl/workbook.xml" }
+                                    ?.let { RemoteZip.readText(url, it) }.orEmpty()
+                                val sheets = Regex("<sheet[^>]*name=\"([^\"]*)\"").findAll(book)
+                                    .map { it.groupValues[1] }.toList()
+                                if (sheets.isNotEmpty()) {
+                                    add(DocFact("工作表", "${sheets.size} 个"))
+                                    add(DocFact("表名", sheets.take(6).joinToString(" / ") + if (sheets.size > 6) " 等" else ""))
+                                }
+                            }
+                            "pptx" -> {
+                                val slides = entries.count { Regex("ppt/slides/slide\\d+\\.xml").matches(it.name) }
+                                if (slides > 0) add(DocFact("幻灯片", "$slides 页"))
+                            }
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+        title = computedTitle
+        loading = false
+    }
+
+    if (loading || facts.isEmpty()) return
+    DocumentFactsContent(title, facts)
+}
+
+private fun formatDocSize(bytes: Long): String {
+    if (bytes <= 0) return "—"
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    return if (kb < 1024) String.format(java.util.Locale.US, "%.1f KB", kb)
+    else if (kb < 1024 * 1024) String.format(java.util.Locale.US, "%.1f MB", kb / 1024)
+    else String.format(java.util.Locale.US, "%.2f GB", kb / 1024 / 1024)
+}
+
+@Composable
+internal fun DocumentFactsContent(
+    title: String,
+    facts: List<DocFact>,
+) {
+    Column(Modifier.fillMaxWidth().padding(top = Space.sm)) {
+        Text(
+            title,
+            fontSize = FontSize.caption,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(start = Space.xs, bottom = 2.dp),
+        )
+        facts.forEach { DetailRow(it.label, it.value, maxLines = 3) }
+    }
+}

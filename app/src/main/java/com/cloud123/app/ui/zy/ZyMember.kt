@@ -1,0 +1,534 @@
+package com.cloud123.app.ui.zy
+
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.cloud123.app.data.zy.ZySite
+import com.cloud123.app.ui.theme.MiuixSymbols
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.util.UUID
+import kotlin.math.roundToInt
+import kotlin.coroutines.resume
+
+/** 登录、表单和站点的登录状态都只在官网页面中使用。没有原生 JS 接口，不读取 Cookie。 */
+internal class ZyMember {
+    internal var page: WebView? = null
+    var ready by mutableStateOf(false)
+    var visible by mutableStateOf(false)
+    var status by mutableStateOf("正在连接臻影…")
+    var busy by mutableStateOf(false)
+    var loading by mutableStateOf(true)
+    var checking by mutableStateOf(false)
+    var loadProgress by mutableIntStateOf(0)
+    var canGoBack by mutableStateOf(false)
+    var canGoForward by mutableStateOf(false)
+    var zoomPercent by mutableIntStateOf(100)
+
+    private var checkSerial = 0L
+    private var verifyAfterLoad = false
+
+    internal fun syncNavigation(view: WebView? = page) {
+        if (view == null) return
+        canGoBack = view.canGoBack()
+        canGoForward = view.canGoForward()
+    }
+
+    internal fun pageStarted(view: WebView) {
+        if (page !== view) return
+        checkSerial++
+        checking = false
+        ready = false
+        loading = true
+        loadProgress = 0
+        if (!verifyAfterLoad) status = "正在加载臻影…"
+        syncNavigation(view)
+    }
+
+    internal fun pageFailed(view: WebView) {
+        if (page !== view) return
+        checkSerial++
+        verifyAfterLoad = false
+        checking = false
+        loading = false
+        ready = false
+        status = "页面加载失败，请检查网络后重试"
+    }
+
+    fun goBack() {
+        page?.takeIf { it.canGoBack() }?.goBack()
+        page?.let(::syncNavigation)
+    }
+
+    fun goForward() {
+        page?.takeIf { it.canGoForward() }?.goForward()
+        page?.let(::syncNavigation)
+    }
+
+    fun zoomIn() {
+        page?.zoomIn()
+        page?.let { zoomPercent = (it.scale * 100f).roundToInt().coerceIn(25, 500) }
+    }
+
+    fun zoomOut() {
+        page?.zoomOut()
+        page?.let { zoomPercent = (it.scale * 100f).roundToInt().coerceIn(25, 500) }
+    }
+
+    fun resetZoom() {
+        page?.let { browser ->
+            browser.settings.textZoom = 100
+            val scale = browser.scale
+            if (scale.isFinite() && scale > 0f) browser.zoomBy(1f / scale)
+        }
+        zoomPercent = 100
+    }
+
+    internal fun disposePage() {
+        val browser = page ?: return
+        // Flush the WebView-managed site session before the screen drops this instance.
+        runCatching { CookieManager.getInstance().flush() }
+        page = null
+        browser.stopLoading()
+        (browser.parent as? ViewGroup)?.removeView(browser)
+        browser.destroy()
+    }
+
+    /** Revalidate on the site itself so login changes made in the page reach the server. */
+    fun refresh() {
+        val browser = page
+        if (browser == null) {
+            status = "正在打开臻影…"
+            return
+        }
+        ready = false
+        checking = false
+        loading = true
+        verifyAfterLoad = true
+        status = "正在刷新并检查登录状态…"
+        if (!ZySite.sameSite(browser.url.orEmpty())) {
+            browser.loadUrl(ZySite.MEMBER)
+        } else {
+            browser.reload()
+        }
+    }
+
+    fun reloadPage() {
+        val browser = page
+        if (browser == null) {
+            status = "正在打开臻影…"
+            return
+        }
+        ready = false
+        browser.reload()
+    }
+
+    internal fun checkLogin(view: WebView? = page, silent: Boolean = false, force: Boolean = false) {
+        if (view == null || page !== view || loading || !ZySite.sameSite(view.url.orEmpty()) || (checking && !force)) return
+        val serial = ++checkSerial
+        if (!silent) status = "正在确认登录状态…"
+        checking = true
+        val handler = Handler(Looper.getMainLooper())
+        val timeout = Runnable {
+            if (page === view && serial == checkSerial) {
+                checkSerial++
+                checking = false
+                ready = false
+                status = "检查超时，请刷新官网后重试"
+            }
+        }
+        handler.postDelayed(timeout, LOGIN_CHECK_TIMEOUT_MS)
+        try {
+            view.evaluateJavascript(LOGIN_CHECK_SCRIPT) { result ->
+                handler.removeCallbacks(timeout)
+                if (page !== view || serial != checkSerial) return@evaluateJavascript
+                checking = false
+                val loggedIn = result == "true"
+                ready = loggedIn
+                status = if (loggedIn) "登录成功，可继续操作" else "请在网页中完成登录"
+                if (loggedIn) runCatching { CookieManager.getInstance().flush() }
+            }
+        } catch (_: Exception) {
+            handler.removeCallbacks(timeout)
+            if (page === view && serial == checkSerial) {
+                checking = false
+                ready = false
+                status = "检查失败，请刷新官网后重试"
+            }
+        }
+    }
+
+    private suspend fun WebView.evaluate(code: String): String = suspendCancellableCoroutine { task ->
+        evaluateJavascript(code) { if (task.isActive) task.resume(it ?: "null") }
+    }
+
+    suspend fun request(action: String, fields: List<Pair<String, String>>): JSONObject = withContext(Dispatchers.Main.immediate) {
+        val browser = page ?: error("请打开臻影登录")
+        check(ready && ZySite.sameSite(browser.url.orEmpty())) { "请先登录臻影并检查登录状态" }
+        require(action in setOf("film_search", "member_submit_probe", "member_submit", "pan_unlock"))
+        check(!busy) { "站点正在处理上一个请求" }
+        busy = true
+        try {
+            val rid = UUID.randomUUID().toString()
+            val pairs = JSONArray().apply {
+                fields.forEach { (key, value) -> put(JSONArray().put(key).put(value)) }
+            }
+            // 仅调用页面自己的同源表单。页面离开官网后不再发送请求。
+            val script = """
+                (function(){
+                  if (!['https://www.zy4k.com','https://zy4k.com'].includes(location.origin)) return false;
+                  const theme = window.ZY_THEME;
+                  if(!theme || !theme.loggedIn || !theme.ajaxUrl || !theme.nonce) return false;
+                  const target = new URL(theme.ajaxUrl, location.href);
+                  if(target.origin !== location.origin) return false;
+                  const body = new URLSearchParams();
+                  body.append('action','$action'); body.append('nonce',theme.nonce);
+                  JSON.parse(${JSONObject.quote(pairs.toString())}).forEach(function(p){body.append(p[0],p[1])});
+                  const key = '$rid';
+                  window[key] = null;
+                  fetch(target.href, {method:'POST',body:body,credentials:'same-origin',redirect:'error'})
+                    .then(r=>r.json()).then(r=>{window[key]=JSON.stringify(r)})
+                    .catch(()=>{window[key]=JSON.stringify({success:false,data:{message:'请检查登录或站点网络'}})});
+                  return true;
+                })()
+            """.trimIndent()
+            check(browser.evaluate(script) == "true") { "站点表单未就绪，请重新检查登录" }
+            val expires = android.os.SystemClock.elapsedRealtime() + 30_000L
+            while (android.os.SystemClock.elapsedRealtime() < expires) {
+                delay(200)
+                check(page === browser && ZySite.sameSite(browser.url.orEmpty())) { "页面已关闭" }
+                val value = browser.evaluate("(function(){const v=window['$rid'];if(v)delete window['$rid'];return v||null;})()")
+                if (value == "null") continue
+                val root = JSONObject(JSONTokener(value).nextValue() as? String ?: error("臻影返回异常"))
+                val data = root.optJSONObject("data") ?: JSONObject()
+                check(root.optBoolean("success")) {
+                    data.optString("message").ifBlank { root.optString("message") }.take(140).ifBlank { "站点未完成操作，请检查登录或权限" }
+                }
+                return@withContext data
+            }
+            error("站点响应超时，请先在官网确认结果")
+        } finally { busy = false }
+    }
+
+    private companion object {
+        const val LOGIN_CHECK_TIMEOUT_MS = 10_000L
+        // 只读取站点公开注入的状态对象；不读取 document.cookie、不建立 JS bridge。
+        const val LOGIN_CHECK_SCRIPT =
+            "!!(window.ZY_THEME && [true,1,'1','true'].includes(window.ZY_THEME.loggedIn) && window.ZY_THEME.ajaxUrl && window.ZY_THEME.nonce)"
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun MemberPane(member: ZyMember) {
+    val colors = MiuixTheme.colorScheme
+    DisposableEffect(member) {
+        onDispose { member.disposePage() }
+    }
+    LaunchedEffect(member.visible, member.ready, member.loading) {
+        // 登录完成后站点通常会通过页面脚本更新状态而不跳转；低频轮询只在
+        // 浏览器打开且尚未登录时运行，用于给用户即时反馈，不触碰登录凭据。
+        if (!member.visible || member.ready) return@LaunchedEffect
+        while (isActive && member.visible && !member.ready) {
+            delay(1200)
+            member.checkLogin(silent = true)
+        }
+    }
+    if (!member.visible) {
+        MemberActions(
+            status = member.status, ready = member.ready, visible = false,
+            busy = member.busy || member.checking || member.loading,
+            onToggle = { member.visible = true },
+            onRefresh = { member.refresh() },
+        )
+        AndroidView(
+            modifier = Modifier.size(1.dp),
+            factory = { ctx -> obtainMemberPage(ctx, member) },
+            onRelease = { /* Keep the same WebView when the immersive dialog is closed. */ },
+        )
+    } else {
+        ZyMemberLoginDialog(member)
+    }
+}
+
+@Composable
+private fun ZyMemberLoginDialog(member: ZyMember) {
+    val colors = MiuixTheme.colorScheme
+    Dialog(
+        onDismissRequest = { member.visible = false },
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = true,
+        ),
+    ) {
+        val dialogView = LocalView.current
+        val window = (dialogView.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            window?.setLayout(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+            )
+        }
+        Column(
+            Modifier.fillMaxSize()
+                .background(colors.background)
+                .imePadding(),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = { member.visible = false },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(MiuixSymbols.close1, "关闭臻影登录", tint = colors.onSurfaceVariantSummary)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("臻影官网登录", fontSize = 15.sp, color = colors.onSurfaceVariantSummary)
+                    Text("仅在臻影官网登录", fontSize = 11.sp, color = colors.onSurfaceVariantSummary)
+                }
+                IconButton(
+                    onClick = member::zoomOut,
+                    enabled = member.zoomPercent > 50,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(MiuixSymbols.remove1, "缩小网页", tint = colors.onSurfaceVariantSummary)
+                }
+                TextButton(
+                    text = "${member.zoomPercent}%",
+                    onClick = member::resetZoom,
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = MiuixTheme.colorScheme.primary,
+                    ),
+                    insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    minWidth = 48.dp,
+                )
+                IconButton(
+                    onClick = member::zoomIn,
+                    enabled = member.zoomPercent < 300,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(MiuixSymbols.add, "放大网页", tint = colors.onSurfaceVariantSummary)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = member::goBack, enabled = member.canGoBack, modifier = Modifier.size(40.dp)) {
+                    Icon(MiuixSymbols.chevronBackward, "网页后退", tint = colors.onSurfaceVariantSummary)
+                }
+                IconButton(onClick = member::goForward, enabled = member.canGoForward, modifier = Modifier.size(40.dp)) {
+                    Icon(MiuixSymbols.chevronForward, "网页前进", tint = colors.onSurfaceVariantSummary)
+                }
+                IconButton(onClick = member::reloadPage, enabled = !member.busy, modifier = Modifier.size(40.dp)) {
+                    Icon(MiuixSymbols.refresh, "刷新网页", tint = colors.onSurfaceVariantSummary)
+                }
+                Text(
+                    member.status,
+                    Modifier.weight(1f).padding(start = 8.dp),
+                    color = if (member.ready) colors.primary else colors.onSurfaceVariantSummary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+                TextButton(
+                    text = if (member.checking) "检查中…" else "检查登录",
+                    onClick = member::refresh,
+                    enabled = !member.busy && !member.checking && !member.loading,
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = MiuixTheme.colorScheme.primary,
+                    ),
+                    insideMargin = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    minWidth = 0.dp,
+                )
+            }
+            if (member.loading || member.checking) {
+                LinearProgressIndicator(
+                    progress = (member.loadProgress / 100f).coerceIn(0f, 1f),
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                )
+            } else {
+                Spacer(Modifier.fillMaxWidth().height(2.dp))
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx -> obtainMemberPage(ctx, member) },
+                    onRelease = { /* Retain page and form state across open/close. */ },
+                )
+            }
+            Text(
+                "登录状态使用官网站点会话 Cookie；会尝试保留会话，不保存账号密码。",
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                color = colors.onSurfaceVariantSummary,
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+private fun obtainMemberPage(context: Context, member: ZyMember): WebView {
+    member.page?.let { return it }
+    return WebView(context).apply {
+        member.page = this
+        isFocusable = true
+        isFocusableInTouchMode = true
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        CookieManager.getInstance().setAcceptCookie(true)
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = false
+        settings.setSupportZoom(true)
+        settings.builtInZoomControls = true
+        settings.displayZoomControls = false
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                request.isForMainFrame && !ZySite.sameSite(request.url.toString())
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                member.pageStarted(view)
+            }
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (member.page !== view || !ZySite.sameSite(view.url.orEmpty())) return
+                member.loading = false
+                member.loadProgress = 100
+                member.syncNavigation(view)
+                // Flush the WebView-managed website session after login redirects and normal page loads.
+                runCatching { CookieManager.getInstance().flush() }
+                val verify = member.verifyAfterLoad
+                member.verifyAfterLoad = false
+                member.checkLogin(view, force = verify)
+            }
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                member.syncNavigation(view)
+            }
+            override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
+                if (member.page === view && newScale.isFinite() && newScale > 0f) {
+                    member.zoomPercent = (newScale * 100f).roundToInt().coerceIn(25, 500)
+                }
+            }
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: android.webkit.WebResourceError,
+            ) {
+                if (request.isForMainFrame) member.pageFailed(view)
+            }
+        }
+        webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (member.page !== view) return
+                member.loadProgress = newProgress.coerceIn(0, 100)
+                if (newProgress < 100) member.loading = true
+            }
+        }
+        loadUrl(ZySite.MEMBER)
+    }
+}
+
+@Composable
+internal fun MemberActions(
+    status: String,
+    ready: Boolean,
+    visible: Boolean,
+    busy: Boolean,
+    onToggle: () -> Unit,
+    onRefresh: () -> Unit,
+    onReload: () -> Unit = {},
+    onBack: () -> Unit = {},
+    onForward: () -> Unit = {},
+    canGoBack: Boolean = false,
+    canGoForward: Boolean = false,
+) {
+    val colors = MiuixTheme.colorScheme
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text(status, Modifier.weight(1f), fontSize = 14.sp, color = if (ready) colors.primary else colors.onSurfaceVariantSummary)
+            TextButton(
+                text = when { visible -> "收起"; ready -> "官网"; else -> "登录" },
+                onClick = onToggle,
+                enabled = !busy && status != "正在刷新并检查登录状态…",
+                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                minWidth = 0.dp,
+            )
+        }
+        if (visible) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack, enabled = canGoBack && !busy, modifier = Modifier.size(40.dp)) {
+                    Icon(MiuixSymbols.chevronBackward, "网页后退", tint = colors.onSurfaceVariantSummary)
+                }
+                IconButton(onClick = onForward, enabled = canGoForward && !busy, modifier = Modifier.size(40.dp)) {
+                    Icon(MiuixSymbols.chevronForward, "网页前进", tint = colors.onSurfaceVariantSummary)
+                }
+                IconButton(onClick = onReload, enabled = !busy, modifier = Modifier.size(40.dp)) {
+                    Icon(MiuixSymbols.refresh, "刷新网页", tint = colors.onSurfaceVariantSummary)
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    text = if (busy) "正在检查…" else "检查登录",
+                    onClick = onRefresh,
+                    enabled = !busy,
+                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    minWidth = 0.dp,
+                )
+            }
+        }
+    }
+}

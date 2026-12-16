@@ -1,0 +1,74 @@
+package com.cloud123.app.data
+
+import com.cloud123.app.core.ApiException
+import kotlinx.coroutines.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class OfflineBatchRunnerTest {
+    private fun resolved(url: String) = OfflineApi.Resolved(url, "resource", 1, listOf("12"))
+    private fun scope() = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    @Test fun continuesAfterStopWithoutRepeatingCompletedItems() = runBlocking {
+        val scope = scope(); val submissions = mutableListOf<String>()
+        lateinit var runner: OfflineBatchRunner
+        runner = OfflineBatchRunner(::resolved, { id, _ ->
+            submissions += id
+            if (submissions.size == 1) runner.stop()
+        }, scope, { yield() })
+        try {
+            runner.setText("https://host/one\nhttps://host/two")
+            runner.start()
+            withTimeout(2000) { while (runner.state.value.running) yield() }
+            assertEquals(listOf("https://host/one"), submissions)
+            assertEquals(OfflineBatchRunner.Phase.WAITING, runner.state.value.items[1].phase)
+            runner.start()
+            withTimeout(2000) { while (runner.state.value.running) yield() }
+            assertEquals(listOf("https://host/one", "https://host/two"), submissions)
+        } finally { scope.cancel() }
+    }
+    @Test fun unknownSubmissionNeverAutoRetriesOrEntersRetryFailed() = runBlocking {
+        val scope = scope(); var count = 0
+        val runner = OfflineBatchRunner(::resolved, { _, _ -> count++; throw OfflineSubmitPending() }, scope, { yield() })
+        try {
+            runner.setText("https://host/one"); runner.start()
+            withTimeout(2000) { while (runner.state.value.running) yield() }
+            assertEquals(OfflineBatchRunner.Phase.UNKNOWN, runner.state.value.items.single().phase)
+            runner.start(retryFailed = true)
+            assertEquals(1, count)
+        } finally { scope.cancel() }
+    }
+    @Test fun retriesResolveButDoesNotResubmitConfirmedSuccess() = runBlocking {
+        val scope = scope(); var resolves = 0; var submits = 0
+        val runner = OfflineBatchRunner({ url -> resolves++; if (resolves < 3) throw ApiException("busy"); resolved(url) }, { _, _ -> submits++ }, scope, { yield() })
+        try {
+            runner.setText("https://host/one"); runner.start()
+            withTimeout(2000) { while (runner.state.value.running) yield() }
+            assertEquals(3, resolves); assertEquals(1, submits)
+            assertEquals(OfflineBatchRunner.Phase.OK, runner.state.value.items.single().phase)
+            runner.start(); assertEquals(1, submits)
+        } finally { scope.cancel() }
+    }
+    @Test fun resetCancelsBlockedResolveAndClearsInput() = runBlocking {
+        val scope = scope()
+        val runner = OfflineBatchRunner({ awaitCancellation() }, { _, _ -> fail("must not submit") }, scope, { yield() })
+        try {
+            runner.setText("https://host/one"); runner.start()
+            runner.resetSession()
+            assertFalse(runner.state.value.running)
+            assertTrue(runner.state.value.items.isEmpty())
+            assertEquals("", runner.state.value.text)
+        } finally { scope.cancel() }
+    }
+    @Test fun unexpectedSubmitIoIsUnknownAndManualFailedRetryDoesNotResend() = runBlocking {
+        val scope = scope(); var submits = 0
+        val runner = OfflineBatchRunner(::resolved, { _, _ -> submits++; throw java.io.IOException("reply lost") }, scope, { yield() })
+        try {
+            runner.setText("https://host/one"); runner.start()
+            withTimeout(2000) { while (runner.state.value.running) yield() }
+            assertEquals(OfflineBatchRunner.Phase.UNKNOWN, runner.state.value.items.single().phase)
+            runner.start(retryFailed=true)
+            assertEquals(1, submits)
+        } finally { scope.cancel() }
+    }
+
+}

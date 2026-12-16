@@ -1,0 +1,7 @@
+package com.cloud123.app.data.remote
+
+/** 只有只读GET在明确限流后重试一次；写请求交由业务层核对结果后决定。 */
+internal object BusinessRequestPolicy {
+    fun retry(method: String, alreadyRetried: Boolean, rateLimited: Boolean): Boolean =
+        method == "GET" && !alreadyRetried && rateLimited
+}

@@ -1,0 +1,198 @@
+package com.cloud123.app.data
+
+import com.cloud123.app.AppGraph
+import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.FileCategory
+import com.cloud123.app.core.fileCategoryOf
+import com.cloud123.app.model.PanFile
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.util.Locale
+
+/** 播放用媒体源：原画直链 + 同目录字幕候选 + 同目录剧集。 */
+data class MediaSource(
+    val url: String,
+    val subtitles: List<PanFile>,
+    val episodes: List<PanFile>,
+    val episodeIndex: Int,
+)
+
+/** 视频播放源通过现有列表直链或网页 v2 download_info 获取；字幕与剧集来自同目录文件列表。 */
+object MediaSourceRepository {
+
+    suspend fun resolve(source: PanFile, parentId: String): MediaSource {
+        val siblings = listAllEntries(parentId.ifEmpty { source.parentId })
+        var url = ""
+        val listed = siblings.firstOrNull { it.id == source.id }
+        if (url.isEmpty() && listed != null && isDirectMediaUrl(listed.downloadUrl)) {
+            url = listed.downloadUrl
+        }
+        if (url.isEmpty() && isDirectMediaUrl(source.downloadUrl)) {
+            url = source.downloadUrl
+        }
+        if (url.isEmpty()) {
+            // 历史项没有临时签名和 s3KeyFlag。优先使用新列表元数据，缺字段时按 ID 刷新。
+            val current = listed?.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
+                ?: source.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
+                ?: AppGraph.files.info(source.id)?.takeIf { it.id == source.id && !it.trashed && !it.isFolder }
+                ?: throw ApiException("找不到原文件，请检查文件是否已删除")
+            url = current.downloadUrl.takeIf(::isDirectMediaUrl) ?: downloadInfo(current)
+        }
+        val episodes = collectEpisodes(siblings)
+        return MediaSource(
+            url = url,
+            subtitles = discoverSubtitles(source, siblings),
+            episodes = episodes,
+            episodeIndex = episodes.indexOfFirst { it.id == source.id },
+        )
+    }
+
+    /** 按 fileId 获取原片直链。 */
+    suspend fun downloadInfo(file: PanFile): String = downloadCandidates(file).first()
+
+    /** 保留所有合法调度节点供下载失败时切换；不把缩略图当原文件。 */
+    suspend fun downloadCandidates(file: PanFile): List<String> {
+        if (file.etag.isEmpty() || file.s3KeyFlag.isEmpty()) {
+            throw ApiException("缺少直链定位信息")
+        }
+        val body = buildJsonObject {
+            put("driveId", 0)
+            put("etag", file.etag)
+            put("fileId", file.id)
+            put("s3keyFlag", file.s3KeyFlag)
+            put("FileName", file.name)
+            put("Size", file.size.toString())
+        }
+        val data = AppGraph.webDetail.post("/v2/file/download_info", body)
+            ?: throw ApiException("下载信息未返回数据")
+        val path = data.stringOfKeys("downloadPath", "DownloadPath")
+        if (path.isEmpty()) throw ApiException("下载信息未返回直链")
+        if (isDirectMediaUrl(path)) return listOf(path)
+        val list = (data["dispatchList"] ?: data["DispatchList"]) as? JsonArray ?: JsonArray(emptyList())
+        val urls = list.mapNotNull { element ->
+            val item = element as? JsonObject ?: return@mapNotNull null
+            val prefix = item.stringOfKeys("prefix", "Prefix").trimEnd('/')
+            if (prefix.isEmpty()) null else "$prefix/${path.trimStart('/')}".takeIf(::isDirectMediaUrl)
+        }.distinct().take(16)
+        if (urls.isEmpty()) throw ApiException("下载信息未返回节点")
+        return urls
+    }
+
+    /** 同目录列举：失败不阻断起播（字幕与选集都是增强能力）。 */
+    private suspend fun listAllEntries(parentId: String): List<PanFile> {
+        if (parentId.isEmpty()) return emptyList()
+        return try { AppGraph.files.listAll(parentId) }
+        catch (error: kotlinx.coroutines.CancellationException) { throw error }
+        catch (_: Exception) { emptyList() }
+    }
+
+    /** 同目录字幕发现：按主名匹配打分后只留正分条目，降序。 */
+    fun discoverSubtitles(target: PanFile, entries: List<PanFile>): List<PanFile> {
+        return entries.filter { entry ->
+            !entry.isFolder && fileCategoryOf(entry.name) == FileCategory.SUBTITLE &&
+                subtitleMatchScore(target.name, entry.name) > 0
+        }.sortedByDescending { subtitleMatchScore(target.name, it.name) }
+    }
+
+    /** 剧集列表：同目录视频按文件名自然排序（E2 在 E10 前）。 */
+    fun collectEpisodes(entries: List<PanFile>): List<PanFile> {
+        return entries.filter { !it.isFolder && fileCategoryOf(it.name) == FileCategory.VIDEO }
+            .sortedWith { left, right -> compareEpisodeNames(left.name, right.name) }
+    }
+
+    /** 直链地址判定：缩略图地址（_24_24 / trade_key）不能当媒体源。 */
+    fun isDirectMediaUrl(url: String): Boolean {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return false
+        val noHash = url.substringBefore('#')
+        if (Regex("([?&])trade_key=", RegexOption.IGNORE_CASE).containsMatchIn(noHash)) return false
+        val path = url.split(Regex("[?#]")).firstOrNull().orEmpty()
+        return !Regex("_\\d+_\\d+$").containsMatchIn(path)
+    }
+
+    /** 字幕与视频的匹配打分：同主名 100；前缀包含 80/60，中文标记 +5。 */
+    fun subtitleMatchScore(videoName: String, subtitleName: String): Int {
+        val videoBase = baseName(videoName).lowercase(Locale.ROOT)
+        val subtitleBase = baseName(subtitleName).lowercase(Locale.ROOT)
+        if (videoBase.isEmpty() || subtitleBase.isEmpty()) return 0
+        if (subtitleBase == videoBase) return 100
+        if (subtitleBase.startsWith(videoBase)) return 80 + chineseBonus(subtitleBase)
+        if (videoBase.startsWith(subtitleBase) && subtitleBase.length >= minOf(8, videoBase.length)) {
+            return 60 + chineseBonus(subtitleBase)
+        }
+        return 0
+    }
+
+    private fun chineseBonus(base: String): Int =
+        if (Regex("(ch|chs|cht|zh|sc|tc|简|繁|中字)").containsMatchIn(base)) 5 else 0
+
+    private fun baseName(fileName: String): String {
+        val dot = fileName.lastIndexOf('.')
+        return if (dot > 0) fileName.substring(0, dot) else fileName
+    }
+
+    /** 集号识别：S01E05 / 第 05 集 / [05] / EP05。 */
+    fun episodeNumberFromName(fileName: String): Int {
+        val markers = listOf(
+            Regex("(?:^|[^a-z0-9])(?:s\\d{1,2})?e(\\d{1,3})(?:[^0-9]|$)", RegexOption.IGNORE_CASE),
+            Regex("第\\s*(\\d{1,3})\\s*[集话話回]"),
+            Regex("\\[(\\d{1,3})\\]"),
+            Regex("(?:^|[^0-9])ep\\s*(\\d{1,3})(?:[^0-9]|$)", RegexOption.IGNORE_CASE),
+        )
+        for (marker in markers) {
+            val match = marker.find(fileName) ?: continue
+            val value = match.groupValues.getOrNull(1)?.toIntOrNull() ?: 0
+            if (value > 0) return value
+        }
+        return 0
+    }
+
+    fun episodeLabel(fileName: String, index: Int): String {
+        val number = episodeNumberFromName(fileName)
+        return "第 ${if (number > 0) number else index + 1} 集"
+    }
+
+    fun episodeDisplayName(fileName: String): String {
+        val dot = fileName.lastIndexOf('.')
+        return if (dot > 0) fileName.substring(0, dot) else fileName
+    }
+
+    /** 数字感知的自然比较：E2 排在 E10 前面。 */
+    fun compareEpisodeNames(a: String, b: String): Int {
+        val left = a.lowercase(Locale.ROOT)
+        val right = b.lowercase(Locale.ROOT)
+        var i = 0
+        var j = 0
+        while (i < left.length && j < right.length) {
+            val leftDigit = left[i].isDigit()
+            val rightDigit = right[j].isDigit()
+            if (leftDigit && rightDigit) {
+                var endLeft = i
+                while (endLeft < left.length && left[endLeft].isDigit()) endLeft += 1
+                var endRight = j
+                while (endRight < right.length && right[endRight].isDigit()) endRight += 1
+                val numberLeft = left.substring(i, endLeft).toLongOrNull() ?: 0
+                val numberRight = right.substring(j, endRight).toLongOrNull() ?: 0
+                if (numberLeft != numberRight) return numberLeft.compareTo(numberRight)
+                i = endLeft
+                j = endRight
+                continue
+            }
+            if (left[i] != right[j]) return left[i].compareTo(right[j])
+            i += 1
+            j += 1
+        }
+        return (left.length - i).compareTo(right.length - j)
+    }
+}
+
+private fun JsonObject.stringOfKeys(vararg keys: String): String {
+    for (key in keys) {
+        val value = this[key]?.jsonPrimitive?.contentOrNull
+        if (!value.isNullOrEmpty()) return value
+    }
+    return ""
+}
