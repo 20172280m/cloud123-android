@@ -2,6 +2,7 @@ package com.cloud123.app.data
 
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.AppConfig
 import com.cloud123.app.core.FileCategory
 import com.cloud123.app.core.fileCategoryOf
 import com.cloud123.app.model.PanFile
@@ -21,7 +22,7 @@ data class MediaSource(
     val episodeIndex: Int,
 )
 
-/** 视频播放源通过现有列表直链或 Android 原生 v2 download_info 获取；字幕与剧集来自同目录文件列表。 */
+/** 视频播放源通过现有列表直链或 v2 download_info 获取（默认安卓口径，备份开关开时走网页 detail profile）；字幕与剧集来自同目录文件列表。 */
 object MediaSourceRepository {
 
     suspend fun resolve(source: PanFile, parentId: String): MediaSource {
@@ -67,7 +68,7 @@ object MediaSourceRepository {
             put("FileName", file.name)
             put("Size", file.size.toString())
         }
-        val data = AppGraph.api.post("/v2/file/download_info", body)
+        val data = (if (AppConfig.USE_WEB_API_BACKUP) AppGraph.webDetail else AppGraph.api).post("/v2/file/download_info", body)
             ?: throw ApiException("下载信息未返回数据")
         val path = data.stringOfKeys("downloadPath", "DownloadPath")
         if (path.isEmpty()) throw ApiException("下载信息未返回直链")

@@ -45,7 +45,8 @@ sealed interface AuthState {
 }
 
 /**
- * 登录态门面：官方 Android 原生登录（api.123278.com/api + Android 签名与设备头），token 直接作 Bearer。
+ * 登录态门面：默认官方 Android 原生登录（api.123278.com/api + Android 签名与设备头），token 直接作 Bearer。
+ * 网页登录口径（user.123pan.cn 登录中心）保留作备份，AppConfig.USE_WEB_API_BACKUP=true 时启用。
  */
 class AuthRepository(private val store: SessionPersistence) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -78,8 +79,16 @@ class AuthRepository(private val store: SessionPersistence) {
         val account = passport.trim()
         if (account.isEmpty() || password.isEmpty()) return@withContext LoginOutcome.Failure("请输入账号和密码")
         try {
-            // Android 原生登录：手机号 passport + type=1；邮箱 mail + type=2 + operateType=2。
-            val body = if (account.contains('@')) {
+            // 默认 Android 原生登录：手机号 passport + type=1；邮箱 mail + type=2 + operateType=2。
+            // 备份网页口径：手机号与邮箱统一 passport 字段，不带 type/gray（已实测口径）。
+            val body = if (AppConfig.USE_WEB_API_BACKUP) {
+                buildJsonObject {
+                    put("passport", account)
+                    put("password", password)
+                    put("remember", true)
+                    put("verifyType", 0)
+                }
+            } else if (account.contains('@')) {
                 buildJsonObject {
                     put("mail", account)
                     put("password", password)
@@ -105,7 +114,7 @@ class AuthRepository(private val store: SessionPersistence) {
         }
     }
 
-    /** 登录安全验证发短信：Android 业务宿主带签名，operation=15。 */
+    /** 登录安全验证发短信：默认 Android 业务宿主带签名（备份开关开时走登录中心），operation=15。 */
     suspend fun sendLoginSmsCode(passport: String, captcha: String): Unit = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("operation", 15)
@@ -249,28 +258,41 @@ class AuthRepository(private val store: SessionPersistence) {
         _state.value = AuthState.LoggedIn(next)
     }
 
-    /** Android 原生登录 URL：签名 path 必须带 /api 前缀，与业务 profile 一致。 */
+    /**
+     * 登录签名 URL。默认 Android 原生：签名 path 带 /api 前缀，与业务 profile 一致。
+     * 备份网页口径：登录中心签名 path 不带 /api 前缀（与我们旧版 Net.signedQuery 一致）。
+     */
     private fun signedLoginUrl(path: String, extraQuery: String = ""): String {
+        val backup = AppConfig.USE_WEB_API_BACKUP
         val signed = ApiSigner.signed(
             now = System.currentTimeMillis(),
             random = (Math.random() * 10_000_000).toLong(),
-            path = "${AppConfig.API_PATH}$path",
-            platform = AppConfig.PLATFORM,
-            signVersion = AppConfig.SIGN_VERSION,
+            path = if (backup) path else "${AppConfig.API_PATH}$path",
+            platform = if (backup) AppConfig.LOGIN_PLATFORM else AppConfig.PLATFORM,
+            signVersion = if (backup) AppConfig.LOGIN_VERSION else AppConfig.SIGN_VERSION,
             fractionalTimestamp = true,
         )
         val query = listOf(extraQuery, "${signed.key}=${signed.value}")
             .filter { it.isNotEmpty() }.joinToString("&")
-        return "${AppConfig.API_BASE}$path?$query"
+        val base = if (backup) AppConfig.LOGIN_BASE else AppConfig.API_BASE
+        return "$base$path?$query"
     }
 
     private fun Request.Builder.loginHeaders(): Request.Builder = apply {
-        header("platform", AppConfig.PLATFORM)
-        header("app-version", AppConfig.SIGN_VERSION)
-        header("x-app-version", AppConfig.APP_VERSION)
-        header("x-channel", AppConfig.CHANNEL)
-        header("origin", AppConfig.ORIGIN)
-        header("referer", AppConfig.REFERER)
+        if (AppConfig.USE_WEB_API_BACKUP) {
+            // 网页口径备份头：登录中心 web/3。
+            header("platform", AppConfig.LOGIN_PLATFORM)
+            header("app-version", AppConfig.LOGIN_VERSION)
+            header("origin", AppConfig.LOGIN_ORIGIN)
+            header("referer", AppConfig.LOGIN_REFERER)
+        } else {
+            header("platform", AppConfig.PLATFORM)
+            header("app-version", AppConfig.SIGN_VERSION)
+            header("x-app-version", AppConfig.APP_VERSION)
+            header("x-channel", AppConfig.CHANNEL)
+            header("origin", AppConfig.ORIGIN)
+            header("referer", AppConfig.REFERER)
+        }
         header("accept", "application/json, text/plain, */*")
         header("accept-language", "zh-CN")
         DeviceIdentity.headers().forEach { (key, value) -> header(key, value) }

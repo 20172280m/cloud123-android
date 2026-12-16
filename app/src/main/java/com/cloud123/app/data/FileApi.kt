@@ -1,6 +1,7 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.AppConfig
 import com.cloud123.app.data.remote.OpenApiClient
 import com.cloud123.app.model.FilePage
 import com.cloud123.app.model.FileTypeFilter
@@ -147,14 +148,16 @@ class FileApi(private val client: OpenApiClient) {
         }
         val auth = com.cloud123.app.AppGraph.auth
         val token = auth.requireToken()
+        // 默认安卓口径；备份开关开时文件复制切回网页 profile。
+        val copyClient = if (AppConfig.USE_WEB_API_BACKUP) com.cloud123.app.AppGraph.webApi else client
         CopyTask.run(body, object : CopyTask.Gateway {
             override suspend fun submit(body: JsonObject): JsonObject? {
                 auth.ensureCurrent(token)
-                return client.post("/restful/goapi/v1/file/copy/async", body).also { auth.ensureCurrent(token) }
+                return copyClient.post("/restful/goapi/v1/file/copy/async", body).also { auth.ensureCurrent(token) }
             }
             override suspend fun status(id: String): JsonObject? {
                 auth.ensureCurrent(token)
-                return client.get("/restful/goapi/v1/file/copy/task", mapOf("taskId" to id)).also { auth.ensureCurrent(token) }
+                return copyClient.get("/restful/goapi/v1/file/copy/task", mapOf("taskId" to id)).also { auth.ensureCurrent(token) }
             }
         })
     }
@@ -302,7 +305,7 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /**
-     * 文件夹递归大小：Android 原生 `/file/details` 建任务，大目录按 taskId 订阅 SSE，
+     * 文件夹递归大小：默认 Android 原生 `/file/details` 建任务（备份开关开时走网页 profile），大目录按 taskId 订阅 SSE，
      * 收到 completed 的 totalSize 即返回；与鸿蒙 folderTotalSize 同一条链路。
      */
     suspend fun folderStats(fileId: String): FolderStats {
@@ -314,7 +317,8 @@ class FileApi(private val client: OpenApiClient) {
         val numericId = numericId(fileId)
         val auth = com.cloud123.app.AppGraph.auth
         val token = auth.requireToken()
-        val init = client.post(
+        val initClient = if (AppConfig.USE_WEB_API_BACKUP) com.cloud123.app.AppGraph.webApi else client
+        val init = initClient.post(
             "/restful/goapi/v1/file/details",
             buildJsonObject { put("file_ids", buildJsonArray { add(JsonPrimitive(numericId)) }) },
         ) ?: throw ApiException("文件夹统计未返回数据")
@@ -331,7 +335,8 @@ class FileApi(private val client: OpenApiClient) {
         var stats: FolderStats? = null
         withTimeout(45_000) {
             auth.ensureCurrent(token)
-            client.streamSse(
+            val sseClient = if (AppConfig.USE_WEB_API_BACKUP) com.cloud123.app.AppGraph.webDetail else client
+            sseClient.streamSse(
                 "/restful/goapi/v1/file/detail/query",
                 mapOf("taskId" to taskId),
             ) { raw ->

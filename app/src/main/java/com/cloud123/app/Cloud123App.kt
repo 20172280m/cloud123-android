@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import kotlinx.coroutines.sync.withLock
 import com.cloud123.app.auth.AuthRepository
+import com.cloud123.app.core.AppConfig
 import com.cloud123.app.core.Http
 import com.cloud123.app.core.SessionStore
 import com.cloud123.app.data.ArchiveApi
@@ -86,6 +87,32 @@ object AppGraph {
     val sessionStore: SessionStore by lazy { SessionStore(appContext) }
     val auth: AuthRepository by lazy { AuthRepository(sessionStore) }
     val api: OpenApiClient by lazy { OpenApiClient(auth) }
+
+    /** 网页口径备份客户端：默认不启用（AppConfig.USE_WEB_API_BACKUP=false 时不会被实例化使用）。 */
+    val webApi: OpenApiClient by lazy {
+        OpenApiClient(
+            auth = auth,
+            apiBase = "https://yun.123pan.com/b/api",
+            apiPath = "/b/api",
+            platform = "web",
+            signVersion = "3",
+            origin = "https://yun.123pan.com",
+            referer = "https://yun.123pan.com/",
+        )
+    }
+
+    /** 网页 detail profile 备份：v2/download_info 等详情接口走 api.123278.com/b/api。 */
+    val webDetail: OpenApiClient by lazy {
+        OpenApiClient(
+            auth = auth,
+            apiBase = "https://api.123278.com/b/api",
+            apiPath = "/b/api",
+            platform = "web",
+            signVersion = "3",
+            origin = "https://www.123pan.com",
+            referer = "https://www.123pan.com/",
+        )
+    }
     val files: FileApi by lazy { FileApi(api) }
     val fastlink: FastlinkRepository by lazy { FastlinkRepository(files, UploadApi(api)) }
     val users: UserApi by lazy { UserApi(api) }
@@ -99,13 +126,13 @@ object AppGraph {
     }
     val introOutro: com.cloud123.app.data.IntroOutroApi by lazy { com.cloud123.app.data.IntroOutroApi() }
     val safeBox: com.cloud123.app.data.SafeBoxApi by lazy { com.cloud123.app.data.SafeBoxApi(api) }
-    val archives: ArchiveApi by lazy { ArchiveApi(api) }
+    val archives: ArchiveApi by lazy { ArchiveApi(if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
     val devices: DeviceApi by lazy { DeviceApi(api) }
     val verify: VerifyApi by lazy { VerifyApi(api) }
-    val mounts: MountApi by lazy { MountApi(api) }
+    val mounts: MountApi by lazy { MountApi(if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
     private val uploadStores = mutableMapOf<String, UploadRepository>()
     val uploads: UploadRepository get() = synchronized(uploadStores) { uploadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { UploadRepository(appContext) } }
-    val offline: com.cloud123.app.data.OfflineApi by lazy { com.cloud123.app.data.OfflineApi(api) }
+    val offline: com.cloud123.app.data.OfflineApi by lazy { com.cloud123.app.data.OfflineApi(api, if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
     val offlineBatch: com.cloud123.app.data.OfflineBatchRunner by lazy { com.cloud123.app.data.OfflineBatchRunner(offline) }
     private val playbackStores = mutableMapOf<String, PlaybackStore>()
     val playback: PlaybackStore get() = synchronized(playbackStores) { playbackStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { PlaybackStore(appContext) } }

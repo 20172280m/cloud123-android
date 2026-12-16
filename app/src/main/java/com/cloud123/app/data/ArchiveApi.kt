@@ -26,7 +26,7 @@ data class ArchiveListResult(
 
 class ArchivePasswordRequired(message: String) : Exception(message)
 
-/** 云解压：Android 业务 profile 的 archive 接口，列目录与解压都按 task 轮询。 */
+/** 云解压：archive 接口（默认安卓 profile，备份开关开时走网页 profile），列目录与解压都按 task 轮询。 */
 class ArchiveApi(private val client: OpenApiClient) {
 
     suspend fun list(fileId: String, password: String = ""): ArchiveListResult {

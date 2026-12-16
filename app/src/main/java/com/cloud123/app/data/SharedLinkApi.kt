@@ -1,9 +1,14 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.AppConfig
+import com.cloud123.app.core.Http
 import com.cloud123.app.data.remote.OpenApiClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -11,6 +16,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Request
+import java.net.URLEncoder
 
 /** 他人分享引用：shareKey 原样透传，提取码可空。 */
 data class SharedLinkRef(val shareKey: String, val sharePwd: String)
@@ -115,8 +122,9 @@ class SharedLinkApi(private val client: OpenApiClient) {
         }
     }
 
-    /** 分享内搜索：GET search/link（Android 业务 profile），游标分页（Next=-1 结束）。 */
+    /** 分享内搜索：默认 GET search/link（Android 业务 profile），备份开关开时走网页口径；游标分页（Next=-1 结束）。 */
     suspend fun search(ref: SharedLinkRef, keyword: String, next: String): Pair<List<SharedLinkFile>, String> {
+        if (AppConfig.USE_WEB_API_BACKUP) return searchWebBackup(ref, keyword, next)
         val params = linkedMapOf(
             "share_key" to ref.shareKey,
             "query" to keyword,
@@ -142,6 +150,49 @@ class SharedLinkApi(private val client: OpenApiClient) {
         }
         return files to data.stringAny("Next", "next").ifEmpty { "-1" }
     }
+
+    /** 分享内搜索网页口径备份：GET app.share.123pan.cn/api/search/link，裸请求无 token/签名。 */
+    private suspend fun searchWebBackup(ref: SharedLinkRef, keyword: String, next: String): Pair<List<SharedLinkFile>, String> =
+        withContext(Dispatchers.IO) {
+            val params = mutableListOf(
+                "share_key=${URLEncoder.encode(ref.shareKey, "UTF-8")}",
+                "query=${URLEncoder.encode(keyword, "UTF-8")}",
+                "limit=100",
+                "next=${URLEncoder.encode(next, "UTF-8")}",
+            )
+            if (ref.sharePwd.isNotEmpty()) params.add("share_pwd=${URLEncoder.encode(ref.sharePwd, "UTF-8")}")
+            val request = Request.Builder()
+                .url("https://app.share.123pan.cn/api/search/link?" + params.joinToString("&"))
+                .header("platform", "web")
+                .header("App-Version", "3")
+                .build()
+            val body = com.cloud123.app.core.CancellableHttp.use(Http.client.newCall(request)) { response, job ->
+                if (!response.isSuccessful) throw ApiException("搜索失败，请稍后重试")
+                response.body?.byteStream()?.use { input -> BoundedInput.read(input, 16L * 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8) }.orEmpty()
+            }
+            val payload = runCatching { Json.parseToJsonElement(body) as JsonObject }
+                .getOrElse { throw ApiException("搜索失败，请稍后重试") }
+            if (payload.stringAny("code").ifEmpty { "0" } != "0") {
+                throw ApiException(payload.stringAny("message").ifEmpty { "搜索失败，请稍后重试" })
+            }
+            val data = payload["data"] as? JsonObject ?: throw ApiException("搜索失败，请稍后重试")
+            val batch = data["InfoList"] as? JsonArray ?: JsonArray(emptyList())
+            val files = batch.mapNotNull { element ->
+                val item = element as? JsonObject ?: return@mapNotNull null
+                val id = item.stringAny("FileId", "fileId")
+                require(id.toLongOrNull()?.let { it > 0 } == true) { "分享文件 ID 无效" }
+                val name = item.stringAny("FileName", "fileName").orEmpty()
+                if (name.isEmpty()) return@mapNotNull null
+                SharedLinkFile(
+                    id = id,
+                    name = name,
+                    isFolder = item.longAny("Type", "type") == 1L,
+                    size = item.longAny("Size", "size"),
+                    etag = item.stringAny("Etag", "etag").orEmpty(),
+                )
+            }
+            files to data.stringAny("Next", "next").ifEmpty { "-1" }
+        }
 
     suspend fun searchAll(ref: SharedLinkRef, keyword: String): List<SharedLinkFile> {
         val all = mutableListOf<SharedLinkFile>()

@@ -85,6 +85,11 @@ class OpenApiClient(
             header("referer", referer)
             header("accept", "application/json, text/plain, */*")
             header("accept-language", "zh-CN")
+            if (platform == "web") {
+                // 网页口径备份：SSE 统计流的网页 origin/referer。
+                header("origin", "https://yun.123pan.cn")
+                header("referer", "https://yun.123pan.cn/")
+            }
             header("Authorization", "Bearer $token")
             header("app-version", signVersion)
             if (platform == "android") {
@@ -208,7 +213,7 @@ class OpenApiClient(
 
     /**
      * SSE 流：逐条 `data:` 事件回调；回调返回 false 时主动断开。
-     * 用于 Android 业务 profile 的 /file/detail/query 统计流。
+     * 用于 /file/detail/query 统计流（默认安卓 profile，备份网页 detail profile 时带网页 origin/referer）。
      */
     suspend fun streamSse(
         path: String,
