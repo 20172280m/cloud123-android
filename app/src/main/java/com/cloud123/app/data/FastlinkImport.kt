@@ -465,10 +465,11 @@ class FastlinkImporter(
     ): FastlinkImportResult {
         val candidates = previous.items.filter { it.status == FastlinkImportStatus.FAILED && it.retryable }
         if (candidates.isEmpty()) return previous
-        val retried = importEntries(candidates.map { it.entry }, targetFolderId, onProgress)
-        val replacements = retried.items.associateBy { entryKey(it.entry) }
+        val retriedItems = importEntries(candidates.map { it.entry }, targetFolderId, onProgress)
+        val replacements = retriedItems.associateBy { entryKey(it.entry) }
         val merged = previous.items.map { old -> replacements[entryKey(old.entry)] ?: old }
-        return previous.copy(items = merged, retainedSeeds = (previous.retainedSeeds + retried.retainedSeeds).distinct())
+        // 只重试失败文件；二次导入不会产生新的种子，保留初次结果中的种子记录。
+        return previous.copy(items = merged)
     }
 
     private suspend fun importEntries(
