@@ -164,10 +164,11 @@ internal fun PlaybackSettingsContent(
             }
 
             PreferenceGroup("播放控制") {
-                ChoiceRow("快退时间", PlayerSettings.SEEK_STEPS.map { "${it} 秒" to it.toString() }, seekBackSeconds.value.toString()) {
+                // 0 = 关闭双击快退/快进，左右独立（与下方「不隐藏」「关闭」同一套路）。
+                ChoiceRow("快退时间", listOf("关闭" to "0") + PlayerSettings.SEEK_STEPS.map { "${it} 秒" to it.toString() }, seekBackSeconds.value.toString()) {
                     seekBackSeconds.change(it.toInt())
                 }
-                ChoiceRow("快进时间", PlayerSettings.SEEK_STEPS.map { "${it} 秒" to it.toString() }, seekForwardSeconds.value.toString()) {
+                ChoiceRow("快进时间", listOf("关闭" to "0") + PlayerSettings.SEEK_STEPS.map { "${it} 秒" to it.toString() }, seekForwardSeconds.value.toString()) {
                     seekForwardSeconds.change(it.toInt())
                 }
                 ChoiceRow("控制层自动隐藏", PlayerSettings.AUTO_HIDE_STEPS.map { if (it == 0) "不隐藏" to "0" else "${it} 秒" to it.toString() }, controlsAutoHideSeconds.value.toString()) {
@@ -248,6 +249,7 @@ internal fun PlaybackSettingsContent(
                         immediateSkipOutro.change(it)
                     },
                 )
+                InfoRow("自动跳过与立即跳过都开启时，进入片头/片尾段就自动跳；关掉立即跳过则只显示「跳过」按钮手动点。片头、片尾分别生效。")
             }
 
             PreferenceGroup("观看") {

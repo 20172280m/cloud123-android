@@ -171,6 +171,9 @@ internal fun AccountDataGate(token: String, content: @Composable () -> Unit) {
             }
             finally { busy = false }
         }
+        // 账号确认/加载画面吞返回（旧数据归属弹窗自带处理，优先级更高）；
+        // 失败时页面上有重试/退出登录按钮可用。
+        androidx.activity.compose.BackHandler(enabled = !ready) { }
         if (ready) {
             val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
             DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }

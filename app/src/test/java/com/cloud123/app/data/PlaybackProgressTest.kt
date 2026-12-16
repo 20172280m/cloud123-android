@@ -43,6 +43,17 @@ class PlaybackProgressTest {
         assertTrue(progress.snapshot(row, 45_000, 50_000, 90, true, false).finished)
     }
 
+    @Test fun introSkipAtStartHonorsSwitchesAndIntroStart() {
+        val marked = movie.copy(introSeconds = 80)
+        // 自动+立即都开：起播直接跳过片头。
+        assertEquals(80_000L, PlaybackProgress(marked, skipIntroAtStart = true).startMs)
+        // 关掉任一开关：从头播，不被标记顶到片头之后。
+        assertEquals(0L, PlaybackProgress(marked, skipIntroAtStart = false).startMs)
+        // 片头有开始时间：从头播（片头前正片不跳），到开始处再由心跳自动跳。
+        val lateIntro = movie.copy(introStartSeconds = 228, introSeconds = 246)
+        assertEquals(0L, PlaybackProgress(lateIntro, skipIntroAtStart = true).startMs)
+    }
+
     @Test fun positiveDelayReadsEarlierCuesAndNegativeDelayReadsAhead() {
         val clock = SubtitleClock(500)
         assertEquals(9_500_000L, clock.positionUs(10_000_000))

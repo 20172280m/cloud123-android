@@ -202,6 +202,11 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
     BackHandler(enabled = sheet == null && (state.selectionMode || state.crumbs.size > 1)) {
         if (state.selectionMode) vm.exitSelection() else vm.back()
     }
+    // 操作弹窗打开时返回先关弹窗，不穿透到 AppRoot 关掉整个保险箱；
+    // 弹窗自带返回处理时优先级更高，这里是兜底。忙碌时与弹窗 onDismiss 一致吞掉。
+    BackHandler(enabled = sheet != null) {
+        if (!state.busy) sheet = null
+    }
 
     SafeBoxContent(
         state = state,

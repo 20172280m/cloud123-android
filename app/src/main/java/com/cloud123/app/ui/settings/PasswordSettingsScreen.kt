@@ -90,7 +90,8 @@ fun PasswordSettingsScreen(onClose: () -> Unit) {
     var errorText by remember { mutableStateOf("") }
     var captchaOpen by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = !submitting) { onClose() }
+    // 提交中始终拦截但无动作（吞返回），不穿透到 AppRoot 绕过「提交中不许走」。
+    BackHandler { if (!submitting) onClose() }
 
     LaunchedEffect(Unit) {
         if (vm.state.profile == null && !vm.state.loading) vm.reload()

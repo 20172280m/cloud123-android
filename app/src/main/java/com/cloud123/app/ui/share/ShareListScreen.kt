@@ -314,6 +314,14 @@ fun ShareListScreen(onClose: () -> Unit) {
 
     LaunchedEffect(Unit) { vm.load() }
     BackHandler(enabled = state.selecting && !confirmBatch && pending == null) { vm.exitSelect() }
+    // 确认弹窗打开时返回先关弹窗，不穿透到 AppRoot 关整页；
+    // 弹窗自带返回处理时优先级更高，这里是兜底。忙碌时与弹窗 onDismissRequest 一致吞掉。
+    BackHandler(enabled = confirmBatch || pending != null) {
+        if (!state.busy) {
+            confirmBatch = false
+            pending = null
+        }
+    }
 
     LaunchedEffect(listState) {
         snapshotFlow {

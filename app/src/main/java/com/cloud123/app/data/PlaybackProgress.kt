@@ -1,11 +1,21 @@
 package com.cloud123.app.data
 
 /** 本次打开的起点固定，后续保存只参考当前播放位置和本次操作。 */
-internal class PlaybackProgress(loaded: PlaybackRecord) {
+internal class PlaybackProgress(
+    loaded: PlaybackRecord,
+    /**
+     * 起播是否直接跳过片头（自动跳过片头 + 立即跳过片头都开启时才为 true）。
+     * 关掉任一开关后重播/新播都从头开始，不再被片头标记顶到片头之后。
+     */
+    skipIntroAtStart: Boolean = true,
+) {
     val startMs: Long = loaded.positionMs.takeIf {
         !loaded.finished && it > 0 && (loaded.durationMs <= 0 || it < loaded.durationMs)
     } ?: (loaded.introSeconds.coerceAtLeast(0) * 1000L).takeIf {
-        loaded.durationMs <= 0 || it < loaded.durationMs
+        // 片头有开始时间时不能起播就跳到片头结束（会连片头前的正片一起跳掉），
+        // 从头播、心跳到片头开始处再自动跳。
+        skipIntroAtStart && loaded.introStartSeconds <= 0 &&
+            (loaded.durationMs <= 0 || it < loaded.durationMs)
     } ?: 0L
 
     fun snapshot(

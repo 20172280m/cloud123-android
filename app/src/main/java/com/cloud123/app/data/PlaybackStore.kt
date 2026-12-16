@@ -17,7 +17,11 @@ data class PlaybackRecord(
     val size: Long = 0,
     val positionMs: Long = 0,
     val finished: Boolean = false,
+    /** 片头结束秒数（从片头开始跳到这里）。 */
     val introSeconds: Int = 0,
+    /** 片头开始秒数；0 = 从开头（手动标记与旧记录都是 0，在线数据有 start 时才存）。 */
+    val introStartSeconds: Int = 0,
+    /** 片尾距结尾秒数。 */
     val outroSeconds: Int = 0,
     val durationMs: Long = 0,
     val subtitlesDisabled: Boolean = false,
@@ -75,6 +79,7 @@ class PlaybackStore(context: Context) {
                             positionMs = item.optLong("positionMs", 0),
                             finished = item.optBoolean("finished", false),
                             introSeconds = item.optInt("introSeconds", 0),
+                            introStartSeconds = item.optInt("introStartSeconds", 0),
                             outroSeconds = item.optInt("outroSeconds", 0),
                             durationMs = item.optLong("durationMs", 0),
                             subtitlesDisabled = item.optBoolean("subtitlesDisabled", false),
@@ -99,6 +104,7 @@ class PlaybackStore(context: Context) {
                     .put("positionMs", row.positionMs)
                     .put("finished", row.finished)
                     .put("introSeconds", row.introSeconds)
+                    .put("introStartSeconds", row.introStartSeconds)
                     .put("outroSeconds", row.outroSeconds)
                     .put("durationMs", row.durationMs)
                     .put("subtitlesDisabled", row.subtitlesDisabled)

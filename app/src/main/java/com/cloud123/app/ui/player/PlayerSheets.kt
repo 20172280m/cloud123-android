@@ -80,7 +80,8 @@ data class PlayerSettingsSnapshot(
     val playMode: PlayMode = PlayMode.SEQUENCE,
     val sleepMinutes: Int = 0,
     val endAfterEpisode: Boolean = false,
-    val autoSkip: Boolean = true,
+    val autoSkipIntro: Boolean = true,
+    val autoSkipOutro: Boolean = true,
     val progressAlways: Boolean = false,
     val subtitleFontSize: Int = 38,
     val subtitlePosition: Int = 10,
@@ -128,7 +129,8 @@ fun PlayerMenuOverlay(
     onSeekTo: (Long) -> Unit,
     onOnlineIntro: () -> Unit,
     onEpisode: (Int) -> Unit,
-    onToggleAutoSkip: () -> Unit,
+    onToggleAutoSkipIntro: () -> Unit,
+    onToggleAutoSkipOutro: () -> Unit,
     onToggleProgress: () -> Unit,
 ) {
     if (menu == PlayerMenu.EPISODES) {
@@ -157,7 +159,7 @@ fun PlayerMenuOverlay(
                 PlayerMenu.SCALE -> ScaleSheet(settings.fillMode, settings.aspectRatio, onFillMode, onAspectRatio, settings.progressAlways, onToggleProgress)
                 PlayerMenu.PLAY_MODE -> PlayModeSheet(settings.playMode, onPlayMode)
                 PlayerMenu.SLEEP -> SleepSheet(settings.sleepMinutes, settings.endAfterEpisode, onSleepMinutes, onSleepAfterEpisode)
-                PlayerMenu.INTRO_OUTRO -> IntroOutroSheet(record, settings.autoSkip, onMarkIntro, onMarkOutro, onAdjustIntro, onAdjustOutro, onClearMarks, onSeekTo, onOnlineIntro, onToggleAutoSkip)
+                PlayerMenu.INTRO_OUTRO -> IntroOutroSheet(record, settings.autoSkipIntro, settings.autoSkipOutro, onMarkIntro, onMarkOutro, onAdjustIntro, onAdjustOutro, onClearMarks, onSeekTo, onOnlineIntro, onToggleAutoSkipIntro, onToggleAutoSkipOutro)
                 PlayerMenu.MEDIA_INFO -> MediaInfoSheet(ui, settings.hwdec)
                 else -> Unit
             }
@@ -413,7 +415,8 @@ internal fun SleepSheet(minutes: Int, endAfterEpisode: Boolean, onMinutes: (Int)
 @Composable
 internal fun IntroOutroSheet(
     record: PlaybackRecord,
-    autoSkip: Boolean,
+    autoSkipIntro: Boolean,
+    autoSkipOutro: Boolean,
     onMarkIntro: () -> Unit,
     onMarkOutro: () -> Unit,
     onAdjustIntro: (Int) -> Unit,
@@ -421,13 +424,19 @@ internal fun IntroOutroSheet(
     onClear: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onOnline: () -> Unit,
-    onToggleAutoSkip: () -> Unit,
+    onToggleAutoSkipIntro: () -> Unit,
+    onToggleAutoSkipOutro: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Space.sm)) {
         Text(marksSummary(record), color = MiuixTheme.colorScheme.onSurface, fontSize = FontSize.sub)
         Spacer(Modifier.height(Space.sm))
         ActionRow("标记片头为当前进度", onMarkIntro)
-        StepperRow("片头", "${record.introSeconds}s", { onAdjustIntro(-5) }, { onAdjustIntro(5) })
+        StepperRow(
+            "片头",
+            if (record.introStartSeconds > 0) "${record.introStartSeconds}–${record.introSeconds}s" else "${record.introSeconds}s",
+            { onAdjustIntro(-5) },
+            { onAdjustIntro(5) },
+        )
         if (record.introSeconds > 0) {
             ActionRow("跳到片头结束", { onSeekTo(record.introSeconds * 1000L) })
         }
@@ -438,9 +447,10 @@ internal fun IntroOutroSheet(
         ActionRow("从在线数据源获取", onOnline)
         ActionRow("清除片头片尾", onClear)
         Spacer(Modifier.height(Space.xs))
-        ToggleRow("自动跳过片头片尾", autoSkip, onToggleAutoSkip)
+        ToggleRow("自动跳过片头", autoSkipIntro, onToggleAutoSkipIntro)
+        ToggleRow("自动跳过片尾", autoSkipOutro, onToggleAutoSkipOutro)
         Text(
-            "在线匹配需要整理设置里的 TMDB Key；未匹配时可手动标记，按文件记忆。",
+            "在线匹配默认用内置 TMDB Key，也可在整理设置里填自己的；未匹配时可手动标记，按文件记忆。",
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             fontSize = FontSize.caption,
             modifier = Modifier.padding(vertical = Space.xs),

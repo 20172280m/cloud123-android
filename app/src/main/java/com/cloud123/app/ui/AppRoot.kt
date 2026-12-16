@@ -155,24 +155,41 @@ fun AppRoot() {
     }
 
     when (state) {
-        AuthState.Loading -> Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MiuixTheme.colorScheme.background),
-            contentAlignment = Alignment.Center,
-        ) {
-            CircularProgressIndicator(
-                strokeWidth = 2.dp,
-                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.primary),
-            )
+        AuthState.Loading -> {
+            // 加载画面吞返回，防误触退出。
+            androidx.activity.compose.BackHandler { }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MiuixTheme.colorScheme.background),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.primary),
+                )
+            }
         }
 
-        AuthState.LoggedOut -> if (cleaningSession) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-        } else LoginScreen()
+        AuthState.LoggedOut -> if (cleaningSession) {
+            // 清理画面吞返回。
+            androidx.activity.compose.BackHandler { }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        } else {
+            // 登录页与主页一致：二次返回才退出。注册在 LoginScreen 之前，
+            // 页内弹窗的返回处理优先级更高，不会被这里抢走。
+            ExitOnDoubleBack()
+            LoginScreen()
+        }
 
-        is AuthState.LoggedIn -> if (loggingOut) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+        is AuthState.LoggedIn -> if (loggingOut) {
+            // 退出中画面吞返回。
+            androidx.activity.compose.BackHandler { }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
         } else AccountDataGate((state as AuthState.LoggedIn).session.token) {
             MainScreen(
                 onLogout = {
@@ -194,6 +211,9 @@ fun AppRoot() {
 @Composable
 private fun MainScreen(onLogout: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var lastExitPressAt by remember { mutableLongStateOf(0L) }
+    // 切标签后重新计二次退出，避免跨标签的两次返回误退出。
+    LaunchedEffect(tab) { lastExitPressAt = 0L }
     var overlay by rememberSaveable { mutableStateOf("") }
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var devicesReturn by rememberSaveable { mutableStateOf("") }
@@ -242,6 +262,27 @@ private fun MainScreen(onLogout: () -> Unit) {
     var playerParent by remember { mutableStateOf("0") }
     var playerAudio by remember { mutableStateOf(false) }
     var mediaImmersive by remember { mutableStateOf(false) }
+
+    // 主页根部总返回：只在 overlay 空、不在播放器/压缩包时启用。
+    // 必须注册在所有子内容之前（包括音乐全屏层）——BackHandler 后注册先执行，
+    // 子目录/多选/媒体详情/搜索/弹窗/音乐层先处理各自的返回，
+    // 只有主页根部没人接时才落到这里：非文件标签先回文件页，
+    // 文件页根部二次确认退出。
+    androidx.activity.compose.BackHandler(
+        enabled = overlay.isEmpty() && playerFile == null && archiveFile == null,
+    ) {
+        if (tab != 0) {
+            tab = 0
+        } else {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastExitPressAt <= 2000L) {
+                mainContext.findActivity()?.finish()
+            } else {
+                lastExitPressAt = now
+                android.widget.Toast.makeText(mainContext, "再按一次退出", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     com.cloud123.app.ui.music.MusicPlayer()
     playerFile?.let { file ->
@@ -533,4 +574,29 @@ private fun MainScreen(onLogout: () -> Unit) {
         }
     }
     }
+}
+
+/** 登录页二次返回退出：第一次提示，2 秒内再按才 finish。 */
+@Composable
+private fun ExitOnDoubleBack() {
+    val context = LocalContext.current
+    var lastPressAt by remember { mutableLongStateOf(0L) }
+    androidx.activity.compose.BackHandler {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastPressAt <= 2000L) {
+            context.findActivity()?.finish()
+        } else {
+            lastPressAt = now
+            android.widget.Toast.makeText(context, "再按一次退出", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+private fun android.content.Context.findActivity(): android.app.Activity? {
+    var current: android.content.Context = this
+    while (current is android.content.ContextWrapper) {
+        if (current is android.app.Activity) return current
+        current = current.baseContext
+    }
+    return current as? android.app.Activity
 }

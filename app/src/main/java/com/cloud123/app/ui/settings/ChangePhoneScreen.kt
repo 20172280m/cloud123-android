@@ -89,7 +89,8 @@ fun ChangePhoneScreen(onClose: () -> Unit) {
     var errorText by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = !submitting) { onClose() }
+    // 提交中始终拦截但无动作（吞返回），不穿透到 AppRoot 绕过「提交中不许走」。
+    BackHandler { if (!submitting) onClose() }
 
     suspend fun load() {
         loading = true

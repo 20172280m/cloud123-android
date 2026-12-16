@@ -35,21 +35,32 @@ class IntroOutroApiTest {
 
     @Test fun parseIntroDbSegments() {
         val body = """{"intro":{"start_sec":0,"end_sec":38.4},"outro":{"start_sec":8455.452,"end_sec":8888.26}}"""
-        val (intro, outroStart) = api.parseIntroDb(body)
+        val (introStart, intro, outroStart) = api.parseIntroDb(body)
+        assertEquals(0, introStart)
         assertEquals(38, intro)
         assertEquals(8455, outroStart)
     }
 
+    @Test fun parseIntroStartKeepsPreIntroContent() {
+        // 片头不在开头时开始时间必须保留，否则会把片头前的正片一起跳掉。
+        val introDb = """{"intro":{"start_sec":228.6,"end_sec":246.6},"outro":null}"""
+        assertEquals(Triple(228, 246, 0), api.parseIntroDb(introDb))
+        val theIntroDb = """{"intro":[{"start_ms":228600,"end_ms":246600}],"credits":[]}"""
+        assertEquals(Triple(228, 246, 0), api.parseTheIntroDb(theIntroDb))
+    }
+
     @Test fun parseTheIntroDbSegments() {
         val body = """{"intro":[{"start_ms":null,"end_ms":38000}],"credits":[{"start_ms":8455447,"end_ms":null}]}"""
-        val (intro, outroStart) = api.parseTheIntroDb(body)
+        val (introStart, intro, outroStart) = api.parseTheIntroDb(body)
+        assertEquals(0, introStart)
         assertEquals(38, intro)
         assertEquals(8455, outroStart)
     }
 
     @Test fun missingSegmentsBecomeZero() {
         val body = """{"intro":null,"outro":null}"""
-        val (intro, outro) = api.parseIntroDb(body)
+        val (introStart, intro, outro) = api.parseIntroDb(body)
+        assertEquals(0, introStart)
         assertEquals(0, intro)
         assertEquals(0, outro)
     }

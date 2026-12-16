@@ -85,7 +85,7 @@ internal object BackupValidation {
             "local_library" to "data" -> localLibrary(obj(value))
             "cloud123_playback" to "records" -> {
                 val records = rows(arr(value), 256); ids(records, "etag")
-                records.forEach { typed(it, setOf("fileId", "name", "parentId", "downloadUrl"), setOf("size", "positionMs", "introSeconds", "outroSeconds", "durationMs", "updatedAt"), setOf("finished", "subtitlesDisabled")) }
+                records.forEach { typed(it, setOf("fileId", "name", "parentId", "downloadUrl"), setOf("size", "positionMs", "introSeconds", "introStartSeconds", "outroSeconds", "durationMs", "updatedAt"), setOf("finished", "subtitlesDisabled")) }
             }
             "cloud123_organize_records" to "records" -> {
                 val records = rows(arr(value), 30); ids(records, "id")

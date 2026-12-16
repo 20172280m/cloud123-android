@@ -416,8 +416,22 @@ private fun VideoProgressBar(
             ),
         )
         if (durationMs > 0) {
-            if (marks.introMs > 0) Box(Modifier.align(Alignment.CenterStart).height(6.dp)
-                .fillMaxWidth((marks.introMs / durationMs.toFloat()).coerceIn(0f, 1f)).background(MediaSegmentIntro))
+            if (marks.introMs > 0) {
+                // 片头段画在开始~结束之间，不再默认从 0 画起。
+                val introEndFraction = (marks.introMs / durationMs.toFloat()).coerceIn(0f, 1f)
+                val introStartFraction = (marks.introStartMs / durationMs.toFloat()).coerceIn(0f, introEndFraction)
+                Box(Modifier.align(Alignment.CenterStart).height(6.dp).fillMaxWidth(introEndFraction)) {
+                    Box(
+                        Modifier.align(Alignment.CenterEnd).height(6.dp)
+                            .fillMaxWidth(
+                                if (introEndFraction > 0f) {
+                                    ((introEndFraction - introStartFraction) / introEndFraction).coerceIn(0f, 1f)
+                                } else 0f,
+                            )
+                            .background(MediaSegmentIntro),
+                    )
+                }
+            }
             if (marks.outroMs > 0) Box(Modifier.align(Alignment.CenterEnd).height(6.dp)
                 .fillMaxWidth((marks.outroMs / durationMs.toFloat()).coerceIn(0f, 1f)).background(MediaSegmentOutro))
         }

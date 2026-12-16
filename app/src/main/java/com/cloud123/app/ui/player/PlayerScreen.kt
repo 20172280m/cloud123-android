@@ -203,7 +203,12 @@ private fun PlayerRuntime(
     var aspectRatio by remember { mutableStateOf(PlayerSettings.aspectRatio) }
     var hwdec by remember { mutableStateOf(PlayerSettings.hwdec) }
     var progressAlways by remember { mutableStateOf(PlayerSettings.progressAlways) }
-    var autoSkip by remember { mutableStateOf(PlayerSettings.autoSkipIntro || PlayerSettings.autoSkipOutro) }
+    // 片头/片尾自动跳过分别生效，不再合并成一个开关。
+    var autoSkipIntro by remember { mutableStateOf(PlayerSettings.autoSkipIntro) }
+    var autoSkipOutro by remember { mutableStateOf(PlayerSettings.autoSkipOutro) }
+    // 自动跳只跳一次：手动拖回片头/片尾段内不再立刻被跳走（重播时重置）。
+    var introAutoSkipped by remember(file.id) { mutableStateOf(false) }
+    var outroAutoSkipped by remember(file.id) { mutableStateOf(false) }
     var subtitleFontSize by remember { mutableIntStateOf(PlayerSettings.subtitleFontSize) }
     var subtitlePosition by remember { mutableIntStateOf(PlayerSettings.subtitlePosition) }
     var subtitleDelay by remember { mutableIntStateOf(PlayerSettings.subtitleDelayMs) }
@@ -232,7 +237,12 @@ private fun PlayerRuntime(
             }
     }
 
-    val progress = remember(file.id, source) { PlaybackProgress(record) }
+    val progress = remember(file.id, source) {
+        PlaybackProgress(
+            record,
+            skipIntroAtStart = PlayerSettings.autoSkipIntro && PlayerSettings.immediateSkipIntro,
+        )
+    }
     fun saveProgress(engine: ExoPlayer, explicitSeek: Boolean = false, completionOnly: Boolean = false) {
         val next = progress.snapshot(
             record, engine.currentPosition, engine.duration, PlayerSettings.completionPercent,
@@ -326,7 +336,14 @@ private fun PlayerRuntime(
                 ui.positionMs = engine.currentPosition.coerceAtLeast(0)
                 ui.bufferedMs = engine.bufferedPosition.coerceAtLeast(0)
             }
-            applyAutoSkipIfNeeded(engine, record, ui, autoSkip)
+            applyAutoSkipIfNeeded(
+                engine, record, ui,
+                // 自动 + 立即都开启才进段自动跳；只开自动时显示「跳过」按钮手动点。
+                skipIntro = autoSkipIntro && PlayerSettings.immediateSkipIntro && !introAutoSkipped,
+                skipOutro = autoSkipOutro && PlayerSettings.immediateSkipOutro && !outroAutoSkipped,
+                onIntroSkipped = { introAutoSkipped = true },
+                onOutroSkipped = { outroAutoSkipped = true },
+            )
             saveProgress(engine, completionOnly = true)
             delay(250)
         }
@@ -402,7 +419,13 @@ private fun PlayerRuntime(
         val engine = player ?: return
         autoNextCountdown = 0
         ui.completed = false
-        ui.positionMs = record.introSeconds * 1000L
+        introAutoSkipped = false
+        outroAutoSkipped = false
+        // 与起播一致：自动+立即都开且片头从开头时直接跳过片头；
+        // 片头有开始时间或开关关了就从头播（到片头开始处心跳再自动跳）。
+        ui.positionMs = if (autoSkipIntro && PlayerSettings.immediateSkipIntro && record.introStartSeconds <= 0) {
+            record.introSeconds * 1000L
+        } else 0L
         controlsVisible = true
         engine.seekTo(ui.positionMs)
         engine.play()
@@ -607,6 +630,8 @@ private fun PlayerRuntime(
                     togglePlay()
                 } else {
                     val step = if (zone < 0) PlayerSettings.seekBackSeconds else PlayerSettings.seekForwardSeconds
+                    // 设置为「关闭」（0 秒）时双击该侧无动作，不 seek 也不弹气泡。
+                    if (step <= 0) return
                     val delta = zone * step * 1000L
                     seekBy(delta)
                     rippleZone = zone
@@ -779,12 +804,16 @@ private fun PlayerRuntime(
         }
 
         // 片头片尾跳过按钮
-        val skip = skipButtonLabel(record, ui, autoSkip)
+        val skip = skipButtonLabel(record, ui)
         if (skip.isNotEmpty() && ui.controlsEnabled && !locked) {
             Box(Modifier.fillMaxSize().padding(end = Space.lg, bottom = 120.dp), contentAlignment = Alignment.BottomEnd) {
                 TextButton(
                     text = skip,
-                    onClick = { skipCurrentSegment(record, player, ui) },
+                    onClick = {
+                        // 手动跳过也算跳过一次，拖回段内不再自动跳。
+                        if (skip == "跳过片头") introAutoSkipped = true else outroAutoSkipped = true
+                        skipCurrentSegment(record, player, ui)
+                    },
                     colors = ButtonDefaults.textButtonColors(color = MediaScrim, textColor = MediaText),
                     insideMargin = PaddingValues(horizontal = Space.lg, vertical = Space.sm),
                     minWidth = 0.dp,
@@ -971,7 +1000,8 @@ private fun PlayerRuntime(
                     playMode = playMode,
                     sleepMinutes = sleepMinutes,
                     endAfterEpisode = sleepEndAfterEpisode,
-                    autoSkip = autoSkip,
+                    autoSkipIntro = autoSkipIntro,
+                    autoSkipOutro = autoSkipOutro,
                     progressAlways = progressAlways,
                     subtitleFontSize = subtitleFontSize,
                     subtitlePosition = subtitlePosition,
@@ -1096,47 +1126,71 @@ private fun PlayerRuntime(
                     record = adjustMarks(record, 0, delta)
                 },
                 onClearMarks = {
-                    record = record.copy(introSeconds = 0, outroSeconds = 0)
+                    record = record.copy(introSeconds = 0, introStartSeconds = 0, outroSeconds = 0)
                 },
                 onSeekTo = { ms -> seekTo(ms) },
                 onOnlineIntro = {
                     closeMenu()
+                    // 未填 Key 时 OrganizePrefs 会落到内置 Key 兜底；只有用户主动清空保存后才为空。
                     val apiKey = OrganizePrefs.load(context).apiKey
                     if (apiKey.isBlank()) {
-                        showNotice("请先在整理设置里填写 TMDB API Key")
+                        showNotice("TMDB Key 已被清空，请在整理设置里填写")
                     } else {
                         scope.launch {
                             showNotice("正在匹配在线片头片尾…")
                             val duration = ui.durationMs
-                            runCatching { AppGraph.introOutro.lookup(apiKey, file.name, duration) }
-                                .onSuccess { result ->
-                                    if (result == null) {
-                                        showNotice("IntroDB / TheIntroDB 暂未收录这部片")
-                                    } else {
-                                        record = record.copy(
-                                            introSeconds = result.introSeconds.takeIf { it > 0 } ?: record.introSeconds,
-                                            outroSeconds = result.outroSeconds.takeIf { it > 0 } ?: record.outroSeconds,
-                                        )
-                                        playbackStore.save(record)
-                                        lastStored = record
-                                        val parts = buildList {
-                                            if (result.introSeconds > 0) add("片头 ${result.introSeconds}s")
-                                            if (result.outroSeconds > 0) add("片尾 ${result.outroSeconds}s")
-                                        }.joinToString(" · ")
-                                        showNotice("${result.source}：$parts")
+                            runCatching {
+                                AppGraph.introOutro.lookup(apiKey, file.name, duration, PlayerSettings.introSource)
+                            }.onSuccess { result ->
+                                if (result == null) {
+                                    showNotice("在线数据源暂未收录这部片")
+                                } else {
+                                    val parts = buildList {
+                                        if (result.introSeconds > 0) {
+                                            add(
+                                                if (result.introStartSeconds > 0) {
+                                                    "片头 ${result.introStartSeconds}–${result.introSeconds}s"
+                                                } else "片头 ${result.introSeconds}s",
+                                            )
+                                        }
+                                        if (result.outroSeconds > 0) add("片尾 ${result.outroSeconds}s")
+                                    }.joinToString(" · ")
+                                    val hasManualMarks = record.introSeconds > 0 || record.outroSeconds > 0
+                                    when {
+                                        parts.isEmpty() ->
+                                            // 只匹配到片尾但时长未加载：原始段已缓存，时长就绪后重查即可写入。
+                                            showNotice("已匹配到片尾，时长加载后再次获取即可写入")
+                                        !result.confident && hasManualMarks ->
+                                            // 匹配靠文件名猜、可能选错条目：不静默覆盖手动标记。
+                                            showNotice("在线匹配不确定（$parts），已保留手动标记；清除标记后可再获取")
+                                        else -> {
+                                            record = record.copy(
+                                                introSeconds = result.introSeconds.takeIf { it > 0 } ?: record.introSeconds,
+                                                introStartSeconds = if (result.introSeconds > 0) {
+                                                    result.introStartSeconds
+                                                } else record.introStartSeconds,
+                                                outroSeconds = result.outroSeconds.takeIf { it > 0 } ?: record.outroSeconds,
+                                            )
+                                            playbackStore.save(record)
+                                            lastStored = record
+                                            showNotice("${result.source}：$parts")
+                                        }
                                     }
                                 }
-                                .onFailure { showNotice(it.message ?: "在线片头片尾匹配失败") }
+                            }.onFailure { showNotice(it.message ?: "在线片头片尾匹配失败") }
                         }
                     }
                 },
                 onEpisode = { index ->
                     if (index in episodes.indices) switchEpisode(episodes[index])
                 },
-                onToggleAutoSkip = {
-                    autoSkip = !autoSkip
-                    PlayerSettings.autoSkipIntro = autoSkip
-                    PlayerSettings.autoSkipOutro = autoSkip
+                onToggleAutoSkipIntro = {
+                    autoSkipIntro = !autoSkipIntro
+                    PlayerSettings.autoSkipIntro = autoSkipIntro
+                },
+                onToggleAutoSkipOutro = {
+                    autoSkipOutro = !autoSkipOutro
+                    PlayerSettings.autoSkipOutro = autoSkipOutro
                 },
                 onToggleProgress = {
                     progressAlways = !progressAlways
@@ -1152,15 +1206,18 @@ private fun PlayerRuntime(
                 playMode = playMode,
                 sleepMinutes = sleepMinutes,
                 endAfterEpisode = sleepEndAfterEpisode,
-                autoSkip = autoSkip,
+                // 快捷菜单是总开关：任一开启显示开，点按同时开关片头与片尾。
+                autoSkip = autoSkipIntro || autoSkipOutro,
                 progressAlways = progressAlways,
                 marksSummary = marksSummary(record),
                 onDismiss = { quickMenu = false },
                 onOpenMenu = { openMenu(it) },
                 onToggleAutoSkip = {
-                    autoSkip = !autoSkip
-                    PlayerSettings.autoSkipIntro = autoSkip
-                    PlayerSettings.autoSkipOutro = autoSkip
+                    val next = !(autoSkipIntro || autoSkipOutro)
+                    autoSkipIntro = next
+                    autoSkipOutro = next
+                    PlayerSettings.autoSkipIntro = next
+                    PlayerSettings.autoSkipOutro = next
                 },
                 onToggleProgress = {
                     progressAlways = !progressAlways
@@ -1593,23 +1650,30 @@ private fun nextPlaybackIndex(mode: PlayMode, current: Int, count: Int): Int {
 // ===== 片头片尾 =====
 
 private fun marksOf(record: PlaybackRecord): IntroOutroMarks = IntroOutroMarks(
-    introMs = record.introSeconds * 1000L,
-    outroMs = record.outroSeconds * 1000L,
+    introStartMs = record.introStartSeconds.coerceAtLeast(0) * 1000L,
+    introMs = record.introSeconds.coerceAtLeast(0) * 1000L,
+    outroMs = record.outroSeconds.coerceAtLeast(0) * 1000L,
 )
 
-data class IntroOutroMarks(val introMs: Long, val outroMs: Long)
+data class IntroOutroMarks(val introStartMs: Long, val introMs: Long, val outroMs: Long)
 
 internal fun marksSummary(record: PlaybackRecord): String {
     if (record.introSeconds <= 0 && record.outroSeconds <= 0) return "未设置"
-    val intro = if (record.introSeconds > 0) "片头 ${record.introSeconds}s" else ""
+    val intro = if (record.introSeconds > 0) {
+        if (record.introStartSeconds > 0) "片头 ${record.introStartSeconds}–${record.introSeconds}s"
+        else "片头 ${record.introSeconds}s"
+    } else ""
     val outro = if (record.outroSeconds > 0) "片尾 ${record.outroSeconds}s" else ""
     return listOf(intro, outro).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
-private fun skipButtonLabel(record: PlaybackRecord, ui: PlayerUi, autoSkip: Boolean): String {
+private fun skipButtonLabel(record: PlaybackRecord, ui: PlayerUi): String {
     if (!ui.controlsEnabled || ui.completed || !ui.playing) return ""
     val marks = marksOf(record)
-    if (marks.introMs > 0 && ui.positionMs < marks.introMs) return "跳过片头"
+    // 只在片头段内（开始~结束）显示，片头前的正片不显示也不跳。
+    if (marks.introMs > 0 && ui.positionMs >= marks.introStartMs && ui.positionMs < marks.introMs) {
+        return "跳过片头"
+    }
     val outroStart = if (ui.durationMs > 0 && marks.outroMs > 0) ui.durationMs - marks.outroMs else -1
     if (outroStart > 0 && ui.positionMs >= outroStart) return "跳过片尾"
     return ""
@@ -1617,24 +1681,46 @@ private fun skipButtonLabel(record: PlaybackRecord, ui: PlayerUi, autoSkip: Bool
 
 private fun skipCurrentSegment(record: PlaybackRecord, player: ExoPlayer?, ui: PlayerUi) {
     val marks = marksOf(record)
-    val target = if (marks.introMs > 0 && ui.positionMs < marks.introMs) marks.introMs
-    else if (ui.durationMs > 0 && marks.outroMs > 0) ui.durationMs - marks.outroMs + 500
-    else 0
+    val target = when {
+        marks.introMs > 0 && ui.positionMs >= marks.introStartMs && ui.positionMs < marks.introMs -> marks.introMs
+        // 跳过片尾是跳到结尾（触发播完/自动下一集），不是拉回片尾开头。
+        ui.durationMs > 0 && marks.outroMs > 0 -> ui.durationMs
+        else -> return
+    }
     player?.seekTo(target)
     ui.positionMs = target
 }
 
+/**
+ * 心跳自动跳过：片头段内跳到片头结束；进片尾段跳到结尾，
+ * 由既有播完逻辑接自动下一集/循环/完成卡片（按播放模式）。
+ * [skipIntro]/[skipOutro] 已包含各自的自动+立即开关与「只跳一次」状态。
+ */
 private fun applyAutoSkipIfNeeded(
     player: ExoPlayer,
     record: PlaybackRecord,
     ui: PlayerUi,
-    autoSkip: Boolean,
+    skipIntro: Boolean,
+    skipOutro: Boolean,
+    onIntroSkipped: () -> Unit,
+    onOutroSkipped: () -> Unit,
 ) {
-    if (!autoSkip || !player.isPlaying) return
+    if (!player.isPlaying) return
     val marks = marksOf(record)
     val position = player.currentPosition
-    if (marks.introMs > 0 && position > 1000 && position < marks.introMs) {
+    if (skipIntro && marks.introMs > 0 && position >= marks.introStartMs && position < marks.introMs) {
+        onIntroSkipped()
         player.seekTo(marks.introMs)
+        ui.positionMs = marks.introMs
+        return
+    }
+    if (skipOutro && marks.outroMs > 0 && ui.durationMs > 0) {
+        val outroStart = ui.durationMs - marks.outroMs
+        if (outroStart > 0 && position >= outroStart && position < ui.durationMs) {
+            onOutroSkipped()
+            player.seekTo(ui.durationMs)
+            ui.positionMs = ui.durationMs
+        }
     }
 }
 
@@ -1642,7 +1728,8 @@ private fun markIntroHere(record: PlaybackRecord, ui: PlayerUi, update: (Playbac
     if (ui.durationMs <= 0 || ui.completed) return
     val limit = (ui.durationMs - record.outroSeconds * 1000L - 1000).coerceAtLeast(0)
     val seconds = (ui.positionMs.coerceIn(0, limit) / 1000).toInt()
-    update(record.copy(introSeconds = seconds))
+    // 手动标记只标结束，开始按从头算，清掉在线数据的旧开始时间。
+    update(record.copy(introSeconds = seconds, introStartSeconds = 0))
 }
 
 private fun markOutroHere(record: PlaybackRecord, ui: PlayerUi, update: (PlaybackRecord) -> Unit) {
@@ -1652,11 +1739,15 @@ private fun markOutroHere(record: PlaybackRecord, ui: PlayerUi, update: (Playbac
     update(record.copy(outroSeconds = seconds))
 }
 
-private fun adjustMarks(record: PlaybackRecord, introDelta: Int, outroDelta: Int): PlaybackRecord =
-    record.copy(
-        introSeconds = (record.introSeconds + introDelta).coerceAtLeast(0),
+private fun adjustMarks(record: PlaybackRecord, introDelta: Int, outroDelta: Int): PlaybackRecord {
+    val intro = (record.introSeconds + introDelta).coerceAtLeast(0)
+    return record.copy(
+        introSeconds = intro,
+        // 结束调到 0 视为清除片头（含开始）；开始不越过结束。
+        introStartSeconds = if (intro == 0) 0 else record.introStartSeconds.coerceIn(0, intro),
         outroSeconds = (record.outroSeconds + outroDelta).coerceAtLeast(0),
     )
+}
 
 // ===== 小工具 =====
 

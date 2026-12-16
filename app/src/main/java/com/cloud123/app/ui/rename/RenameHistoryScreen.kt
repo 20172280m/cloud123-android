@@ -87,7 +87,8 @@ fun RenameHistoryScreen(
     val selectedRefs = refs.filter { it.key in selected }
     val allSelected = refs.isNotEmpty() && selected.size == refs.size
 
-    BackHandler(enabled = !busy) { onClose() }
+    // 忙碌时始终拦截但无动作（吞返回），不穿透关掉上层批量重命名层。
+    BackHandler { if (!busy) onClose() }
 
     fun toggle(ref: HistoryItemRef) {
         if (busy) return
