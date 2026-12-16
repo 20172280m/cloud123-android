@@ -175,6 +175,7 @@ internal class ZyMember {
         loading = true
         verifyAfterLoad = true
         status = "正在刷新并检查登录状态…"
+        plantWordPressTestCookie()
         if (!ZySite.sameSite(browser.url.orEmpty())) {
             browser.loadUrl(ZySite.MEMBER)
         } else {
@@ -189,7 +190,23 @@ internal class ZyMember {
             return
         }
         ready = false
+        plantWordPressTestCookie()
         browser.reload()
+    }
+
+    /**
+     * 臻影登录页响应不下发 WordPress 测试 Cookie（实测 www/裸域名 GET /zy-admin
+     * 均无 Set-Cookie，页面还带 public 缓存头），WebView 开了 Cookie 也无从保存，
+     * 提交时 WordPress 就报「Cookies 被阻止」。按 WordPress 自己的格式预先种下
+     * wordpress_test_cookie，提交时随表单一起带上即可通过检查。
+     */
+    internal fun plantWordPressTestCookie() {
+        val cookies = CookieManager.getInstance()
+        cookies.setAcceptCookie(true)
+        for (host in listOf("https://www.zy4k.com", "https://zy4k.com")) {
+            cookies.setCookie(host, "wordpress_test_cookie=WP+Cookie+check; path=/; secure")
+        }
+        cookies.flush()
     }
 
     internal fun checkLogin(view: WebView? = page, silent: Boolean = false, force: Boolean = false) {
@@ -502,6 +519,7 @@ private fun obtainMemberPage(context: Context, member: ZyMember): WebView {
                 if (newProgress < 100) member.loading = true
             }
         }
+        member.plantWordPressTestCookie()
         loadUrl(ZySite.MEMBER)
     }
 }
