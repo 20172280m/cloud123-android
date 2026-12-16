@@ -10,6 +10,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -62,6 +63,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -136,6 +140,9 @@ fun SearchScreen(
 
     var sheet by remember { mutableStateOf<SearchSheet?>(null) }
     var toast by remember { mutableStateOf("") }
+    var confirmClearCorruptHistory by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     val scope = rememberCoroutineScope()
@@ -197,7 +204,8 @@ fun SearchScreen(
     }
 
     BackHandler {
-        if (selectedIds.isNotEmpty()) selectedIds = emptySet() else onClose()
+        if (confirmClearCorruptHistory) confirmClearCorruptHistory = false
+        else if (selectedIds.isNotEmpty()) selectedIds = emptySet() else onClose()
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
@@ -206,6 +214,8 @@ fun SearchScreen(
             selectedIds = selectedIds,
             tags = tags,
             history = vm.history,
+            historyError = vm.historyError,
+            historyRecoveryAvailable = vm.historyRecoveryAvailable,
             listState = listState,
             onClose = onClose,
             onOpenFolder = onOpenFolder,
@@ -221,7 +231,42 @@ fun SearchScreen(
             onSetQuery = vm::setQuery,
             onSetFileTypeFilter = vm::setFileTypeFilter,
             onClearHistory = vm::clearHistory,
+            onCopyHistoryRecovery = {
+                vm.historyRecoveryRaw()?.let { raw ->
+                    clipboard.setText(AnnotatedString(raw))
+                    toast = "已复制原始搜索历史，请先另存备份"
+                }
+            },
+            onClearCorruptHistory = { confirmClearCorruptHistory = true },
         )
+
+        if (confirmClearCorruptHistory) {
+            OverlayDialog(
+                show = true,
+                title = "清除损坏搜索历史？",
+                onDismissRequest = { confirmClearCorruptHistory = false },
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text("原始 JSON 已保留。请先复制并另存；确认后才清除并重建搜索历史。", color = MiuixTheme.colorScheme.onSurface)
+                    Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TextButton(
+                            modifier = Modifier.weight(1f), text = "取消", onClick = { confirmClearCorruptHistory = false },
+                            colors = ButtonDefaults.textButtonColors(), insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                        )
+                        TextButton(
+                            modifier = Modifier.weight(1f), text = "清除并重建",
+                            onClick = {
+                                vm.clearCorruptHistory()
+                                toast = vm.historyError.ifBlank { "已清除损坏搜索历史" }
+                                confirmClearCorruptHistory = false
+                            },
+                            colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                        )
+                    }
+                }
+            }
+        }
 
         if (selectedIds.isNotEmpty()) {
             SelectionBottomBar(
@@ -540,6 +585,10 @@ private fun SearchHistory(
     selectedType: FileTypeFilter?,
     onType: (FileTypeFilter?) -> Unit,
     history: List<String> = emptyList(),
+    historyError: String = "",
+    historyRecoveryAvailable: Boolean = false,
+    onCopyRecovery: () -> Unit = {},
+    onClearCorrupt: () -> Unit = {},
     onHistory: (String) -> Unit = {},
     onClearHistory: () -> Unit = {},
     tags: List<TagRecord> = emptyList(),
@@ -575,6 +624,21 @@ private fun SearchHistory(
             }
         }
         Spacer(Modifier.height(Space.sm))
+        if (historyError.isNotBlank()) {
+            Column(Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface).padding(Space.sm)) {
+                Text(historyError, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                if (historyRecoveryAvailable) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                        TextButton(text = "复制原始 JSON", onClick = onCopyRecovery)
+                        TextButton(
+                            text = "清除损坏历史…", onClick = onClearCorrupt,
+                            colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(Space.sm))
+        }
         if (history.isEmpty()) {
             Text("暂无搜索记录", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantActions)
         } else {
@@ -721,6 +785,8 @@ internal fun SearchContent(
     selectedIds: Set<String>,
     tags: List<TagRecord>,
     history: List<String>,
+    historyError: String = "",
+    historyRecoveryAvailable: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
     onClose: () -> Unit,
     onOpenFolder: (PanFile) -> Unit,
@@ -736,6 +802,8 @@ internal fun SearchContent(
     onSetQuery: (String) -> Unit,
     onSetFileTypeFilter: (FileTypeFilter?) -> Unit,
     onClearHistory: () -> Unit,
+    onCopyHistoryRecovery: () -> Unit = {},
+    onClearCorruptHistory: () -> Unit = {},
 ) {
     PageScaffold(
         title = "搜索",
@@ -781,6 +849,10 @@ internal fun SearchContent(
                 selectedType = state.fileTypeFilter,
                 onType = onSetFileTypeFilter,
                 history = history,
+                historyError = historyError,
+                historyRecoveryAvailable = historyRecoveryAvailable,
+                onCopyRecovery = onCopyHistoryRecovery,
+                onClearCorrupt = onClearCorruptHistory,
                 onHistory = { term ->
                     onSetQuery(term)
                     onSearchTerm(term)

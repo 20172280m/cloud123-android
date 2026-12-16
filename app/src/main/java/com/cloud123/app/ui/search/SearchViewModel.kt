@@ -57,6 +57,10 @@ class SearchViewModel(
         private set
     var history by mutableStateOf(historyStore.terms())
         private set
+    var historyError by mutableStateOf(historyStore.storageError)
+        private set
+    val historyRecoveryAvailable: Boolean get() = historyStore.recoveryRaw() != null
+    fun historyRecoveryRaw(): String? = historyStore.recoveryRaw()
 
     private var page = 1
     private var job: Job? = null
@@ -227,11 +231,17 @@ class SearchViewModel(
         // 标签检索词不写历史，和鸿蒙 SearchHistoryStore 的 `#` 过滤一致。
         if (term.trim().startsWith("#")) return
         history = historyStore.record(term)
+        historyError = historyStore.storageError
     }
 
     fun clearHistory() {
-        historyStore.clear()
-        history = emptyList()
+        if (historyStore.clear()) history = historyStore.terms()
+        historyError = historyStore.storageError
+    }
+
+    fun clearCorruptHistory() {
+        if (historyStore.clearCorruptHistory()) history = emptyList()
+        historyError = historyStore.storageError
     }
 
     fun rename(file: PanFile, name: String, onResult: (Result<Unit>) -> Unit) {
