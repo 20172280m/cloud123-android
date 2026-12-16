@@ -51,22 +51,48 @@ jobs:
             echo "keyPassword=$KEY_PASSWORD"
           } > keystore.properties
 
+      - name: Read app version
+        run: |
+          VERSION_NAME=$(sed -n 's/.*versionName = "\([^"\]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          VERSION_CODE=$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          test -n "$VERSION_NAME" && test -n "$VERSION_CODE"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "APK_NAME=123cloud-$VERSION_NAME.apk" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_ENV"
+
       - name: Build release APK
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon -x lintVitalRelease --console=plain
 
-      - name: Rename APK
+      - name: Prepare release files and update manifest
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/123cloud-1.1.16.apk
+          cp app/build/outputs/apk/release/app-release.apk "dist/$APK_NAME"
+          SHA256=$(sha256sum "dist/$APK_NAME" | cut -d' ' -f1)
+          SIZE=$(stat -c '%s' "dist/$APK_NAME")
+          cat > dist/update.json <<EOF
+          {
+            "versionCode": $VERSION_CODE,
+            "versionName": "$VERSION_NAME",
+            "tag": "$RELEASE_TAG",
+            "asset": "$APK_NAME",
+            "sha256": "$SHA256",
+            "size": $SIZE,
+            "changelog": [
+              "123 云盘 Android 客户端 $VERSION_NAME"
+            ]
+          }
+          EOF
+          cat dist/update.json
           ls -lh dist/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 123cloud-1.1.16-release
-          path: dist/123cloud-1.1.16.apk
+          name: 123cloud-${{ env.VERSION_NAME }}-release
+          path: dist/
 
       - name: Publish Release
         if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
@@ -75,8 +101,9 @@ jobs:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: 123云盘 ${{ inputs.tag || github.ref_name }}
           body: |
-            123 安卓版 1.1.16 正式版
-            - 应用图标更换为 lige 图标库 123 图标
-            - 移除 @Preview 预览代码
-            - 正式签名，可覆盖安装旧版
-          files: dist/123cloud-1.1.16.apk
+            123 安卓版 ${{ env.VERSION_NAME }} 正式版
+            - APK 已生成 SHA-256 校验值。
+            - `update.json` 随 Release 发布，客户端会通过镜像自动检查。
+          files: |
+            dist/${{ env.APK_NAME }}
+            dist/update.json

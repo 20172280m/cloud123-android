@@ -11,6 +11,7 @@ import top.yukonga.miuix.kmp.icon.symbol.AppData
 import top.yukonga.miuix.kmp.icon.symbol.Backup
 import top.yukonga.miuix.kmp.icon.symbol.Clear
 import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.icon.symbol.Download
 import top.yukonga.miuix.kmp.icon.symbol.Lock
 import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Theme
@@ -77,10 +78,14 @@ import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
+import com.cloud123.app.data.UpdateRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.File
 
 @Composable
 fun SettingsScreen(
@@ -96,6 +101,15 @@ fun SettingsScreen(
     var toast by remember { mutableStateOf("") }
     var disclosure by remember { mutableStateOf<PublicDisclosureDocument?>(null) }
 
+    val updateRepository = remember { UpdateRepository() }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<UpdateRepository.AppUpdate?>(null) }
+    var updateSources by remember { mutableStateOf<List<UpdateRepository.MirrorSource>>(emptyList()) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateError by remember { mutableStateOf("") }
+    val downloadProgress = remember { MutableStateFlow(DownloadProgress()) }
+    val progress by downloadProgress.collectAsStateWithLifecycle()
+
     var confirmLogout by remember { mutableStateOf(false) }
     if (confirmLogout) LogoutDialog(
         onDismiss = { confirmLogout = false },
@@ -107,6 +121,69 @@ fun SettingsScreen(
         if (toast.isNotEmpty()) {
             delay(1600)
             toast = ""
+        }
+    }
+
+    val checkForUpdate: () -> Unit = {
+        if (!checkingUpdate && !updateDownloading) {
+            checkingUpdate = true
+            updateError = ""
+            scope.launch {
+                try {
+                    val result = updateRepository.check(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
+                    updateSources = result.sources
+                    val update = result.update
+                    if (update == null) {
+                        toast = "已是最新版本"
+                    } else {
+                        availableUpdate = update
+                        downloadProgress.value = DownloadProgress()
+                    }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    toast = error.message ?: "检查更新失败，请稍后重试"
+                } finally {
+                    checkingUpdate = false
+                }
+            }
+        }
+    }
+
+    val downloadUpdate: () -> Unit = downloadUpdate@{
+        val update = availableUpdate ?: return@downloadUpdate
+        if (!updateDownloading) {
+            updateDownloading = true
+            updateError = ""
+            scope.launch {
+                try {
+                    val destination = File(context.cacheDir, "updates/${update.asset}")
+                    val file = updateRepository.download(update, updateSources, destination) { downloaded, total ->
+                        downloadProgress.value = DownloadProgress(downloaded, total)
+                    }
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        context,
+                        context.packageName + ".fileprovider",
+                        file,
+                    )
+                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        clipData = android.content.ClipData.newRawUri("APK", uri)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = android.content.Intent.createChooser(intent, "选择用什么应用打开 APK").apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(chooser)
+                    availableUpdate = null
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    updateError = error.message ?: "下载或校验失败，请重试"
+                } finally {
+                    updateDownloading = false
+                }
+            }
         }
     }
 
@@ -138,6 +215,8 @@ fun SettingsScreen(
         onOpenTheme = onOpenTheme,
         onOpenBackup = onOpenBackup,
         clearCache = clearCache,
+        checkingUpdate = checkingUpdate,
+        onCheckUpdate = checkForUpdate,
         onConfirmLogout = { confirmLogout = true },
         onOpenPrivacy = { disclosure = PublicDisclosureDocument.PRIVACY },
         onOpenLicenses = { disclosure = PublicDisclosureDocument.LICENSES },
@@ -145,7 +224,21 @@ fun SettingsScreen(
     disclosure?.let { document ->
         PublicDisclosureDialog(document) { disclosure = null }
     }
+    availableUpdate?.let { update ->
+        UpdateDialog(
+            update = update,
+            fastestMirror = updateSources.firstOrNull()?.displayName.orEmpty(),
+            downloading = updateDownloading,
+            downloadedBytes = progress.downloaded,
+            totalBytes = progress.total,
+            error = updateError,
+            onDismiss = { if (!updateDownloading) availableUpdate = null },
+            onDownload = downloadUpdate,
+        )
+    }
 }
+
+private data class DownloadProgress(val downloaded: Long = 0L, val total: Long = 0L)
 
 @Composable
 private fun ClearingProgress() {
@@ -167,6 +260,8 @@ internal fun SettingsContent(
     onOpenBackup: () -> Unit,
     clearCache: () -> Unit,
     onConfirmLogout: () -> Unit,
+    checkingUpdate: Boolean = false,
+    onCheckUpdate: () -> Unit = {},
     onOpenPrivacy: () -> Unit = {},
     onOpenLicenses: () -> Unit = {},
 ) {
@@ -203,6 +298,16 @@ internal fun SettingsContent(
                 PreferenceEntry(MiuixIcons.Symbol.Info, "隐私说明", onClick = onOpenPrivacy)
                 PreferenceEntry(MiuixIcons.Symbol.Info, "第三方许可", onClick = onOpenLicenses)
                 PreferenceEntry(MiuixIcons.Symbol.Info, "版本", BuildConfig.VERSION_NAME)
+                BasicComponent(
+                    title = "检查更新",
+                    enabled = !checkingUpdate,
+                    onClick = onCheckUpdate,
+                    startAction = { PreferenceIcon(MiuixIcons.Symbol.Download) },
+                    endActions = {
+                        if (checkingUpdate) ClearingProgress()
+                        else Text("点击检查", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    },
+                )
             }
         }
 
