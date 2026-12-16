@@ -3059,7 +3059,7 @@ internal fun OrganizeDetailScreen(
                     item {
                         if (item.file.isFolder) {
                             DetailFileCard(
-                                icon = MiuixIcons.Symbol.Folder,
+                                icon = MiuixSymbols.folder,
                                 original = item.file.name,
                                 target = previewName,
                                 note = "媒体文件夹",
