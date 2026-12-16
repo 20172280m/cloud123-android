@@ -20,7 +20,8 @@ object CleanupClassifier {
         val folders = entries.filter { it.first.isFolder }
         // 空目录：其路径下没有任何文件（子目录全空也算空，删父级即可，但逐个列出由服务端处理）
         val filePaths = files.map { it.second }
-        val emptyFolders = folders.filter { (_, path) ->
+        // 扫描被截断时文件清单不全，空目录判定不可靠，宁可不报也不能误删
+        val emptyFolders = if (truncated) emptyList() else folders.filter { (_, path) ->
             filePaths.none { it.startsWith("$path/") }
         }.map { it.first }
         // 重复文件：同 etag 同大小保留路径最短一份，其余为多余副本
