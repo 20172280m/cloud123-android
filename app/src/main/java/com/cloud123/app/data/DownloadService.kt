@@ -50,7 +50,7 @@ class DownloadService : Service() {
     private fun notification(text: String, percent: Int): Notification {
         val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(com.cloud123.app.R.drawable.ic_stat_123)
             .setContentTitle("123云盘 · 下载中").setContentText(text)
             .setContentIntent(intent).setOngoing(true).setOnlyAlertOnce(true)
             .setProgress(100, percent, percent == 0).build()

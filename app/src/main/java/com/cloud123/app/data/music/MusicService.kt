@@ -205,7 +205,7 @@ class MusicService : Service() {
         }
         val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         return Notification.Builder(this, channel)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(com.cloud123.app.R.drawable.ic_stat_123)
             .setContentTitle(Deck.tags.title.ifBlank { Deck.current?.title ?: "音乐库" })
             .setContentText(Deck.error.ifBlank { Deck.tags.artist.ifBlank { Deck.current?.artist.orEmpty() } })
             .setContentIntent(PendingIntent.getActivity(this, notificationId, open, flags))

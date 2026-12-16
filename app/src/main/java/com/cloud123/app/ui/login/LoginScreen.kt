@@ -201,11 +201,6 @@ internal fun LoginContent(
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(Radius.lg)),
                 )
-                Image(
-                    painter = painterResource(R.drawable.ic_launcher_third_party_badge),
-                    contentDescription = "第三方应用",
-                    modifier = Modifier.align(Alignment.BottomEnd).size(if (compact) 24.dp else 30.dp),
-                )
             }
             Spacer(Modifier.height(if (compact) Space.xs else Space.md))
             Text(
