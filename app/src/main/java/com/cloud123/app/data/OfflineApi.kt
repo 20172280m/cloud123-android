@@ -93,15 +93,8 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
             put("page_size", pageSize)
             if (statuses.isNotEmpty()) put("status_arr", JsonArray(statuses.map { kotlinx.serialization.json.JsonPrimitive(it) }))
         }
-        val data = app.post("/offline_download/task/list", body) ?: throw ApiException("离线任务列表未返回数据")
-        val list = data["list"] as? JsonArray ?: throw ApiException("离线任务列表格式无效")
-        val tasks = list.map { (it as? JsonObject)?.toTask() ?: throw ApiException("离线任务项目格式无效") }
-        require(page >= 1 && pageSize in 1..100 && tasks.size <= pageSize) { "离线任务分页参数或长度异常" }
-        val total = if (data.containsKey("total")) (data["total"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0 }
-            ?: throw ApiException("离线任务总数无效") else 0L
-        val hasMore = if (total > 0) page.toLong() * pageSize < total else tasks.size >= pageSize
-        require(!hasMore || tasks.size == pageSize) { "离线任务分页未完整返回，请刷新" }
-        return tasks to hasMore
+        val data = app.post("/offline_download/task/list", body)
+        return parseListPage(data, page, pageSize)
     }
 
     suspend fun abort(ids: List<String>) = setAbort(ids, true)
@@ -196,6 +189,62 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
     }
 
     companion object {
+        /**
+         * 删光/删任务后服务端可能不返 list（缺失或 null）、data 为空，
+         * 旧解析直接报「离线任务列表格式无效」，刷新每轮都失败、旧任务一直留在界面。
+         * 空结果按空列表处理；total 兼容数字字符串；list 兼容 task_list/tasks 别名。
+         */
+        internal fun parseListPage(data: JsonObject?, page: Int, pageSize: Int): Pair<List<OfflineTask>, Boolean> {
+            require(page >= 1 && pageSize in 1..100) { "离线任务分页参数或长度异常" }
+            if (data == null) return emptyList<OfflineTask>() to false
+            val totalRaw = data["total"] ?: data["Total"]
+            val total = when (totalRaw) {
+                null, kotlinx.serialization.json.JsonNull -> null
+                is JsonPrimitive -> totalRaw.longOrNull
+                    ?: totalRaw.contentOrNullCompat()?.toLongOrNull()
+                    ?: throw ApiException("离线任务总数无效")
+                else -> throw ApiException("离线任务总数无效")
+            }?.takeIf { it >= 0 } ?: if (totalRaw == null || totalRaw == kotlinx.serialization.json.JsonNull) null
+                else throw ApiException("离线任务总数无效")
+            val listRaw = listOf("list", "task_list", "tasks", "info_list", "InfoList")
+                .firstNotNullOfOrNull { data[it]?.takeIf { v -> v != kotlinx.serialization.json.JsonNull } }
+            val rows: List<JsonObject> = when (listRaw) {
+                null -> {
+                    if (total != null && total > 0) throw ApiException("离线任务列表格式无效")
+                    emptyList()
+                }
+                is JsonArray -> listRaw.mapNotNull { it as? JsonObject }
+                is JsonObject -> listOf(listRaw)
+                else -> throw ApiException("离线任务列表格式无效")
+            }
+            val tasks = rows.map { it.toTask() }
+            require(tasks.size <= pageSize) { "离线任务分页参数或长度异常" }
+            val hasMore = if (total != null && total > 0) page.toLong() * pageSize < total else tasks.size >= pageSize
+            require(!hasMore || tasks.size == pageSize) { "离线任务分页未完整返回，请刷新" }
+            return tasks to hasMore
+        }
+
+        private fun JsonPrimitive.contentOrNullCompat(): String? =
+            if (isString) content else null
+
+        private fun JsonObject.toTask(): OfflineTask {
+            val status = intAny("status").takeIf { it in 0..4 } ?: 4
+            val finish = parseDateTime(stringAny("finish_time"))
+            return OfflineTask(
+                id = stringAny("task_id", "id"),
+                name = stringAny("name").ifBlank { "未命名任务" },
+                size = longAny("size"),
+                downloaded = longAny("downloaded"),
+                progress = intAny("progress").coerceIn(0, 100),
+                speed = longAny("speed"),
+                status = status,
+                failReason = stringAny("fail_reason"),
+                createdAt = parseDateTime(stringAny("create_time")),
+                finishedAt = if (status == 2) finish else 0L,
+                type = intAny("type"),
+            )
+        }
+
         internal fun parseResolved(item: JsonObject): Resolved {
             val result = (item["result"] as? JsonPrimitive)?.intOrNull ?: throw ApiException("离线解析缺少有效结果状态")
             if (result != 0) {
@@ -223,21 +272,4 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
         }
     }
 
-    private fun JsonObject.toTask(): OfflineTask {
-        val status = intAny("status").takeIf { it in 0..4 } ?: 4
-        val finish = parseDateTime(stringAny("finish_time"))
-        return OfflineTask(
-            id = stringAny("task_id"),
-            name = stringAny("name").ifBlank { "未命名任务" },
-            size = longAny("size"),
-            downloaded = longAny("downloaded"),
-            progress = intAny("progress").coerceIn(0, 100),
-            speed = longAny("speed"),
-            status = status,
-            failReason = stringAny("fail_reason"),
-            createdAt = parseDateTime(stringAny("create_time")),
-            finishedAt = if (status == 2) finish else 0L,
-            type = intAny("type"),
-        )
-    }
 }

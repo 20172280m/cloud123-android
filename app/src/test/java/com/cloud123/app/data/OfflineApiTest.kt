@@ -43,6 +43,17 @@ class OfflineApiTest {
         OfflineApi.requireReceipt(json("""{"result":0,"task_id":"12"}"""))
         reject { OfflineApi.requireReceipt(json("""{"result":1,"err_code":3,"err_msg":"failed"}""")) }
     }
+    @Test fun emptyListAfterDeleteParsesAsEmpty() {
+        // 删任务后服务端可能不返 list / list=null / data 空，旧解析报格式无效且不刷新
+        for (text in listOf("{}", """{"list":null}""", """{"list":null,"total":0}""", """{"total":"0"}""", """{"list":[]}""")) {
+            val (tasks, more) = OfflineApi.parseListPage(json(text), 1, 100)
+            assertTrue(tasks.isEmpty()); assertFalse(more)
+        }
+        assertTrue(OfflineApi.parseListPage(null, 1, 100).first.isEmpty())
+        val (tasks, _) = OfflineApi.parseListPage(json("""{"list":[{"task_id":"7","name":"a","status":0}],"total":"1"}"""), 1, 100)
+        assertEquals(listOf("7"), tasks.map { it.id })
+        reject { OfflineApi.parseListPage(json("""{"total":3}"""), 1, 100) }
+    }
     @Test fun linksFilterUnsupportedSchemesAndDeduplicate() {
         val links = OfflineBatchRules.links("https://host/file\nftp://host/file\nhttps://host/file\nmagnet:?xt=urn:btih:abc\nhello\nhttps://user:pass@host/file")
         assertEquals(listOf("https://host/file", "magnet:?xt=urn:btih:abc"), links)

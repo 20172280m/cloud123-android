@@ -320,6 +320,7 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
                     onRemove = { task ->
                         scope.launch {
                             runCatching { AppGraph.offline.remove(listOf(task.id)) }
+                                .onSuccess { offlineTasks = offlineTasks.filterNot { it.id == task.id }; offlineError = "" }
                                 .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; offlineError = it.message ?: "删除失败" }
                             offlineRefresh++
                         }
@@ -327,6 +328,7 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
                     onClearFinished = {
                         scope.launch {
                             runCatching { AppGraph.offline.removeByStatus(listOf(2)) }
+                                .onSuccess { offlineTasks = offlineTasks.filterNot { it.success }; offlineError = "" }
                                 .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; offlineError = it.message ?: "清空失败" }
                             offlineRefresh++
                         }
