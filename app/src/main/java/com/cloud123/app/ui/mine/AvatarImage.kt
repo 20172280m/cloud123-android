@@ -30,6 +30,7 @@ fun prepareAvatar(context: Context, uri: Uri): AvatarPayload? {
     } ?: return null
     val orientation = runCatching {
         resolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+            ?: ExifInterface.ORIENTATION_NORMAL
     }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
     val oriented = applyExifOrientation(decoded, orientation)
 
