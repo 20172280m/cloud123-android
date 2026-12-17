@@ -356,6 +356,10 @@ private fun VideoProgressBar(
     val trackHeight = with(density) { 6.dp.toPx() }
     val playedColor = MiuixTheme.colorScheme.primary
     val thumbOutlineColor = MediaText
+    val trackColor = MediaTrack
+    val bufferedColor = MediaBuffered
+    val introColor = MediaSegmentIntro
+    val outroColor = MediaSegmentOutro
     val latestDuration by rememberUpdatedState(durationMs.coerceAtLeast(0L))
     val latestPosition by rememberUpdatedState(positionMs)
     val startScrub by rememberUpdatedState(onScrubStart)
@@ -420,9 +424,9 @@ private fun VideoProgressBar(
             val trackSize = Size(trackWidth, trackHeight)
             val trackOffset = Offset(inset, top)
             val cornerRadius = CornerRadius(trackHeight / 2f)
-            drawRoundRect(MediaTrack, trackOffset, trackSize, cornerRadius)
+            drawRoundRect(trackColor, trackOffset, trackSize, cornerRadius)
             if (buffered > 0f) {
-                drawRoundRect(MediaBuffered, trackOffset, Size(trackWidth * buffered, trackHeight), cornerRadius)
+                drawRoundRect(bufferedColor, trackOffset, Size(trackWidth * buffered, trackHeight), cornerRadius)
             }
             if (durationMs > 0) {
                 if (marks.introMs > 0) {
@@ -430,7 +434,7 @@ private fun VideoProgressBar(
                     val introEnd = (marks.introMs / durationMs.toFloat()).coerceIn(0f, 1f)
                     val introStart = (marks.introStartMs / durationMs.toFloat()).coerceIn(0f, introEnd)
                     drawRoundRect(
-                        MediaSegmentIntro,
+                        introColor,
                         Offset(inset + trackWidth * introStart, top),
                         Size(trackWidth * (introEnd - introStart), trackHeight),
                         cornerRadius,
@@ -439,7 +443,7 @@ private fun VideoProgressBar(
                 if (marks.outroMs > 0) {
                     val outro = (marks.outroMs / durationMs.toFloat()).coerceIn(0f, 1f)
                     drawRoundRect(
-                        MediaSegmentOutro,
+                        outroColor,
                         Offset(inset + trackWidth * (1f - outro), top),
                         Size(trackWidth * outro, trackHeight),
                         cornerRadius,
