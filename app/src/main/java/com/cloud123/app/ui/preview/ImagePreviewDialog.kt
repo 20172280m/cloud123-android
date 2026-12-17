@@ -72,6 +72,7 @@ import com.cloud123.app.core.FileCategory
 import com.cloud123.app.core.fileCategoryOf
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.components.filePreviewImageUrl
+import com.cloud123.app.ui.components.fileImageCacheKey
 
 /**
  * 图片画廊：当前目录内全部图片组成横向画廊，左右滑动切换；

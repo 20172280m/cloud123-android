@@ -352,7 +352,7 @@ private fun CreateWebdavSheet(initial: WebdavAccount?, onDismiss: () -> Unit, on
             onValueChange = { app = it; error = "" },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            enabled = !busy,
+            enabled = !busy && !createOutcomeUnknown,
             label = "应用名称" + " · " + "例如 Infuse、nPlayer",
             useLabelAsPlaceholder = false,
         )
@@ -362,11 +362,11 @@ private fun CreateWebdavSheet(initial: WebdavAccount?, onDismiss: () -> Unit, on
             summary = target.name,
             endActions = { Text("选择", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             onClick = { picking = true },
-            enabled = !busy,
+            enabled = !busy && !createOutcomeUnknown,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-            PermissionChip("读写", permission == 1) { if (!busy) permission = 1 }
-            PermissionChip("只读", permission == 2) { if (!busy) permission = 2 }
+            PermissionChip("读写", permission == 1, enabled = !busy && !createOutcomeUnknown) { permission = 1 }
+            PermissionChip("只读", permission == 2, enabled = !busy && !createOutcomeUnknown) { permission = 2 }
         }
         if (error.isNotEmpty()) {
             Spacer(Modifier.height(Space.xs))
@@ -437,10 +437,11 @@ private fun CreateWebdavSheet(initial: WebdavAccount?, onDismiss: () -> Unit, on
 }
 
 @Composable
-private fun PermissionChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun PermissionChip(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     TextButton(
         text = label,
         onClick = onClick,
+        enabled = enabled,
         colors = ButtonDefaults.textButtonColors(
             color = if (selected) MiuixTheme.colorScheme.tertiaryContainer else MiuixTheme.colorScheme.secondaryContainer,
             textColor = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,

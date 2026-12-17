@@ -278,6 +278,7 @@ fun OfflineAddSheet(onDismiss: () -> Unit, onFinished: () -> Unit) {
             onFinished = onFinished,
             onText = runner::setText,
             retry = { runner.start(retryFailed = true) },
+            clearUnknown = { runner.clearUnknown(it) },
             stop = runner::stop,
             start = { runner.start() },
         )
@@ -291,6 +292,7 @@ internal fun OfflineAddContent(
     onFinished: () -> Unit,
     onText: (String) -> Unit,
     retry: () -> Unit,
+    clearUnknown: (String) -> Unit,
     stop: () -> Unit,
     start: () -> Unit,
 ) {
@@ -318,6 +320,16 @@ internal fun OfflineAddContent(
                         com.cloud123.app.data.OfflineBatchRunner.Phase.FAILED, com.cloud123.app.data.OfflineBatchRunner.Phase.UNKNOWN -> MiuixTheme.colorScheme.error
                         else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
                     })
+                    if (item.phase == OfflineBatchRunner.Phase.UNKNOWN && item.resourceId.isNotBlank()) {
+                        TextButton(
+                            text = "已核对任务列表，解除保护",
+                            enabled = !state.running,
+                            onClick = { clearUnknown(item.url) },
+                            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.error),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            minWidth = 0.dp,
+                        )
+                    }
                 }
             }
         }

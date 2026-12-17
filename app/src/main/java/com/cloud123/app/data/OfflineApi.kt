@@ -12,6 +12,60 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+internal fun offlineSubmitFenceKey(resourceId: String): String {
+    require(resourceId.isNotBlank() && resourceId.length <= 512) { "离线资源 ID 无效" }
+    return java.security.MessageDigest.getInstance("SHA-256")
+        .digest("cloud123-offline-submit:$resourceId".toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
+
+/** Durable account-scoped fence: an unknown submit must survive process death. */
+internal object OfflineSubmissionFence {
+    private const val KEY = "resource_keys"
+    private const val MAX_PENDING = 10_000
+    private val lock = Any()
+    private val memory = mutableSetOf<Pair<String, String>>()
+
+    private fun prefs(account: String) = com.cloud123.app.core.AccountStorage.preferences(
+        com.cloud123.app.AppGraph.appContext, "cloud123_offline_submit_pending", account,
+    )
+
+    fun reserve(resourceId: String, account: String) {
+        val key = offlineSubmitFenceKey(resourceId)
+        synchronized(lock) {
+            if (account to key in memory) throw OfflineSubmitPending(ApiException("该离线资源的提交结果尚未核对"))
+            try {
+                val stored = prefs(account).getStringSet(KEY, emptySet()).orEmpty().toMutableSet()
+                if (key in stored) throw OfflineSubmitPending(ApiException("该离线资源的提交结果尚未核对"))
+                require(stored.size < MAX_PENDING) { "待核对离线提交过多，请先核对现有任务" }
+                stored += key
+                check(prefs(account).edit().putStringSet(KEY, stored).commit()) { "离线提交保护保存失败，未提交请求" }
+            } catch (pending: OfflineSubmitPending) {
+                throw pending
+            } catch (error: Exception) {
+                memory.add(account to key)
+                throw OfflineSubmitPending(error)
+            }
+            memory.add(account to key)
+        }
+    }
+
+    fun clear(resourceId: String, account: String): Boolean {
+        val key = offlineSubmitFenceKey(resourceId)
+        synchronized(lock) {
+            val pair = account to key
+            val stored = prefs(account).getStringSet(KEY, emptySet()).orEmpty().toMutableSet()
+            if (key !in stored && pair !in memory) return false
+            stored.remove(key)
+            val editor = prefs(account).edit()
+            if (stored.isEmpty()) editor.remove(KEY) else editor.putStringSet(KEY, stored)
+            check(editor.commit()) { "离线提交保护解除失败" }
+            memory.remove(pair)
+            return true
+        }
+    }
+}
+
 data class OfflineTask(
     val id: String,
     val name: String,
@@ -102,6 +156,9 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
         return parseResolved(item)
     }
 
+    fun clearPendingSubmit(resourceId: String): Boolean =
+        OfflineSubmissionFence.clear(resourceId, com.cloud123.app.core.AccountStorage.namespace)
+
     suspend fun submit(resourceId: String, fileIds: List<String>) {
         require(resourceId.isNotBlank() && fileIds.isNotEmpty() && fileIds.size <= 20_000 && fileIds.all { it.toLongOrNull()?.let { id -> id > 0 } == true }) { "离线资源或文件 ID 无效" }
         val body = buildJsonObject {
@@ -112,17 +169,30 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
                 })
             })
         }
-        // 明确业务拒绝可按策略处理；无响应的IO/服务端错误结果未知。
+        // Persist before the non-idempotent POST; a lost response/cancel must not be resubmitted after restart.
+        val account = com.cloud123.app.core.AccountStorage.namespace
+        OfflineSubmissionFence.reserve(resourceId, account)
         val data = try { client.post("/v2/offline_download/task/submit", body) }
         catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-        catch (error: com.cloud123.app.core.AuthExpiredException) { throw error }
+        catch (error: com.cloud123.app.core.AuthExpiredException) {
+            OfflineSubmissionFence.clear(resourceId, account)
+            throw error
+        }
         catch (error: ApiException) {
-            if (error.code == 0 || error.code >= 500 || error.code == 408) throw OfflineSubmitPending(error)
+            if (error.code == 0 || error.code == 408 || error.code in 500..599) throw OfflineSubmitPending(error)
+            OfflineSubmissionFence.clear(resourceId, account)
             throw error
         } catch (error: Exception) { throw OfflineSubmitPending(error) }
         val receipt = (data?.get("task_list") as? JsonArray)?.firstOrNull() as? JsonObject
             ?: throw OfflineSubmitPending()
-        requireReceipt(receipt)
+        try { requireReceipt(receipt) }
+        catch (pending: OfflineSubmitPending) { throw pending }
+        catch (error: ApiException) {
+            OfflineSubmissionFence.clear(resourceId, account)
+            throw error
+        }
+        try { OfflineSubmissionFence.clear(resourceId, account) }
+        catch (error: Exception) { throw OfflineSubmitPending(error) }
     }
 
     companion object {

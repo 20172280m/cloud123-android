@@ -9,6 +9,13 @@ import org.junit.Test
 class OfflineApiTest {
     private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
     private fun reject(block: () -> Unit) { try { block(); fail("must reject") } catch (_: Exception) { } }
+    @Test fun offlineSubmitFenceKeyIsOpaqueAndResourceSpecific() {
+        val key = offlineSubmitFenceKey("resource-123")
+        assertEquals(key, offlineSubmitFenceKey("resource-123"))
+        assertNotEquals("resource-123", key)
+        assertNotEquals(key, offlineSubmitFenceKey("resource-456"))
+    }
+
     @Test fun resolvesActualFileIdsAndNeverInventsFileZero() {
         val result = OfflineApi.parseResolved(json("""{"result":0,"id":"resource","files":[{"id":12},{"id":"13"}],"name":"torrent"}"""))
         assertEquals(listOf("12", "13"), result.fileIds)

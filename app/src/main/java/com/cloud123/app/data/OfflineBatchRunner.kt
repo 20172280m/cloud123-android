@@ -35,10 +35,17 @@ class OfflineBatchRunner internal constructor(
     private val submit: suspend (String, List<String>) -> Unit,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val pause: suspend (Long) -> Unit = { delay(it) },
+    private val clearPending: (String) -> Boolean = { false },
 ) {
-    constructor(api: OfflineApi) : this(api::resolve, api::submit)
+    constructor(api: OfflineApi) : this(api::resolve, api::submit, clearPending = api::clearPendingSubmit)
     enum class Phase { WAITING, RUNNING, RETRY_WAIT, OK, EXISTS, FAILED, UNKNOWN }
-    data class Item(val url: String, val name: String = url.take(60), val phase: Phase = Phase.WAITING, val message: String = "等待处理")
+    data class Item(
+        val url: String,
+        val name: String = url.take(60),
+        val phase: Phase = Phase.WAITING,
+        val message: String = "等待处理",
+        val resourceId: String = "",
+    )
     data class State(val text: String = "", val items: List<Item> = emptyList(), val running: Boolean = false, val stopping: Boolean = false, val message: String = "")
     private val mutable = MutableStateFlow(State())
     val state = mutable.asStateFlow()
@@ -73,8 +80,38 @@ class OfflineBatchRunner internal constructor(
         work.start()
     }
     fun stop() { if (mutable.value.running) mutable.value = mutable.value.copy(stopping = true, message = "将在当前条目结束后停止") }
-    private fun update(index: Int, phase: Phase, message: String, name: String? = null) {
-        mutable.value = mutable.value.copy(items = mutable.value.items.mapIndexed { i, item -> if (i == index) item.copy(phase = phase, message = message, name = name ?: item.name) else item })
+
+    /** Release only after the user has checked the task list; the next start is a separate action. */
+    fun clearUnknown(url: String): Boolean {
+        val state = mutable.value
+        val index = state.items.indexOfFirst { it.url == url }
+        val item = state.items.getOrNull(index) ?: return false
+        if (state.running || item.phase != Phase.UNKNOWN || item.resourceId.isBlank()) return false
+        val cleared = try { clearPending(item.resourceId) }
+        catch (error: Exception) {
+            mutable.value = state.copy(message = error.message ?: "解除重复提交保护失败")
+            return false
+        }
+        if (!cleared) {
+            mutable.value = state.copy(message = "未找到待核对提交记录，保护状态未改变")
+            return false
+        }
+        mutable.value = state.copy(
+            items = state.items.mapIndexed { i, row ->
+                if (i == index) row.copy(phase = Phase.WAITING, message = "已解除保护；请核对云端后再决定是否继续提交") else row
+            },
+            message = "已解除保护；再次提交前请确认离线任务列表中不存在该资源",
+        )
+        return true
+    }
+
+    private fun update(
+        index: Int, phase: Phase, message: String, name: String? = null, resourceId: String? = null,
+    ) {
+        mutable.value = mutable.value.copy(items = mutable.value.items.mapIndexed { i, item ->
+            if (i == index) item.copy(phase = phase, message = message, name = name ?: item.name, resourceId = resourceId ?: item.resourceId)
+            else item
+        })
     }
     private suspend fun waitToRetry(millis: Long): Boolean {
         var left = millis
@@ -94,7 +131,7 @@ class OfflineBatchRunner internal constructor(
                 update(index, Phase.RUNNING, "解析中…")
                 val resource = resolve(url)
                 if (mutable.value.stopping) { update(index, Phase.WAITING, "已停止"); return }
-                update(index, Phase.RUNNING, "提交中…", resource.name)
+                update(index, Phase.RUNNING, "提交中…", resource.name, resource.resourceId)
                 submitting = true
                 submit(resource.resourceId, resource.fileIds)
                 update(index, Phase.OK, "已创建")

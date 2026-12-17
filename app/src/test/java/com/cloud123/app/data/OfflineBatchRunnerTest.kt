@@ -37,6 +37,36 @@ class OfflineBatchRunnerTest {
             assertEquals(1, count)
         } finally { scope.cancel() }
     }
+    @Test fun explicitUnknownFenceCanOnlyBeClearedAfterUserConfirmation() = runBlocking {
+        val testScope = scope()
+        val pending = mutableSetOf<String>()
+        var submits = 0
+        val runner = OfflineBatchRunner(
+            resolve = ::resolved,
+            submit = { id, _ ->
+                submits++
+                pending += id
+                throw OfflineSubmitPending()
+            },
+            scope = testScope,
+            pause = { yield() },
+            clearPending = { pending.remove(it) },
+        )
+        try {
+            runner.setText("https://host/one")
+            runner.start()
+            withTimeout(2000) { while (runner.state.value.running) yield() }
+            assertEquals(OfflineBatchRunner.Phase.UNKNOWN, runner.state.value.items.single().phase)
+            assertEquals("https://host/one", runner.state.value.items.single().resourceId)
+            assertTrue(runner.clearUnknown("https://host/one"))
+            assertEquals(OfflineBatchRunner.Phase.WAITING, runner.state.value.items.single().phase)
+            runner.start()
+            withTimeout(2000) { while (runner.state.value.running) yield() }
+            assertEquals(2, submits)
+            assertEquals(OfflineBatchRunner.Phase.UNKNOWN, runner.state.value.items.single().phase)
+        } finally { testScope.cancel() }
+    }
+
     @Test fun retriesResolveButDoesNotResubmitConfirmedSuccess() = runBlocking {
         val scope = scope(); var resolves = 0; var submits = 0
         val runner = OfflineBatchRunner({ url -> resolves++; if (resolves < 3) throw ApiException("busy"); resolved(url) }, { _, _ -> submits++ }, scope, { yield() })
