@@ -103,17 +103,7 @@ class OpenApiClient(
             DeviceIdentity.headers().forEach { (key, value) -> header(key, value) }
         }.post(body).build()
 
-        val (httpCode, text) = try {
-            readResponse(request)
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
-            throw cancel
-        } catch (error: IOException) {
-            if (!BusinessRequestPolicy.retryReadNetwork(method, networkRetryIndex)) throw error
-            val jitter = Random.nextLong(0L, 251L)
-            delay(BusinessRequestPolicy.readNetworkRetryDelayMillis(networkRetryIndex) + jitter)
-            auth.ensureCurrent(token)
-            return@withContext execute(method, path, query, body, retried, networkRetryIndex + 1)
-        }
+        val (httpCode, text) = readResponse(request)
         auth.ensureCurrent(token)
         if (httpCode == 401) { auth.invalidate(token); throw AuthExpiredException() }
         com.cloud123.app.data.BackupValidation.depth(text, 64)
@@ -190,7 +180,17 @@ class OpenApiClient(
             else -> throw IllegalArgumentException("unsupported method $method")
         }
 
-        val (httpCode, text) = readResponse(request)
+        val (httpCode, text) = try {
+            readResponse(request)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: IOException) {
+            if (!BusinessRequestPolicy.retryReadNetwork(method, networkRetryIndex)) throw error
+            val jitter = Random.nextLong(0L, 251L)
+            delay(BusinessRequestPolicy.readNetworkRetryDelayMillis(networkRetryIndex) + jitter)
+            auth.ensureCurrent(token)
+            return@withContext execute(method, path, query, body, retried, networkRetryIndex + 1)
+        }
         auth.ensureCurrent(token)
         if (httpCode == 401) { auth.invalidate(token); throw AuthExpiredException() }
         com.cloud123.app.data.BackupValidation.depth(text, 64)
