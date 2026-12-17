@@ -121,7 +121,9 @@ class UpdateRepository(
     ): File = withContext(Dispatchers.IO) {
         require(update.sha256.matches(SHA256_PATTERN)) { "更新清单没有有效的 APK SHA-256" }
         require(update.sizeBytes in 1..MAX_APK_BYTES) { "更新清单没有有效的 APK 大小" }
-        require(destination.parentFile?.mkdirs() != false) { "无法创建更新目录" }
+        // mkdirs() 在目录已存在时也返回 false，不能用返回值判断成败。
+        val updateDir = destination.parentFile
+        require(updateDir != null && (updateDir.isDirectory || updateDir.mkdirs())) { "无法创建更新目录" }
 
         val orderedMirrors = (sources.map { it.mirror } + MIRRORS)
             .distinctBy { it.baseUrl }
