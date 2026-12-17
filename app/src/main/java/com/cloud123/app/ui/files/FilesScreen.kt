@@ -1108,7 +1108,7 @@ fun FilesScreen(
                     }
                 },
             )
-            null -> Unit
+            else -> Unit
         }
 
         fastlinkTargets?.let { targets ->
