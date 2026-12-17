@@ -200,10 +200,20 @@ private fun ImageSlide(
         scale = next
         offset = if (next <= 1f) Offset.Zero else offset + panChange
     }
-    val model = remember(url, attempt) {
+    val cacheKey = fileImageCacheKey(
+        file = file,
+        widthPx = if (original) 0 else 1920,
+        original = original,
+        attempt = attempt,
+    )
+    val model = remember(
+        file.id, file.name, file.etag, file.size, file.modifiedAt, file.thumbnail,
+        original, url, attempt, cacheKey,
+    ) {
         ImageRequest.Builder(context)
             .data(url)
-            .memoryCacheKey("$url#$attempt")
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
             .addHeader("Accept", "*/*")
             .addHeader("Referer", "https://www.123pan.com/")
             .addHeader("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())

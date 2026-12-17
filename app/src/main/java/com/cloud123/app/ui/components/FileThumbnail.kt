@@ -18,11 +18,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.DeviceIdentity
 import com.cloud123.app.core.FileCategory
 import com.cloud123.app.core.fileCategoryOf
 import com.cloud123.app.core.fileExtOf
 import com.cloud123.app.model.PanFile
+import java.security.MessageDigest
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -34,6 +36,27 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 private fun thumbCategory(file: PanFile): FileCategory? {
     if (file.isFolder) return null
     return fileCategoryOf(file.name).takeIf { it == FileCategory.IMAGE || it == FileCategory.VIDEO }
+}
+
+/** Cache identity follows the account and cloud-file version, not a possibly reused signed URL. */
+internal fun fileImageCacheKey(
+    file: PanFile,
+    widthPx: Int,
+    original: Boolean = false,
+    attempt: Int = 0,
+    account: String = AccountStorage.namespace,
+): String {
+    require(widthPx >= 0 && attempt >= 0)
+    val fields = listOf(
+        account, file.id, file.name, file.etag, file.size.toString(), file.modifiedAt.toString(),
+        file.thumbnail, widthPx.toString(), original.toString(), attempt.toString(),
+    )
+    val identity = buildString {
+        fields.forEach { field -> append(field.length).append(':').append(field).append(';') }
+    }
+    val digest = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+    return "cloud123-image-v1:$digest"
 }
 
 fun fileThumbnailUrl(file: PanFile, widthPx: Int): String? {
@@ -62,15 +85,20 @@ fun FileRowThumb(
     if (InstallerIcon(file, Modifier.size(size))) return
     val density = LocalDensity.current
     val widthPx = remember(size, density) { (size.value * density.density * 2).toInt().coerceAtLeast(48) }
-    val url = remember(file.id, file.downloadUrl, file.thumbnail, widthPx) { fileThumbnailUrl(file, widthPx) }
+    val url = remember(file.id, file.name, file.isFolder, file.etag, file.size, file.modifiedAt, file.downloadUrl, file.thumbnail, widthPx) {
+        fileThumbnailUrl(file, widthPx)
+    }
     if (url == null) {
         FileTypeIcon(file, size, badgeBorderColor = badgeBorderColor)
         return
     }
     val context = LocalContext.current
-    val model = remember(url) {
+    val cacheKey = fileImageCacheKey(file, widthPx)
+    val model = remember(file.id, file.name, file.etag, file.size, file.modifiedAt, file.thumbnail, widthPx, url, cacheKey) {
         ImageRequest.Builder(context)
             .data(url)
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
             .addHeader("Accept", "*/*")
             .addHeader("Referer", "https://www.123pan.com/")
             .addHeader("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
@@ -103,7 +131,9 @@ fun FileCoverVisual(
     }
     val density = LocalDensity.current
     val widthPx = remember(density) { (density.density * 360).toInt().coerceAtLeast(240) }
-    val url = remember(file.id, file.downloadUrl, file.thumbnail, widthPx) { fileThumbnailUrl(file, widthPx) }
+    val url = remember(file.id, file.name, file.isFolder, file.etag, file.size, file.modifiedAt, file.downloadUrl, file.thumbnail, widthPx) {
+        fileThumbnailUrl(file, widthPx)
+    }
     if (url == null) {
         FileTypeIcon(
             file = file,
@@ -114,9 +144,12 @@ fun FileCoverVisual(
         return
     }
     val context = LocalContext.current
-    val model = remember(url) {
+    val cacheKey = fileImageCacheKey(file, widthPx)
+    val model = remember(file.id, file.name, file.etag, file.size, file.modifiedAt, file.thumbnail, widthPx, url, cacheKey) {
         ImageRequest.Builder(context)
             .data(url)
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
             .addHeader("Accept", "*/*")
             .addHeader("Referer", "https://www.123pan.com/")
             .addHeader("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
