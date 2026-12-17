@@ -20,11 +20,13 @@ internal object PublicDownloads {
     const val DESTINATION = "mediastore:$RELATIVE_DIR"
 
     /** 是否已给所有文件访问权限（Android 11+）；旧系统看存储权限由系统弹窗处理。 */
+    /** Android 11 以下没有该权限概念，视为无需弹授权（默认下载走 MediaStore/旧存储权限）。 */
     fun hasAllFilesAccess(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
 
     private fun useDirectFile(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || hasAllFilesAccess()
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())
 
     fun mimeType(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)

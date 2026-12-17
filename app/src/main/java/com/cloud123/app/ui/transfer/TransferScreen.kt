@@ -122,6 +122,18 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    var legacyStorageGranted by remember {
+        mutableStateOf(
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q ||
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    val legacyStorageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        legacyStorageGranted = granted
+        if (!granted) downloadMessage = "未授予存储权限，旧系统无法保存到 Download/123云盘"
+    }
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             runCatching {
@@ -199,6 +211,13 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
                 TransferTab.DOWNLOAD -> Column(Modifier.fillMaxSize()) {
                     if (repository.storageError.isNotBlank()) Text(repository.storageError, color = MiuixTheme.colorScheme.error, fontSize = FontSize.sub, modifier = Modifier.padding(Space.md))
                     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                        if (!legacyStorageGranted) {
+                            ArrowPreference(
+                                title = "存储权限",
+                                summary = "旧系统保存到 Download/123云盘需要，点击授权",
+                                onClick = { legacyStorageLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) },
+                            )
+                        }
                         ArrowPreference(title = "保存目录", summary = destinationLabel, onClick = {
                             if (com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()) destinationLauncher.launch(null)
                             else showAllFilesDialog = true

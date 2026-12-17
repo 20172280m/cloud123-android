@@ -162,16 +162,9 @@ fun SettingsScreen(
                     val file = updateRepository.download(update, updateSources, destination) { downloaded, total ->
                         downloadProgress.value = DownloadProgress(downloaded, total)
                     }
-                    // 更新包也保存到 Download/123云盘，再从那里拉起安装。
+                    // 更新包也保存到 Download/123云盘，再从那里拉起安装；保存失败直接报错重试，不回退缓存。
                     val uri = withContext(Dispatchers.IO) {
-                        runCatching { PublicDownloads.export(context, file, update.asset) }
-                            .getOrElse {
-                                androidx.core.content.FileProvider.getUriForFile(
-                                    context,
-                                    context.packageName + ".fileprovider",
-                                    file,
-                                )
-                            }
+                        PublicDownloads.export(context, file, update.asset)
                     }
                     val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
