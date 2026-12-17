@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -94,16 +96,32 @@ jobs:
           name: 123cloud-${{ env.VERSION_NAME }}-release
           path: dist/
 
+      - name: Generate release notes from commits
+        if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
+        run: |
+          TARGET=HEAD
+          git rev-parse -q --verify "refs/tags/$RELEASE_TAG" > /dev/null && TARGET="$RELEASE_TAG"
+          PREV_TAG=$(git describe --tags --abbrev=0 "$TARGET^" 2>/dev/null || true)
+          {
+            echo "## 更新内容"
+            echo
+            if [ -n "$PREV_TAG" ]; then
+              git log --pretty='- %s (%h)' "$PREV_TAG..$TARGET"
+            else
+              git log --pretty='- %s (%h)' "$TARGET"
+            fi
+            echo
+          } > release-notes.md
+          cat release-notes.md
+
       - name: Publish Release
         if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           name: 123云盘 ${{ inputs.tag || github.ref_name }}
-          body: |
-            123 安卓版 ${{ env.VERSION_NAME }} 正式版
-            - APK 已生成 SHA-256 校验值。
-            - `update.json` 随 Release 发布，客户端会通过镜像自动检查。
+          body_path: release-notes.md
+          generate_release_notes: true
           files: |
             dist/${{ env.APK_NAME }}
             dist/update.json
