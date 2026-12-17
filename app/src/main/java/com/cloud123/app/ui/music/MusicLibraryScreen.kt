@@ -140,9 +140,18 @@ internal fun MusicLibraryScreen(onClose: () -> Unit) {
 
 @Composable
 internal fun Artwork(song: Song, modifier: Modifier, cover: ByteArray?) {
+    // 列表行也提取封面：先查内存/磁盘缓存，未命中才读音频头，结果落盘，下次直接显示。
+    var loaded by remember(song.id, song.file.etag, song.file.size) { mutableStateOf<ByteArray?>(null) }
+    LaunchedEffect(song.id, song.file.etag, song.file.size, cover) {
+        if (cover == null && song.file.thumbnail.isBlank() && loaded == null) {
+            kotlinx.coroutines.delay(150)
+            loaded = com.cloud123.app.data.AudioTagRepository.read(song.file).cover
+        }
+    }
+    val shown = cover ?: loaded
     Box(modifier.clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.tertiaryContainer), contentAlignment = Alignment.Center) {
         Icon(MiuixSymbols.music1, null, Modifier.fillMaxSize(.52f), tint = MiuixTheme.colorScheme.primary)
-        if (cover != null || song.file.thumbnail.isNotBlank()) AsyncImage(cover ?: song.file.thumbnail,
+        if (shown != null || song.file.thumbnail.isNotBlank()) AsyncImage(shown ?: song.file.thumbnail,
             "封面", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }

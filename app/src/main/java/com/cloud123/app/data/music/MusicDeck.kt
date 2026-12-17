@@ -96,7 +96,7 @@ internal object MusicDeck {
         duration = 0
         lyrics = emptyList()
         tags = AudioTags()
-        readingLyrics = song.lrc != null
+        readingLyrics = true
         playing = false
         try {
             val active = service

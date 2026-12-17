@@ -31,21 +31,36 @@ internal object MusicLibrary {
             }
             if (result.size >= 5000) break
         }
-        return result.sortedBy { it.ms }.groupBy { it.ms }.map { (ms, lines) ->
+        if (result.isNotEmpty()) return result.sortedBy { it.ms }.groupBy { it.ms }.map { (ms, lines) ->
             Lyric(ms, lines.map { it.text }.distinct().joinToString("\n").take(1200))
         }
+        // 内嵌歌词常是无时间戳纯文本：按行展示，时间仅作粗略滚动定位。
+        return raw.lineSequence().map { it.trim().take(600) }.filter { it.isNotEmpty() }
+            .take(5000).mapIndexed { index, text -> Lyric(index * 5000L, text) }.toList()
     }
 
     fun songs(files: List<PanFile>, folder: String): List<Song> {
-        fun key(f: PanFile) = f.parentId to f.name.substringBeforeLast('.').lowercase()
+        fun base(f: PanFile) = f.name.substringBeforeLast('.').trim().replace(number, "").trim()
+        // 歌词文件名常与音频差曲序、歌手前缀或标点：归一化后匹配，再按歌名包含匹配。
+        fun norm(text: String) = text.lowercase().replace(Regex("[\\s._\\-()（）\\[\\]【】]"), "")
         val live = files.filterNot { it.isFolder || it.trashed || it.trashedAt > 0 }
-        val lyrics = live.filter { it.name.endsWith(".lrc", true) }.associateBy(::key)
+        val lyricFiles = live.filter { it.name.trim().endsWith(".lrc", true) }
+        fun lyricFor(file: PanFile, title: String): PanFile? {
+            val sameFolder = lyricFiles.filter { it.parentId == file.parentId }
+            val fileNorm = norm(base(file))
+            sameFolder.firstOrNull { norm(base(it)) == fileNorm }?.let { return it }
+            val titleNorm = norm(title)
+            if (titleNorm.length < 2) return null
+            return sameFolder.firstOrNull { norm(base(it)) == titleNorm }
+                ?: sameFolder.firstOrNull { val n = norm(base(it)); n.endsWith(titleNorm) || titleNorm.endsWith(n) && n.length >= 2 }
+        }
         return live.filter { MusicFormats.isAudio(it.name) }.distinctBy { it.id }.map { file ->
-            val name = file.name.substringBeforeLast('.').trim().replace(number, "").trim().ifBlank { file.name }
+            val name = base(file).ifBlank { file.name }
             val split = name.indexOf(" - ").takeIf { it > 0 && it + 3 < name.length }
-            Song(file, split?.let { name.substring(it + 3).trim() } ?: name,
+            val title = split?.let { name.substring(it + 3).trim() } ?: name
+            Song(file, title,
                 split?.let { name.substring(0, it).trim() } ?: "未知艺术家",
-                folder.ifBlank { "未知专辑" }, lyrics[key(file)])
+                folder.ifBlank { "未知专辑" }, lyricFor(file, title))
         }
     }
 

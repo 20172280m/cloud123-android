@@ -43,6 +43,10 @@ internal object AccountStorage {
         AccountStorageKeys.preference("cloud123_music", account)
         return File(File(context.applicationContext.filesDir, "accounts/$account").apply { mkdirs() }, "music_scan.json")
     }
+    fun audioTagCacheDir(context: Context, account: String = namespace): File {
+        AccountStorageKeys.preference("cloud123_music", account)
+        return File(context.applicationContext.filesDir, "accounts/$account/audio-tags").apply { mkdirs() }
+    }
 
     private fun verification(registry: SharedPreferences): VerifiedAccountBinding? {
         if (registry.getInt(VERIFIED_SESSION_VERSION_KEY, 0) != VERIFIED_SESSION_VERSION) return null

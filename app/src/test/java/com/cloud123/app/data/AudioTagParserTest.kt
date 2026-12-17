@@ -49,6 +49,13 @@ class AudioTagParserTest {
         val b=ByteArray(128); "TAG".toByteArray().copyInto(b); "old title".toByteArray().copyInto(b,3); "1999".toByteArray().copyInto(b,93)
         val tags=AudioTagParser.parse(b); assertEquals("old title",tags.title); assertEquals("1999",tags.year)
     }
+    @Test fun readsEmbeddedLyricsFromId3UsltAndFlac() {
+        val uslt = frame("USLT", byteArrayOf(3)+"chi".toByteArray()+byteArrayOf(0)+"[00:01.00]第一行".toByteArray())
+        assertEquals("[00:01.00]第一行", AudioTagParser.parse(id3(uslt)).lyrics)
+        val c = comments("LYRICS=[00:02.00]第二行")
+        fun block(type: Int,b: ByteArray)=byteArrayOf(type.toByte(),(b.size shr 16).toByte(),(b.size shr 8).toByte(),b.size.toByte())+b
+        assertEquals("[00:02.00]第二行", AudioTagParser.parse("fLaC".toByteArray()+block(132,c)).lyrics)
+    }
     @Test fun malformedInputDoesNotCrash() { repeat(128) { AudioTagParser.parse(ByteArray(it) { (it*17).toByte() }) } }
     @Test(expected=IllegalArgumentException::class) fun rejectsOversizedWindow() { AudioTagParser.parse(ByteArray(AudioTagParser.WINDOW_BYTES+1)) }
 }

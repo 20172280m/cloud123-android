@@ -7,10 +7,10 @@ import java.util.Base64
 data class AudioTags(
     val title: String = "", val artist: String = "", val album: String = "", val albumArtist: String = "",
     val track: String = "", val disc: String = "", val year: String = "", val genre: String = "",
-    val cover: ByteArray? = null,
+    val cover: ByteArray? = null, val lyrics: String = "",
 )
 object AudioTagParser {
-    const val WINDOW_BYTES = 512 * 1024
+    const val WINDOW_BYTES = 2 * 1024 * 1024
     const val MAX_COVER_BYTES = 2 * 1024 * 1024
     private class Builder {
         val tags = linkedMapOf<String, String>()
@@ -25,9 +25,10 @@ object AudioTagParser {
                 "DISCNUMBER", "DISC", "TPOS", "TPA" -> "disc"
                 "DATE", "YEAR", "TYER", "TDRC", "TYE", "©DAY" -> "year"
                 "GENRE", "TCON", "TCO", "©GEN" -> "genre"
+                "LYRICS", "UNSYNCEDLYRICS", "UNSYNCED LYRICS", "USLT", "ULT", "©LYR" -> "lyrics"
                 else -> return
             }
-            val text = value.trim('\u0000', ' ', '\n', '\r', '\t').take(4096)
+            val text = value.trim('\u0000', ' ', '\n', '\r', '\t').take(if (field == "lyrics") 262_144 else 4096)
             if (text.isNotEmpty()) tags.putIfAbsent(field, if (field == "year") text.take(4) else text)
         }
         fun image(bytes: ByteArray, front: Boolean = false) {
@@ -36,7 +37,7 @@ object AudioTagParser {
             val webp = bytes.size >= 12 && ascii(bytes, 0, 4) == "RIFF" && ascii(bytes, 8, 4) == "WEBP"
             if (bytes.size in 1..MAX_COVER_BYTES && (png || jpeg || webp) && (cover == null || front)) cover = bytes
         }
-        fun result() = AudioTags(tags["title"].orEmpty(), tags["artist"].orEmpty(), tags["album"].orEmpty(), tags["albumArtist"].orEmpty(), tags["track"].orEmpty(), tags["disc"].orEmpty(), tags["year"].orEmpty(), tags["genre"].orEmpty(), cover)
+        fun result() = AudioTags(tags["title"].orEmpty(), tags["artist"].orEmpty(), tags["album"].orEmpty(), tags["albumArtist"].orEmpty(), tags["track"].orEmpty(), tags["disc"].orEmpty(), tags["year"].orEmpty(), tags["genre"].orEmpty(), cover, tags["lyrics"].orEmpty())
     }
     fun parse(head: ByteArray, tail: ByteArray = byteArrayOf()): AudioTags {
         require(head.size <= WINDOW_BYTES && tail.size <= WINDOW_BYTES) { "音频标签窗口过大" }
@@ -112,6 +113,15 @@ object AudioTagParser {
                 var frame = data.copyOfRange(p+h,p+h+size.toInt())
                 if (version == 4 && flags and 128 == 0 && f and 2 != 0) frame = deunsync(frame)
                 if (id.startsWith('T')) out.tag(id,text(frame))
+                if (id == "USLT" || id == "ULT") runCatching {
+                    // USLT: 编码字节 + 3 字节语言 + 描述符(终止符结尾) + 歌词正文
+                    require(frame.size >= 5)
+                    val encoding = u8(frame,0)
+                    val start = stringEnd(frame,4,encoding == 1 || encoding == 2)
+                    require(start < frame.size)
+                    val body = byteArrayOf(frame[0]) + frame.copyOfRange(start,frame.size)
+                    out.tag("USLT", text(body))
+                }
                 if (id == "APIC" || id == "PIC") runCatching {
                     require(frame.size >= 5)
                     val encoding = u8(frame,0)
@@ -204,7 +214,7 @@ object AudioTagParser {
                 when {
                     kind in setOf("moov","udta","ilst") -> walk(from,to,depth+1)
                     kind == "meta" && from+4 <= to -> walk(from+4,to,depth+1)
-                    kind in setOf("©nam","©ART","aART","©alb","©day","©gen","covr","trkn","disk") -> walk(from,to,depth+1,kind)
+                    kind in setOf("©nam","©ART","aART","©alb","©day","©gen","©lyr","covr","trkn","disk") -> walk(from,to,depth+1,kind)
                     kind == "data" && from+8 <= to && field.isNotEmpty() -> {
                         val value = b.copyOfRange(from+8,to)
                         when(field) {

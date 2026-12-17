@@ -33,6 +33,20 @@ class MusicFilePlaybackTest {
         assertEquals(lyric, selected.songs.single().lrc)
     }
 
+    @Test fun lyricFileMatchesDespiteTrackNumberAndArtistPrefix() {
+        val audio = file(name = "01. 歌手 - 歌曲.flac")
+        val lyric = file("4", "歌曲.lrc")
+        assertEquals(lyric, MusicLibrary.songs(listOf(audio, lyric), "专辑").single().lrc)
+        val audio2 = file("5", "歌曲.mp3")
+        val lyric2 = file("6", "歌手 - 歌曲.lrc")
+        assertEquals(lyric2, MusicLibrary.songs(listOf(audio2, lyric2), "专辑").single().lrc)
+    }
+
+    @Test fun plainEmbeddedLyricsStillDisplay() {
+        val lines = MusicLibrary.lyrics("第一行\n第二行")
+        assertEquals(listOf("第一行", "第二行"), lines.map { it.text })
+    }
+
     @Test fun encryptedUnknownAndFolderRowsAreNotAddedAsPlayableTracks() {
         assertNull(musicPlaybackSelection(file(name = "歌曲.ncm"), emptyList(), ""))
         assertNull(musicPlaybackSelection(file(name = "歌曲.m4p"), emptyList(), ""))

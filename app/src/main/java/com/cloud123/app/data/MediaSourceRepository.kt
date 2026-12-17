@@ -55,6 +55,32 @@ object MediaSourceRepository {
     /** 按 fileId 获取原片直链。 */
     suspend fun downloadInfo(file: PanFile): String = downloadCandidates(file).first()
 
+    /**
+     * 扫库缓存不保存临时直链，缓存里的 etag/s3KeyFlag 也可能缺失或过期。
+     * 解析失败时按 fileId 重新取元数据再换直链，不要求用户重新扫库。
+     * forceRefresh 用于播放 IO 失败后绕过可能已失效的列表直链。
+     */
+    suspend fun freshDownloadUrl(file: PanFile, forceRefresh: Boolean = false): String {
+        if (!forceRefresh) file.downloadUrl.takeIf(::isDirectMediaUrl)?.let { return it }
+        var failure: Exception? = null
+        if (!forceRefresh && file.etag.isNotBlank() && file.s3KeyFlag.isNotBlank()) {
+            try { return downloadInfo(file) }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) { failure = error }
+        }
+        val current = try {
+            AppGraph.files.info(file.id)?.takeIf { it.id == file.id && !it.trashed && !it.isFolder }
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (error: Exception) { failure = failure ?: error; null }
+        if (current != null) {
+            current.downloadUrl.takeIf(::isDirectMediaUrl)?.let { return it }
+            if (current.etag.isNotBlank() && current.s3KeyFlag.isNotBlank()) return downloadInfo(current)
+        }
+        // 元数据刷新没拿到新字段时，最后再试一次原文件信息。
+        if (file.etag.isNotBlank() && file.s3KeyFlag.isNotBlank()) return downloadInfo(file)
+        throw failure ?: ApiException("找不到原文件，请检查文件是否已删除")
+    }
+
     /** 保留所有合法调度节点供下载失败时切换；不把缩略图当原文件。 */
     suspend fun downloadCandidates(file: PanFile): List<String> {
         if (file.etag.isEmpty() || file.s3KeyFlag.isEmpty()) {

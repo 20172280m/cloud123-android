@@ -20,8 +20,7 @@ import com.cloud123.app.core.DeviceIdentity
 import com.cloud123.app.data.AudioTagRepository
 import com.cloud123.app.data.MediaSourceRepository
 import com.cloud123.app.ui.preview.decodeText
-import com.cloud123.app.ui.preview.downloadPreviewBytes
-import com.cloud123.app.ui.preview.resolvePreviewUrl
+import com.cloud123.app.ui.preview.downloadUrlBytes
 import kotlinx.coroutines.*
 import com.cloud123.app.data.music.MusicDeck as Deck
 
@@ -34,7 +33,7 @@ class MusicService : Service() {
     private lateinit var session: MediaSession
     private var active: Song? = null
     private var requested = true
-    private var retryUrl = false
+    private var loadAttempt = 0
     private val channel = "cloud123_music_playback"
     private val notificationId = 12304
     private val sessionActions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
@@ -80,7 +79,8 @@ class MusicService : Service() {
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     val song = active ?: return
-                    if (retryUrl && error.errorCode in 2000..2999) {
+                    // IO 错误多为临时直链失效：刷新元数据换直链重试一次，不要求重新扫库。
+                    if (loadAttempt == 0 && error.errorCode in 2000..2999) {
                         load(song, refresh = true)
                     } else fail("播放失败，检查网络或音频格式后重试")
                 }
@@ -113,6 +113,7 @@ class MusicService : Service() {
     }
 
     internal fun load(song: Song, refresh: Boolean = false) {
+        loadAttempt = if (refresh) loadAttempt + 1 else 0
         trackJob?.cancel()
         active = null
         player.stop()
@@ -121,36 +122,38 @@ class MusicService : Service() {
         requested = true
         Deck.playing = false
         Deck.loading = true
-        Deck.readingLyrics = song.lrc != null
+        Deck.readingLyrics = true
         publish()
         trackJob = scope.launch {
             try {
                 val token = AppGraph.auth.requireToken()
-                val url = if (refresh) {
-                    MediaSourceRepository.downloadInfo(song.file)
-                } else resolvePreviewUrl(song.file)
+                val url = MediaSourceRepository.freshDownloadUrl(song.file, forceRefresh = refresh)
                 ensureActive()
                 AppGraph.auth.ensureCurrent(token)
-                retryUrl = !refresh && url == song.file.downloadUrl
                 // Signed CDN URLs need not end in .flac. Use the actual filename, not the URL suffix.
                 player.setMediaItem(MediaItem.Builder().setUri(url)
                     .setMimeType(MusicFormats.playbackMimeType(song.file.name)).build())
                 player.prepare()
                 player.playWhenReady = requested
-                launch {
-                    Deck.tags = AudioTagRepository.read(song.file, url)
-                    publish()
+                val tagsJob = async {
+                    AudioTagRepository.read(song.file, url).also { Deck.tags = it; publish() }
                 }
-                val lyric = song.lrc ?: return@launch
                 Deck.lyrics = try {
-                    withContext(Dispatchers.IO) {
-                        val data = downloadPreviewBytes(lyric, 512L * 1024)
-                        val text = decodeText(data).let { if ('\uFFFD' in it) String(data, charset("GB18030")) else it }
-                        MusicLibrary.lyrics(text)
-                    }
-                } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+                    val sidecar = song.lrc?.let { lyric ->
+                        withContext(Dispatchers.IO) {
+                            val lyricUrl = MediaSourceRepository.freshDownloadUrl(lyric)
+                            val data = downloadUrlBytes(lyricUrl, 512L * 1024)
+                            val text = decodeText(data).let { if ('\uFFFD' in it) String(data, charset("GB18030")) else it }
+                            MusicLibrary.lyrics(text)
+                        }
+                    }.orEmpty()
+                    // 无同名 .lrc 或读取失败时，用音频内嵌歌词。
+                    sidecar.ifEmpty { MusicLibrary.lyrics(tagsJob.await().lyrics) }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) {
+                    runCatching { MusicLibrary.lyrics(tagsJob.await().lyrics) }.getOrDefault(emptyList())
+                }
                 Deck.readingLyrics = false
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { fail("无法读取音频，请刷新后重试") }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { fail("无法读取音频，请稍后重试") }
         }
     }
 
