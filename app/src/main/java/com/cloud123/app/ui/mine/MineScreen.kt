@@ -155,6 +155,7 @@ fun MineScreen(
         onOpenSettings = onOpenSettings,
         onOpenAccount = onOpenAccount,
         onOpenShares = onOpenShares,
+        onOpenSharedLink = onOpenSharedLink,
         onOpenOrganize = onOpenOrganize,
         onOpenOrganizeRestore = onOpenOrganizeRestore,
         onOpenBackup = onOpenBackup,
@@ -291,6 +292,7 @@ internal fun MineContent(
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit,
     onOpenShares: () -> Unit,
+    onOpenSharedLink: () -> Unit,
     onOpenOrganize: () -> Unit,
     onOpenOrganizeRestore: () -> Unit,
     onOpenBackup: () -> Unit,
@@ -477,14 +479,27 @@ internal fun MineContent(
 
             // 快捷入口独立卡
             Card(modifier = panel) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
-                    horizontalArrangement = Arrangement.spacedBy(Space.xxs),
+                    verticalArrangement = Arrangement.spacedBy(Space.xxs),
                 ) {
-                    QuickEntry(MiuixIcons.Symbol.Favorites, "收藏夹", onClick = onOpenFavorites)
-                    QuickEntry(MiuixIcons.Symbol.Bookmark, "标签", onClick = onOpenTags)
-                    QuickEntry(MiuixIcons.Symbol.Share, "分享", onClick = onOpenShares)
-                    QuickEntry(MiuixIcons.Symbol.Delete, "回收站", onClick = onOpenTrash)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Space.xxs),
+                    ) {
+                        QuickEntry(MiuixIcons.Symbol.Favorites, "收藏夹", onClick = onOpenFavorites)
+                        QuickEntry(MiuixIcons.Symbol.Bookmark, "标签", onClick = onOpenTags)
+                        QuickEntry(MiuixIcons.Symbol.Share, "分享", onClick = onOpenShares)
+                        QuickEntry(MiuixIcons.Symbol.Delete, "回收站", onClick = onOpenTrash)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Space.xxs),
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        QuickEntry(MiuixIcons.Symbol.Rocket, "秒传与转存", onClick = onOpenSharedLink)
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
 
