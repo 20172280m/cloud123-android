@@ -302,7 +302,6 @@ internal fun SettingsContent(
                 PreferenceEntry(
                     MiuixIcons.Symbol.Info,
                     "GitHub 仓库",
-                    "github.com/ssabv/cloud123-android",
                     onClick = {
                         runCatching {
                             context.startActivity(
