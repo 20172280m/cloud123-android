@@ -168,14 +168,31 @@ class ShareListViewModel(private val api: ShareApi) : ViewModel() {
             runCatching { api.list(nextCursor, keyword) }
                 .onSuccess { page ->
                     if (requestSeq != seq) return@onSuccess
-                    val repeated = page.hasMore && !cursors.add(page.nextCursor)
                     val existingIds = state.records.map { it.shareId }.toSet()
-                    val incoming = page.records.filterNot { it.shareId in removedIds || it.shareId in existingIds }
+                    if (page.records.any { it.shareId in existingIds }) {
+                        state = state.copy(
+                            loadingMore = false,
+                            hasMore = true,
+                            loadMoreError = "分享分页出现重复项目，未继续追加；请重试或刷新",
+                        )
+                        return@onSuccess
+                    }
+                    val repeated = page.hasMore && !cursors.add(page.nextCursor)
+                    if (repeated) {
+                        // Keep the same cursor retryable; a later response may recover.
+                        state = state.copy(
+                            loadingMore = false,
+                            hasMore = true,
+                            loadMoreError = "分享分页游标重复，未继续追加；请重试或刷新",
+                        )
+                        return@onSuccess
+                    }
+                    val incoming = page.records.filterNot { it.shareId in removedIds }
                     state = state.copy(
                         records = state.records + incoming,
                         loadingMore = false,
-                        hasMore = page.hasMore && !repeated,
-                        loadMoreError = if (repeated) "分享分页循环，已停止加载，请刷新" else "",
+                        hasMore = page.hasMore,
+                        loadMoreError = "",
                     )
                     nextCursor = page.nextCursor
                 }
@@ -188,6 +205,8 @@ class ShareListViewModel(private val api: ShareApi) : ViewModel() {
     }
 
     fun retryLoadMore() {
+        // The failed cursor was already recorded; remove it once so a manual retry can re-request it.
+        if (state.loadMoreError.isNotEmpty() && nextCursor.isNotBlank()) cursors.remove(nextCursor)
         state = state.copy(loadMoreError = "")
         loadMore()
     }

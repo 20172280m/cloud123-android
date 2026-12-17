@@ -42,6 +42,18 @@ class ShareApiTest {
     }
 
     @Test
+    fun listRejectsMissingOrRepeatedShareIds() {
+        try {
+            validateShareRecordIds(listOf(record(shareId = "")))
+            fail("missing share id must be rejected")
+        } catch (_: IllegalArgumentException) { }
+        try {
+            validateShareRecordIds(listOf(record(shareId = "1"), record(shareId = "1", key = "other")))
+            fail("repeated share id must be rejected")
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test
     fun shareUrlUsesCanonicalOriginAndPassword() {
         assertEquals("https://www.123865.com/s/abcd", ShareApi.shareUrl("abcd", ""))
         assertEquals("https://www.123865.com/s/abcd?pwd=K9X2", ShareApi.shareUrl("abcd", "K9X2"))

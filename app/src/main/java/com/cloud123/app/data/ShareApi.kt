@@ -63,6 +63,15 @@ internal fun sharePageRows(data: JsonObject, limit: Int, label: String): JsonArr
 }
 
 /** A full page without a cursor could have more rows; fail closed instead of claiming completion. */
+internal fun validateShareRecordIds(records: List<ShareRecord>) {
+    require(records.all { it.shareId.toLongOrNull()?.let { id -> id > 0 } == true }) {
+        "分享列表缺少有效分享 ID，不能认为读取完成"
+    }
+    require(records.map { it.shareId }.toSet().size == records.size) {
+        "分享列表包含重复分享 ID，不能认为读取完成"
+    }
+}
+
 internal fun sharePageHasMore(next: String, count: Int, limit: Int): Boolean {
     require(limit in 1..500 && count in 0..limit) { "分享分页长度无效" }
     val cursor = next.trim()
@@ -117,6 +126,7 @@ class ShareApi(private val client: OpenApiClient) {
         val records = batch.map { element ->
             element.toShareRecord() ?: throw ApiException("分享列表包含无效条目，不能认为读取完成")
         }
+        validateShareRecordIds(records)
         val next = data.stringAny("Next", "next")
         val hasMore = sharePageHasMore(next, records.size, limit)
         return SharePage(records, if (hasMore) next else "", hasMore)
@@ -124,6 +134,10 @@ class ShareApi(private val client: OpenApiClient) {
 
     private fun JsonElement.toShareRecord(): ShareRecord? {
         val item = this as? JsonObject ?: return null
+        val shareId = item.stringAny("ShareId", "shareId")
+        require(shareId.toLongOrNull()?.let { it > 0 } == true) {
+            "分享列表缺少有效分享 ID，不能认为读取完成"
+        }
         val key = item.stringAny("ShareKey", "shareKey")
             .ifBlank {
                 (item["ShareKeyList"] as? JsonArray)
@@ -136,7 +150,7 @@ class ShareApi(private val client: OpenApiClient) {
         val expiredFlag = item.boolAny("Expired", "expired") ||
             item.intAny("Status", "status") == 2
         return ShareRecord(
-            shareId = item.stringAny("ShareId", "shareId"),
+            shareId = shareId,
             shareName = item.stringAny("ShareName", "shareName"),
             shareKey = key,
             sharePwd = item.stringAny("SharePwd", "sharePwd"),
