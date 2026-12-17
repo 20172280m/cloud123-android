@@ -166,13 +166,33 @@ fun SettingsScreen(
                     val uri = withContext(Dispatchers.IO) {
                         PublicDownloads.export(context, file, update.asset)
                     }
+                    // 给了所有文件权限时 export 返回 file://，直接塞进 Intent 会 FileUriExposedException；
+                    // 必须经 FileProvider 转 content:// 再授权给安装器，转换失败回退缓存里的更新包。
+                    val installUri = if (uri.scheme == "file") {
+                        runCatching {
+                            androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                context.packageName + ".fileprovider",
+                                File(uri.path.orEmpty()),
+                            )
+                        }.getOrElse {
+                            androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                context.packageName + ".fileprovider",
+                                file,
+                            )
+                        }
+                    } else {
+                        uri
+                    }
                     val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        clipData = android.content.ClipData.newRawUri("APK", uri)
+                        setDataAndType(installUri, "application/vnd.android.package-archive")
+                        clipData = android.content.ClipData.newRawUri("APK", installUri)
                         addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     val chooser = android.content.Intent.createChooser(intent, "选择用什么应用打开 APK").apply {
                         addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     context.startActivity(chooser)
                     availableUpdate = null
