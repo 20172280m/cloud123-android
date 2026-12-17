@@ -82,7 +82,6 @@ class DownloadRepository(context: Context) {
     }
     fun pauseAll() = managed.pauseAll()
     fun clearFinished() { managed.clearFinished(); legacy.clearFinished() }
-    suspend fun setDestination(uri: Uri): Result<Unit> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { managed.setDestination(uri) }
     fun destinationLabel(): String = managed.destinationLabel()
     fun hasActive(): Boolean = managed.hasActive()
 }

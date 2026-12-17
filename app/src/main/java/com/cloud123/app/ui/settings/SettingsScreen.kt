@@ -78,6 +78,7 @@ import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
+import com.cloud123.app.data.PublicDownloads
 import com.cloud123.app.data.UpdateRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -161,11 +162,17 @@ fun SettingsScreen(
                     val file = updateRepository.download(update, updateSources, destination) { downloaded, total ->
                         downloadProgress.value = DownloadProgress(downloaded, total)
                     }
-                    val uri = androidx.core.content.FileProvider.getUriForFile(
-                        context,
-                        context.packageName + ".fileprovider",
-                        file,
-                    )
+                    // 更新包也保存到 Download/123云盘，再从那里拉起安装。
+                    val uri = withContext(Dispatchers.IO) {
+                        runCatching { PublicDownloads.export(context, file, update.asset) }
+                            .getOrElse {
+                                androidx.core.content.FileProvider.getUriForFile(
+                                    context,
+                                    context.packageName + ".fileprovider",
+                                    file,
+                                )
+                            }
+                    }
                     val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
                         clipData = android.content.ClipData.newRawUri("APK", uri)

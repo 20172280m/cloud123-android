@@ -97,14 +97,6 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
     var showAddMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var downloadMessage by remember { mutableStateOf("") }
-    var destinationLabel by remember { mutableStateOf(repository.destinationLabel()) }
-    val destinationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if(uri!=null)scope.launch {
-            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.setDestination(uri) }
-            destinationLabel = repository.destinationLabel()
-            downloadMessage = result.fold({ "保存目录已更新；暂停或失败的任务请点击继续/重试" }, { it.message ?: "保存目录授权失败" })
-        }
-    }
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             runCatching {
@@ -174,7 +166,7 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
                 TransferTab.DOWNLOAD -> Column(Modifier.fillMaxSize()) {
                     if (repository.storageError.isNotBlank()) Text(repository.storageError, color = MiuixTheme.colorScheme.error, fontSize = FontSize.sub, modifier = Modifier.padding(Space.md))
                     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                        ArrowPreference(title = "保存目录", summary = destinationLabel, onClick = { destinationLauncher.launch(null) })
+                        BasicComponent(title = "保存目录", summary = "Download/123云盘")
                     }
                     if(downloadMessage.isNotBlank())Text(downloadMessage,modifier=Modifier.padding(horizontal=Space.md),fontSize=FontSize.caption,color=MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     DownloadList(

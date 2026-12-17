@@ -28,7 +28,7 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
-/** 新下载器：沙箱断点 -> 校验 -> SAF目录导出；不覆盖现有文件，不持久化临时签名URL。 */
+/** 新下载器：沙箱断点 -> 校验 -> 导出到 Download/123云盘；不覆盖现有文件，不持久化临时签名URL。 */
 internal class ManagedDownloads(context: Context) {
     private val context=context.applicationContext
     private val prefs=com.cloud123.app.core.AccountStorage.preferences(this.context,"cloud123_managed_downloads")
@@ -54,19 +54,7 @@ internal class ManagedDownloads(context: Context) {
     fun records()=tasks.map {DownloadRecord(it.id,it.file.id,it.file.name,it.total,it.createdAt)}
     fun snapshots()=tasks.map {DownloadSnapshot(it.id,it.path.joinToString("/"),it.total,it.bytes,it.status,it.speed,it.uri,true,it.saving,it.error)}
     fun hasActive()=tasks.any {it.status in setOf(DownloadManager.STATUS_PENDING,DownloadManager.STATUS_RUNNING)}
-    fun destinationLabel():String = prefs.getString("destination","").orEmpty().let { if(it.isBlank())"未选择保存目录" else Uri.parse(it).lastPathSegment ?: "已选择保存目录" }
-    suspend fun setDestination(uri:Uri):Result<Unit> = try { Result.success(run {
-        check(storageError.isBlank()) { storageError }
-        withContext(Dispatchers.IO) {
-        context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        val dir=DocumentFile.fromTreeUri(context,uri)
-        require(dir!=null && dir.isDirectory && dir.canWrite()) {"所选目录不可写"}
-        }
-        check(prefs.edit().putString("destination",uri.toString()).commit()) { "保存目录设置失败" }
-        // 已经在保存某个目标文件的任务仍使用原目录，不移动、不删除原有内容。
-        tasks=tasks.map {if(it.uri.isBlank() && !it.saving && it.pendingName.isBlank() && it.status!=DownloadManager.STATUS_SUCCESSFUL)it.copy(destination=uri.toString()) else it}
-        persist()
-    }) } catch(e:CancellationException){throw e} catch(e:Exception){Result.failure(e)}
+    fun destinationLabel():String = PublicDownloads.RELATIVE_DIR
     fun enqueue(file:PanFile):Result<Long> = runCatching {
         check(storageError.isBlank()) { storageError }
         require(file.id.isNotBlank() && file.size>=0 && file.downloadSize>=0 && file.liveSize>=0) {"下载文件信息无效"}
@@ -74,7 +62,7 @@ internal class ManagedDownloads(context: Context) {
         val count = if (file.liveSize > 0 && !file.isFolder) 2 else 1
         require(tasks.size <= 10_000 - count) {"下载任务数量已达上限"}
         val id=-(++sequence)
-        val destination=prefs.getString("destination", "").orEmpty()
+        val destination=PublicDownloads.DESTINATION
         val image=Task(id,file,listOf(DownloadProtocol.safeSegment(file.name)),System.currentTimeMillis(),destination=destination)
         val added=if(count==2) listOf(image,Task(-(++sequence),file,listOf(liveVideoName(file.name)),System.currentTimeMillis(),
             total=file.liveSize,destination=destination,liveVideo=true)) else listOf(image)
@@ -96,7 +84,7 @@ internal class ManagedDownloads(context: Context) {
             try { gate.withLock { slots.withPermit {
                 val current=task(id) ?: return@withPermit
                 if (current.status == DownloadManager.STATUS_SUCCESSFUL) return@withPermit
-                require(current.destination.isNotBlank()) {"请在传输页先选择保存目录，再点击重试"}
+                
                 update(id){it.copy(status=DownloadManager.STATUS_RUNNING)}
                 if(current.file.isFolder) {
                     if (!current.ready) expandFolder(current)
@@ -219,15 +207,15 @@ internal class ManagedDownloads(context: Context) {
         val newTasks=plan.files.flatMap {(path,id)->
             val file=nodes.getValue(id);val relative=mapped.getValue(path)+DownloadProtocol.safeSegment(file.name)
             require(paths.add(relative) && relative !in mapped.values){"云端文件名转换后冲突，请先重命名后下载"}
-            val image=Task(-(++sequence),file,relative,System.currentTimeMillis(),destination=task.destination,group=task.id)
+            val image=Task(-(++sequence),file,relative,System.currentTimeMillis(),destination=PublicDownloads.DESTINATION,group=task.id)
             if(file.liveSize>0) {
                 val videoPath=relative.dropLast(1)+liveVideoName(file.name)
                 require(paths.add(videoPath) && videoPath !in mapped.values) {"动态照片视频文件名与目录内容冲突，请先重命名后下载"}
-                listOf(image,Task(-(++sequence),file,videoPath,System.currentTimeMillis(),total=file.liveSize,destination=task.destination,liveVideo=true,group=task.id))
+                listOf(image,Task(-(++sequence),file,videoPath,System.currentTimeMillis(),total=file.liveSize,destination=PublicDownloads.DESTINATION,liveVideo=true,group=task.id))
             } else listOf(image)
         }
         val previous = tasks
-        val destination = this.task(task.id)?.destination ?: return
+        val destination = PublicDownloads.DESTINATION
         tasks += newTasks.map { it.copy(destination=destination, status=DownloadManager.STATUS_PAUSED) }
         update(task.id){it.copy(ready=true,directories=mapped.values.toList(),childCount=newTasks.size)}
         try { persist(required=true) } catch (error: Exception) { tasks = previous; throw error }
@@ -341,12 +329,25 @@ internal class ManagedDownloads(context: Context) {
     }
     private suspend fun exportDirectories(id:Long) = exportLock.withLock {
         val source=task(id) ?: return@withLock
+        // Download/123云盘 子目录随文件导出自动创建，空目录不落盘。
+        if (source.destination == PublicDownloads.DESTINATION) {
+            update(id){it.copy(directoriesDone=true,saving=false,error="")}
+            return@withLock
+        }
         update(id){it.copy(saving=true)}
         withContext(Dispatchers.IO){val job=currentCoroutineContext()[Job]!!;val root=destination(source);for(path in source.directories){job.ensureActive();folder(root,path){job.ensureActive()}}}
         update(id){it.copy(directoriesDone=true,saving=false,error="")}
     }
     private suspend fun exportFile(id: Long) = exportLock.withLock {
         val source = task(id) ?: return@withLock
+        if (source.destination != PublicDownloads.DESTINATION && !source.destination.startsWith("content://")) {
+            exportToPublicDownloads(id, source)
+            return@withLock
+        }
+        if (source.destination == PublicDownloads.DESTINATION) {
+            exportToPublicDownloads(id, source)
+            return@withLock
+        }
         try { verify(id) } catch (cancel: CancellationException) { throw cancel } catch (error: Exception) { update(id) { it.copy(ready=false) }; persist(); throw error }
         update(id) { it.copy(saving=true, speed=0) }
         val job = currentCoroutineContext()[Job]!!
@@ -429,6 +430,10 @@ internal class ManagedDownloads(context: Context) {
     /** 旧进程可能停在改名前或改名后。不仅比文件名，还核对完整内容。 */
     private suspend fun reconcileExport(id: Long) = exportLock.withLock {
         val row = task(id) ?: return@withLock
+        if (row.destination == PublicDownloads.DESTINATION) {
+            reconcilePublicExport(id, row)
+            return@withLock
+        }
         update(id) { it.copy(saving=true) }
         val job = currentCoroutineContext()[Job]!!
         val (matched, action) = withContext(Dispatchers.IO) {
@@ -449,6 +454,61 @@ internal class ManagedDownloads(context: Context) {
         when (action) {
             DownloadPolicy.ExportRecovery.PUBLISH_TEMP -> publish(id, matched, row.pendingName)
             DownloadPolicy.ExportRecovery.RECORD_SAVED -> saved(id, matched)
+        }
+    }
+
+    /** 导出到 Download/123云盘：先建 pending 条目并记账，写完发布；崩溃后按指纹对账，不重复导出。 */
+    private suspend fun exportToPublicDownloads(id: Long, source: Task) {
+        try { verify(id) } catch (cancel: CancellationException) { throw cancel } catch (error: Exception) { update(id) { it.copy(ready=false) }; persist(); throw error }
+        update(id) { it.copy(saving=true, speed=0) }
+        val job = currentCoroutineContext()[Job]!!
+        val digest = withContext(Dispatchers.IO) {
+            val hash = MessageDigest.getInstance("SHA-256")
+            part(id).inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) { job.ensureActive(); val n = input.read(buffer); if (n < 0) break; hash.update(buffer, 0, n) }
+            }
+            hash.digest().joinToString("") { "%02x".format(it) }
+        }
+        val (uri, actualName) = withContext(Dispatchers.IO) {
+            PublicDownloads.createPending(context, source.path.dropLast(1), source.path.last())
+        }
+        var journaled = false
+        try {
+            update(id) { it.copy(destination=PublicDownloads.DESTINATION, output=uri.toString(), tempName="", pendingName=actualName, exportDigest=digest) }
+            try { persist(required=true) } catch (failure: Exception) { update(id) { it.withoutJournal() }; throw failure }
+            journaled = true
+            withContext(Dispatchers.IO) { PublicDownloads.writePending(context, uri, part(id)) { job.ensureActive() } }
+            job.ensureActive()
+            withContext(NonCancellable + Dispatchers.IO) { PublicDownloads.publish(context, uri) }
+            saved(id, uri)
+        } catch (error: Exception) {
+            if (!journaled) withContext(NonCancellable + Dispatchers.IO) { PublicDownloads.delete(context, uri) }
+            throw error
+        }
+    }
+
+    private suspend fun reconcilePublicExport(id: Long, row: Task) {
+        update(id) { it.copy(saving=true) }
+        val job = currentCoroutineContext()[Job]!!
+        val uri = Uri.parse(row.output)
+        val matched = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    DownloadPolicy.recoverExport(true, false, row.total, row.exportDigest, input) { job.ensureActive() }
+                }
+            }.getOrNull() != null
+        }
+        if (matched) {
+            withContext(NonCancellable + Dispatchers.IO) { PublicDownloads.publish(context, uri) }
+            saved(id, uri)
+        } else {
+            // pending 条目不完整：删掉后从沙箱分片重新导出，不产生重复文件。
+            withContext(NonCancellable + Dispatchers.IO) { PublicDownloads.delete(context, uri) }
+            update(id) { it.withoutJournal() }
+            persist(required=true)
+            val source = task(id) ?: return
+            exportToPublicDownloads(id, source)
         }
     }
 
@@ -508,11 +568,16 @@ internal class ManagedDownloads(context: Context) {
                 }
                 if (row.pendingName.isNotEmpty()) {
                     require(!row.file.isFolder && row.ready && row.output.isNotBlank() && row.exportDigest.matches(Regex("[a-f0-9]{64}")))
-                    require(row.tempName.matches(Regex("cloud123-[a-f0-9-]{36}[.]part")))
+                    require(row.destination == PublicDownloads.DESTINATION || row.tempName.matches(Regex("cloud123-[a-f0-9-]{36}[.]part")))
                     require(row.pendingName.isNotBlank() && row.pendingName.none { it == '/' || it == '\\' || it.isISOControl() })
                 }
             }
-            sequence=restoredSequence;tasks=restored
+            sequence=restoredSequence
+            // 未开始导出的旧任务统一改到默认目录，不再要求选保存目录。
+            tasks=restored.map { row ->
+                if (row.status != DownloadManager.STATUS_SUCCESSFUL && row.pendingName.isBlank())
+                    row.copy(destination=PublicDownloads.DESTINATION) else row
+            }
             refreshFolders()
         } catch (error: Exception) {
             storageError="下载记录读取失败，原记录和暂存已保留，未开启新下载：${error.message}"
