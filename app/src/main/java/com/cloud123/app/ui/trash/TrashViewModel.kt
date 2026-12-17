@@ -12,6 +12,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
+internal fun removeRestoredTrashItems(items: List<PanFile>, restoredIds: Collection<String>): List<PanFile> {
+    if (restoredIds.isEmpty()) return items
+    val restored = restoredIds.toSet()
+    return items.filterNot { it.id in restored }
+}
+
 data class TrashUiState(
     val items: List<PanFile> = emptyList(),
     val loading: Boolean = true,
@@ -86,7 +92,14 @@ class TrashViewModel(private val api: FileApi) : ViewModel() {
 
     fun restore(ids: List<String> = state.selectedIds.toList(), onResult: (Result<Unit>) -> Unit = {}) {
         if (ids.isEmpty() || state.busy) return
-        mutate({ api.restore(ids) }, onResult)
+        val restoredIds = ids.toSet()
+        mutate({ api.restore(ids) }, onResult) {
+            state = state.copy(
+                items = removeRestoredTrashItems(state.items, restoredIds),
+                selectedIds = state.selectedIds - restoredIds,
+                selectionMode = (state.selectedIds - restoredIds).isNotEmpty(),
+            )
+        }
     }
 
     fun deleteForever(ids: List<String> = state.selectedIds.toList(), onResult: (Result<Unit>) -> Unit = {}) {
@@ -106,9 +119,17 @@ class TrashViewModel(private val api: FileApi) : ViewModel() {
     suspend fun clearAllVerified(vCode: String): Result<Unit> =
         perform { api.clearTrash(vCode) }
 
-    private fun mutate(block: suspend () -> Unit, onResult: (Result<Unit>) -> Unit) {
+    private fun mutate(
+        block: suspend () -> Unit,
+        onResult: (Result<Unit>) -> Unit,
+        onSuccess: () -> Unit = {},
+    ) {
         if (state.busy) return
-        viewModelScope.launch { onResult(perform(block)) }
+        viewModelScope.launch {
+            val result = perform(block)
+            if (result.isSuccess) onSuccess()
+            onResult(result)
+        }
     }
 
     private suspend fun perform(block: suspend () -> Unit): Result<Unit> {

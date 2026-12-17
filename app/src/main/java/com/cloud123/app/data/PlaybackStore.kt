@@ -118,8 +118,18 @@ class PlaybackStore(context: Context) {
     fun clear(): Boolean {
         readAll()
         if (readFailed) return false
-        return try { prefs.edit().remove(KEY).commit() }
-        catch (_: Exception) { false }
+        val previous = try { prefs.getString(KEY, null) } catch (error: Exception) {
+            storageError = "无法读取播放记录，未清除：${error.message}"
+            return false
+        }
+        val removed = try { prefs.edit().remove(KEY).commit() } catch (_: Exception) { false }
+        if (removed) {
+            storageError = ""
+            return true
+        }
+        val restored = restoreRaw(previous)
+        storageError = "播放记录清除失败，原数据仍保留" + if (restored) "" else "；旧数据回写也未确认，请保留备份"
+        return false
     }
 
     /** Exact corrupt JSON stays in SharedPreferences until the user copies it or explicitly clears it. */
@@ -132,7 +142,8 @@ class PlaybackStore(context: Context) {
         if (!readFailed || corruptRaw == null) return false
         val removed = try { prefs.edit().remove(KEY).commit() } catch (_: Exception) { false }
         if (!removed) {
-            storageError = "清除损坏记录失败，原数据仍保留"
+            val restored = restoreRaw(corruptRaw)
+            storageError = "清除损坏记录失败，原数据仍保留" + if (restored) "" else "；旧数据回写也未确认，请保留备份"
             return false
         }
         readFailed = false
@@ -178,14 +189,25 @@ class PlaybackStore(context: Context) {
                     .put("updatedAt", row.updatedAt)
             )
         }
-        return try {
-            prefs.edit().putString(KEY, array.toString()).apply()
-            true
-        } catch (error: Exception) {
-            storageError = "播放记录保存失败：${error.message}"
-            false
+        val previous = try { prefs.getString(KEY, null) } catch (error: Exception) {
+            storageError = "无法读取播放记录，修改未保存：${error.message}"
+            return false
         }
+        val saved = try { prefs.edit().putString(KEY, array.toString()).commit() } catch (_: Exception) { false }
+        if (saved) {
+            storageError = ""
+            return true
+        }
+        val restored = restoreRaw(previous)
+        storageError = "播放记录保存失败" + if (restored) "，原数据已恢复" else "，旧数据回写也未确认，请保留备份"
+        return false
     }
+
+    private fun restoreRaw(raw: String?): Boolean = try {
+        val editor = prefs.edit()
+        if (raw == null) editor.remove(KEY) else editor.putString(KEY, raw)
+        editor.commit()
+    } catch (_: Exception) { false }
 
     private companion object {
         const val KEY = "records"
