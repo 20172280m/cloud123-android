@@ -31,8 +31,46 @@ class MountApiTest {
         assertNull(MountApi.parseAccount(Json.parseToJsonElement("""{"id":12}""").jsonObject).folderId)
         assertEquals(0L, MountApi.parseAccount(Json.parseToJsonElement("""{"id":12,"filePath":[]}""").jsonObject).folderId)
     }
-    @Test fun parsesOnlyKnownAuthorizationFields() {
-        val data = Json.parseToJsonElement("""{"oauthAppPermissionInfos":[{"appId":42,"appName":"tool","logo":"https://host/icon"}]}""").jsonObject
-        assertEquals(listOf(ToolAuthorization(42, "tool", "https://host/icon")), MountApi.parseTools(data))
+    @Test fun parsesNumericStringAndAliasAuthorizationIdsWithoutPrecisionLoss() {
+        val data = Json.parseToJsonElement(
+            """{"oauthAppPermissionInfos":[
+                {"appId":42,"appName":"numeric"},
+                {"appId":"client-42","appName":"string"},
+                {"appID":"legacy-43","appName":"alias"},
+                {"app_id":"legacy-44","appName":"snake"},
+                {"oauthAppId":"oauth-45","appName":"oauth"},
+                {"client_id":"client-46","appName":"client"},
+                {"appId":900719925474099312345,"appName":"large numeric"}
+            ]}""",
+        ).jsonObject
+        val tools = MountApi.parseTools(data)
+        assertEquals(listOf("42", "client-42", "legacy-43", "legacy-44", "oauth-45", "client-46", "900719925474099312345"), tools.map { it.appId })
+        assertEquals("numeric", tools.first().appName)
+        assertEquals("client-42", requireAuthorizationRevokeId(tools[1].appId))
+        assertEquals("https://host/icon", MountApi.parseTools(
+            Json.parseToJsonElement("""{"oauthAppPermissionInfos":[{"appId":42,"appName":"numeric","logo":"https://host/icon"}]}""").jsonObject,
+        ).single().logo)
+    }
+
+    @Test fun keepsRowsWithoutUsableIdVisibleButMarksThemNotRevocable() {
+        val data = Json.parseToJsonElement(
+            """{"oauthAppPermissionInfos":[
+                {"appName":"missing"},
+                {"appId":true,"appName":"boolean-id"},
+                {"clientId":"client-9","appName":"usable"}
+            ]}""",
+        ).jsonObject
+        val tools = MountApi.parseTools(data, page = 3)
+        assertEquals(3, tools.size)
+        assertEquals(listOf("", "", "client-9"), tools.map { it.appId })
+        assertEquals(3, tools.map { it.rowKey }.toSet().size)
+        assertEquals("missing:3:0", tools[0].rowKey)
+    }
+
+    @Test fun rejectsOnlyBlankRevocationIds() {
+        for (id in listOf("", "   ")) {
+            try { requireAuthorizationRevokeId(id); fail("blank ID must not be revocable") }
+            catch (_: IllegalArgumentException) { }
+        }
     }
 }

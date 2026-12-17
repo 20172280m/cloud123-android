@@ -6,6 +6,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -22,7 +24,32 @@ data class WebdavAccount(
     val folderId: Long? = null,
 )
 
-data class ToolAuthorization(val appId: Long, val appName: String, val logo: String)
+data class ToolAuthorization(
+    val appId: String,
+    val appName: String,
+    val logo: String,
+    /** Unique list key even when a malformed server row has no revocable ID. */
+    val rowKey: String = "id:${appId.length}:$appId",
+)
+
+private val AUTHORIZATION_NUMERIC_ID = Regex("^[+-]?[0-9]+$")
+
+internal fun requireAuthorizationRevokeId(appId: String): String {
+    require(appId.isNotBlank()) { "授权应用 ID 无效" }
+    return appId
+}
+
+private fun JsonObject.authorizationAppId(): String {
+    val fields = listOf("appId", "appID", "app_id", "oauthAppId", "oauthAppID", "id", "clientId", "client_id")
+    for (field in fields) {
+        val primitive = this[field] as? JsonPrimitive ?: continue
+        val raw = primitive.contentOrNull ?: continue
+        val candidate = if (primitive.isString) raw.trim()
+            else raw.takeIf(AUTHORIZATION_NUMERIC_ID::matches).orEmpty()
+        if (candidate.isNotBlank()) return candidate
+    }
+    return ""
+}
 
 data class WebdavList(val accounts: List<WebdavAccount>, val serverAddress: String, val passport: String)
 
@@ -120,22 +147,24 @@ class MountApi(private val client: OpenApiClient) {
 
     suspend fun tools(): List<ToolAuthorization> {
         val output = mutableListOf<ToolAuthorization>()
-        val seen = mutableSetOf<Long>()
+        val seen = mutableSetOf<String>()
         for (page in 1..100) {
             val data = client.get("/restful/goapi/v1/oauth2/app_permission/list", mapOf("page" to page.toString(), "pageSize" to "100"))
                 ?: throw ApiException("第三方授权列表未返回数据")
             val rows = data["oauthAppPermissionInfos"] as? JsonArray ?: throw ApiException("第三方授权列表格式无效")
-            val batch = parseTools(data)
-            require(batch.all { seen.add(it.appId) }) { "第三方授权分页重复，请刷新重试" }
+            val batch = parseTools(data, page)
+            require(batch.filter { it.appId.isNotBlank() }.all { seen.add(it.appId) }) { "第三方授权分页重复，请刷新重试" }
             output += batch
             if (rows.size < 100) return output
         }
         throw ApiException("第三方授权数量超过支持上限")
     }
 
-    suspend fun revoke(appId: Long) {
-        require(appId > 0) { "授权应用 ID 无效" }
-        client.delete("/restful/goapi/v1/oauth2/app_permission", mapOf("appId" to appId.toString()))
+    suspend fun revoke(appId: String) {
+        client.delete(
+            "/restful/goapi/v1/oauth2/app_permission",
+            mapOf("appId" to requireAuthorizationRevokeId(appId)),
+        )
     }
 
     suspend fun delete(id: Long) {
@@ -155,13 +184,16 @@ class MountApi(private val client: OpenApiClient) {
                 put("app", app.trim()); put("fileID", fileId); put("permission", permission)
             }
         }
-        internal fun parseTools(data: JsonObject): List<ToolAuthorization> =
-            (data["oauthAppPermissionInfos"] as? JsonArray ?: throw ApiException("第三方授权列表格式无效")).map { element ->
-                val row = element as? JsonObject ?: throw ApiException("第三方授权条目格式无效")
-                val id = row.longAny("appId")
-                require(id > 0) { "第三方授权应用 ID 无效" }
-                ToolAuthorization(id, row.stringAny("appName").ifBlank { "未命名应用" }, row.stringAny("logo"))
-            }
+        internal fun parseTools(data: JsonObject, page: Int = 1): List<ToolAuthorization> =
+            (data["oauthAppPermissionInfos"] as? JsonArray ?: throw ApiException("第三方授权列表格式无效"))
+                .mapIndexed { index, element ->
+                    val row = element as? JsonObject ?: throw ApiException("第三方授权条目格式无效")
+                    val id = row.authorizationAppId()
+                    val appName = row.stringAny("appName", "app_name").ifBlank { "未命名应用" }
+                    val logo = row.stringAny("logo", "appLogo", "app_logo")
+                    val rowKey = if (id.isNotBlank()) "id:${id.length}:$id" else "missing:$page:$index"
+                    ToolAuthorization(id, appName, logo, rowKey)
+                }
         internal fun parseAccount(row: JsonObject): WebdavAccount {
             val rawPath = row["filePath"] as? JsonArray
             val paths = rawPath.orEmpty().mapNotNull { (it as? JsonObject)?.stringAny("name") }.filter { it.isNotBlank() }

@@ -472,16 +472,19 @@ private fun ToolAuthorizationList(tools: List<ToolAuthorization>, loading: Boole
             if (error.isNotEmpty()) Text(error, color = MiuixTheme.colorScheme.error, modifier = Modifier.padding(vertical = Space.sm))
             if (!loading && error.isEmpty() && tools.isEmpty()) Text("暂无第三方应用授权", modifier = Modifier.padding(vertical = Space.md))
         }
-        items(tools, key = { it.appId }) { tool ->
+        items(tools, key = { it.rowKey }) { tool ->
             Row(Modifier.fillMaxWidth().padding(vertical = Space.sm), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(tool.appName, color = MiuixTheme.colorScheme.onSurface, fontSize = FontSize.body)
-                    Text("应用 ID：${tool.appId}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    Text("应用 ID：${tool.appId.ifBlank { "未提供" }}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    if (tool.appId.isBlank()) {
+                        Text("服务端未提供可撤销的授权 ID", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                    }
                 }
                 TextButton(
                     text = "撤销",
                     onClick = { revoke(tool) },
-                    enabled = !loading && error.isEmpty(),
+                    enabled = !loading && error.isEmpty() && tool.appId.isNotBlank(),
                     colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.error),
                     insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     minWidth = 0.dp,
