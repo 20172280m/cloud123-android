@@ -24,6 +24,9 @@ internal object PublicDownloads {
     fun hasAllFilesAccess(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
 
+    fun hasDirectFilesystemAccess(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+
     private fun useDirectFile(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())

@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import com.cloud123.app.ui.medialib.librarySetupMessage
 import kotlinx.coroutines.Dispatchers
 import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.DirectFolderPicker
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
 import top.yukonga.miuix.kmp.basic.BreadcrumbItem
@@ -287,6 +288,7 @@ fun FilesScreen(
     }
     var sheet by remember { mutableStateOf<FileSheet?>(null) }
     var showAllFilesDialog by remember { mutableStateOf(false) }
+    var showDirectFolderPicker by remember { mutableStateOf(false) }
     var pendingFolderPick by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf("") }
     var toastMessage by remember { mutableStateOf("") }
@@ -396,6 +398,44 @@ fun FilesScreen(
                         withContext(kotlinx.coroutines.Dispatchers.Main) { toast("目录上传准备停止：${error.message}（已处理 $folders 个目录 / 入队 $files 个文件）") }
                     }
                 }
+            }
+        }
+    }
+    fun uploadDirectFolder(root: java.io.File) {
+        val parentId = state.crumbs.lastOrNull()?.id ?: "0"
+        toast("正在创建目录并加入上传队列…")
+        scope.launch(Dispatchers.IO) {
+            var folders = 0
+            var files = 0
+            try {
+                val plan = com.cloud123.app.data.DirectFolderUpload.scan(root)
+                withContext(Dispatchers.Main) { AppGraph.uploads.requireCapacity(plan.files.size) }
+                val remoteIds = mutableMapOf<List<String>, String>(emptyList<String>() to parentId)
+                suspend fun ensureFolder(remoteParent: String, name: String): String {
+                    val same = AppGraph.files.listAll(remoteParent).filter { it.name == name }
+                    require(same.size <= 1 && same.none { !it.isFolder }) { "目标位置存在同名冲突：$name" }
+                    same.singleOrNull()?.let { return it.id }
+                    return AppGraph.files.mkdir(remoteParent, name)
+                }
+                for (path in plan.folders) {
+                    val remoteParent = remoteIds.getValue(path.dropLast(1))
+                    remoteIds[path] = ensureFolder(remoteParent, path.last())
+                    folders++
+                }
+                for ((path, source) in plan.files) {
+                    withContext(Dispatchers.Main) {
+                        AppGraph.uploads.enqueue(
+                            Uri.fromFile(java.io.File(source)),
+                            remoteIds.getValue(path),
+                            allowEphemeralSource = true,
+                        )
+                    }
+                    files++
+                }
+                withContext(Dispatchers.Main) { toast("已加入上传队列（$folders 个目录 / $files 个文件）") }
+            } catch (error: kotlinx.coroutines.CancellationException) { throw error }
+            catch (error: Exception) {
+                withContext(Dispatchers.Main) { toast("目录上传准备停止：${error.message}（已处理 $folders 个目录 / 入队 $files 个文件）") }
             }
         }
     }
@@ -1041,14 +1081,24 @@ fun FilesScreen(
                 onContinueWithout = { pendingFolderPick = false; folderUploadLauncher.launch(null) },
             )
         }
+        if (showDirectFolderPicker) {
+            DirectFolderPicker(
+                title = "选择要上传的文件夹",
+                onDismiss = { showDirectFolderPicker = false },
+                onSelect = { directory ->
+                    showDirectFolderPicker = false
+                    uploadDirectFolder(directory)
+                },
+            )
+        }
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
             val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                 if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && pendingFolderPick &&
-                    com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()
+                    com.cloud123.app.data.PublicDownloads.hasDirectFilesystemAccess()
                 ) {
                     pendingFolderPick = false
-                    folderUploadLauncher.launch(null)
+                    showDirectFolderPicker = true
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -1065,8 +1115,9 @@ fun FilesScreen(
                 },
                 onPickFolder = {
                     sheet = null
-                    if (com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()) folderUploadLauncher.launch(null)
-                    else showAllFilesDialog = true
+                    if (com.cloud123.app.data.PublicDownloads.hasDirectFilesystemAccess()) showDirectFolderPicker = true
+                    else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) showAllFilesDialog = true
+                    else folderUploadLauncher.launch(null)
                 },
                 onPickPhoto = {
                     sheet = null

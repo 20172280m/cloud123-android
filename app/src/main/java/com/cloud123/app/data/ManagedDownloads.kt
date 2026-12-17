@@ -71,6 +71,22 @@ internal class ManagedDownloads(context: Context) {
         tasks=tasks.map {if(it.uri.isBlank() && !it.saving && it.pendingName.isBlank() && it.status!=DownloadManager.STATUS_SUCCESSFUL)it.copy(destination=uri.toString()) else it}
         persist()
     }) } catch(e:CancellationException){throw e} catch(e:Exception){Result.failure(e)}
+    suspend fun setDirectDestination(directory: File): Result<Unit> = try {
+        check(storageError.isBlank()) { storageError }
+        val destination = withContext(Dispatchers.IO) {
+            require(PublicDownloads.hasDirectFilesystemAccess()) { "需要所有文件访问权限" }
+            val selected = directory.canonicalFile
+            require(selected.isDirectory && selected.canWrite()) { "所选目录不可写" }
+            Uri.fromFile(selected).toString()
+        }
+        check(prefs.edit().putString("destination", destination).commit()) { "保存目录设置失败" }
+        tasks = tasks.map {
+            if (it.uri.isBlank() && !it.saving && it.pendingName.isBlank() && it.status != DownloadManager.STATUS_SUCCESSFUL)
+                it.copy(destination=destination) else it
+        }
+        persist()
+        Result.success(Unit)
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
     fun clearDestination() {
         check(prefs.edit().remove("destination").commit()) { "保存目录设置失败" }
         tasks=tasks.map {if(it.uri.isBlank() && !it.saving && it.pendingName.isBlank() && it.status!=DownloadManager.STATUS_SUCCESSFUL)it.copy(destination=PublicDownloads.DESTINATION) else it}
@@ -348,6 +364,29 @@ internal class ManagedDownloads(context: Context) {
         }
         return current
     }
+    private fun directDestination(task: Task): File {
+        require(Uri.parse(task.destination).scheme == "file") { "直写保存目录无效" }
+        val directory = File(Uri.parse(task.destination).path ?: error("直写保存目录无效")).canonicalFile
+        require(directory.isDirectory && directory.canWrite()) { "保存目录不可写或已移动，请重新选择目录" }
+        return directory
+    }
+    private fun directFolder(root: File, path: List<String>, checkActive: () -> Unit): File {
+        val canonicalRoot = root.canonicalFile
+        var current = canonicalRoot
+        for (name in path) {
+            checkActive()
+            require(name == DownloadProtocol.safeSegment(name)) { "目标目录名称无效" }
+            val parent = current.canonicalFile
+            val child = File(parent, name)
+            val canonicalChild = child.canonicalFile
+            require(canonicalChild.path.startsWith(canonicalRoot.path + File.separator) && canonicalChild.parentFile == parent) { "目标目录超出保存目录" }
+            require(child.isDirectory || child.mkdir()) { "无法创建保存目录：$name" }
+            current = canonicalChild
+        }
+        return current
+    }
+    private fun directChildren(directory: File): List<File> =
+        directory.listFiles()?.toList() ?: error("无法读取保存目录")
     private suspend fun exportDirectories(id:Long) = exportLock.withLock {
         val source=task(id) ?: return@withLock
         // Download/123云盘 子目录随文件导出自动创建，空目录不落盘。
@@ -356,13 +395,22 @@ internal class ManagedDownloads(context: Context) {
             return@withLock
         }
         update(id){it.copy(saving=true)}
-        withContext(Dispatchers.IO){val job=currentCoroutineContext()[Job]!!;val root=destination(source);for(path in source.directories){job.ensureActive();folder(root,path){job.ensureActive()}}}
+        withContext(Dispatchers.IO){
+            val job=currentCoroutineContext()[Job]!!
+            if (Uri.parse(source.destination).scheme == "file") {
+                val root=directDestination(source)
+                for(path in source.directories){job.ensureActive();directFolder(root,path){job.ensureActive()}}
+            } else {
+                val root=destination(source)
+                for(path in source.directories){job.ensureActive();folder(root,path){job.ensureActive()}}
+            }
+        }
         update(id){it.copy(directoriesDone=true,saving=false,error="")}
     }
     private suspend fun exportFile(id: Long) = exportLock.withLock {
         val source = task(id) ?: return@withLock
-        if (source.destination != PublicDownloads.DESTINATION && !source.destination.startsWith("content://")) {
-            exportToPublicDownloads(id, source)
+        if (Uri.parse(source.destination).scheme == "file") {
+            exportToDirectDirectory(id, source)
             return@withLock
         }
         if (source.destination == PublicDownloads.DESTINATION) {
@@ -425,6 +473,57 @@ internal class ManagedDownloads(context: Context) {
         }
     }
 
+    private suspend fun exportToDirectDirectory(id: Long, source: Task) {
+        try { verify(id) } catch (cancel: CancellationException) { throw cancel } catch (error: Exception) { update(id) { it.copy(ready=false) }; persist(); throw error }
+        update(id) { it.copy(saving=true, speed=0) }
+        val job = currentCoroutineContext()[Job]!!
+        val temporaryName = "cloud123-${java.util.UUID.randomUUID()}.part"
+        var temporary: File? = null
+        var journaled = false
+        try {
+            val (directory, digest) = withContext(Dispatchers.IO) {
+                val parent = directFolder(directDestination(source), source.path.dropLast(1)) { job.ensureActive() }
+                require(directChildren(parent).none { it.name == temporaryName }) { "临时文件名冲突，请重试" }
+                job.ensureActive()
+                val target = File(parent, temporaryName)
+                check(target.createNewFile()) { "无法在保存目录创建临时文件" }
+                temporary = target
+                val hash = MessageDigest.getInstance("SHA-256")
+                var written = 0L
+                java.io.FileOutputStream(target).use { out ->
+                    part(id).inputStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            job.ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            hash.update(buffer, 0, n)
+                            written += n
+                        }
+                        out.flush()
+                        out.fd.sync()
+                    }
+                }
+                require(written == source.total) { "导出文件长度不符，未发布" }
+                parent to hash.digest().joinToString("") { "%02x".format(it) }
+            }
+            val target = checkNotNull(temporary)
+            val name = withContext(Dispatchers.IO) {
+                val current = directChildren(directory)
+                require(current.any { it.canonicalFile == target.canonicalFile && it.name == temporaryName && it.isFile }) { "保存目录不支持临时文件，请换目录" }
+                DownloadProtocol.availableName(source.path.last(), current.map { it.name }.toSet())
+            }
+            job.ensureActive()
+            update(id) { it.copy(output=Uri.fromFile(target).toString(), tempName=temporaryName, pendingName=name, exportDigest=digest) }
+            try { persist(required=true) } catch (failure: Exception) { update(id) { it.withoutJournal() }; throw failure }
+            journaled = true
+            publishDirect(id, target, name)
+        } finally {
+            if (!journaled) withContext(NonCancellable + Dispatchers.IO) { temporary?.delete() }
+        }
+    }
+
     private fun Task.withoutJournal() = copy(output="", tempName="", pendingName="", exportDigest="")
 
     /** 提交区只含改名与回执。取消若赶上改名完成，仍记录已保存，不再触发二次导出。 */
@@ -434,6 +533,20 @@ internal class ManagedDownloads(context: Context) {
             val uri = withContext(Dispatchers.IO) {
                 DocumentsContract.renameDocument(context.contentResolver, temporary, name)
                     ?: error("保存目录无法改名，请核对目录后重试")
+            }
+            saved(id, uri)
+        }
+    }
+
+    private suspend fun publishDirect(id: Long, temporary: File, name: String) {
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            val uri = withContext(Dispatchers.IO) {
+                val parent = temporary.parentFile ?: error("保存目录无效")
+                val target = File(parent, name)
+                require(target.canonicalFile.parentFile == parent.canonicalFile && !target.exists()) { "保存目录中已出现同名文件，未覆盖" }
+                java.nio.file.Files.move(temporary.toPath(), target.toPath())
+                Uri.fromFile(target)
             }
             saved(id, uri)
         }
@@ -453,6 +566,10 @@ internal class ManagedDownloads(context: Context) {
         val row = task(id) ?: return@withLock
         if (row.destination == PublicDownloads.DESTINATION) {
             reconcilePublicExport(id, row)
+            return@withLock
+        }
+        if (Uri.parse(row.destination).scheme == "file") {
+            reconcileDirectExport(id, row)
             return@withLock
         }
         update(id) { it.copy(saving=true) }
@@ -475,6 +592,32 @@ internal class ManagedDownloads(context: Context) {
         when (action) {
             DownloadPolicy.ExportRecovery.PUBLISH_TEMP -> publish(id, matched, row.pendingName)
             DownloadPolicy.ExportRecovery.RECORD_SAVED -> saved(id, matched)
+        }
+    }
+
+    private suspend fun reconcileDirectExport(id: Long, row: Task) {
+        update(id) { it.copy(saving=true) }
+        val job = currentCoroutineContext()[Job]!!
+        val (matched, action) = withContext(Dispatchers.IO) {
+            val directory = directFolder(directDestination(row), row.path.dropLast(1)) { job.ensureActive() }
+            val items = directChildren(directory)
+            val temporary = items.singleOrNull {
+                it.isFile && it.name == row.tempName && Uri.fromFile(it).toString() == row.output
+            }
+            val finals = items.filter { it.name == row.pendingName }
+            val candidate = temporary ?: finals.singleOrNull()?.takeIf { it.isFile }
+                ?: error("上次保存结果无法确认，请核对保存目录，未重复导出")
+            val recovery = candidate.inputStream().use { input ->
+                DownloadPolicy.recoverExport(temporary != null, finals.isNotEmpty(), row.total, row.exportDigest, input) {
+                    job.ensureActive()
+                }
+            }
+            candidate to recovery
+        }
+        job.ensureActive()
+        when (action) {
+            DownloadPolicy.ExportRecovery.PUBLISH_TEMP -> publishDirect(id, matched, row.pendingName)
+            DownloadPolicy.ExportRecovery.RECORD_SAVED -> saved(id, Uri.fromFile(matched))
         }
     }
 

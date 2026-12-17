@@ -83,6 +83,7 @@ class DownloadRepository(context: Context) {
     fun pauseAll() = managed.pauseAll()
     fun clearFinished() { managed.clearFinished(); legacy.clearFinished() }
     suspend fun setDestination(uri: Uri): Result<Unit> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { managed.setDestination(uri) }
+    suspend fun setDirectDestination(directory: java.io.File): Result<Unit> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { managed.setDirectDestination(directory) }
     fun clearDestination() = managed.clearDestination()
     fun isDefaultDestination(): Boolean = managed.isDefaultDestination()
     fun destinationLabel(): String = managed.destinationLabel()

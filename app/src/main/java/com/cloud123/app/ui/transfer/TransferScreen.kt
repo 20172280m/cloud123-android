@@ -21,6 +21,7 @@ import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.PageScaffold
+import com.cloud123.app.ui.components.DirectFolderPicker
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -108,15 +109,16 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
         }
     }
     var showAllFilesDialog by remember { mutableStateOf(false) }
+    var showDirectDestinationPicker by remember { mutableStateOf(false) }
     var pendingDestinationPick by remember { mutableStateOf(false) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && pendingDestinationPick &&
-                com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()
+                com.cloud123.app.data.PublicDownloads.hasDirectFilesystemAccess()
             ) {
                 pendingDestinationPick = false
-                destinationLauncher.launch(null)
+                showDirectDestinationPicker = true
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -199,6 +201,26 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
             onContinueWithout = { pendingDestinationPick = false; destinationLauncher.launch(null) },
         )
     }
+    if (showDirectDestinationPicker) {
+        DirectFolderPicker(
+            title = "选择下载保存目录",
+            onDismiss = { showDirectDestinationPicker = false },
+            onSelect = { directory ->
+                showDirectDestinationPicker = false
+                scope.launch {
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        repository.setDirectDestination(directory)
+                    }
+                    destinationLabel = repository.destinationLabel()
+                    isDefaultDestination = repository.isDefaultDestination()
+                    downloadMessage = result.fold(
+                        { "保存目录已更新；暂停或失败的任务请点击继续/重试" },
+                        { it.message ?: "保存目录不可用" },
+                    )
+                }
+            },
+        )
+    }
     TransferContent(
         tab = tab,
         showAddMenu = showAddMenu,
@@ -219,8 +241,9 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
                             )
                         }
                         ArrowPreference(title = "保存目录", summary = destinationLabel, onClick = {
-                            if (com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()) destinationLauncher.launch(null)
-                            else showAllFilesDialog = true
+                            if (com.cloud123.app.data.PublicDownloads.hasDirectFilesystemAccess()) showDirectDestinationPicker = true
+                            else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) showAllFilesDialog = true
+                            else destinationLauncher.launch(null)
                         })
                         if (!isDefaultDestination) {
                             BasicComponent(title = "恢复默认目录", summary = "Download/123云盘", onClick = {

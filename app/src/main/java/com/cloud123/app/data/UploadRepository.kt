@@ -131,7 +131,11 @@ class UploadRepository(context: Context) {
         allowEphemeralSource: Boolean = false,
     ): Long {
         requireCapacity(1)
-        val durablePermission = acquirePersistableReadSources(
+        val durablePermission = if (uri.scheme == "file") {
+            val file = java.io.File(uri.path ?: error("上传文件路径无效"))
+            require(file.isFile && file.canRead()) { "无法读取所选文件，请重新选择" }
+            true
+        } else acquirePersistableReadSources(
             listOf(uri),
             hasReadGrant = { source -> context.contentResolver.persistedUriPermissions.any { it.uri == source && it.isReadPermission } },
             take = { context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
@@ -503,6 +507,10 @@ class UploadRepository(context: Context) {
     }
 
     private fun queryMeta(uri: Uri): Pair<String, Long> {
+        if (uri.scheme == "file") {
+            val file = java.io.File(uri.path ?: return "" to 0L)
+            return if (file.isFile) file.name to file.length().coerceAtLeast(0) else "" to 0L
+        }
         var name = ""; var size = 0L
         runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
@@ -539,7 +547,9 @@ class UploadRepository(context: Context) {
         }
         return out.toByteArray()
     }
-    private fun openStream(uri: Uri): InputStream = context.contentResolver.openInputStream(uri) ?: error("无法读取所选文件，请重新选择")
+    private fun openStream(uri: Uri): InputStream = if (uri.scheme == "file") {
+        java.io.FileInputStream(java.io.File(uri.path ?: error("上传文件路径无效")))
+    } else context.contentResolver.openInputStream(uri) ?: error("无法读取所选文件，请重新选择")
 
     private fun sessionJson(session: UploadSession, child: Boolean = false): JSONObject = JSONObject()
         .put("reuse", session.reuse).put("fileId", session.fileId).put("bucket", session.bucket)
