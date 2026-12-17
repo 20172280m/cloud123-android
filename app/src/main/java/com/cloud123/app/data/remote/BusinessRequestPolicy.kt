@@ -1,11 +1,31 @@
 package com.cloud123.app.data.remote
 
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
+
 /** 只有只读GET在明确限流后重试一次；写请求交由业务层核对结果后决定。 */
 internal object BusinessRequestPolicy {
     const val MAX_GET_NETWORK_RETRIES = 3
 
     fun retryReadNetwork(method: String, retryIndex: Int): Boolean =
         method == "GET" && retryIndex in 0 until MAX_GET_NETWORK_RETRIES
+
+    fun retryReadNetwork(method: String, retryIndex: Int, error: IOException): Boolean =
+        retryReadNetwork(method, retryIndex) && isRequestNotSent(error)
+
+    fun isRequestNotSent(error: IOException): Boolean {
+        val visited = mutableSetOf<Throwable>()
+        var cause: Throwable? = error
+        while (cause != null && visited.add(cause)) {
+            if (cause is UnknownHostException || cause is ConnectException ||
+                cause is NoRouteToHostException
+            ) return true
+            cause = cause.cause
+        }
+        return false
+    }
 
     fun readNetworkRetryDelayMillis(retryIndex: Int): Long = when (retryIndex) {
         0 -> 800L

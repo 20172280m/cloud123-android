@@ -8,7 +8,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.AccountsSync
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.AddFolder
 import top.yukonga.miuix.kmp.icon.symbol.Ai
@@ -75,6 +74,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.icon.symbol.PlaybackSpeed
 import top.yukonga.miuix.kmp.icon.symbol.Playlist
 import top.yukonga.miuix.kmp.icon.symbol.Power
+import top.yukonga.miuix.kmp.icon.symbol.Profile
 import top.yukonga.miuix.kmp.icon.symbol.PrivacySecurity
 import top.yukonga.miuix.kmp.icon.symbol.Processor
 import top.yukonga.miuix.kmp.icon.symbol.Prohibit
@@ -185,7 +185,7 @@ internal object MiuixSymbols {
     val power by lazy { MiuixIcons.Symbol.Power.toImageVector() }
     val privacySecurity by lazy { MiuixIcons.Symbol.PrivacySecurity.toImageVector() }
     val processor by lazy { MiuixIcons.Symbol.Processor.toImageVector() }
-    val profile by lazy { MiuixIcons.Symbol.AccountsSync.toImageVector() }
+    val profile by lazy { MiuixIcons.Symbol.Profile.toImageVector() }
     val prohibit by lazy { MiuixIcons.Symbol.Prohibit.toImageVector() }
     val quotationMarks by lazy { MiuixIcons.Symbol.QuotationMarks.toImageVector() }
     val refresh by lazy { MiuixIcons.Symbol.Refresh.toImageVector() }

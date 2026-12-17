@@ -980,7 +980,7 @@ internal fun ColumnScope.FileActionsContent(
         if (onAddToLibrary != null) add(MiuixSymbols.add to ("加入媒体库" to onAddToLibrary))
         if (onToggleDirectLink != null) {
             val on = file.directLink == 1
-            add(MiuixSymbols.link to ((if (on) "关闭直链" else "启用直链空间") to { onToggleDirectLink(!on) }))
+            add((if (on) MiuixSymbols.prohibit else MiuixSymbols.link) to ((if (on) "关闭直链" else "启用直链空间") to { onToggleDirectLink(!on) }))
         }
         if (onCopyDirectLink != null) add(MiuixSymbols.link to ("复制直链" to onCopyDirectLink))
         add(MiuixSymbols.edit to ("重命名" to onRename))

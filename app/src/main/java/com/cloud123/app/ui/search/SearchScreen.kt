@@ -82,6 +82,7 @@ import com.cloud123.app.data.LocalLibraryStore
 import com.cloud123.app.data.TagRecord
 import com.cloud123.app.data.ShareApi
 import com.cloud123.app.data.parseSharedLink
+import com.cloud123.app.data.isDefinitiveShareLinkFailure
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.rootCrumb
@@ -168,6 +169,7 @@ fun SearchScreen(
         val key = ref.shareKey to ref.sharePwd
         when {
             key in validShareLinks -> {
+                vm.setQuery("")
                 onOpenSharedLink(ShareApi.shareUrl(ref.shareKey, ref.sharePwd))
                 return
             }
@@ -183,6 +185,7 @@ fun SearchScreen(
                 attemptedShareLinks.remove(key)
                 return@launch
             }
+            var cacheFailure = false
             try {
                 val info = AppGraph.sharedLinks.info(ref)
                 if (vm.state.query != text) {
@@ -191,17 +194,20 @@ fun SearchScreen(
                 }
                 if (!info.expired) {
                     validShareLinks += key
+                    vm.setQuery("")
                     onOpenSharedLink(ShareApi.shareUrl(ref.shareKey, ref.sharePwd))
                     return@launch
                 }
+                cacheFailure = true
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 attemptedShareLinks.remove(key)
                 throw cancel
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 // Invalid/unreachable links remain ordinary search text without another error.
+                cacheFailure = isDefinitiveShareLinkFailure(error)
             }
             attemptedShareLinks.remove(key)
-            failedShareLinks += key
+            if (cacheFailure && vm.state.query == text) failedShareLinks += key
             if (vm.state.query == text) vm.search(text)
         }
     }
@@ -242,6 +248,7 @@ fun SearchScreen(
     }
 
     LaunchedEffect(state.query) {
+        failedShareLinks.clear()
         selectedIds = emptySet()
         val text = state.query
         if (text.isBlank() || state.searched) return@LaunchedEffect
@@ -281,7 +288,10 @@ fun SearchScreen(
             onLoadMore = { vm.loadMore() },
             onRetryMore = { vm.loadMore(retry = true) },
             onHideKeyboard = { keyboard?.hide() },
-            onSetQuery = vm::setQuery,
+            onSetQuery = { text ->
+                if (text != vm.state.query) failedShareLinks.clear()
+                vm.setQuery(text)
+            },
             onSetFileTypeFilter = vm::setFileTypeFilter,
             onClearHistory = vm::clearHistory,
             onCopyHistoryRecovery = {
@@ -828,7 +838,7 @@ private val SEARCH_TYPES = listOf(
     SearchTypeEntry("设计", MiuixSymbols.doodlePen, FileTypeFilter.DESIGN),
     SearchTypeEntry("系统", MiuixSymbols.settings, FileTypeFilter.SYSTEM),
     SearchTypeEntry("代码", MiuixSymbols.htmlViewer, FileTypeFilter.CODE),
-    SearchTypeEntry("种子", MiuixSymbols.moreConnections, FileTypeFilter.TORRENT),
+    SearchTypeEntry("种子", MiuixSymbols.sort2, FileTypeFilter.TORRENT),
     SearchTypeEntry("其他", MiuixSymbols.more, FileTypeFilter.OTHER),
 )
 

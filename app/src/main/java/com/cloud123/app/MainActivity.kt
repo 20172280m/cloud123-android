@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import com.cloud123.app.core.SharedUploadInbox
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,7 +16,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import com.cloud123.app.core.AppearanceStore
+import com.cloud123.app.core.SharedLinkInbox
+import com.cloud123.app.core.SharedUploadInbox
 import com.cloud123.app.core.ThemeMode
+import com.cloud123.app.data.parseSharedLink
 import com.cloud123.app.ui.AppRoot
 import com.cloud123.app.ui.theme.Cloud123Theme
 
@@ -53,9 +55,15 @@ class MainActivity : ComponentActivity() {
         handleSharedUpload(intent)
     }
 
-    /** 分享 / 打开方式选 123云盘：收集文件 Uri，主界面登录后快捷上传到根目录。 */
+    /** 分享文件收集 Uri 快捷上传；文本中的 123 链接交给现有分享页处理。 */
     private fun handleSharedUpload(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND &&
+            intent.type?.substringBefore(';')?.equals("text/plain", ignoreCase = true) == true
+        ) {
+            val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+            if (parseSharedLink(sharedText) != null) SharedLinkInbox.offer(sharedText)
+        }
         val candidates = when (intent.action) {
             Intent.ACTION_SEND -> listOfNotNull(intent.streamExtra()) + intent.clipDataUris()
             Intent.ACTION_SEND_MULTIPLE -> intent.streamListExtra() + intent.clipDataUris()

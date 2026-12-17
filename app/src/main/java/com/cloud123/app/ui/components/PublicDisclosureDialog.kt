@@ -49,10 +49,10 @@ internal fun PublicDisclosureDialog(
             Modifier.fillMaxWidth().heightIn(max = 560.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            SelectionContainer {
+            SelectionContainer(modifier = Modifier.weight(1f, fill = false)) {
                 Text(
                     text = body,
-                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     fontSize = 13.sp,
                     lineHeight = 20.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,

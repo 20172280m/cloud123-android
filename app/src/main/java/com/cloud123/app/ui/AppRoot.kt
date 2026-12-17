@@ -217,6 +217,7 @@ private fun MainScreen(onLogout: () -> Unit) {
     LaunchedEffect(tab) { lastExitPressAt = 0L }
     var overlay by rememberSaveable { mutableStateOf("") }
     var pendingSharedLink by remember { mutableStateOf<String?>(null) }
+    var sharedLinkReturnOverlay by rememberSaveable { mutableStateOf("") }
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var devicesReturn by rememberSaveable { mutableStateOf("") }
     var organizeFromSettings by rememberSaveable { mutableStateOf(false) }
@@ -235,6 +236,7 @@ private fun MainScreen(onLogout: () -> Unit) {
     var sharedUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     var sharedUploadMessage by remember { mutableStateOf("") }
     val sharedVersion = com.cloud123.app.core.SharedUploadInbox.version
+    val sharedLinkVersion = com.cloud123.app.core.SharedLinkInbox.version
     val mainContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(sharedVersion) {
         if (sharedVersion == 0) return@LaunchedEffect
@@ -243,6 +245,12 @@ private fun MainScreen(onLogout: () -> Unit) {
             sharedUploadUris = (sharedUploadUris + incoming).distinct()
             sharedUploadMessage = ""
         }
+    }
+    LaunchedEffect(sharedLinkVersion) {
+        val incoming = com.cloud123.app.core.SharedLinkInbox.consume() ?: return@LaunchedEffect
+        pendingSharedLink = incoming
+        sharedLinkReturnOverlay = ""
+        overlay = "sharedLink"
     }
 
     fun dismissSharedUploads() {
@@ -328,12 +336,18 @@ private fun MainScreen(onLogout: () -> Unit) {
     }
 
     androidx.activity.compose.BackHandler(enabled = overlay.isNotEmpty()) {
-        overlay = when (overlay) {
-            "password", "changePhone" -> "account"
-            "themeSettings", "settingsBackup" -> "settings"
-            "account" -> accountReturn
-            "devices" -> devicesReturn
-            else -> ""
+        if (overlay == "sharedLink") {
+            overlay = sharedLinkReturnOverlay
+            sharedLinkReturnOverlay = ""
+            pendingSharedLink = null
+        } else {
+            overlay = when (overlay) {
+                "password", "changePhone" -> "account"
+                "themeSettings", "settingsBackup" -> "settings"
+                "account" -> accountReturn
+                "devices" -> devicesReturn
+                else -> ""
+            }
         }
     }
 
@@ -364,6 +378,7 @@ private fun MainScreen(onLogout: () -> Unit) {
                     },
                     onOpenSharedLink = { link ->
                         pendingSharedLink = link
+                        sharedLinkReturnOverlay = overlay
                         overlay = "sharedLink"
                     },
                 )
@@ -390,7 +405,11 @@ private fun MainScreen(onLogout: () -> Unit) {
                 "shares" -> ShareListScreen(onClose = { overlay = "" })
                 "sharedLink" -> SharedLinkScreen(
                     initialLink = pendingSharedLink,
-                    onClose = { overlay = ""; pendingSharedLink = null },
+                    onClose = {
+                        overlay = sharedLinkReturnOverlay
+                        sharedLinkReturnOverlay = ""
+                        pendingSharedLink = null
+                    },
                 )
                 "organizeSettings" -> OrganizeScreen(
                     onClose = { overlay = ""; mediaLibraryRefresh++ },

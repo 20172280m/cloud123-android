@@ -74,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -122,7 +123,7 @@ internal data class ContinueItem(val item: LibraryItem, val record: PlaybackReco
 
 /**
  * 媒体库：把整理页的 TMDB 匹配结果变成独立海报墙。
- * 首屏是 SenPlayer 风格的继续观看大卡 + 最近添加三列海报；点海报进详情，可直接续播或打开云盘目录。
+ * 首屏显示观看记录与最近添加的三列海报；点海报进详情，可直接续播或打开云盘目录。
  */
 @Composable
 fun MediaLibraryScreen(
@@ -159,6 +160,7 @@ fun MediaLibraryScreen(
     var searchMode by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf("all") }
     var ratingFirst by remember { mutableStateOf(false) }
+    var ratingAscending by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<LibraryItem?>(null) }
     var settingsOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -294,11 +296,14 @@ fun MediaLibraryScreen(
         }
     }
     val normalizedQuery = query.trim().lowercase().replace(Regex("\\s+"), "")
-    val visible = remember(items, filter, normalizedQuery, searchIndex, ratingFirst) {
+    val visible = remember(items, filter, normalizedQuery, searchIndex, ratingFirst, ratingAscending) {
         items.asSequence()
             .filter { filter == "all" || it.mediaType == filter }
             .filter { normalizedQuery.isBlank() || searchIndex[it.key]?.contains(normalizedQuery) == true }
-            .sortedWith(if (ratingFirst) compareByDescending { it.rating } else compareByDescending { it.addedAt })
+            .sortedWith(
+                if (ratingFirst) ratingSortComparator(ratingAscending)
+                else compareByDescending { it.addedAt },
+            )
             .toList()
     }
 
@@ -312,6 +317,7 @@ fun MediaLibraryScreen(
         searchMode = searchMode,
         filter = filter,
         ratingFirst = ratingFirst,
+        ratingAscending = ratingAscending,
         reading = reading,
         scanning = scanning,
         progress = progress,
@@ -320,12 +326,19 @@ fun MediaLibraryScreen(
         setupMessage = librarySetupMessage(prefs),
         rootName = prefs.rootName,
         modifier = modifier,
-        onPlayMedia = onPlayMedia,
         onOpenOrganize = onOpenOrganize,
         onSearchMode = { searchMode = it },
         onQuery = { query = it },
         onFilter = { filter = it },
-        onToggleRating = { ratingFirst = !ratingFirst },
+        onToggleRating = {
+            if (ratingFirst) {
+                ratingAscending = !ratingAscending
+            } else {
+                ratingFirst = true
+                ratingAscending = false
+            }
+        },
+        onSortByRecent = { ratingFirst = false },
         onDetail = { detail = it },
         onSettings = { settingsOpen = true },
         onScan = { scan() },
@@ -458,114 +471,6 @@ private fun Modifier.libraryCover(key: String) = drawWithCache {
         drawRect(gradient)
         drawCircle(Color(0xFFFFF5DE), size.minDimension * 0.082f, sun)
         layers.forEach { (path, color) -> drawPath(path, color) }
-    }
-}
-
-@Composable
-private fun HeroCard(
-    featured: LibraryItem,
-    continueRecord: PlaybackRecord?,
-    total: Int,
-    onPlay: () -> Unit,
-) {
-    val image = when {
-        featured.backdropPath.isNotBlank() -> TmdbApi.posterUrl(featured.backdropPath, "w780")
-        featured.posterPath.isNotBlank() -> TmdbApi.posterUrl(featured.posterPath, "w500")
-        else -> ""
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = if (image.isBlank()) 198.dp else 238.dp)
-            .squircleClip(20.dp)
-            .libraryCover(featured.key)
-            .clickable(onClickLabel = "播放", onClick = onPlay),
-    ) {
-        if (image.isNotEmpty()) {
-            AsyncImage(
-                model = image,
-                contentDescription = featured.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize(),
-            )
-        }
-        Box(
-            Modifier.matchParentSize().background(
-                Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.62f), Color.Transparent)),
-            ).background(
-                Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.52f))),
-            )
-        )
-        Column(
-            modifier = Modifier.align(Alignment.BottomStart).padding(Space.md),
-        ) {
-            Text(
-                text = if (continueRecord != null) "继续观看" else "媒体库精选",
-                fontSize = FontSize.caption,
-                color = Color.White.copy(alpha = 0.82f),
-                fontWeight = FontWeight.Medium,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = featured.title,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = buildString {
-                    if (featured.year.isNotBlank()) append(featured.year)
-                    if (featured.genres.isNotBlank()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(featured.genres)
-                    }
-                    if (featured.rating > 0) {
-                        if (isNotEmpty()) append(" · ")
-                        append("★ %.1f".format(featured.rating))
-                    }
-                },
-                fontSize = FontSize.caption,
-                color = Color.White.copy(alpha = 0.78f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(42.dp).background(Color.White, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(MiuixSymbols.play, null, Modifier.size(23.dp), tint = Color(0xFF182E4F))
-                }
-                Spacer(Modifier.width(Space.sm))
-                Text(
-                    text = when {
-                        continueRecord == null -> "立即播放 · 共 $total 部作品"
-                        continueRecord.durationMs <= 0 -> "从 ${formatDuration(continueRecord.positionMs)} 继续"
-                        else -> "${formatDuration(continueRecord.positionMs)} / ${formatDuration(continueRecord.durationMs)}"
-                    },
-                    fontSize = FontSize.caption,
-                    color = Color.White.copy(alpha = 0.82f),
-                )
-            }
-            if (continueRecord != null) {
-                val fraction = if (continueRecord.durationMs > 0) {
-                    (continueRecord.positionMs.toFloat() / continueRecord.durationMs).coerceIn(0f, 1f)
-                } else 0f
-                Spacer(Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    progress = fraction,
-                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(Radius.pill)),
-                    colors = ProgressIndicatorDefaults.progressIndicatorColors(
-                        foregroundColor = Color(0xFF83C6FF),
-                        backgroundColor = Color.White.copy(alpha = 0.28f),
-                    ),
-                    height = 3.dp,
-                )
-            }
-        }
     }
 }
 
@@ -724,6 +629,39 @@ private fun FilterPill(label: String, active: Boolean, onClick: () -> Unit) {
         insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         minWidth = 0.dp,
     )
+}
+
+internal fun ratingSortComparator(ascending: Boolean): Comparator<LibraryItem> {
+    val ratedFirst = compareBy<LibraryItem> { it.rating <= 0.0 }
+    return if (ascending) ratedFirst.thenBy { it.rating } else ratedFirst.thenByDescending { it.rating }
+}
+
+@Composable
+private fun RatingSortButton(active: Boolean, ascending: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(Radius.button))
+            .background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f))
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .heightIn(min = Control.touch)
+            .semantics { selected = active }
+            .padding(horizontal = 14.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "评分",
+            fontSize = FontSize.sub,
+            fontWeight = FontWeight.Medium,
+            color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Spacer(Modifier.width(Space.xxs))
+        Icon(
+            MiuixSymbols.chevronForward,
+            if (ascending) "升序" else "降序",
+            Modifier.size(16.dp).rotate(if (ascending) -90f else 90f),
+            tint = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantActions,
+        )
+    }
 }
 
 @Composable
@@ -1161,6 +1099,7 @@ internal fun MediaLibraryContent(
     searchMode: Boolean,
     filter: String,
     ratingFirst: Boolean,
+    ratingAscending: Boolean,
     reading: Boolean,
     scanning: Boolean,
     progress: MediaLibraryScanner.Progress?,
@@ -1169,12 +1108,12 @@ internal fun MediaLibraryContent(
     setupMessage: String,
     rootName: String,
     modifier: Modifier = Modifier,
-    onPlayMedia: (PanFile, String) -> Unit,
     onOpenOrganize: () -> Unit,
     onSearchMode: (Boolean) -> Unit,
     onQuery: (String) -> Unit,
     onFilter: (String) -> Unit,
     onToggleRating: () -> Unit,
+    onSortByRecent: () -> Unit,
     onDetail: (LibraryItem) -> Unit,
     onSettings: () -> Unit,
     onScan: () -> Unit,
@@ -1230,42 +1169,19 @@ internal fun MediaLibraryContent(
                         )
                     }
                 } else {
-                    if (!searchMode) item(span = { GridItemSpan(maxLineSpan) }) {
-                        HeroCard(
-                            featured = continueItems.firstOrNull()?.item ?: items.first(),
-                            continueRecord = continueItems.firstOrNull()?.record,
-                            total = items.size,
-                            onPlay = {
-                                val first = continueItems.firstOrNull()
-                                if (first != null) {
-                                    val file = first.item.files.firstOrNull { it.id == first.record.fileId }
-                                        ?: first.item.firstFile
-                                    if (file != null) playLibraryFile(first.item, file, onPlayMedia)
-                                } else {
-                                    val file = items.first().firstFile
-                                    if (file != null) playLibraryFile(items.first(), file, onPlayMedia)
-                                }
-                            },
-                        )
-                    }
-                    // The first playback record already occupies the hero.
-                    if (!searchMode && continueItems.size > 1) {
+                    if (!searchMode && continueItems.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            SectionTitle("其他观看记录", "${continueItems.size - 1} 部")
+                            SectionTitle("观看记录", "${continueItems.size} 部")
                         }
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(Space.sm),
                                 contentPadding = PaddingValues(end = Space.sm),
                             ) {
-                                rowItems(continueItems.drop(1), key = { it.item.key }) { row ->
+                                rowItems(continueItems, key = { it.item.key }) { row ->
                                     ContinueCard(
                                         row = row,
-                                        onClick = {
-                                            val file = row.item.files.firstOrNull { it.id == row.record.fileId }
-                                                ?: row.item.firstFile
-                                            if (file != null) playLibraryFile(row.item, file, onPlayMedia)
-                                        },
+                                        onClick = { onDetail(row.item) },
                                     )
                                 }
                             }
@@ -1289,7 +1205,12 @@ internal fun MediaLibraryContent(
                                 color = MiuixTheme.colorScheme.onSurfaceVariantActions,
                             )
                             Spacer(Modifier.weight(1f))
-                            FilterPill("评分", ratingFirst) { onToggleRating() }
+                            if (ratingFirst) FilterPill("最近添加", false, onSortByRecent)
+                            RatingSortButton(
+                                active = ratingFirst,
+                                ascending = ratingAscending,
+                                onClick = onToggleRating,
+                            )
                         }
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) {

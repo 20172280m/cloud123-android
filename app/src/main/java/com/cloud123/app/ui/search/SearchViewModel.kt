@@ -10,6 +10,7 @@ import com.cloud123.app.data.FileApi
 import com.cloud123.app.data.LocalLibraryStore
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
+import com.cloud123.app.ui.userMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -129,7 +130,7 @@ class SearchViewModel(
                 .onFailure { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     if (token != generation) return@onFailure
-                    state = state.copy(loading = false, error = error.message ?: "搜索失败，请重试")
+                    state = state.copy(loading = false, error = error.userMessage("搜索失败，请重试"))
                 }
         }
     }

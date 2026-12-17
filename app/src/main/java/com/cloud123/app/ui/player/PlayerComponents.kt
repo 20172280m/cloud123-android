@@ -14,8 +14,6 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
-import top.yukonga.miuix.kmp.basic.Slider
-import top.yukonga.miuix.kmp.basic.SliderDefaults
 import androidx.compose.foundation.layout.PaddingValues
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
@@ -353,6 +351,11 @@ private fun VideoProgressBar(
     val duration = durationMs.coerceAtLeast(1)
     val played = if (dragging) dragValue else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
     val buffered = (bufferedMs.toFloat() / duration).coerceIn(0f, 1f)
+    val density = LocalDensity.current
+    val thumbRadius = with(density) { 7.dp.toPx() }
+    val trackHeight = with(density) { 6.dp.toPx() }
+    val playedColor = MiuixTheme.colorScheme.primary
+    val thumbOutlineColor = MediaText
     val latestDuration by rememberUpdatedState(durationMs.coerceAtLeast(0L))
     val latestPosition by rememberUpdatedState(positionMs)
     val startScrub by rememberUpdatedState(onScrubStart)
@@ -375,23 +378,27 @@ private fun VideoProgressBar(
                 }
                 onLongClick(label = "标记片头片尾") { openMarks(); true }
             }
-            .pointerInput(Unit) {
+            .pointerInput(thumbRadius) {
                 detectTapGestures(
                     onTap = { offset ->
-                        if (latestDuration > 0) seek((offset.x / size.width * latestDuration).toLong())
+                        val inset = thumbRadius.coerceAtMost(size.width / 2f)
+                        val fraction = ((offset.x - inset) / (size.width - 2f * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        if (latestDuration > 0) seek((fraction * latestDuration).toLong())
                     },
                     onLongPress = { openMarks() },
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(thumbRadius) {
                 detectDragGestures(
                     onDragStart = { offset ->
                         dragging = true
-                        dragValue = (offset.x / size.width).coerceIn(0f, 1f)
+                        val inset = thumbRadius.coerceAtMost(size.width / 2f)
+                        dragValue = ((offset.x - inset) / (size.width - 2f * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
                         startScrub()
                     },
                     onDrag = { change, _ ->
-                        dragValue = (change.position.x / size.width).coerceIn(0f, 1f)
+                        val inset = thumbRadius.coerceAtMost(size.width / 2f)
+                        dragValue = ((change.position.x - inset) / (size.width - 2f * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
                         change.consume()
                     },
                     onDragEnd = {
@@ -405,44 +412,50 @@ private fun VideoProgressBar(
                 )
             },
     ) {
-        // The Miuix slider draws played time. Its parent owns gestures to support
-        // long-press marks, tap-to-seek and cancellation without a second seek.
-        LinearProgressIndicator(
-            progress = buffered,
-            modifier = Modifier.fillMaxWidth().align(Alignment.Center),
-            height = 6.dp,
-            colors = ProgressIndicatorDefaults.progressIndicatorColors(
-                foregroundColor = MediaBuffered, backgroundColor = MediaTrack,
-            ),
-        )
-        if (durationMs > 0) {
-            if (marks.introMs > 0) {
-                // 片头段画在开始~结束之间，不再默认从 0 画起。
-                val introEndFraction = (marks.introMs / durationMs.toFloat()).coerceIn(0f, 1f)
-                val introStartFraction = (marks.introStartMs / durationMs.toFloat()).coerceIn(0f, introEndFraction)
-                Box(Modifier.align(Alignment.CenterStart).height(6.dp).fillMaxWidth(introEndFraction)) {
-                    Box(
-                        Modifier.align(Alignment.CenterEnd).height(6.dp)
-                            .fillMaxWidth(
-                                if (introEndFraction > 0f) {
-                                    ((introEndFraction - introStartFraction) / introEndFraction).coerceIn(0f, 1f)
-                                } else 0f,
-                            )
-                            .background(MediaSegmentIntro),
+        Canvas(Modifier.fillMaxWidth().height(44.dp).align(Alignment.Center)) {
+            val inset = thumbRadius.coerceAtMost(size.width / 2f)
+            val trackWidth = (size.width - inset * 2f).coerceAtLeast(0f)
+            val centerY = size.height / 2f
+            val top = centerY - trackHeight / 2f
+            val trackSize = Size(trackWidth, trackHeight)
+            val trackOffset = Offset(inset, top)
+            val cornerRadius = CornerRadius(trackHeight / 2f)
+            drawRoundRect(MediaTrack, trackOffset, trackSize, cornerRadius)
+            if (buffered > 0f) {
+                drawRoundRect(MediaBuffered, trackOffset, Size(trackWidth * buffered, trackHeight), cornerRadius)
+            }
+            if (durationMs > 0) {
+                if (marks.introMs > 0) {
+                    // 片头段画在开始~结束之间，不再默认从 0 画起。
+                    val introEnd = (marks.introMs / durationMs.toFloat()).coerceIn(0f, 1f)
+                    val introStart = (marks.introStartMs / durationMs.toFloat()).coerceIn(0f, introEnd)
+                    drawRoundRect(
+                        MediaSegmentIntro,
+                        Offset(inset + trackWidth * introStart, top),
+                        Size(trackWidth * (introEnd - introStart), trackHeight),
+                        cornerRadius,
+                    )
+                }
+                if (marks.outroMs > 0) {
+                    val outro = (marks.outroMs / durationMs.toFloat()).coerceIn(0f, 1f)
+                    drawRoundRect(
+                        MediaSegmentOutro,
+                        Offset(inset + trackWidth * (1f - outro), top),
+                        Size(trackWidth * outro, trackHeight),
+                        cornerRadius,
                     )
                 }
             }
-            if (marks.outroMs > 0) Box(Modifier.align(Alignment.CenterEnd).height(6.dp)
-                .fillMaxWidth((marks.outroMs / durationMs.toFloat()).coerceIn(0f, 1f)).background(MediaSegmentOutro))
+            val playedX = inset + trackWidth * played
+            if (durationMs > 0 && played > 0f) {
+                drawRoundRect(playedColor, trackOffset, Size(trackWidth * played, trackHeight), cornerRadius)
+            }
+            if (durationMs > 0) {
+                val thumbCenter = Offset(playedX, centerY)
+                drawCircle(thumbOutlineColor, thumbRadius, thumbCenter)
+                drawCircle(playedColor, thumbRadius * 0.72f, thumbCenter)
+            }
         }
-        Slider(
-            value = played,
-            onValueChange = {},
-            enabled = false,
-            height = if (dragging) 9.dp else 6.dp,
-            modifier = Modifier.fillMaxWidth().align(Alignment.Center),
-            colors = SliderDefaults.sliderColors(disabledForegroundColor = MediaText, backgroundColor = Color.Transparent),
-        )
         if (dragging) {
             Box(
                 modifier = Modifier

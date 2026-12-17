@@ -105,14 +105,22 @@ class OpenApiClient(
 
         val (httpCode, text) = readResponse(request)
         auth.ensureCurrent(token)
-        if (httpCode == 401) { auth.invalidate(token); throw AuthExpiredException() }
-        com.cloud123.app.data.BackupValidation.depth(text, 64)
-        val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrElse {
+        val unauthorizedRoot = if (httpCode == 401) parseUnauthorizedBody(text) else null
+        val unauthorizedCode = unauthorizedRoot?.get("code")?.jsonPrimitive?.intOrNull
+        val unauthorizedMessage = unauthorizedRoot?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val passwordRejection = unauthorizedCode != 20101 &&
+            BusinessRequestPolicy.isSharePasswordRejection(path, 401, unauthorizedMessage)
+        if (httpCode == 401 && !passwordRejection) {
+            auth.invalidate(token)
+            throw AuthExpiredException()
+        }
+        if (unauthorizedRoot == null) com.cloud123.app.data.BackupValidation.depth(text, 64)
+        val root = unauthorizedRoot ?: runCatching { json.parseToJsonElement(text).jsonObject }.getOrElse {
             throw ApiException("123 接口返回异常（HTTP $httpCode）", httpCode)
         }
         val code = root["code"]?.jsonPrimitive?.intOrNull ?: throw ApiException("123 接口未返回有效业务状态，结果无法确认")
         val message = root["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        if (httpCode == 401 || code == 401 || code == 20101) {
+        if (code == 20101 || code == 401 && !BusinessRequestPolicy.isSharePasswordRejection(path, code, message)) {
             auth.invalidate(token)
             throw AuthExpiredException()
         }
@@ -185,22 +193,30 @@ class OpenApiClient(
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (error: IOException) {
-            if (!BusinessRequestPolicy.retryReadNetwork(method, networkRetryIndex)) throw error
+            if (!BusinessRequestPolicy.retryReadNetwork(method, networkRetryIndex, error)) throw error
             val jitter = Random.nextLong(0L, 251L)
             delay(BusinessRequestPolicy.readNetworkRetryDelayMillis(networkRetryIndex) + jitter)
             auth.ensureCurrent(token)
             return@withContext execute(method, path, query, body, retried, networkRetryIndex + 1)
         }
         auth.ensureCurrent(token)
-        if (httpCode == 401) { auth.invalidate(token); throw AuthExpiredException() }
-        com.cloud123.app.data.BackupValidation.depth(text, 64)
-        val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrElse {
+        val unauthorizedRoot = if (httpCode == 401) parseUnauthorizedBody(text) else null
+        val unauthorizedCode = unauthorizedRoot?.get("code")?.jsonPrimitive?.intOrNull
+        val unauthorizedMessage = unauthorizedRoot?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val passwordRejection = unauthorizedCode != 20101 &&
+            BusinessRequestPolicy.isSharePasswordRejection(path, 401, unauthorizedMessage)
+        if (httpCode == 401 && !passwordRejection) {
+            auth.invalidate(token)
+            throw AuthExpiredException()
+        }
+        if (unauthorizedRoot == null) com.cloud123.app.data.BackupValidation.depth(text, 64)
+        val root = unauthorizedRoot ?: runCatching { json.parseToJsonElement(text).jsonObject }.getOrElse {
             throw ApiException("123 接口返回异常（HTTP $httpCode）", httpCode)
         }
         val code = root["code"]?.jsonPrimitive?.intOrNull ?: throw ApiException("123 接口未返回有效业务状态，结果无法确认")
         val message = root["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
-        if (httpCode == 401 || code == 20101 ||
+        if (code == 20101 ||
             code == 401 && !BusinessRequestPolicy.isSharePasswordRejection(path, code, message)
         ) {
             auth.invalidate(token)
@@ -226,6 +242,11 @@ class OpenApiClient(
             }.orEmpty()
             response.code to text
         }
+
+    private fun parseUnauthorizedBody(text: String): JsonObject? = runCatching {
+        com.cloud123.app.data.BackupValidation.depth(text, 64)
+        json.parseToJsonElement(text).jsonObject
+    }.getOrNull()
 
     /**
      * SSE 流：逐条 `data:` 事件回调；回调返回 false 时主动断开。

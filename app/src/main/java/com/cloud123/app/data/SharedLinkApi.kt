@@ -17,6 +17,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Request
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 /** 他人分享引用：shareKey 原样透传，提取码可空。 */
@@ -434,6 +435,11 @@ internal suspend fun normalizeSharedSelection(
 /** 已受理任务可能仍在服务端执行；UI 应提示检查目标目录，避免建议盲目重复转存。 */
 class SaveResultPending(val taskId: String, cause: Throwable? = null) : Exception("转存已受理，但结果尚未确认，请检查目标目录后再决定是否重试（任务 $taskId）", cause)
 
+internal fun isDefinitiveShareLinkFailure(error: Throwable): Boolean =
+    error is ApiException && error.code != 408 && error.code != 429 && (
+        error.code != 0 && error.code !in 500..599 || error.message == "分享不存在或已失效"
+    )
+
 private val SHARE_HOST = Regex(
     "https?://(?:[A-Za-z0-9-]+\\.)*(?:123pan\\.(?:com|cn)|123912\\.com|123635\\.com|123865\\.com|123684\\.com)/(?:s|ps|123pan)/([0-9a-zA-Z]+(?:-[0-9a-zA-Z]+)*)(?:\\.html)?([^\\s]*)",
     RegexOption.IGNORE_CASE,
@@ -447,6 +453,7 @@ fun parseSharedLink(text: String): SharedLinkRef? {
     val match = SHARE_HOST.find(text) ?: return null
     val key = match.groupValues[1]
     val tail = match.groupValues[2]
+    val decodedTail = runCatching { URLDecoder.decode(tail, Charsets.UTF_8.name()) }.getOrDefault(tail)
     val pwdPatterns = listOf(
         Regex("[?&](?:pwd|p)=([0-9a-zA-Z]{1,16})", RegexOption.IGNORE_CASE),
         Regex("提取码\\s*[:：=]\\s*([0-9a-zA-Z]{1,16})"),
@@ -454,6 +461,7 @@ fun parseSharedLink(text: String): SharedLinkRef? {
     )
     val pwd = pwdPatterns.firstNotNullOfOrNull { pattern ->
         pattern.find(tail)?.groupValues?.get(1)
+            ?: pattern.find(decodedTail)?.groupValues?.get(1)
             ?: pattern.find(text)?.groupValues?.get(1)
     }.orEmpty()
     return SharedLinkRef(key, pwd)

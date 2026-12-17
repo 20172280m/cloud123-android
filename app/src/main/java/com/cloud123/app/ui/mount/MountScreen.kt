@@ -18,6 +18,7 @@ import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.graphics.Color
 import com.cloud123.app.ui.components.PageScaffold
+import com.cloud123.app.ui.userMessage
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -114,7 +116,7 @@ fun MountScreen(onClose: () -> Unit) {
                 .onFailure { failure ->
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
                     if (request != accountsGeneration) return@onFailure
-                    error = failure.message ?: "WebDAV 账号加载失败"
+                    error = failure.userMessage("WebDAV 账号加载失败")
                     loading = false
                 }
         }
@@ -185,6 +187,7 @@ fun MountScreen(onClose: () -> Unit) {
 
     detail?.let { account ->
         var reveal by remember(account.id) { mutableStateOf(false) }
+        var copyFeedback by remember(account.id) { mutableStateOf("") }
         OverlayDialog(
             show = true,
             title = "WebDAV · ${account.app}",
@@ -206,14 +209,18 @@ fun MountScreen(onClose: () -> Unit) {
                             text = "复制连接信息（含密码）",
                             enabled = account.password.isNotEmpty(),
                             onClick = {
+                            copyFeedback = ""
                             clipboard.setText(AnnotatedString("服务地址：$server\n账号：$passport\n密码：${account.password}"))
-                            toast = "连接信息已复制，请勿分享给他人"
+                            copyFeedback = "连接信息已复制，请勿分享给他人"
                         },
                             colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
                             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             minWidth = 0.dp,
                         )
                         Text("连接信息可访问已授权目录，请妥善保管。", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                    if (copyFeedback.isNotEmpty()) {
+                        Text(copyFeedback, modifier = Modifier.padding(top = Space.xs), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -231,6 +238,7 @@ fun MountScreen(onClose: () -> Unit) {
         }
     }
     revoking?.let { tool ->
+        var revokeError by remember(tool.appId) { mutableStateOf("") }
         OverlayDialog(
             show = true,
             title = "撤销第三方授权",
@@ -239,6 +247,9 @@ fun MountScreen(onClose: () -> Unit) {
             Column(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     Text("撤销「${tool.appName}」后，该应用将不能继续使用此授权访问网盘。此操作不会删除云端文件。")
+                    if (revokeError.isNotEmpty()) {
+                        Text(revokeError, modifier = Modifier.padding(top = Space.sm), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                    }
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.weight(1f)) {
@@ -256,11 +267,12 @@ fun MountScreen(onClose: () -> Unit) {
                             text = if (revokeBusy) "撤销中…" else "撤销授权",
                             enabled = !revokeBusy,
                             onClick = {
+                            revokeError = ""
                             revokeBusy = true
                             scope.launch {
                                 try { AppGraph.mounts.revoke(tool.appId); revoking = null; toast = "授权已撤销"; reloadTools() }
                                 catch (error: kotlinx.coroutines.CancellationException) { throw error }
-                                catch (error: Exception) { toast = error.message ?: "撤销失败" }
+                                catch (error: Exception) { revokeError = error.message ?: "撤销失败" }
                                 finally { revokeBusy = false }
                             }
                         },
@@ -326,17 +338,39 @@ private fun CreateWebdavSheet(initial: WebdavAccount?, onDismiss: () -> Unit, on
     var error by remember { mutableStateOf("") }
     var createOutcomeUnknown by remember(initial?.id) { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
+    var targetLookupGeneration by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
 
     if (picking) {
+        val currentName = target.name.substringAfterLast(" / ").trim().ifBlank { "已选目录" }
+        val startCrumbs = if (target.id.isBlank() || target.id == "0") {
+            listOf(rootCrumb())
+        } else {
+            listOf(rootCrumb(), Crumb(target.id, currentName))
+        }
         MovePickerSheet(
             fileName = "WebDAV 授权目录",
-            startCrumbs = listOf(rootCrumb()),
+            startCrumbs = startCrumbs,
             busy = false,
             serverError = "",
             onDismiss = { picking = false },
             onMove = { id ->
-                target = Crumb(id, if (id == "0") "全部文件" else "已选目录")
+                val request = ++targetLookupGeneration
+                if (id == "0") {
+                    target = Crumb(id, "全部文件")
+                } else {
+                    target = Crumb(id, "正在获取目录名称…")
+                    scope.launch {
+                        val name = try {
+                            AppGraph.files.info(id)?.name?.takeIf { it.isNotBlank() } ?: "已选目录"
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            "已选目录"
+                        }
+                        if (request == targetLookupGeneration && target.id == id) target = Crumb(id, name)
+                    }
+                }
                 picking = false
             },
             title = "选择授权目录",
@@ -455,7 +489,7 @@ private fun PermissionChip(label: String, selected: Boolean, enabled: Boolean = 
 
 @Composable
 private fun ToolAuthorizationList(tools: List<ToolAuthorization>, loading: Boolean, error: String, reload: () -> Unit, revoke: (ToolAuthorization) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(Space.md)) {
+    LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(Space.md)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("已授权第三方应用", modifier = Modifier.weight(1f), fontSize = FontSize.body, color = MiuixTheme.colorScheme.onSurface)
@@ -524,7 +558,7 @@ internal fun MountContent(
             title = "第三方挂载",
             onBack = onClose,
             actions = {
-                Button(
+                if (!toolTab) Button(
                     onClick = onCreate,
                     colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.tertiaryContainer),
                     insideMargin = PaddingValues(horizontal = Space.sm, vertical = 6.dp),
@@ -568,7 +602,7 @@ internal fun MountContent(
                     }
                 }
                 else -> LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                     contentPadding = PaddingValues(horizontal = Space.md, vertical = Space.xs),
                 ) {
                     if (server.isNotBlank() || passport.isNotBlank()) {
@@ -642,7 +676,7 @@ internal fun MountContent(
                                 Spacer(Modifier.width(Space.sm))
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(account.app, fontSize = FontSize.body, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                                        Text(account.app, modifier = Modifier.weight(1f), fontSize = FontSize.body, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Spacer(Modifier.width(Space.xs))
                                         Text(
                                             if (account.permission == 1) "读写" else "只读",
@@ -662,7 +696,7 @@ internal fun MountContent(
                                     }
                                 }
                                 Row(
-                                    modifier = Modifier.width(156.dp),
+                                    modifier = Modifier.weight(1f),
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     TextButton(

@@ -1,5 +1,10 @@
 package com.cloud123.app.data.remote
 
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -29,6 +34,15 @@ class BusinessRequestPolicyTest {
         assertEquals(800L, BusinessRequestPolicy.readNetworkRetryDelayMillis(0))
         assertEquals(1_600L, BusinessRequestPolicy.readNetworkRetryDelayMillis(1))
         assertEquals(3_000L, BusinessRequestPolicy.readNetworkRetryDelayMillis(2))
+    }
+
+    @Test fun retriesOnlyFailuresKnownToHappenBeforeTheRequestIsSent() {
+        assertTrue(BusinessRequestPolicy.retryReadNetwork("GET", 0, UnknownHostException()))
+        assertTrue(BusinessRequestPolicy.retryReadNetwork("GET", 0, ConnectException()))
+        assertTrue(BusinessRequestPolicy.retryReadNetwork("GET", 0, NoRouteToHostException()))
+        assertFalse(BusinessRequestPolicy.retryReadNetwork("GET", 0, SocketTimeoutException()))
+        assertFalse(BusinessRequestPolicy.retryReadNetwork("GET", 0, IOException()))
+        assertFalse(BusinessRequestPolicy.retryReadNetwork("POST", 0, UnknownHostException()))
     }
 
     @Test fun retriesOnlyReadOnceAfterExplicitRateLimit() {

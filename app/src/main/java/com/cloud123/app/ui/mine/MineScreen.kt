@@ -7,7 +7,6 @@ import com.cloud123.app.ui.components.PreferenceIcon
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Ai
 import top.yukonga.miuix.kmp.icon.symbol.Backup
-import top.yukonga.miuix.kmp.icon.symbol.Bookmark
 import top.yukonga.miuix.kmp.icon.symbol.CinematicEffect
 import top.yukonga.miuix.kmp.icon.symbol.Computer
 import top.yukonga.miuix.kmp.icon.symbol.Delete
@@ -19,6 +18,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.icon.symbol.Rocket
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.Share
+import top.yukonga.miuix.kmp.icon.symbol.Tags
 import com.cloud123.app.ui.components.BadgeChip
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
@@ -485,7 +485,7 @@ internal fun MineContent(
                     horizontalArrangement = Arrangement.spacedBy(Space.xxs),
                 ) {
                     QuickEntry(MiuixIcons.Symbol.Favorites, "收藏夹", onClick = onOpenFavorites)
-                    QuickEntry(MiuixIcons.Symbol.Bookmark, "标签", onClick = onOpenTags)
+                    QuickEntry(MiuixIcons.Symbol.Tags, "标签", onClick = onOpenTags)
                     QuickEntry(MiuixIcons.Symbol.Share, "分享", onClick = onOpenShares)
                     QuickEntry(MiuixIcons.Symbol.Delete, "回收站", onClick = onOpenTrash)
                 }

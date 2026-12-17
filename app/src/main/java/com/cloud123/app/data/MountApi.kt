@@ -131,6 +131,12 @@ class MountApi(private val client: OpenApiClient) {
             if (error.code == 0 || error.code == 408 || error.code in 500..599) throw MountCreatePending(error)
             persistPending(pending - key)
             throw error
+        } catch (error: java.io.IOException) {
+            if (com.cloud123.app.data.remote.BusinessRequestPolicy.isRequestNotSent(error)) {
+                persistPending(pending - key)
+                throw error
+            }
+            throw MountCreatePending(error)
         } catch (error: Exception) {
             throw MountCreatePending(error)
         }
