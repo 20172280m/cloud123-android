@@ -40,6 +40,15 @@ data class SharedLinkFile(
 
 data class SharedLinkPage(val files: List<SharedLinkFile>, val nextPage: Int)
 
+internal const val MAX_SHARED_SAVE_ITEMS = 10_000
+
+internal fun sharedSaveRequestOutcomeUnknown(error: ApiException): Boolean =
+    error.code == 0 || error.code == 408 || error.code in 500..599
+
+internal fun sharedSaveSelectionFits(currentCount: Int, additionalCount: Int): Boolean =
+    currentCount >= 0 && additionalCount >= 0 &&
+        currentCount.toLong() + additionalCount.toLong() <= MAX_SHARED_SAVE_ITEMS
+
 /** 分享信息：分享人、到期状态与是否需要提取码。 */
 data class SharedLinkInfo(
     val shareName: String,
@@ -322,6 +331,7 @@ class SharedLinkApi(private val client: OpenApiClient) {
         account: String = com.cloud123.app.core.AccountStorage.namespace,
     ): String {
         require(items.isNotEmpty()) { "请先选择要转存的内容" }
+        require(items.size <= MAX_SHARED_SAVE_ITEMS) { "单次最多转存 $MAX_SHARED_SAVE_ITEMS 项，请分批选择" }
         require(targetFolderId >= 0 && items.all { it.id.toLongOrNull()?.let { id -> id > 0 } == true && it.size >= 0 }) { "转存文件或目标目录信息无效" }
         val body = buildJsonObject {
             put("share_key", ref.shareKey)
@@ -354,7 +364,7 @@ class SharedLinkApi(private val client: OpenApiClient) {
             releaseDefiniteSaveFailure(ref.shareKey, account)
             throw expired
         } catch (error: ApiException) {
-            if (error.code in 500..599 || error.code == 0) throw SaveResultPending("未知", error)
+            if (sharedSaveRequestOutcomeUnknown(error)) throw SaveResultPending("未知", error)
             releaseDefiniteSaveFailure(ref.shareKey, account)
             throw error
         } catch (error: Exception) {

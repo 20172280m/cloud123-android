@@ -35,6 +35,19 @@ class SharedLinkPaginationTest {
         } catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun sharedSaveTimeoutMustKeepTheDuplicateSubmitFence() {
+        assertTrue(sharedSaveRequestOutcomeUnknown(com.cloud123.app.core.ApiException("timeout", 408)))
+        assertTrue(sharedSaveRequestOutcomeUnknown(com.cloud123.app.core.ApiException("server error", 500)))
+        assertFalse(sharedSaveRequestOutcomeUnknown(com.cloud123.app.core.ApiException("rejected", 400)))
+    }
+
+    @Test fun sharedSaveSelectionHasAnOverflowSafeGlobalLimit() {
+        assertTrue(sharedSaveSelectionFits(MAX_SHARED_SAVE_ITEMS - 1, 1))
+        assertFalse(sharedSaveSelectionFits(MAX_SHARED_SAVE_ITEMS, 1))
+        assertFalse(sharedSaveSelectionFits(MAX_SHARED_SAVE_ITEMS, Int.MAX_VALUE))
+        assertFalse(sharedSaveSelectionFits(-1, 1))
+    }
+
     @Test fun acceptsExplicitEmptyLastPage() {
         val data = Json.parseToJsonElement("""{"InfoList":[],"Next":"-1"}""").jsonObject
         val page = parseSharedLinkPage(data, page = 1, limit = 1)

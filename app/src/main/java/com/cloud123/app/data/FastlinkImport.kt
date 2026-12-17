@@ -84,8 +84,60 @@ private val FASTLINK_PREFIXES = listOf(
 private val FASTLINK_HEX_ETAG = Regex("^[0-9a-f]{32}$", RegexOption.IGNORE_CASE)
 private const val MAX_FASTLINK_INPUT_CHARS = 16 * 1024 * 1024
 private const val MAX_FASTLINK_FILES = 10_000
+private const val MAX_FASTLINK_RAW_ENTRIES = 20_000
+private const val MAX_FASTLINK_JSON_TOKENS = MAX_FASTLINK_RAW_ENTRIES * 16
 private const val MAX_FASTLINK_DEPTH = 32
 private const val MAX_SEED_BYTES = 16L * 1024 * 1024
+
+internal class FastlinkExpansionBudget(private val maximum: Int) {
+    init { require(maximum > 0) }
+    private var admitted = 0
+
+    fun admit(): Boolean {
+        if (admitted >= maximum) return false
+        admitted++
+        return true
+    }
+}
+
+internal fun fastlinkRequestOutcomeUnknown(error: ApiException): Boolean =
+    error.code == 0 || error.code == 408 || error.code in 500..599
+
+internal fun fastlinkMkdirFailureIsDefinite(error: ApiException): Boolean =
+    error.code in 400..499 && !fastlinkRequestOutcomeUnknown(error)
+
+/** Reject pathological JSON structure before constructing a full JsonElement tree. */
+internal fun fastlinkJsonExceedsTokenBudget(text: String): Boolean {
+    var tokens = 0
+    var depth = 0
+    var quoted = false
+    var escaped = false
+    for (char in text) {
+        if (quoted) {
+            when {
+                escaped -> escaped = false
+                char == '\\' -> escaped = true
+                char == '"' -> quoted = false
+            }
+            continue
+        }
+        if (char == '"') {
+            quoted = true
+        } else if (char == '{' || char == '[') {
+            depth++
+            if (depth > MAX_FASTLINK_DEPTH) return true
+            tokens++
+            if (tokens > MAX_FASTLINK_JSON_TOKENS) return true
+        } else if (char == '}' || char == ']') {
+            depth--
+            if (depth < 0) return true
+        } else if (char == ',' || char == ':') {
+            tokens++
+            if (tokens > MAX_FASTLINK_JSON_TOKENS) return true
+        }
+    }
+    return false
+}
 
 /** 拒绝绝对路径、控制字符和 ..；清除空段与 .，并限制路径深度。 */
 internal fun cleanImportPath(raw: String): String? {
@@ -125,14 +177,35 @@ fun parseFastlinkInput(input: String): ParsedFastlink {
     require(text.isNotEmpty()) { "请粘贴秒传内容" }
     require(text.length <= MAX_FASTLINK_INPUT_CHARS) { "秒传内容超过16MiB限制" }
 
-    val lines = text.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
-    if (lines.size > 1 && lines.all { line -> FASTLINK_PREFIXES.any { line.startsWith(it.text) } }) {
-        val parsed = lines.map(::parseFastlinkText)
-        return combineParsed(parsed)
+    val lines = text.lineSequence().map(String::trim).filter(String::isNotEmpty)
+    if (lines.firstOrNull()?.let { line -> FASTLINK_PREFIXES.any { line.startsWith(it.text) } } == true) {
+        var count = 0
+        var allFastlink = true
+        for (line in lines) {
+            require(++count <= MAX_FASTLINK_RAW_ENTRIES) { "多条秒传链接超过 $MAX_FASTLINK_RAW_ENTRIES 项上限" }
+            if (FASTLINK_PREFIXES.none { line.startsWith(it.text) }) {
+                allFastlink = false
+                break
+            }
+        }
+        if (allFastlink && count > 1) {
+            val parsed = mutableListOf<ParsedFastlink>()
+            var totalEntries = 0L
+            for (line in lines) {
+                val item = parseFastlinkText(line)
+                totalEntries += item.files.size
+                require(totalEntries <= MAX_FASTLINK_RAW_ENTRIES) {
+                    "合并后的原始秒传条目超过 $MAX_FASTLINK_RAW_ENTRIES 项上限"
+                }
+                parsed += item
+            }
+            return combineParsed(parsed)
+        }
     }
     if (FASTLINK_PREFIXES.any { text.startsWith(it.text) }) return parseFastlinkText(text)
 
     if (text.startsWith('{') || text.startsWith('[')) {
+        require(!fastlinkJsonExceedsTokenBudget(text)) { "秒传 JSON 结构超过支持上限" }
         val root = runCatching { Json.parseToJsonElement(text) }
             .getOrElse { throw IllegalArgumentException("秒传 JSON 格式无效") }
         return parseFastlinkJson(root)
@@ -142,6 +215,7 @@ fun parseFastlinkInput(input: String): ParsedFastlink {
     if (decoded != null) {
         val decodedText = decoded.toString(Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t')
         if (decodedText.startsWith('{') || decodedText.startsWith('[')) {
+            require(!fastlinkJsonExceedsTokenBudget(decodedText)) { "秒传 JSON 结构超过支持上限" }
             val root = runCatching { Json.parseToJsonElement(decodedText) }
                 .getOrElse { throw IllegalArgumentException(".123share 内容不是有效 JSON") }
             return parseFastlinkJson(root)
@@ -173,7 +247,15 @@ private fun parseFastlinkText(text: String): ParsedFastlink {
     }
     val rawEntries = mutableListOf<RawFastlinkEntry>()
     var invalid = 0
-    for (record in body.split('$').filter(String::isNotBlank)) {
+    var recordCount = 0
+    var start = 0
+    while (start <= body.length) {
+        val separator = body.indexOf('$', start)
+        val end = if (separator < 0) body.length else separator
+        val record = body.substring(start, end)
+        start = if (separator < 0) body.length + 1 else separator + 1
+        if (record.isBlank()) continue
+        require(++recordCount <= MAX_FASTLINK_RAW_ENTRIES) { "单条秒传链接超过 $MAX_FASTLINK_RAW_ENTRIES 项上限" }
         val fields = record.split('#', limit = 3)
         if (fields.size < 3) {
             invalid++
@@ -187,6 +269,9 @@ private fun parseFastlinkText(text: String): ParsedFastlink {
 }
 
 private fun combineParsed(parsed: List<ParsedFastlink>): ParsedFastlink {
+    require(parsed.sumOf { it.files.size.toLong() } <= MAX_FASTLINK_RAW_ENTRIES) {
+        "合并后的原始秒传条目超过 $MAX_FASTLINK_RAW_ENTRIES 项上限"
+    }
     val all = parsed.flatMap { it.files }
     val byPath = linkedMapOf<String, FastlinkEntry>()
     val conflicts = mutableSetOf<String>()
@@ -214,6 +299,7 @@ private fun combineParsed(parsed: List<ParsedFastlink>): ParsedFastlink {
 private fun parseFastlinkJson(root: JsonElement): ParsedFastlink {
     if (root is JsonArray) {
         val rows = root
+        require(rows.size <= MAX_FASTLINK_RAW_ENTRIES) { "秒传 JSON 条目超过 $MAX_FASTLINK_RAW_ENTRIES 项上限" }
         if (rows.firstOrNull() is JsonArray) {
             val raw = mutableListOf<RawFastlinkEntry>()
             var invalid = 0
@@ -261,6 +347,7 @@ private fun parseFastlinkJson(root: JsonElement): ParsedFastlink {
 }
 
 private fun parseObjectRows(rows: JsonArray, commonPath: String, base62: Boolean): ParsedFastlink {
+    require(rows.size <= MAX_FASTLINK_RAW_ENTRIES) { "秒传 JSON 条目超过 $MAX_FASTLINK_RAW_ENTRIES 项上限" }
     val objects = rows.mapNotNull { it as? JsonObject }
     var invalid = rows.size - objects.size
     val byId = objects.mapNotNull { item ->
@@ -299,6 +386,7 @@ private fun normalizeFastlinkEntries(
     base62: Boolean,
     commonPath: String = "",
 ): Pair<List<FastlinkEntry>, Int> {
+    require(raw.size <= MAX_FASTLINK_RAW_ENTRIES) { "秒传条目超过 $MAX_FASTLINK_RAW_ENTRIES 项上限" }
     val byPath = linkedMapOf<String, FastlinkEntry>()
     val conflicts = mutableSetOf<String>()
     var invalid = 0
@@ -373,10 +461,18 @@ class FastlinkImporter(
         val seedResults = mutableListOf<FastlinkImportItemResult>()
         val retainedSeeds = mutableListOf<String>()
         val seenSeeds = mutableSetOf<String>()
+        val expansionBudget = FastlinkExpansionBudget(MAX_FASTLINK_FILES)
         var invalid = parsed.invalid
 
         suspend fun expand(entry: FastlinkEntry, depth: Int) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (!expansionBudget.admit()) {
+                seedResults += FastlinkImportItemResult(
+                    entry, FastlinkImportStatus.FAILED,
+                    "展开条目超过 $MAX_FASTLINK_FILES 项限制，已处理项目结果保留；未请求当前项",
+                )
+                return
+            }
             if (!isSeedEntry(entry)) {
                 leaves += entry
                 return
@@ -488,11 +584,12 @@ class FastlinkImporter(
     ): List<FastlinkImportItemResult> {
         if (entries.isEmpty()) return emptyList()
         val folderCache = mutableMapOf<String, String>()
+        val uncertainFolders = mutableSetOf<String>()
         var done = 0
         val output = mutableListOf<FastlinkImportItemResult>()
         for (entry in entries) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val item = importOne(entry, targetFolderId, folderCache)
+            val item = importOne(entry, targetFolderId, folderCache, uncertainFolders)
             output += item
             done++
             onProgress(done, entries.size, entry.fileName)
@@ -504,6 +601,7 @@ class FastlinkImporter(
         entry: FastlinkEntry,
         targetFolderId: String,
         folderCache: MutableMap<String, String>,
+        uncertainFolders: MutableSet<String>,
     ): FastlinkImportItemResult {
         if (!FASTLINK_HEX_ETAG.matches(entry.etag) || entry.size < 0 || cleanImportPath(entry.path) != entry.path) {
             return FastlinkImportItemResult(entry, FastlinkImportStatus.FAILED, "路径、etag 或大小无效，未发起请求")
@@ -514,7 +612,7 @@ class FastlinkImporter(
             return FastlinkImportItemResult(entry, FastlinkImportStatus.FAILED, "文件名含云盘不支持的字符，未发起请求")
         }
         val parentId = try {
-            ensureFolders(targetFolderId, segments.dropLast(1), folderCache)
+            ensureFolders(targetFolderId, segments.dropLast(1), folderCache, uncertainFolders)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: ImportStageException) {
@@ -549,6 +647,7 @@ class FastlinkImporter(
         rootId: String,
         parts: List<String>,
         cache: MutableMap<String, String>,
+        uncertainFolders: MutableSet<String>,
     ): String {
         var parent = rootId
         val path = mutableListOf<String>()
@@ -556,6 +655,12 @@ class FastlinkImporter(
             OrganizeNaming.requireOutput(part)
             path += part
             val key = "$rootId/${path.joinToString("/")}"
+            if (key in uncertainFolders) {
+                throw ImportStageException(
+                    FastlinkImportStatus.UNKNOWN,
+                    "此前创建目录的结果仍不明；本批未再次提交：$part",
+                )
+            }
             val cached = cache[key]
             if (cached != null) {
                 parent = cached
@@ -588,14 +693,18 @@ class FastlinkImporter(
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
+                    uncertainFolders += key
                     throw ImportStageException(FastlinkImportStatus.UNKNOWN, "创建目录结果不明；请检查目标目录后再决定是否重试")
                 }
                 val created = after.filter { it.name == part }
                 when {
                     created.size == 1 && created.single().isFolder -> created.single().id
-                    created.isEmpty() && error is ApiException && error.code in 400..499 ->
+                    created.isEmpty() && error is ApiException && fastlinkMkdirFailureIsDefinite(error) ->
                         throw ImportStageException(FastlinkImportStatus.FAILED, "创建目录失败：${error.message ?: part}", retryable = true)
-                    created.isEmpty() -> throw ImportStageException(FastlinkImportStatus.UNKNOWN, "创建目录结果不明；请检查目标目录后再决定是否重试")
+                    created.isEmpty() -> {
+                        uncertainFolders += key
+                        throw ImportStageException(FastlinkImportStatus.UNKNOWN, "创建目录结果不明；请检查目标目录后再决定是否重试")
+                    }
                     else -> throw ImportStageException(FastlinkImportStatus.FAILED, "目标中同名项目冲突：$part")
                 }
             }
@@ -606,7 +715,7 @@ class FastlinkImporter(
 
     private fun uploadRequestFailure(entry: FastlinkEntry, error: Exception): FastlinkImportItemResult = when (error) {
         is AuthExpiredException -> FastlinkImportItemResult(entry, FastlinkImportStatus.FAILED, error.message.orEmpty(), retryable = true)
-        is ApiException -> if (error.code in 500..599 || error.code == 0) {
+        is ApiException -> if (fastlinkRequestOutcomeUnknown(error)) {
             FastlinkImportItemResult(entry, FastlinkImportStatus.UNKNOWN, "秒传请求结果不明；核对目标目录后再操作（${error.message ?: "网络错误"}）")
         } else {
             FastlinkImportItemResult(entry, FastlinkImportStatus.FAILED, error.message.orEmpty(), retryable = error.code != 5060)

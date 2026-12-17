@@ -53,6 +53,9 @@ import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 
+private const val MAX_VISIBLE_FASTLINK_RESULTS = 100
+private const val FASTLINK_RESULT_PUBLISH_BATCH = 50
+
 internal val FastlinkResultItem.copyable: Boolean
     get() = error.isBlank() && link.isNotBlank() && copyText.isNotBlank()
 
@@ -79,15 +82,22 @@ fun FastlinkSheet(
         error = ""
         results = emptyList()
         progress = if (batch) "正在生成秒传 0/${files.size}…" else "正在生成秒传链接…"
+        val collected = mutableListOf<FastlinkResultItem>()
+        var published = 0
         runCatching {
             AppGraph.fastlink.generate(
                 targets = files,
                 onProgress = { done, total, _ ->
                     progress = if (total > 1) "正在生成秒传 $done/$total…" else "正在生成秒传链接…"
+                    val snapshot = synchronized(collected) {
+                        if (done == total || done - published >= FASTLINK_RESULT_PUBLISH_BATCH) {
+                            published = done
+                            collected.toList()
+                        } else null
+                    }
+                    if (snapshot != null) results = snapshot
                 },
-                onResult = { item ->
-                    results = results + item
-                },
+                onResult = { item -> synchronized(collected) { collected += item } },
             )
         }.onSuccess { all ->
             results = all
@@ -292,7 +302,14 @@ internal fun ColumnScope.FastlinkSheetContent(
                     .heightIn(max = 360.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                results.forEach { item ->
+                if (results.size > MAX_VISIBLE_FASTLINK_RESULTS) {
+                    Text(
+                        "仅显示前 $MAX_VISIBLE_FASTLINK_RESULTS 项；底部复制按钮包含全部成功口令。",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                results.take(MAX_VISIBLE_FASTLINK_RESULTS).forEach { item ->
                     Column(Modifier.fillMaxWidth().padding(vertical = Space.sm)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                             Text(

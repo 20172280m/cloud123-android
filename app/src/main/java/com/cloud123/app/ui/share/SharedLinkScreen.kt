@@ -504,6 +504,8 @@ fun SharedLinkScreen(onClose: () -> Unit) {
             onCheck = { file ->
                 if (selected.containsKey(file.id)) {
                     selected.remove(file.id)
+                } else if (!com.cloud123.app.data.sharedSaveSelectionFits(selected.size, 1)) {
+                    toast = "单次最多勾选 ${com.cloud123.app.data.MAX_SHARED_SAVE_ITEMS} 项，请先取消部分项目"
                 } else {
                     val path = if (searchMode) file.name else (crumbs.drop(1).map { it.second } + file.name).joinToString("/")
                     selected[file.id] = SelectedSharedFile(file, path)
@@ -523,9 +525,14 @@ fun SharedLinkScreen(onClose: () -> Unit) {
                 if (allVisibleSelected) {
                     files.forEach { selected.remove(it.id) }
                 } else {
-                    files.forEach { file ->
-                        val path = if (searchMode) file.name else (crumbs.drop(1).map { it.second } + file.name).joinToString("/")
-                        selected[file.id] = SelectedSharedFile(file, path)
+                    val additional = files.count { it.id !in selected }
+                    if (!com.cloud123.app.data.sharedSaveSelectionFits(selected.size, additional)) {
+                        toast = "单次最多勾选 ${com.cloud123.app.data.MAX_SHARED_SAVE_ITEMS} 项，请先取消部分项目"
+                    } else {
+                        files.forEach { file ->
+                            val path = if (searchMode) file.name else (crumbs.drop(1).map { it.second } + file.name).joinToString("/")
+                            selected[file.id] = SelectedSharedFile(file, path)
+                        }
                     }
                 }
             },

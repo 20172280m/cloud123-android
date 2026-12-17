@@ -11,6 +11,58 @@ class FastlinkImportTest {
     private val etag = "0123456789abcdef0123456789abcdef"
 
     @Test
+    fun seedExpansionBudgetStopsExactlyAtLimit() {
+        val budget = FastlinkExpansionBudget(2)
+        assertTrue(budget.admit())
+        assertTrue(budget.admit())
+        assertTrue(!budget.admit())
+        assertTrue(!budget.admit())
+    }
+
+    @Test
+    fun directoryTimeoutIsNotClassifiedAsDefiniteRejection() {
+        assertTrue(fastlinkRequestOutcomeUnknown(com.cloud123.app.core.ApiException("timeout", 408)))
+        assertTrue(!fastlinkMkdirFailureIsDefinite(com.cloud123.app.core.ApiException("timeout", 408)))
+        assertTrue(fastlinkRequestOutcomeUnknown(com.cloud123.app.core.ApiException("server error", 500)))
+        assertTrue(!fastlinkRequestOutcomeUnknown(com.cloud123.app.core.ApiException("rate limited", 429)))
+        assertTrue(fastlinkMkdirFailureIsDefinite(com.cloud123.app.core.ApiException("bad request", 400)))
+    }
+
+    @Test
+    fun generationTargetLimitMatchesSupportedBatchSize() {
+        assertTrue(fastlinkGenerationTargetCountAllowed(MAX_FASTLINK_GENERATION_TARGETS))
+        assertTrue(!fastlinkGenerationTargetCountAllowed(MAX_FASTLINK_GENERATION_TARGETS + 1))
+        assertTrue(!fastlinkGenerationTargetCountAllowed(-1))
+    }
+
+    @Test
+    fun generationFileBudgetRejectsAggregateOverflowAndReleasesFailedReservation() {
+        val budget = FastlinkGenerationBudget(3)
+        assertTrue(budget.reserve(2))
+        assertTrue(!budget.reserve(2))
+        budget.release(2)
+        assertTrue(budget.reserve(3))
+    }
+
+    @Test
+    fun fastlinkJsonTokenBudgetIgnoresPunctuationInsideStrings() {
+        val text = "{\"note\":\"${",:[{}]".repeat(2_000)}\",\"files\":[]}"
+        assertTrue(!fastlinkJsonExceedsTokenBudget(text))
+    }
+
+    @Test
+    fun fastlinkJsonTokenBudgetRejectsManyNodesBeforeJsonParsing() {
+        val text = "[" + (1..400_000).joinToString(",") + "]"
+        assertTrue(fastlinkJsonExceedsTokenBudget(text))
+    }
+
+    @Test
+    fun fastlinkJsonTokenBudgetRejectsExtremeNestingBeforeParsing() {
+        val text = "[".repeat(65) + "0" + "]".repeat(65)
+        assertTrue(fastlinkJsonExceedsTokenBudget(text))
+    }
+
+    @Test
     fun parsesJsonWithBase62EtagAndCommonPath() {
         val json = """
             {"commonPath":"Series/","usesBase62EtagsInExport":true,

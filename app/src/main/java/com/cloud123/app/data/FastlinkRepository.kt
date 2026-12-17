@@ -7,9 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -23,6 +21,30 @@ import java.math.BigInteger
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+
+internal const val MAX_FASTLINK_GENERATION_TARGETS = 10_000
+internal const val MAX_FASTLINK_GENERATION_FILES = 10_000
+private const val FASTLINK_GENERATION_WORKERS = 3
+
+internal fun fastlinkGenerationTargetCountAllowed(count: Int): Boolean =
+    count in 0..MAX_FASTLINK_GENERATION_TARGETS
+
+internal class FastlinkGenerationBudget(private val maximum: Int) {
+    init { require(maximum > 0) }
+    private var reserved = 0
+
+    @Synchronized fun reserve(count: Int): Boolean {
+        require(count >= 0)
+        if (count > maximum - reserved) return false
+        reserved += count
+        return true
+    }
+
+    @Synchronized fun release(count: Int) {
+        require(count >= 0 && count <= reserved)
+        reserved -= count
+    }
+}
 
 data class FastlinkResultItem(
     val name: String,
@@ -59,6 +81,9 @@ class FastlinkRepository(
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
         onResult: (FastlinkResultItem) -> Unit = {},
     ): List<FastlinkResultItem> {
+        require(fastlinkGenerationTargetCountAllowed(targets.size)) {
+            "单批最多生成 $MAX_FASTLINK_GENERATION_TARGETS 条秒传，请分批选择"
+        }
         // Refresh selected files in batches rather than doing per-file detail calls. Folder children already
         // arrive with etag/size from the paged list response.
         val batchFiles = if (targets.size > 1) {
@@ -66,55 +91,78 @@ class FastlinkRepository(
             if (ids.isEmpty()) emptyMap() else files.filesByIds(ids).associateBy { it.id }
         } else emptyMap()
         return coroutineScope {
-            val limiter = Semaphore(3)
+            val nextIndex = AtomicInteger()
             val done = AtomicInteger()
-            targets.map { file ->
+            val output = arrayOfNulls<FastlinkResultItem>(targets.size)
+            val fileBudget = FastlinkGenerationBudget(MAX_FASTLINK_GENERATION_FILES)
+            val workerCount = minOf(FASTLINK_GENERATION_WORKERS, targets.size)
+            List(workerCount) {
                 async {
-                    val item = limiter.withPermit {
-                        try {
-                val current = if (targets.size > 1 && !file.isFolder) {
-                    batchFiles[file.id] ?: error("${file.name} 已不存在或在回收站，无法生成秒传")
-                } else file
-                val records = mutableListOf<FastlinkFileRecord>()
-                var skipped = 0
-                collect(current, records) { skipped += 1 }
-                if (records.isEmpty()) {
-                    throw IllegalStateException(
-                        if (skipped > 0) "所选项目没有可导出的文件（$skipped 个文件缺少有效校验值）"
-                        else "所选项目没有可导出的文件",
-                    )
-                }
-                val seedName = "${cleanPathPart(current.name).ifBlank { "123FastLink_Export" }}.123fastlink.json"
-                val seedJson = buildSeedJson(records)
-                val seed = uploadSeed(seedName, seedJson)
-                val link = buildLink(
-                    FastlinkFileRecord(
-                        path = seedName,
-                        fileName = seedName,
-                        etag = seed.etag,
-                        size = seed.size,
-                    ),
-                )
-                FastlinkResultItem(
-                    name = current.name,
-                    link = link,
-                    copyText = "🎬：${current.name}\n🔗：$link",
-                )
-            } catch (error: kotlinx.coroutines.CancellationException) { throw error
-            } catch (error: Exception) {
-                FastlinkResultItem(
-                    name = file.name,
-                    link = "",
-                    copyText = "",
-                    error = error.message?.takeIf { it.isNotBlank() } ?: "生成失败",
-                )
-            }
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val index = nextIndex.getAndIncrement()
+                        if (index >= targets.size) break
+                        val file = targets[index]
+                        var reservedRecords = 0
+                        val item = try {
+                            val current = if (targets.size > 1 && !file.isFolder) {
+                                batchFiles[file.id] ?: error("${file.name} 已不存在或在回收站，无法生成秒传")
+                            } else file
+                            val records = mutableListOf<FastlinkFileRecord>()
+                            var skipped = 0
+                            collect(current, records) { skipped += 1 }
+                            if (records.isEmpty()) {
+                                throw IllegalStateException(
+                                    if (skipped > 0) "所选项目没有可导出的文件（$skipped 个文件缺少有效校验值）"
+                                    else "所选项目没有可导出的文件",
+                                )
+                            }
+                            if (!fileBudget.reserve(records.size)) {
+                                throw IllegalStateException(
+                                    "本批秒传生成累计超过 $MAX_FASTLINK_GENERATION_FILES 个文件，请分批选择",
+                                )
+                            }
+                            reservedRecords = records.size
+                            val seedName = "${cleanPathPart(current.name).ifBlank { "123FastLink_Export" }}.123fastlink.json"
+                            val seedJson = buildSeedJson(records)
+                            val seed = uploadSeed(seedName, seedJson)
+                            val link = buildLink(
+                                FastlinkFileRecord(
+                                    path = seedName,
+                                    fileName = seedName,
+                                    etag = seed.etag,
+                                    size = seed.size,
+                                ),
+                            )
+                            val result = FastlinkResultItem(
+                                name = current.name,
+                                link = link,
+                                copyText = "🎬：${current.name}\n🔗：$link",
+                            )
+                            // Successful seed output consumes this batch's file budget.
+                            reservedRecords = 0
+                            result
+                        } catch (error: kotlinx.coroutines.CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            FastlinkResultItem(
+                                name = file.name,
+                                link = "",
+                                copyText = "",
+                                error = error.message?.takeIf { it.isNotBlank() } ?: "生成失败",
+                            )
+                        } finally {
+                            if (reservedRecords > 0) fileBudget.release(reservedRecords)
+                        }
+                        output[index] = item
+                        onResult(item)
+                        val completed = done.incrementAndGet()
+                        onProgress(completed, targets.size, file.name)
+                        if (completed % 16 == 0) kotlinx.coroutines.yield()
                     }
-                    onResult(item)
-                    onProgress(done.incrementAndGet(), targets.size, file.name)
-                    item
                 }
             }.awaitAll()
+            output.map { it ?: error("秒传生成任务未返回结果") }
         }
     }
 
