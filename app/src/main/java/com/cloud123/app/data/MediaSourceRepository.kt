@@ -60,25 +60,43 @@ object MediaSourceRepository {
      * 解析失败时按 fileId 重新取元数据再换直链，不要求用户重新扫库。
      * forceRefresh 用于播放 IO 失败后绕过可能已失效的列表直链。
      */
-    suspend fun freshDownloadUrl(file: PanFile, forceRefresh: Boolean = false): String {
-        if (!forceRefresh) file.downloadUrl.takeIf(::isDirectMediaUrl)?.let { return it }
+    suspend fun freshDownloadUrl(file: PanFile, forceRefresh: Boolean = false): String =
+        playbackUrls(file, forceRefresh).first()
+
+    /**
+     * 播放候选直链，按可靠性排序：列表/详情的 https 直链在前（扫库后能播的就是它），
+     * download_info 调度节点在后。真机出现过缓存曲目只有调度节点时播放失败、重新扫库
+     * 拿到列表直链才恢复，所以不能只靠 download_info 一个地址。
+     */
+    suspend fun playbackUrls(file: PanFile, forceRefresh: Boolean = false): List<String> {
+        val urls = linkedSetOf<String>()
+        if (!forceRefresh) file.downloadUrl.takeIf(::isDirectMediaUrl)?.let(urls::add)
         var failure: Exception? = null
-        if (!forceRefresh && file.etag.isNotBlank() && file.s3KeyFlag.isNotBlank()) {
-            try { return downloadInfo(file) }
+        var current: PanFile? = null
+        if (urls.isEmpty() || forceRefresh) {
+            current = try {
+                AppGraph.files.info(file.id)?.takeIf { it.id == file.id && !it.trashed && !it.isFolder }
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) { failure = error; null }
+            current?.downloadUrl?.takeIf(::isDirectMediaUrl)?.let(urls::add)
+        }
+        if (urls.isEmpty() && file.parentId.isNotBlank()) {
+            // 详情不带直链时列同目录取列表直链，和重新扫库拿到的是同一种地址。
+            try {
+                listAllEntries(file.parentId).firstOrNull { it.id == file.id }
+                    ?.downloadUrl?.takeIf(::isDirectMediaUrl)?.let(urls::add)
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) { failure = failure ?: error }
+        }
+        val meta = current?.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
+            ?: file.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
+        if (meta != null) {
+            try { urls += downloadCandidates(meta) }
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-            catch (error: Exception) { failure = error }
+            catch (error: Exception) { failure = failure ?: error }
         }
-        val current = try {
-            AppGraph.files.info(file.id)?.takeIf { it.id == file.id && !it.trashed && !it.isFolder }
-        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-        catch (error: Exception) { failure = failure ?: error; null }
-        if (current != null) {
-            current.downloadUrl.takeIf(::isDirectMediaUrl)?.let { return it }
-            if (current.etag.isNotBlank() && current.s3KeyFlag.isNotBlank()) return downloadInfo(current)
-        }
-        // 元数据刷新没拿到新字段时，最后再试一次原文件信息。
-        if (file.etag.isNotBlank() && file.s3KeyFlag.isNotBlank()) return downloadInfo(file)
-        throw failure ?: ApiException("找不到原文件，请检查文件是否已删除")
+        if (urls.isEmpty()) throw failure ?: ApiException("找不到原文件，请检查文件是否已删除")
+        return urls.toList()
     }
 
     /** 保留所有合法调度节点供下载失败时切换；不把缩略图当原文件。 */
@@ -98,7 +116,11 @@ object MediaSourceRepository {
             ?: throw ApiException("下载信息未返回数据")
         val path = data.stringOfKeys("downloadPath", "DownloadPath")
         if (path.isEmpty()) throw ApiException("下载信息未返回直链")
-        if (isDirectMediaUrl(path)) return listOf(path)
+        if (isDirectMediaUrl(path)) {
+            return if (path.startsWith("http://")) {
+                listOf("https://" + path.removePrefix("http://"), path)
+            } else listOf(path)
+        }
         val list = (data["dispatchList"] ?: data["DispatchList"]) as? JsonArray ?: JsonArray(emptyList())
         val urls = list.mapNotNull { element ->
             val item = element as? JsonObject ?: return@mapNotNull null
@@ -106,7 +128,12 @@ object MediaSourceRepository {
             if (prefix.isEmpty()) null else "$prefix/${path.trimStart('/')}".takeIf(::isDirectMediaUrl)
         }.distinct().take(16)
         if (urls.isEmpty()) throw ApiException("下载信息未返回节点")
-        return urls
+        // 明文 http 节点会被系统网络策略拦截（播放器直接 IO 失败），https 优先，
+        // 只有 http 时先试同主机 https 再回退原地址。
+        val https = urls.filter { it.startsWith("https://") }
+        val upgraded = urls.filter { it.startsWith("http://") }
+            .map { "https://" + it.removePrefix("http://") }
+        return (https + upgraded + urls).distinct()
     }
 
     /** 同目录列举：失败不阻断起播（字幕与选集都是增强能力）。 */

@@ -33,7 +33,9 @@ class MusicService : Service() {
     private lateinit var session: MediaSession
     private var active: Song? = null
     private var requested = true
-    private var loadAttempt = 0
+    private var candidates: List<String> = emptyList()
+    private var candidateIndex = 0
+    private var readySignal: CompletableDeferred<Unit>? = null
     private val channel = "cloud123_music_playback"
     private val notificationId = 12304
     private val sessionActions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
@@ -56,8 +58,13 @@ class MusicService : Service() {
             isActive = true
         }
         startForeground(notificationId, notification())
-        val http = OkHttpDataSource.Factory(AppGraph.http).setDefaultRequestProperties(
-            DeviceIdentity.headers() + mapOf("Referer" to "https://www.123pan.com/", "Accept" to "*/*"))
+        // 播放专用客户端：接口的 20 秒读超时对慢速 CDN 流太短，拉长并禁止 gzip 改写流。
+        val playbackHttp = AppGraph.http.newBuilder()
+            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build()
+        val http = OkHttpDataSource.Factory(playbackHttp).setDefaultRequestProperties(
+            DeviceIdentity.headers() + mapOf(
+                "Referer" to "https://www.123pan.com/", "Accept" to "*/*",
+                "Accept-Encoding" to "identity"))
         player = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -69,7 +76,11 @@ class MusicService : Service() {
                     when (playbackState) {
                         Player.STATE_ENDED -> Deck.skip(1, automatic = true)
                         Player.STATE_BUFFERING -> Deck.loading = true
-                        Player.STATE_READY -> { Deck.loading = false; publish() }
+                        Player.STATE_READY -> {
+                            Deck.loading = false
+                            readySignal?.complete(Unit)
+                            publish()
+                        }
                     }
                 }
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -79,10 +90,11 @@ class MusicService : Service() {
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     val song = active ?: return
-                    // IO 错误多为临时直链失效：刷新元数据换直链重试一次，不要求重新扫库。
-                    if (loadAttempt == 0 && error.errorCode in 2000..2999) {
-                        load(song, refresh = true)
-                    } else fail("播放失败，检查网络或音频格式后重试")
+                    // IO 错误多为直链节点失效：逐个换候选直链重试，不要求重新扫库。
+                    if (error.errorCode in 2000..2999 && candidateIndex + 1 < candidates.size) {
+                        candidateIndex++
+                        startPlayback(song, candidates[candidateIndex])
+                    } else fail("播放失败，检查网络或音频格式后重试（${error.errorCodeName}）")
                 }
             })
         }
@@ -112,8 +124,10 @@ class MusicService : Service() {
         return START_NOT_STICKY
     }
 
-    internal fun load(song: Song, refresh: Boolean = false) {
-        loadAttempt = if (refresh) loadAttempt + 1 else 0
+    internal fun load(song: Song) {
+        candidates = emptyList()
+        candidateIndex = 0
+        readySignal = CompletableDeferred()
         trackJob?.cancel()
         active = null
         player.stop()
@@ -127,15 +141,14 @@ class MusicService : Service() {
         trackJob = scope.launch {
             try {
                 val token = AppGraph.auth.requireToken()
-                val url = MediaSourceRepository.freshDownloadUrl(song.file, forceRefresh = refresh)
+                candidates = MediaSourceRepository.playbackUrls(song.file)
                 ensureActive()
                 AppGraph.auth.ensureCurrent(token)
-                // Signed CDN URLs need not end in .flac. Use the actual filename, not the URL suffix.
-                player.setMediaItem(MediaItem.Builder().setUri(url)
-                    .setMimeType(MusicFormats.playbackMimeType(song.file.name)).build())
-                player.prepare()
-                player.playWhenReady = requested
+                val url = candidates.first()
+                startPlayback(song, url)
                 val tagsJob = async {
+                    // 等播放器先拿到流再读标签，避免和播放抢同一签名直链的连接。
+                    withTimeoutOrNull(8_000) { readySignal?.await() }
                     AudioTagRepository.read(song.file, url).also { Deck.tags = it; publish() }
                 }
                 Deck.lyrics = try {
@@ -155,6 +168,18 @@ class MusicService : Service() {
                 Deck.readingLyrics = false
             } catch (e: CancellationException) { throw e } catch (_: Exception) { fail("无法读取音频，请稍后重试") }
         }
+    }
+
+    private fun startPlayback(song: Song, url: String) {
+        Deck.loading = true
+        Deck.error = ""
+        player.stop()
+        player.clearMediaItems()
+        // Signed CDN URLs need not end in .flac. Use the actual filename, not the URL suffix.
+        player.setMediaItem(MediaItem.Builder().setUri(url)
+            .setMimeType(MusicFormats.playbackMimeType(song.file.name)).build())
+        player.prepare()
+        player.playWhenReady = requested
     }
 
     private fun fail(message: String) {
