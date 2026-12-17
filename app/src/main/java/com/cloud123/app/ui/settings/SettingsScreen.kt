@@ -298,6 +298,22 @@ internal fun SettingsContent(
                 PreferenceEntry(MiuixIcons.Symbol.Info, "隐私说明", onClick = onOpenPrivacy)
                 PreferenceEntry(MiuixIcons.Symbol.Info, "第三方许可", onClick = onOpenLicenses)
                 PreferenceEntry(MiuixIcons.Symbol.Info, "版本", BuildConfig.VERSION_NAME)
+                val context = LocalContext.current
+                PreferenceEntry(
+                    MiuixIcons.Symbol.Info,
+                    "GitHub 仓库",
+                    "github.com/ssabv/cloud123-android",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse("https://github.com/ssabv/cloud123-android"),
+                                ),
+                            )
+                        }
+                    },
+                )
                 BasicComponent(
                     title = "检查更新",
                     enabled = !checkingUpdate,
