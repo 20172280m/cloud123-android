@@ -59,6 +59,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -145,6 +147,27 @@ private fun CircleButton(onClick: () -> Unit, content: @Composable () -> Unit) {
     }
 }
 
+private fun fittedImagePanBounds(imageSize: IntSize, containerSize: IntSize, scale: Float): Offset {
+    if (imageSize.width <= 0 || imageSize.height <= 0 || containerSize.width <= 0 || containerSize.height <= 0) {
+        return Offset.Zero
+    }
+    val fitScale = minOf(
+        containerSize.width.toFloat() / imageSize.width,
+        containerSize.height.toFloat() / imageSize.height,
+    )
+    val fittedWidth = imageSize.width * fitScale * scale
+    val fittedHeight = imageSize.height * fitScale * scale
+    return Offset(
+        x = ((fittedWidth - containerSize.width) / 2f).coerceAtLeast(0f),
+        y = ((fittedHeight - containerSize.height) / 2f).coerceAtLeast(0f),
+    )
+}
+
+private fun boundedImageOffset(offset: Offset, bounds: Offset): Offset = Offset(
+    x = offset.x.coerceIn(-bounds.x, bounds.x),
+    y = offset.y.coerceIn(-bounds.y, bounds.y),
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ImageSlide(
@@ -174,6 +197,8 @@ private fun ImageSlide(
     val context = LocalContext.current
     var scale by remember(file.id) { mutableFloatStateOf(1f) }
     var offset by remember(file.id) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember(file.id) { mutableStateOf(IntSize.Zero) }
+    var imageSize by remember(file.id) { mutableStateOf(IntSize.Zero) }
     var attempt by remember(file.id) { mutableIntStateOf(0) }
     LaunchedEffect(scale) { onZoomChanged(scale > 1.01f) }
 
@@ -199,7 +224,10 @@ private fun ImageSlide(
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
         val next = (scale * zoomChange).coerceIn(1f, 6f)
         scale = next
-        offset = if (next <= 1f) Offset.Zero else offset + panChange
+        offset = if (next <= 1f) Offset.Zero else boundedImageOffset(
+            offset + panChange,
+            fittedImagePanBounds(imageSize, containerSize, next),
+        )
     }
     val cacheKey = fileImageCacheKey(
         file = file,
@@ -233,6 +261,14 @@ private fun ImageSlide(
                 )
             }
         },
+        onSuccess = { state ->
+            val drawable = state.result.drawable
+            if (drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
+                val size = IntSize(drawable.intrinsicWidth, drawable.intrinsicHeight)
+                imageSize = size
+                offset = boundedImageOffset(offset, fittedImagePanBounds(size, containerSize, scale))
+            }
+        },
         error = {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -249,6 +285,10 @@ private fun ImageSlide(
         },
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged {
+                containerSize = it
+                offset = boundedImageOffset(offset, fittedImagePanBounds(imageSize, it, scale))
+            }
             .graphicsLayer(
                 scaleX = scale,
                 scaleY = scale,
@@ -310,7 +350,9 @@ private fun LivePhotoStage(file: PanFile, onClose: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (player != null && error.isEmpty()) AndroidView(
             factory = { PlayerView(it).apply { useController = false } },
-            update = { it.player = player }, modifier = Modifier.fillMaxSize(),
+            update = { it.player = player },
+            onRelease = { it.player = null },
+            modifier = Modifier.fillMaxSize(),
         ) else if (error.isEmpty()) CircularProgressIndicator(
             colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.onPrimary),
         )

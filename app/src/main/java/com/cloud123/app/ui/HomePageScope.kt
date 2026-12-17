@@ -26,7 +26,11 @@ internal fun HomePageScope(active: Boolean, content: @Composable () -> Unit) {
     val parent = LocalLifecycleOwner.current
     val owner = remember(parent) { HomePageOwner() }
     DisposableEffect(owner) {
-        onDispose { owner.registry.currentState = Lifecycle.State.DESTROYED }
+        onDispose {
+            if (owner.registry.currentState != Lifecycle.State.INITIALIZED) {
+                owner.registry.currentState = Lifecycle.State.DESTROYED
+            }
+        }
     }
     DisposableEffect(parent, owner, active) {
         val observer = LifecycleEventObserver { _, _ -> owner.update(parent.lifecycle.currentState, active) }

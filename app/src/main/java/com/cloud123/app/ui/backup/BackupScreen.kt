@@ -69,77 +69,112 @@ fun BackupScreen(onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val account = remember { com.cloud123.app.core.AccountStorage.namespace }
-    val token = remember { com.cloud123.app.AppGraph.auth.currentTokenOrNull() } ?: return
+    val token = remember { com.cloud123.app.AppGraph.auth.currentTokenOrNull() }
+    if (token == null) {
+        androidx.compose.runtime.LaunchedEffect(Unit) { onClose() }
+        return
+    }
     var status by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<BackupStore.Document?>(null) }
     var pendingName by remember { mutableStateOf("") }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null) {
+            busy = false
+            return@rememberLauncherForActivityResult
+        }
+        busy = true
         scope.launch {
-            runCatching {
-                val text = withContext(Dispatchers.IO) {
-                    com.cloud123.app.AppGraph.auth.ensureCurrent(token)
-                    BackupStore.export(context, account)
-                }
-                withContext(Dispatchers.IO) {
-                    com.cloud123.app.AppGraph.auth.ensureCurrent(token)
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-                        ?: throw IllegalStateException("无法写入备份文件")
-                }
-            }.onSuccess { status = "已导出备份文件" }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "导出失败" }
+            try {
+                runCatching {
+                    val text = withContext(Dispatchers.IO) {
+                        com.cloud123.app.AppGraph.auth.ensureCurrent(token)
+                        BackupStore.export(context, account)
+                    }
+                    withContext(Dispatchers.IO) {
+                        com.cloud123.app.AppGraph.auth.ensureCurrent(token)
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                            ?: throw IllegalStateException("无法写入备份文件")
+                    }
+                }.onSuccess { status = "已导出备份文件" }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "导出失败" }
+            } finally {
+                busy = false
+            }
         }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null) {
+            busy = false
+            return@rememberLauncherForActivityResult
+        }
+        busy = true
         scope.launch {
-            runCatching {
-                val text = withContext(Dispatchers.IO) {
-                    val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
-                    com.cloud123.app.AppGraph.auth.ensureCurrent(token)
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        val output = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            job.ensureActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            require(output.size() + read <= BackupStore.MAX_BACKUP_BYTES) { "备份文件超过 32 MB 上限" }
-                            output.write(buffer, 0, read)
-                        }
-                        output.toString("UTF-8")
-                    } ?: throw IllegalStateException("无法读取备份文件")
-                }
-                withContext(Dispatchers.IO) { BackupStore.parse(text) }
-            }.onSuccess {
-                pending = it
-                pendingName = uri.lastPathSegment.orEmpty()
-                error = ""
-            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "导入失败" }
+            try {
+                runCatching {
+                    val text = withContext(Dispatchers.IO) {
+                        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
+                        com.cloud123.app.AppGraph.auth.ensureCurrent(token)
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val output = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                job.ensureActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                require(output.size() + read <= BackupStore.MAX_BACKUP_BYTES) { "备份文件超过 32 MB 上限" }
+                                output.write(buffer, 0, read)
+                            }
+                            output.toString("UTF-8")
+                        } ?: throw IllegalStateException("无法读取备份文件")
+                    }
+                    withContext(Dispatchers.IO) { BackupStore.parse(text) }
+                }.onSuccess {
+                    pending = it
+                    pendingName = uri.lastPathSegment.orEmpty()
+                    error = ""
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "导入失败" }
+            } finally {
+                busy = false
+            }
         }
     }
 
     BackupContent(
         status = status,
         error = error,
-        onClose = onClose,
+        onClose = { if (!busy) onClose() },
         onExport = {
+            if (busy) return@BackupContent
             error = ""
             status = ""
             val name = "123云盘备份-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date()) + ".json"
-            exportLauncher.launch(name)
+            busy = true
+            try {
+                exportLauncher.launch(name)
+            } catch (failure: Exception) {
+                busy = false
+                error = failure.message ?: "无法打开文件选择器"
+            }
         },
         onImport = {
+            if (busy) return@BackupContent
             error = ""
             status = ""
-            importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            busy = true
+            try {
+                importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            } catch (failure: Exception) {
+                busy = false
+                error = failure.message ?: "无法打开文件选择器"
+            }
         },
     )
 
     pending?.let { document ->
-        OverlayDialog(show = true, title = "确认还原备份", onDismissRequest = { pending = null }) {
+        OverlayDialog(show = true, title = "确认还原备份", onDismissRequest = { if (!busy) pending = null }) {
             Column(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -176,19 +211,25 @@ fun BackupScreen(onClose: () -> Unit) {
                         TextButton(modifier = Modifier.fillMaxWidth(), 
                             text = "覆盖还原",
                             onClick = {
+                            if (busy) return@TextButton
                             val restoring = document
                             pending = null
+                            busy = true
                             scope.launch {
-                                status = "正在还原…"
-                                runCatching {
-                                    com.cloud123.app.AppGraph.mediaLibraryScan.stopAndJoin()
-                                    withContext(Dispatchers.IO) {
-                                        com.cloud123.app.AppGraph.auth.ensureCurrent(token)
-                                        BackupStore.apply(context, restoring, account)
+                                try {
+                                    status = "正在还原…"
+                                    runCatching {
+                                        com.cloud123.app.AppGraph.mediaLibraryScan.stopAndJoin()
+                                        withContext(Dispatchers.IO) {
+                                            com.cloud123.app.AppGraph.auth.ensureCurrent(token)
+                                            BackupStore.apply(context, restoring, account)
+                                        }
                                     }
+                                        .onSuccess { status = "已还原 ${restoring.totalEntries} 项设置${if (restoring.warnings.isNotEmpty()) "（部分内容未导入，见导入预览）" else ""}；浏览和整理页面如仍显示旧状态，请重新打开页面"; error = "" }
+                                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "还原失败"; status = "" }
+                                } finally {
+                                    busy = false
                                 }
-                                    .onSuccess { status = "已还原 ${restoring.totalEntries} 项设置${if (restoring.warnings.isNotEmpty()) "（部分内容未导入，见导入预览）" else ""}；浏览和整理页面如仍显示旧状态，请重新打开页面"; error = "" }
-                                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "还原失败"; status = "" }
                             }
                         },
                             colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),

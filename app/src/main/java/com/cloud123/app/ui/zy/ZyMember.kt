@@ -72,6 +72,8 @@ internal class ZyMember {
     private var memberReloadAt = 0L
     private var openAuthAfterLoad = false
     internal var verifyAfterLoad = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var checkTimeoutRunnable: Runnable? = null
 
     /**
      * 站点 WordPress 表单登录（/zy-admin）实测是坏的：账号密码正确也只 302
@@ -196,10 +198,15 @@ internal class ZyMember {
 
     internal fun disposePage() {
         val browser = page ?: return
+        checkTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        checkTimeoutRunnable = null
+        checkSerial++
         // Flush the WebView-managed site session before the screen drops this instance.
         runCatching { CookieManager.getInstance().flush() }
         page = null
         browser.stopLoading()
+        browser.webViewClient = WebViewClient()
+        browser.loadUrl("about:blank")
         (browser.parent as? ViewGroup)?.removeView(browser)
         browser.destroy()
     }
@@ -256,8 +263,9 @@ internal class ZyMember {
         val serial = ++checkSerial
         if (!silent) status = "正在确认登录状态…"
         checking = true
-        val handler = Handler(Looper.getMainLooper())
+        checkTimeoutRunnable?.let(mainHandler::removeCallbacks)
         val timeout = Runnable {
+            checkTimeoutRunnable = null
             if (page === view && serial == checkSerial) {
                 checkSerial++
                 checking = false
@@ -265,10 +273,12 @@ internal class ZyMember {
                 status = "检查超时，请刷新官网后重试"
             }
         }
-        handler.postDelayed(timeout, LOGIN_CHECK_TIMEOUT_MS)
+        checkTimeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, LOGIN_CHECK_TIMEOUT_MS)
         try {
             view.evaluateJavascript(LOGIN_CHECK_SCRIPT) { result ->
-                handler.removeCallbacks(timeout)
+                mainHandler.removeCallbacks(timeout)
+                if (checkTimeoutRunnable === timeout) checkTimeoutRunnable = null
                 if (page !== view || serial != checkSerial) return@evaluateJavascript
                 checking = false
                 when (result) {
@@ -301,7 +311,8 @@ internal class ZyMember {
                 }
             }
         } catch (_: Exception) {
-            handler.removeCallbacks(timeout)
+            mainHandler.removeCallbacks(timeout)
+            if (checkTimeoutRunnable === timeout) checkTimeoutRunnable = null
             if (page === view && serial == checkSerial) {
                 checking = false
                 ready = false
@@ -562,7 +573,10 @@ private fun ZyMemberLoginDialog(member: ZyMember) {
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun obtainMemberPage(context: Context, member: ZyMember): WebView {
-    member.page?.let { return it }
+    member.page?.let { existing ->
+        (existing.parent as? ViewGroup)?.removeView(existing)
+        return existing
+    }
     val cookies = CookieManager.getInstance().apply { setAcceptCookie(true) }
     return WebView(context).apply {
         member.page = this

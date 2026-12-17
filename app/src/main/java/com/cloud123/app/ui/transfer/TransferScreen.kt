@@ -525,28 +525,32 @@ internal fun DownloadList(
         EmptyTransfer("暂无下载任务", "在文件列表三点菜单中选择「下载」")
         return
     }
-    val groups = snapshots.groupBy { it.section }
-    val active = groups[TransferSection.ACTIVE].orEmpty()
-    val needsAttention = groups[TransferSection.ATTENTION].orEmpty()
-    val done = groups[TransferSection.DONE].orEmpty()
+    val (active, needsAttention, done) = remember(snapshots) {
+        val groups = snapshots.groupBy { it.section }
+        Triple(
+            groups[TransferSection.ACTIVE].orEmpty(),
+            groups[TransferSection.ATTENTION].orEmpty(),
+            groups[TransferSection.DONE].orEmpty(),
+        )
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = Space.md, end = Space.md, bottom = bottomClearance),
     ) {
         if (active.isNotEmpty()) {
-            item { GroupHeader("进行中 ${active.size}") }
-            items(active, key = { it.id }) { task ->
+            item(key = "dl_header_active", contentType = "header") { GroupHeader("进行中 ${active.size}") }
+            items(active, key = { it.id }, contentType = { "download" }) { task ->
                 DownloadRow(task, onCancel, onPause, onRetry, onVerify, onOpen)
             }
         }
         if (needsAttention.isNotEmpty()) {
-            item { GroupHeader("待处理 ${needsAttention.size}") }
-            items(needsAttention, key = { it.id }) { task ->
+            item(key = "dl_header_attention", contentType = "header") { GroupHeader("待处理 ${needsAttention.size}") }
+            items(needsAttention, key = { it.id }, contentType = { "download" }) { task ->
                 DownloadRow(task, onCancel, onPause, onRetry, onVerify, onOpen)
             }
         }
         if (done.isNotEmpty()) {
-            item {
+            item(key = "dl_header_done", contentType = "header") {
                 GroupHeader("已完成 ${done.size}") {
                     TextButton(
                         text = "清除完成记录",
@@ -562,7 +566,7 @@ internal fun DownloadList(
                     )
                 }
             }
-            items(done, key = { it.id }) { task ->
+            items(done, key = { it.id }, contentType = { "download" }) { task ->
                 DownloadRow(task, onCancel, onPause, onRetry, onVerify, onOpen)
             }
         }
@@ -700,29 +704,33 @@ internal fun UploadTasks(
     onRemove: (Long) -> Unit,
     onClear: () -> Unit,
 ) {
-    val groups = tasks.groupBy { it.section }
-    val active = groups[TransferSection.ACTIVE].orEmpty()
-    val attention = groups[TransferSection.ATTENTION].orEmpty()
-    val done = groups[TransferSection.DONE].orEmpty()
+    val (active, attention, done) = remember(tasks) {
+        val groups = tasks.groupBy { it.section }
+        Triple(
+            groups[TransferSection.ACTIVE].orEmpty(),
+            groups[TransferSection.ATTENTION].orEmpty(),
+            groups[TransferSection.DONE].orEmpty(),
+        )
+    }
     val hasFailures = attention.any { it.phase == UploadPhase.ERROR }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = Space.md, end = Space.md, bottom = bottomClearance),
     ) {
         if (active.isNotEmpty()) {
-            item { GroupHeader("进行中 ${active.size}") }
-            items(active, key = { it.id }) { task ->
+            item(key = "up_header_active", contentType = "header") { GroupHeader("进行中 ${active.size}") }
+            items(active, key = { it.id }, contentType = { "upload" }) { task ->
                 UploadRow(task, retryAvailable = canRetry(task.id), onRetry = { onRetry(task.id) }, onConflict = { onConflict(task.id, it) }) { onPause(task.id) }
             }
         }
         if (attention.isNotEmpty()) {
-            item { GroupHeader("待处理 ${attention.size}") }
-            items(attention, key = { it.id }) { task ->
+            item(key = "up_header_attention", contentType = "header") { GroupHeader("待处理 ${attention.size}") }
+            items(attention, key = { it.id }, contentType = { "upload" }) { task ->
                 UploadRow(task, retryAvailable = canRetry(task.id), onRetry = { onRetry(task.id) }, onConflict = { onConflict(task.id, it) }) { onRemove(task.id) }
             }
         }
         if (done.isNotEmpty() || hasFailures) {
-            item {
+            item(key = "up_header_done", contentType = "header") {
                 GroupHeader(if (done.isEmpty()) "" else "已完成 ${done.size}") {
                     TextButton(
                         text = when {
@@ -742,7 +750,7 @@ internal fun UploadTasks(
                     )
                 }
             }
-            items(done, key = { it.id }) { task ->
+            items(done, key = { it.id }, contentType = { "upload" }) { task ->
                 UploadRow(task, retryAvailable = canRetry(task.id), onRetry = { onRetry(task.id) }, onConflict = { onConflict(task.id, it) }) { onRemove(task.id) }
             }
         }

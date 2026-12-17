@@ -22,7 +22,8 @@ internal fun RetainedHomePages(
     modifier: Modifier = Modifier,
     page: @Composable (index: Int, active: Boolean) -> Unit,
 ) {
-    val initialized = remember(accountKey) { mutableStateListOf(activePage) }
+    val coercedActive = activePage.coerceIn(0, 3)
+    val initialized = remember(accountKey) { mutableStateListOf(coercedActive) }
 
     // Give the initial page its first frame before starting low-priority, staggered composition.
     LaunchedEffect(accountKey) {
@@ -37,23 +38,24 @@ internal fun RetainedHomePages(
         }
     }
 
-    SideEffect { if (activePage !in initialized) initialized.add(activePage) }
+    SideEffect { if (coercedActive !in initialized) initialized.add(coercedActive) }
 
     Layout(
         modifier = modifier,
         content = {
             for (index in 0..3) {
                 // A direct tap bypasses the warm-up queue, even before SideEffect runs.
-                if (index in initialized || index == activePage) {
+                if (index in initialized || index == coercedActive) {
                     key(accountKey, index) {
-                        Box(Modifier.layoutId(index)) { page(index, index == activePage) }
+                        Box(Modifier.layoutId(index)) { page(index, index == coercedActive) }
                     }
                 }
             }
         },
     ) { measurables, constraints ->
         // No alpha stacking: hidden children are neither measured nor placed/drawn.
-        val active = measurables.first { it.layoutId == activePage }.measure(constraints)
+        val target = measurables.firstOrNull { it.layoutId == coercedActive } ?: measurables.first()
+        val active = target.measure(constraints)
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else active.width
         val height = if (constraints.hasBoundedHeight) constraints.maxHeight else active.height
         layout(width, height) { active.place(0, 0) }

@@ -1,5 +1,10 @@
 package com.cloud123.app.ui.mount
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -210,7 +215,7 @@ fun MountScreen(onClose: () -> Unit) {
                             enabled = account.password.isNotEmpty(),
                             onClick = {
                             copyFeedback = ""
-                            clipboard.setText(AnnotatedString("服务地址：$server\n账号：$passport\n密码：${account.password}"))
+                            copySensitiveText(context, "WebDAV 连接信息", "服务地址：$server\n账号：$passport\n密码：${account.password}")
                             copyFeedback = "连接信息已复制，请勿分享给他人"
                         },
                             colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
@@ -696,33 +701,30 @@ internal fun MountContent(
                                     }
                                 }
                                 Row(
-                                    modifier = Modifier.weight(1f),
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     TextButton(
                                         text = "查看",
                                         onClick = { onDetail(account) },
-                                        modifier = Modifier.weight(1f),
                                         colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-                                        insideMargin = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                                        insideMargin = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                         minWidth = 0.dp,
                                         minHeight = 40.dp,
                                     )
                                     TextButton(
                                         text = "编辑",
                                         onClick = { onEdit(account) },
-                                        modifier = Modifier.weight(1f),
                                         colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-                                        insideMargin = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                                        insideMargin = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                         minWidth = 0.dp,
                                         minHeight = 40.dp,
                                     )
                                     TextButton(
                                         text = "删除",
                                         onClick = { onDelete(account) },
-                                        modifier = Modifier.weight(1f),
                                         colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.error),
-                                        insideMargin = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                                        insideMargin = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                         minWidth = 0.dp,
                                         minHeight = 40.dp,
                                     )
@@ -738,4 +740,15 @@ internal fun MountContent(
             PageMessage(toast, Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp))
         }
     }
+}
+
+private fun copySensitiveText(context: Context, label: String, text: String) {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+    val clip = ClipData.newPlainText(label, text)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    manager.setPrimaryClip(clip)
 }

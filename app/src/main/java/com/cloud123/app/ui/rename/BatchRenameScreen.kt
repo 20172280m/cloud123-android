@@ -618,10 +618,15 @@ private data class RenamePreset(val name: String, val detail: String, val build:
 
 private val RENAME_PRESETS = listOf(
     RenamePreset("去除发布组", "去掉末尾 [组名] 或 -组名", { listOf(RenameRule(RenameRuleType.STRIP_RELEASE_GROUP)) }),
-    RenamePreset("清理空格", "去首尾空格并合并连续空格", { listOf(RenameRule(RenameRuleType.SPACE, spaceMode = "trim")) }),
+    RenamePreset("清理空格", "去首尾空格并合并连续空格", {
+        listOf(
+            RenameRule(RenameRuleType.SPACE, spaceMode = "collapse"),
+            RenameRule(RenameRuleType.SPACE, spaceMode = "trim"),
+        )
+    }),
     RenamePreset("繁转简", "繁体中文转简体", { listOf(RenameRule(RenameRuleType.CHSC, chscMode = "t2s")) }),
-    RenamePreset("简转繁", "简体中文转繁体", { listOf(RenameRule(RenameRuleType.CHSC, chscMode = "s2t")) }),
-    RenamePreset("全角转半角", "全角字母数字转半角", { listOf(RenameRule(RenameRuleType.WIDTH, widthMode = "full2half")) }),
+    RenamePreset("简转繁", "简体中文转繁体", { listOf(RenameRule(RenameRuleType.CHSC, chscMode = "s2tTw")) }),
+    RenamePreset("全角转半角", "全角字母数字转半角", { listOf(RenameRule(RenameRuleType.WIDTH, widthMode = "full2halfEn")) }),
     RenamePreset("词首大写", "英文单词首字母大写", { listOf(RenameRule(RenameRuleType.CASE, caseMode = "title")) }),
 )
 
@@ -738,7 +743,7 @@ internal fun BatchRenameContent(
                     )
                 }
             }
-            itemsIndexed(rules) { index, rule ->
+            itemsIndexed(rules, key = { index, _ -> "rule_$index" }, contentType = { _, _ -> "rule" }) { index, rule ->
                 RuleCard(
                     index = index,
                     rule = rule,
@@ -767,7 +772,7 @@ internal fun BatchRenameContent(
                     modifier = Modifier.padding(horizontal = Space.md, vertical = Space.xs),
                 )
             }
-            items(previews, key = { it.id }) { preview ->
+            items(previews, key = { it.id }, contentType = { "preview" }) { preview ->
                 PreviewRow(
                     preview = preview,
                     skipped = preview.id in skipped,

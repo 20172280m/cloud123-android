@@ -114,7 +114,11 @@ import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Space
 import com.cloud123.app.ui.transfer.TransferScreen
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AppRoot() {
@@ -235,9 +239,11 @@ private fun MainScreen(onLogout: () -> Unit) {
     var uploadRequest by remember { mutableIntStateOf(0) }
     var sharedUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     var sharedUploadMessage by remember { mutableStateOf("") }
+    var sharedUploadBusy by remember { mutableStateOf(false) }
     val sharedVersion = com.cloud123.app.core.SharedUploadInbox.version
     val sharedLinkVersion = com.cloud123.app.core.SharedLinkInbox.version
     val mainContext = androidx.compose.ui.platform.LocalContext.current
+    val mainScope = rememberCoroutineScope()
     LaunchedEffect(sharedVersion) {
         if (sharedVersion == 0) return@LaunchedEffect
         val incoming = com.cloud123.app.core.SharedUploadInbox.snapshot()
@@ -254,6 +260,7 @@ private fun MainScreen(onLogout: () -> Unit) {
     }
 
     fun dismissSharedUploads() {
+        if (sharedUploadBusy) return
         val declined = sharedUploadUris
         com.cloud123.app.core.SharedUploadInbox.acknowledge(declined)
         sharedUploadUris = emptyList()
@@ -262,29 +269,59 @@ private fun MainScreen(onLogout: () -> Unit) {
 
     fun acceptSharedUploads() {
         val uris = sharedUploadUris
-        if (uris.isEmpty()) return
-        val capacity = runCatching { AppGraph.uploads.requireCapacity(uris.size) }
-        if (capacity.isFailure) {
-            sharedUploadMessage = "上传队列容量不足；未上传任何分享文件，可稍后重试或取消。"
-            return
-        }
-        val accepted = mutableListOf<android.net.Uri>()
-        var firstFailure = ""
-        for (uri in uris) {
-            val result = runCatching { AppGraph.uploads.enqueue(uri, "0", allowEphemeralSource = true) }
-            if (result.isSuccess) accepted += uri
-            else if (firstFailure.isBlank()) firstFailure = result.exceptionOrNull()?.message.orEmpty()
-        }
-        com.cloud123.app.core.SharedUploadInbox.acknowledge(accepted)
-        if (accepted.isNotEmpty()) {
-            tab = 2
-            uploadRequest++
-        }
-        sharedUploadUris = com.cloud123.app.core.SharedUploadInbox.snapshot()
-        sharedUploadMessage = when {
-            sharedUploadUris.isEmpty() -> ""
-            accepted.isNotEmpty() -> "已加入上传 ${accepted.size} 项；${sharedUploadUris.size} 项失败并保留待处理：$firstFailure"
-            else -> "未上传任何分享文件：$firstFailure"
+        if (uris.isEmpty() || sharedUploadBusy) return
+        sharedUploadBusy = true
+        sharedUploadMessage = ""
+        mainScope.launch {
+            val accepted = mutableListOf<android.net.Uri>()
+            var firstFailure = ""
+            try {
+                // UploadRepository owns Compose state and unsynchronized maps; its synchronous
+                // enqueue contract is Main-confined. Yield between items to keep the UI responsive.
+                try {
+                    AppGraph.uploads.requireCapacity(uris.size)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    sharedUploadMessage = "上传队列容量不足；未上传任何分享文件，可稍后重试或取消。"
+                    return@launch
+                }
+                for (uri in uris) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    try {
+                        AppGraph.uploads.enqueue(uri, "0", allowEphemeralSource = true)
+                        accepted += uri
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        if (firstFailure.isBlank()) firstFailure = error.message.orEmpty()
+                    }
+                    yield()
+                }
+                com.cloud123.app.core.SharedUploadInbox.acknowledge(accepted)
+                if (accepted.isNotEmpty()) {
+                    tab = 2
+                    uploadRequest++
+                }
+                sharedUploadUris = com.cloud123.app.core.SharedUploadInbox.snapshot()
+                sharedUploadMessage = when {
+                    sharedUploadUris.isEmpty() -> ""
+                    accepted.isNotEmpty() -> "已加入上传 ${accepted.size} 项；${sharedUploadUris.size} 项失败并保留待处理：$firstFailure"
+                    else -> "未上传任何分享文件：$firstFailure"
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                // Enqueued tasks are durable; remove accepted URIs from the inbox even if this
+                // screen's scope is cancelled before the normal result path runs.
+                withContext(NonCancellable) {
+                    if (accepted.isNotEmpty()) {
+                        com.cloud123.app.core.SharedUploadInbox.acknowledge(accepted)
+                        sharedUploadUris = com.cloud123.app.core.SharedUploadInbox.snapshot()
+                    }
+                }
+                throw cancel
+            } finally {
+                sharedUploadBusy = false
+            }
         }
     }
     var playerFile by remember { mutableStateOf<PanFile?>(null) }
@@ -467,6 +504,7 @@ private fun MainScreen(onLogout: () -> Unit) {
     // 只采样页面内容。底栏、迷你播放器及弹窗不参与背景采样。
     val appearance = LocalAppearance.current
     val filesVm = filesViewModel()
+    LaunchedEffect(filesRefresh) { if (filesRefresh > 0) filesVm.refreshSilently() }
     LaunchedEffect(tab) { if (tab != 0) filesVm.exitSelection() }
     val selecting by remember(filesVm, tab) { derivedStateOf { tab == 0 && filesVm.state.selectionMode } }
     val showDock = !(tab == 1 && mediaImmersive) && !selecting
@@ -642,14 +680,16 @@ private fun MainScreen(onLogout: () -> Unit) {
                         modifier = Modifier.weight(1f),
                         text = "取消上传",
                         onClick = ::dismissSharedUploads,
+                        enabled = !sharedUploadBusy,
                         colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(),
                         insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         minWidth = 0.dp,
                     )
                     top.yukonga.miuix.kmp.basic.TextButton(
                         modifier = Modifier.weight(1f),
-                        text = "确认上传",
+                        text = if (sharedUploadBusy) "提交中…" else "确认上传",
                         onClick = ::acceptSharedUploads,
+                        enabled = !sharedUploadBusy,
                         colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
                         insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         minWidth = 0.dp,

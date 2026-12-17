@@ -155,7 +155,11 @@ fun OrganizeScreen(
 ) {
     val context = LocalContext.current
     val account = remember { com.cloud123.app.core.AccountStorage.namespace }
-    val screenToken = remember { AppGraph.auth.currentTokenOrNull() } ?: return
+    val screenToken = remember { AppGraph.auth.currentTokenOrNull() }
+    if (screenToken == null) {
+        LaunchedEffect(Unit) { onClose() }
+        return
+    }
     val scope = rememberCoroutineScope()
     var config by remember { mutableStateOf(OrganizePrefs.load(context)) }
     var apiDraft by remember { mutableStateOf(config.apiKey) }

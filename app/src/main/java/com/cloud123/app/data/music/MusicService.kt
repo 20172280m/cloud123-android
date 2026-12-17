@@ -2,10 +2,13 @@ package com.cloud123.app.data.music
 
 import android.app.*
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.IBinder
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -60,7 +63,12 @@ class MusicService : Service() {
             })
             isActive = true
         }
-        startForeground(notificationId, notification())
+        ServiceCompat.startForeground(
+            this,
+            notificationId,
+            notification(),
+            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0,
+        )
         // 播放专用客户端：接口的 20 秒读超时对慢速 CDN 流太短，拉长并禁止 gzip 改写流。
         val playbackHttp = AppGraph.http.newBuilder()
             .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build()
@@ -274,8 +282,8 @@ class MusicService : Service() {
 
     private fun notification(): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        fun button(action: String, title: String, icon: Int): Notification.Action {
-            val intent = PendingIntent.getService(this, 0, Intent(this, MusicService::class.java).setAction(action), flags)
+        fun button(requestCode: Int, action: String, title: String, icon: Int): Notification.Action {
+            val intent = PendingIntent.getService(this, requestCode, Intent(this, MusicService::class.java).setAction(action), flags)
             return Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, icon), title, intent).build()
         }
         val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -285,11 +293,11 @@ class MusicService : Service() {
             .setContentText(Deck.error.ifBlank { Deck.tags.artist.ifBlank { Deck.current?.artist.orEmpty() } })
             .setContentIntent(PendingIntent.getActivity(this, notificationId, open, flags))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setOngoing(true)
-            .addAction(button("prev", "上一首", android.R.drawable.ic_media_previous))
-            .addAction(if (Deck.playing) button("play", "暂停", android.R.drawable.ic_media_pause)
-                else button("play", "继续", android.R.drawable.ic_media_play))
-            .addAction(button("next", "下一首", android.R.drawable.ic_media_next))
-            .addAction(button("close", "关闭", android.R.drawable.ic_menu_close_clear_cancel))
+            .addAction(button(1, "prev", "上一首", android.R.drawable.ic_media_previous))
+            .addAction(if (Deck.playing) button(2, "play", "暂停", android.R.drawable.ic_media_pause)
+                else button(2, "play", "继续", android.R.drawable.ic_media_play))
+            .addAction(button(3, "next", "下一首", android.R.drawable.ic_media_next))
+            .addAction(button(4, "close", "关闭", android.R.drawable.ic_menu_close_clear_cancel))
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
             .build()
     }

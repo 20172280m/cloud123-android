@@ -83,6 +83,12 @@ import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val TRASH_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 
 private sealed interface TrashSheet {
     data class Item(val file: PanFile) : TrashSheet
@@ -144,9 +150,21 @@ fun TrashScreen(onClose: () -> Unit) {
         else onClose()
     }
 
-    LaunchedEffect(listState, state.items.size) {
+    LaunchedEffect(
+        listState,
+        state.items.size,
+        state.visibleItems.size,
+        state.hasMore,
+        state.loading,
+        state.loadingMore,
+        state.paginationError,
+    ) {
+        if (!state.hasMore || state.loading || state.loadingMore || state.paginationError.isNotEmpty()) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-            .collect { last -> if (last >= vm.state.items.size - 4) vm.loadMore() }
+            .collect { last ->
+                val visibleCount = vm.state.visibleItems.size
+                if (visibleCount == 0 || last >= visibleCount - 4) vm.loadMore()
+            }
     }
 
     LaunchedEffect(toast) {
@@ -170,6 +188,7 @@ fun TrashScreen(onClose: () -> Unit) {
         onSelectAll = vm::selectAll,
         onSetFilter = vm::setFilter,
         onReload = vm::reload,
+        onRetryMore = { vm.loadMore(retry = true) },
         onToggleSelection = vm::toggleSelection,
         onEnterSelection = vm::enterSelection,
     )
@@ -348,6 +367,7 @@ internal fun TrashContent(
     onSelectAll: () -> Unit,
     onSetFilter: (String) -> Unit,
     onReload: () -> Unit,
+    onRetryMore: () -> Unit,
     onToggleSelection: (PanFile) -> Unit,
     onEnterSelection: (PanFile) -> Unit,
 ) {
@@ -366,7 +386,7 @@ internal fun TrashContent(
             if (state.selectionMode) {
                 SelectionTopBar(
                     count = state.selectedIds.size,
-                    allSelected = false,
+                    allSelected = state.allVisibleSelected,
                     onClose = onClearSelection,
                     onToggleAll = onSelectAll,
                 )
@@ -421,11 +441,51 @@ internal fun TrashContent(
                             fontSize = FontSize.caption,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.7f),
                         )
+                        if (state.paginationError.isNotEmpty()) {
+                            Text(state.paginationError, modifier = Modifier.padding(top = Space.xs), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                            TextButton(
+                                text = "重试加载",
+                                onClick = onRetryMore,
+                                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                minWidth = 0.dp,
+                            )
+                        } else if (state.hasMore) {
+                            TextButton(
+                                text = if (state.loadingMore) "正在继续查找…" else "继续查找",
+                                onClick = onRetryMore,
+                                enabled = !state.loadingMore,
+                                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                minWidth = 0.dp,
+                            )
+                        }
                     }
                 }
 
                 state.visibleItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("没有匹配的文件", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("没有匹配的文件", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        if (state.paginationError.isNotEmpty()) {
+                            Text(state.paginationError, modifier = Modifier.padding(top = Space.xs), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                            TextButton(
+                                text = "重试加载",
+                                onClick = onRetryMore,
+                                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                minWidth = 0.dp,
+                            )
+                        } else if (state.hasMore) {
+                            TextButton(
+                                text = if (state.loadingMore) "正在继续查找…" else "继续查找",
+                                onClick = onRetryMore,
+                                enabled = !state.loadingMore,
+                                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                minWidth = 0.dp,
+                            )
+                        }
+                    }
                 }
 
                 else -> LazyColumn(
@@ -435,11 +495,19 @@ internal fun TrashContent(
                         bottom = if (state.selectionMode) 96.dp else Space.xl,
                     ),
                 ) {
-                    items(state.visibleItems, key = { it.id }) { file ->
-                        val meta = buildString {
-                            append(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(file.trashedAt)))
-                            append("  ")
-                            append(if (file.isFolder) "文件夹" else formatSize(file.size))
+                    items(state.visibleItems, key = { it.id }, contentType = { if (it.isFolder) "folder" else "file" }) { file ->
+                        val meta = remember(file.trashedAt, file.isFolder, file.size) {
+                            buildString {
+                                append(
+                                    if (file.trashedAt > 0L) {
+                                        TRASH_TIME_FMT.format(Instant.ofEpochMilli(file.trashedAt).atZone(ZoneId.systemDefault()))
+                                    } else {
+                                        "时间未知"
+                                    },
+                                )
+                                append("  ")
+                                append(if (file.isFolder) "文件夹" else formatSize(file.size))
+                            }
                         }
                         Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xxs)) {
                             Card(
@@ -473,8 +541,27 @@ internal fun TrashContent(
                             }
                         }
                     }
-                    if (state.hasMore) {
-                        item {
+                    if (state.paginationError.isNotEmpty()) {
+                        item(key = "footer_error", contentType = "footer") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(Space.md),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(state.paginationError, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                                TextButton(
+                                    text = "重试",
+                                    onClick = onRetryMore,
+                                    colors = ButtonDefaults.textButtonColors(
+                                        color = Color.Transparent,
+                                        textColor = MiuixTheme.colorScheme.primary,
+                                    ),
+                                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    minWidth = 0.dp,
+                                )
+                            }
+                        }
+                    } else if (state.hasMore) {
+                        item(key = "footer_loading", contentType = "footer") {
                             Box(Modifier.fillMaxWidth().padding(Space.md), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(20.dp),
@@ -484,7 +571,7 @@ internal fun TrashContent(
                             }
                         }
                     } else if (state.visibleItems.isNotEmpty()) {
-                        item {
+                        item(key = "footer_end", contentType = "footer") {
                             Box(Modifier.fillMaxWidth().padding(Space.md), contentAlignment = Alignment.Center) {
                                 Text("- 已加载全部内容 -", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             }

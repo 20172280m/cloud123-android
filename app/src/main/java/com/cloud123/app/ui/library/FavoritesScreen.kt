@@ -106,10 +106,10 @@ import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private data class SortDimension(val key: FavoriteSortKey, val label: String, val defaultAscending: Boolean)
 
@@ -899,13 +899,15 @@ internal fun FavoriteNoteEditSheet(
     }
 }
 
+private val FAVORITE_TIME_SAME_YEAR = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private val FAVORITE_TIME_OTHER_YEAR = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
 private fun formatFavoriteTime(ms: Long): String {
     if (ms <= 0) return "时间未知"
-    val date = Date(ms)
-    val pattern = if (Calendar.getInstance().get(Calendar.YEAR) ==
-        Calendar.getInstance().apply { time = date }.get(Calendar.YEAR)
-    ) "MM-dd HH:mm" else "yyyy-MM-dd HH:mm"
-    return SimpleDateFormat(pattern, Locale.getDefault()).format(date)
+    val zone = ZoneId.systemDefault()
+    val dateTime = Instant.ofEpochMilli(ms).atZone(zone)
+    val formatter = if (dateTime.year == LocalDate.now(zone).year) FAVORITE_TIME_SAME_YEAR else FAVORITE_TIME_OTHER_YEAR
+    return formatter.format(dateTime)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -945,15 +947,26 @@ internal fun FavoritesContent(
     onUnstar: (Set<String>) -> Unit,
 ) {
     val selectionMode = selectedIds.isNotEmpty()
-    val scope = if (activeGroupId == FAVORITE_FILTER_ALL) null else favoriteGroupScope(groups, activeGroupId)
-    val visible = sortFavorites(
-        allItems.filter { item ->
-            (scope == null || item.groupId in scope) && favoriteMatches(item, query)
-        },
-        FavoriteSort(sortKey, ascending),
-    )
-    val stats = favoriteStats(allItems, groups.size)
-    val recent = recentFavorites(allItems, FAVORITE_RECENT_LIMIT)
+    val scope = remember(groups, activeGroupId) {
+        if (activeGroupId == FAVORITE_FILTER_ALL) null else favoriteGroupScope(groups, activeGroupId)
+    }
+    val visible = remember(allItems, scope, query, sortKey, ascending) {
+        sortFavorites(
+            allItems.filter { item ->
+                (scope == null || item.groupId in scope) && favoriteMatches(item, query)
+            },
+            FavoriteSort(sortKey, ascending),
+        )
+    }
+    val stats = remember(allItems, groups.size) { favoriteStats(allItems, groups.size) }
+    val recent = remember(allItems) { recentFavorites(allItems, FAVORITE_RECENT_LIMIT) }
+    val ungroupedCount = remember(allItems) { favoriteGroupUsage(allItems, UNGROUPED_GROUP_ID) }
+    val groupCounts = remember(allItems, groups, groupTree) {
+        groupTree.associate { node ->
+            val ids = favoriteGroupScope(groups, node.group.id)
+            node.group.id to allItems.count { it.groupId in ids }
+        }
+    }
     val selectedCount = selectedIds.size
     val allVisibleSelected = visible.isNotEmpty() && visible.all { it.fileId in selectedIds }
 
@@ -1082,13 +1095,13 @@ internal fun FavoritesContent(
                             item {
                                 FavoriteFilterChip(
                                     label = "未分组",
-                                    count = favoriteGroupUsage(allItems, UNGROUPED_GROUP_ID),
+                                    count = ungroupedCount,
                                     selected = activeGroupId == UNGROUPED_GROUP_ID,
                                     onClick = { onGroup(UNGROUPED_GROUP_ID) },
                                 )
                             }
                             items(groupTree, key = { it.group.id }) { node ->
-                                val count = allItems.count { it.groupId in favoriteGroupScope(groups, node.group.id) }
+                                val count = groupCounts[node.group.id] ?: 0
                                 FavoriteFilterChip(
                                     label = ("　".repeat(node.depth - 1)) + node.group.name,
                                     count = count,
@@ -1133,7 +1146,7 @@ internal fun FavoritesContent(
                             }
                         }
                     } else {
-                        items(visible, key = { it.fileId }) { item ->
+                        items(visible, key = { it.fileId }, contentType = { "favorite_row" }) { item ->
                             FavoriteRow(
                                 item = item,
                                 file = fileOf(item),

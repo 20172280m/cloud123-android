@@ -1,8 +1,13 @@
 package com.cloud123.app.core
 
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val SHORT_DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US)
+private val FULL_DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 
 /** 大小格式化，与鸿蒙端 common/Format.formatSize 完全一致。 */
 fun formatSize(bytes: Long): String {
@@ -21,11 +26,10 @@ fun formatSize(bytes: Long): String {
 /** 紧凑时间：当年只留 MM-dd HH:mm，跨年补年份。 */
 fun formatShortDateTime(timestamp: Long): String {
     if (timestamp <= 0) return "时间未知"
-    val date = Date(timestamp)
-    val year = SimpleDateFormat("yyyy", Locale.getDefault()).format(date)
-    val currentYear = SimpleDateFormat("yyyy", Locale.getDefault()).format(Date())
-    val pattern = if (year == currentYear) "MM-dd HH:mm" else "yyyy-MM-dd HH:mm"
-    return SimpleDateFormat(pattern, Locale.getDefault()).format(date)
+    val zone = ZoneId.systemDefault()
+    val zdt = Instant.ofEpochMilli(timestamp).atZone(zone)
+    val fmt = if (zdt.year == LocalDate.now(zone).year) SHORT_DATE_TIME_FMT else FULL_DATE_TIME_FMT
+    return fmt.format(zdt)
 }
 
 /** 传输速度：B/s 走整数，其它按 1024 进位保留两位，与容量口径一致。 */

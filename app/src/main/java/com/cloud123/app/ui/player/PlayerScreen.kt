@@ -66,6 +66,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cloud123.app.core.OrganizePrefs
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -111,6 +114,7 @@ import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -200,6 +204,17 @@ private fun PlayerRuntime(
     var sleepMinutes by remember { mutableIntStateOf(0) }
     var sleepEndAfterEpisode by remember { mutableStateOf(false) }
     var sleepJob by remember { mutableStateOf<Job?>(null) }
+    var hudHideJob by remember(fileIdentity) { mutableStateOf<Job?>(null) }
+    var rippleHideJob by remember(fileIdentity) { mutableStateOf<Job?>(null) }
+    var lifecyclePaused by remember(fileIdentity) { mutableStateOf(false) }
+    var resumeAfterLifecyclePause by remember(fileIdentity) { mutableStateOf(false) }
+    var resolveAttempt by remember(fileIdentity) { mutableIntStateOf(0) }
+    DisposableEffect(fileIdentity) {
+        onDispose {
+            hudHideJob?.cancel()
+            rippleHideJob?.cancel()
+        }
+    }
     var playMode by remember { mutableStateOf(PlayerSettings.playMode) }
     var fillMode by remember { mutableStateOf(PlayerSettings.fillMode) }
     var aspectRatio by remember { mutableStateOf(PlayerSettings.aspectRatio) }
@@ -225,8 +240,10 @@ private fun PlayerRuntime(
     var mediaChips by remember { mutableStateOf<List<String>>(emptyList()) }
 
     // ===== 取源 =====
-    LaunchedEffect(fileIdentity) {
+    LaunchedEffect(fileIdentity, resolveAttempt) {
         ui.reset()
+        rippleZone = 0
+        rippleText = ""
         runCatching { MediaSourceRepository.resolve(file, parentId) }
             .onSuccess {
                 source = it
@@ -234,6 +251,7 @@ private fun PlayerRuntime(
                 episodeIndex = it.episodeIndex.takeIf { index -> index >= 0 } ?: 0
             }
             .onFailure {
+                if (it is CancellationException) throw it
                 ui.loading = false
                 ui.error = it.message ?: "未找到可播放直链"
             }
@@ -423,6 +441,45 @@ private fun PlayerRuntime(
             activity?.requestedOrientation = initialOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             hideSystemBars(activity, false)
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, player, playerView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    player?.let { engine ->
+                        saveProgress(engine)
+                        if (!audioOnly) {
+                            if (!lifecyclePaused) {
+                                resumeAfterLifecyclePause = engine.playWhenReady &&
+                                    engine.playbackState != Player.STATE_ENDED
+                                lifecyclePaused = true
+                            }
+                            engine.pause()
+                        }
+                    }
+                    playerView?.onPause()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    playerView?.onResume()
+                    if (lifecyclePaused) {
+                        if (resumeAfterLifecyclePause) player?.play()
+                        lifecyclePaused = false
+                        resumeAfterLifecyclePause = false
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    player?.let { engine ->
+                        saveProgress(engine)
+                        if (!audioOnly) engine.pause()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // 以当前文件的 PlayerUi 为唯一完成态。一次完成只选择一次随机目标，卡片和切集共用它。
@@ -652,12 +709,18 @@ private fun PlayerRuntime(
                     seekBy(delta)
                     rippleZone = zone
                     rippleText = "${if (delta >= 0) "+" else "-"}${abs(delta / 1000)}s"
-                    scope.launch {
+                    rippleHideJob?.cancel()
+                    rippleHideJob = scope.launch {
                         delay(HUD_HIDE_MS)
                         rippleZone = 0
                         rippleText = ""
                     }
                     hud = HudState(kind = "seek", value = ratio(ui.positionMs, ui.durationMs), text = formatClock(ui.positionMs), detail = "", direction = zone)
+                    hudHideJob?.cancel()
+                    hudHideJob = scope.launch {
+                        delay(HUD_HIDE_MS)
+                        hud = HudState()
+                    }
                 }
                 return
             }
@@ -673,6 +736,16 @@ private fun PlayerRuntime(
         }
 
         // 画面层（PlayerView + 手势 + 字幕）
+        val captionStyle = remember(subtitleBackdrop) {
+            CaptionStyleCompat(
+                android.graphics.Color.WHITE,
+                if (subtitleBackdrop) android.graphics.Color.argb(153, 0, 0, 0) else android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK,
+                Typeface.DEFAULT,
+            )
+        }
         Box(Modifier.fillMaxSize()) {
             if (audioOnly) {
                 AudioArtwork(file.name)
@@ -696,16 +769,7 @@ private fun PlayerRuntime(
                         setApplyEmbeddedFontSizes(false)
                         setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, (subtitleFontSize / 2f).coerceIn(11f, 34f))
                         setBottomPaddingFraction(0.03f + (subtitlePosition.coerceIn(0, 100) / 100f) * 0.62f)
-                        setStyle(
-                            CaptionStyleCompat(
-                                android.graphics.Color.WHITE,
-                                if (subtitleBackdrop) android.graphics.Color.argb(153, 0, 0, 0) else android.graphics.Color.TRANSPARENT,
-                                android.graphics.Color.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                                android.graphics.Color.BLACK,
-                                Typeface.DEFAULT,
-                            ),
-                        )
+                        setStyle(captionStyle)
                     }
                     view.resizeMode = when (fillMode) {
                         FillMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -714,6 +778,10 @@ private fun PlayerRuntime(
                     }
                     val ratio = aspectRatioOf(aspectRatio)
                     (view.getChildAt(0) as? AspectRatioFrameLayout)?.setAspectRatio(ratio)
+                },
+                onRelease = { view ->
+                    view.player = null
+                    if (playerView === view) playerView = null
                 },
                 modifier = Modifier.fillMaxSize(),
                 )
@@ -768,7 +836,8 @@ private fun PlayerRuntime(
                     onPanEnd = {
                         if (!locked && !ui.completed && panMode == 1 && ui.controlsEnabled) seekTo(seekTarget)
                         panMode = 0
-                        scope.launch {
+                        hudHideJob?.cancel()
+                        hudHideJob = scope.launch {
                             delay(HUD_HIDE_MS)
                             hud = HudState()
                         }
@@ -981,11 +1050,7 @@ private fun PlayerRuntime(
                         onClick = {
                             ui.reset()
                             source = null
-                            scope.launch {
-                                runCatching { MediaSourceRepository.resolve(file, parentId) }
-                                    .onSuccess { source = it }
-                                    .onFailure { ui.loading = false; ui.error = it.message ?: "播放失败" }
-                            }
+                            resolveAttempt++
                         },
                         colors = ButtonDefaults.textButtonColorsPrimary(),
                         insideMargin = PaddingValues(horizontal = Space.xl, vertical = Space.sm),

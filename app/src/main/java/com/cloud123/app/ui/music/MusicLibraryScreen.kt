@@ -285,7 +285,8 @@ internal fun MusicLibraryContent(
                     ) { Icon(MiuixSymbols.play, null); Text(" 播放全部 · ${list.size}") }
                     Spacer(Modifier.weight(1f))
                     Button(
-                        onClick = { onPlay(list, list.indices.random(), true) },
+                        onClick = { if (list.isNotEmpty()) onPlay(list, list.indices.random(), true) },
+                        enabled = list.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(color = Color.Transparent),
                         insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     ) { Icon(MiuixSymbols.replace, null); Text(" 随机") }
@@ -293,13 +294,13 @@ internal fun MusicLibraryContent(
                 key(tab, selected, root) {
                     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
                         if (tab == 0 || selected.isNotEmpty()) {
-                            itemsIndexed(list, key = { _, s -> s.id }) { index, song ->
+                            itemsIndexed(list, key = { _, s -> s.id }, contentType = { _, _ -> "song" }) { index, song ->
                                 SongRow(song, currentId, currentCover) { onPlay(list, index, false) }
                             }
                         } else {
-                            if (tab == 1) item { Text("${entries.size} 张专辑 · 按目录归类", Modifier.padding(start = 18.dp),
+                            if (tab == 1) item(key = "album_header", contentType = "header") { Text("${entries.size} 张专辑 · 按目录归类", Modifier.padding(start = 18.dp),
                                 fontSize = 13.sp, color = colors.onSurfaceVariantSummary) }
-                            itemsIndexed(entries, key = { _, e -> e.key }) { _, entry ->
+                            itemsIndexed(entries, key = { _, e -> e.key }, contentType = { _, _ -> "group" }) { _, entry ->
                                 val songs = entry.value
                                 val groupName = if (tab == 1) songs.first().album else entry.key
                                 val artists = if (tab == 1) songs.map { it.artist }.distinct().singleOrNull() ?: "群星" else ""

@@ -116,6 +116,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -212,11 +215,10 @@ fun FilesScreen(
     LaunchedEffect(refreshSignal) {
         if (refreshSignal > 0) vm.refreshSilently()
     }
-    // 整理执行成功会搬走/重命名已选文件：与鸿蒙一致，退出多选再刷新，避免残留“已选 N 项”。
+    // 整理执行成功会搬走/重命名已选文件：退出多选；文件列表由 MainScreen 的刷新信号统一刷新。
     LaunchedEffect(organizeDoneSignal) {
         if (organizeDoneSignal > 0) {
             vm.exitSelection()
-            vm.refreshSilently()
         }
     }
     LocalLibraryStore.revision
@@ -253,10 +255,10 @@ fun FilesScreen(
     SideEffect { if (!state.navigationPending) settledState = state }
 
     // 切目录/切页签回来时恢复该目录的滚动位置；首次进入新目录回到顶部。
-    LaunchedEffect(folderId, state.loading, state.files.size, state.loadingMore, state.displayMode) {
+    LaunchedEffect(folderId, state.loading, state.files.size, state.loadingMore, state.displayMode, state.paginationError) {
         if (state.loading || restoredFolder == restoreKey) return@LaunchedEffect
         val target = if (state.displayMode == FileDisplayMode.LIST) savedList else savedGrid
-        if (target != null && target.index >= state.files.size && state.hasMore) {
+        if (target != null && target.index >= state.files.size && state.hasMore && state.paginationError.isEmpty()) {
             vm.loadMore()
             return@LaunchedEffect
         }
@@ -269,13 +271,55 @@ fun FilesScreen(
     }
     LaunchedEffect(listState, restoreKey, restoredFolder, state.loading, state.navigationPending) {
         if (state.loading || state.navigationPending || restoredFolder != restoreKey || state.displayMode != FileDisplayMode.LIST) return@LaunchedEffect
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) -> BrowseScrollStore.putList(folderId, index, offset, browseAccount) }
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { !it }
+            .collect {
+                BrowseScrollStore.putList(
+                    folderId,
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                    browseAccount,
+                )
+            }
+    }
+    DisposableEffect(listState, restoreKey, restoredFolder, browseAccount) {
+        onDispose {
+            if (restoredFolder == restoreKey && state.displayMode == FileDisplayMode.LIST) {
+                BrowseScrollStore.putList(
+                    folderId,
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                    browseAccount,
+                )
+            }
+        }
     }
     LaunchedEffect(gridState, restoreKey, restoredFolder, state.loading, state.navigationPending) {
         if (state.loading || state.navigationPending || restoredFolder != restoreKey || state.displayMode != FileDisplayMode.TILE) return@LaunchedEffect
-        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) -> BrowseScrollStore.putGrid(folderId, index, offset, browseAccount) }
+        snapshotFlow { gridState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { !it }
+            .collect {
+                BrowseScrollStore.putGrid(
+                    folderId,
+                    gridState.firstVisibleItemIndex,
+                    gridState.firstVisibleItemScrollOffset,
+                    browseAccount,
+                )
+            }
+    }
+    DisposableEffect(gridState, restoreKey, restoredFolder, browseAccount) {
+        onDispose {
+            if (restoredFolder == restoreKey && state.displayMode == FileDisplayMode.TILE) {
+                BrowseScrollStore.putGrid(
+                    folderId,
+                    gridState.firstVisibleItemIndex,
+                    gridState.firstVisibleItemScrollOffset,
+                    browseAccount,
+                )
+            }
+        }
     }
     DisposableEffect(Unit) {
         onDispose { vm.exitSelection() }
@@ -313,6 +357,8 @@ fun FilesScreen(
         toastAction = true
         toastMessage = message
     }
+    fun remoteActionBusy() = batchBusy || directLinkBusy || safeBoxBusy || state.busy
+    fun rejectRemoteAction() = toast("已有远端操作进行中，请稍候")
 
     fun addToMediaLibrary(target: PanFile) {
         val config = OrganizePrefs.load(context)
@@ -619,37 +665,47 @@ fun FilesScreen(
                     current.file.directLink in 1..3
                 ) {
                     { enable ->
-                        val target = current.file
-                        directLinkBusy = true
-                        scope.launch {
-                            runCatching {
-                                if (enable) AppGraph.files.enableDirectLink(target.id)
-                                else AppGraph.files.disableDirectLink(target.id)
-                            }.onSuccess {
-                                toastMessage = if (enable) "已启用直链空间" else "已关闭直链空间"
-                                sheet = null
-                                vm.refreshSilently()
-                            }.onFailure {
-                                toastMessage = (if (enable) "启用直链空间失败：" else "关闭直链空间失败：") +
-                                    (it.message ?: "请重试")
+                        if (!remoteActionBusy()) {
+                            val target = current.file
+                            directLinkBusy = true
+                            scope.launch {
+                                try {
+                                    if (enable) AppGraph.files.enableDirectLink(target.id)
+                                    else AppGraph.files.disableDirectLink(target.id)
+                                    toastMessage = if (enable) "已启用直链空间" else "已关闭直链空间"
+                                    sheet = null
+                                    vm.refreshSilently()
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (error: Exception) {
+                                    toastMessage = (if (enable) "启用直链空间失败：" else "关闭直链空间失败：") +
+                                        (error.message ?: "请重试")
+                                } finally {
+                                    directLinkBusy = false
+                                }
                             }
-                            directLinkBusy = false
                         }
                     }
                 } else null,
                 onCopyDirectLink = if (!current.file.isFolder && current.file.directLink == 1) {
                     {
-                        val target = current.file
-                        directLinkBusy = true
-                        scope.launch {
-                            runCatching { AppGraph.files.shortDirectLink(target.id) }
-                                .onSuccess { url ->
+                        if (!remoteActionBusy()) {
+                            val target = current.file
+                            directLinkBusy = true
+                            scope.launch {
+                                try {
+                                    val url = AppGraph.files.shortDirectLink(target.id)
                                     clipboard.setText(AnnotatedString(if (url.endsWith("#")) url else "$url#"))
                                     toastMessage = "已复制短链"
                                     sheet = null
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (error: Exception) {
+                                    toastMessage = "获取短链失败：" + (error.message ?: "请重试")
+                                } finally {
+                                    directLinkBusy = false
                                 }
-                                .onFailure { toastMessage = "获取短链失败：" + (it.message ?: "请重试") }
-                            directLinkBusy = false
+                            }
                         }
                     }
                 } else null,
@@ -676,16 +732,20 @@ fun FilesScreen(
                 onNote = { openSheet(FileSheet.Note(current.file)) },
                 onAddToLibrary = { addToMediaLibrary(current.file) },
                 onMoveToSafeBox = {
-                    val target = current.file
-                    sheet = null
-                    if (SafeBoxSession.unlocked) {
-                        vm.move(target, SafeBoxSession.fileId.toString()) { result ->
-                            result.onSuccess { toast("已移入保险箱") }
-                                .onFailure { toast(it.message ?: "移入失败") }
-                        }
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
                     } else {
-                        safeBoxError = ""
-                        safeBoxTarget = target
+                        val target = current.file
+                        sheet = null
+                        if (SafeBoxSession.unlocked) {
+                            vm.move(target, SafeBoxSession.fileId.toString()) { result ->
+                                result.onSuccess { toast("已移入保险箱") }
+                                    .onFailure { toast(it.message ?: "移入失败") }
+                            }
+                        } else {
+                            safeBoxError = ""
+                            safeBoxTarget = target
+                        }
                     }
                 },
             )
@@ -723,35 +783,41 @@ fun FilesScreen(
                 },
                 directLinkBusy = directLinkBusy,
                 onToggleDirectLink = { target, enable ->
-                    if (!directLinkBusy) {
+                    if (!remoteActionBusy()) {
                         directLinkBusy = true
                         scope.launch {
-                            runCatching {
+                            try {
                                 if (enable) AppGraph.files.enableDirectLink(target.id)
                                 else AppGraph.files.disableDirectLink(target.id)
-                            }.onSuccess {
                                 toastMessage = if (enable) "已启用直链空间" else "已关闭直链空间"
                                 sheet = null
                                 vm.refreshSilently()
-                            }.onFailure {
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (error: Exception) {
                                 toastMessage = (if (enable) "启用直链空间失败：" else "关闭直链空间失败：") +
-                                    (it.message ?: "请重试")
+                                    (error.message ?: "请重试")
+                            } finally {
+                                directLinkBusy = false
                             }
-                            directLinkBusy = false
                         }
                     }
                 },
                 onCopyDirectLink = { target ->
-                    if (!directLinkBusy) {
+                    if (!remoteActionBusy()) {
                         directLinkBusy = true
                         scope.launch {
-                            runCatching { AppGraph.files.shortDirectLink(target.id) }
-                                .onSuccess { url ->
-                                    clipboard.setText(AnnotatedString(if (url.endsWith("#")) url else "$url#"))
-                                    toastMessage = "已复制短链"
-                                }
-                                .onFailure { toastMessage = "获取短链失败：" + (it.message ?: "请重试") }
-                            directLinkBusy = false
+                            try {
+                                val url = AppGraph.files.shortDirectLink(target.id)
+                                clipboard.setText(AnnotatedString(if (url.endsWith("#")) url else "$url#"))
+                                toastMessage = "已复制短链"
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (error: Exception) {
+                                toastMessage = "获取短链失败：" + (error.message ?: "请重试")
+                            } finally {
+                                directLinkBusy = false
+                            }
                         }
                     }
                 },
@@ -765,6 +831,10 @@ fun FilesScreen(
                 serverError = dialogError,
                 onDismiss = { if (!state.busy) sheet = null },
                 onConfirm = { name ->
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
+                        return@NameInputSheet
+                    }
                     dialogError = ""
                     vm.rename(current.file, name) { result ->
                         result.onSuccess {
@@ -782,6 +852,10 @@ fun FilesScreen(
                 error = dialogError,
                 onDismiss = { if (!state.busy) sheet = null },
                 onConfirm = {
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
+                        return@DeleteConfirmSheet
+                    }
                     dialogError = ""
                     vm.trash(current.file) { result ->
                         result.onSuccess {
@@ -806,6 +880,10 @@ fun FilesScreen(
                 serverError = dialogError,
                 onDismiss = { if (!state.busy) sheet = null },
                 onMove = { targetId ->
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
+                        return@MovePickerSheet
+                    }
                     dialogError = ""
                     vm.move(current.file, targetId) { result ->
                         result.onSuccess {
@@ -826,6 +904,10 @@ fun FilesScreen(
                 serverError = dialogError,
                 onDismiss = { if (!state.busy) sheet = null },
                 onMove = { targetId ->
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
+                        return@MovePickerSheet
+                    }
                     dialogError = ""
                     vm.copy(current.file, targetId) { result ->
                         result.onSuccess {
@@ -850,6 +932,10 @@ fun FilesScreen(
                 serverError = dialogError,
                 onDismiss = { if (!state.busy) sheet = null },
                 onMove = { targetId ->
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
+                        return@MovePickerSheet
+                    }
                     dialogError = ""
                     vm.moveSelected(targetId) { result ->
                         result.onSuccess {
@@ -872,6 +958,10 @@ fun FilesScreen(
                 confirmText = "复制到这里",
                 onDismiss = { if (!state.busy) sheet = null },
                 onMove = { targetId ->
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
+                        return@MovePickerSheet
+                    }
                     dialogError = ""
                     vm.copyMany(vm.selectedFiles(), targetId) { result ->
                         result.onSuccess {
@@ -949,27 +1039,42 @@ fun FilesScreen(
                     )
                 },
                 onRename = {
-                    sheet = null
-                    batchRename = current.files
-                    batchPrefix = ""
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
+                    } else {
+                        sheet = null
+                        batchRename = current.files
+                        batchPrefix = ""
+                    }
                 },
                 onEnableDirectLink = {
                     val targets = current.files.filter { it.directLink == 2 || it.directLink == 3 }
                     sheet = null
                     if (targets.isEmpty()) {
                         toast("所选项目不支持直链空间")
+                    } else if (remoteActionBusy()) {
+                        toast("批量操作正在进行，请稍候")
                     } else {
                         batchBusy = true
                         scope.launch {
-                            var ok = 0
-                            var fail = 0
-                            targets.forEach { target ->
-                                runCatching { AppGraph.files.enableDirectLink(target.id) }
-                                    .onSuccess { ok++ }.onFailure { fail++ }
+                            try {
+                                var ok = 0
+                                var fail = 0
+                                targets.forEach { target ->
+                                    try {
+                                        AppGraph.files.enableDirectLink(target.id)
+                                        ok++
+                                    } catch (cancel: CancellationException) {
+                                        throw cancel
+                                    } catch (_: Exception) {
+                                        fail++
+                                    }
+                                }
+                                vm.refreshSilently()
+                                toast(if (fail == 0) "已开启 $ok 项直链空间" else "开启 $ok 项，失败 $fail 项")
+                            } finally {
+                                batchBusy = false
                             }
-                            batchBusy = false
-                            vm.refreshSilently()
-                            toast(if (fail == 0) "已开启 $ok 项直链空间" else "开启 $ok 项，失败 $fail 项")
                         }
                     }
                 },
@@ -978,18 +1083,29 @@ fun FilesScreen(
                     sheet = null
                     if (targets.isEmpty()) {
                         toast("所选项目没有已开启的直链")
+                    } else if (remoteActionBusy()) {
+                        toast("批量操作正在进行，请稍候")
                     } else {
                         batchBusy = true
                         scope.launch {
-                            var ok = 0
-                            var fail = 0
-                            targets.forEach { target ->
-                                runCatching { AppGraph.files.disableDirectLink(target.id) }
-                                    .onSuccess { ok++ }.onFailure { fail++ }
+                            try {
+                                var ok = 0
+                                var fail = 0
+                                targets.forEach { target ->
+                                    try {
+                                        AppGraph.files.disableDirectLink(target.id)
+                                        ok++
+                                    } catch (cancel: CancellationException) {
+                                        throw cancel
+                                    } catch (_: Exception) {
+                                        fail++
+                                    }
+                                }
+                                vm.refreshSilently()
+                                toast(if (fail == 0) "已关闭 $ok 项直链空间" else "关闭 $ok 项，失败 $fail 项")
+                            } finally {
+                                batchBusy = false
                             }
-                            batchBusy = false
-                            vm.refreshSilently()
-                            toast(if (fail == 0) "已关闭 $ok 项直链空间" else "关闭 $ok 项，失败 $fail 项")
                         }
                     }
                 },
@@ -1003,25 +1119,39 @@ fun FilesScreen(
                     sheet = null
                     if (targets.isEmpty()) {
                         toast("所选都是文件夹，无需套文件夹")
+                    } else if (remoteActionBusy()) {
+                        toast("批量操作正在进行，请稍候")
                     } else {
                         batchBusy = true
                         scope.launch {
-                            var ok = 0
-                            var fail = 0
-                            for (target in targets) {
-                                runCatching {
-                                    val base = target.name.substringBeforeLast('.', target.name).ifBlank { target.name }
-                                    val folderId = runCatching { AppGraph.files.mkdir(target.parentId, base) }.getOrElse {
-                                        AppGraph.files.listAll(target.parentId)
-                                            .firstOrNull { it.isFolder && it.name == base }?.id
-                                            ?: throw it
+                            try {
+                                var ok = 0
+                                var fail = 0
+                                for (target in targets) {
+                                    try {
+                                        val base = target.name.substringBeforeLast('.', target.name).ifBlank { target.name }
+                                        val folderId = try {
+                                            AppGraph.files.mkdir(target.parentId, base)
+                                        } catch (cancel: CancellationException) {
+                                            throw cancel
+                                        } catch (err: Exception) {
+                                            AppGraph.files.listAll(target.parentId)
+                                                .firstOrNull { it.isFolder && it.name == base }?.id
+                                                ?: throw err
+                                        }
+                                        AppGraph.files.move(listOf(target.id), folderId)
+                                        ok++
+                                    } catch (cancel: CancellationException) {
+                                        throw cancel
+                                    } catch (_: Exception) {
+                                        fail++
                                     }
-                                    AppGraph.files.move(listOf(target.id), folderId)
-                                }.onSuccess { ok++ }.onFailure { fail++ }
+                                }
+                                vm.refreshSilently()
+                                toast(if (fail == 0) "已套同名文件夹 $ok 项" else "套文件夹成功 $ok 项，失败 $fail 项")
+                            } finally {
+                                batchBusy = false
                             }
-                            batchBusy = false
-                            vm.refreshSilently()
-                            toast(if (fail == 0) "已套同名文件夹 $ok 项" else "套文件夹成功 $ok 项，失败 $fail 项")
                         }
                     }
                 },
@@ -1035,16 +1165,20 @@ fun FilesScreen(
                     openSheet(FileSheet.BatchDelete)
                 },
                 onMoveToSafeBox = {
-                    val targets = current.files
-                    sheet = null
-                    if (SafeBoxSession.unlocked) {
-                        vm.moveMany(targets, SafeBoxSession.fileId.toString()) { result ->
-                            result.onSuccess { toast("已移入保险箱") }
-                                .onFailure { toast(it.message ?: "移入失败") }
-                        }
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
                     } else {
-                        safeBoxError = ""
-                        safeBoxTargets = targets
+                        val targets = current.files
+                        sheet = null
+                        if (SafeBoxSession.unlocked) {
+                            vm.moveMany(targets, SafeBoxSession.fileId.toString()) { result ->
+                                result.onSuccess { toast("已移入保险箱") }
+                                    .onFailure { toast(it.message ?: "移入失败") }
+                            }
+                        } else {
+                            safeBoxError = ""
+                            safeBoxTargets = targets
+                        }
                     }
                 },
             )
@@ -1060,6 +1194,10 @@ fun FilesScreen(
                 error = dialogError,
                 onDismiss = { if (!state.busy) sheet = null },
                 onConfirm = {
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
+                        return@BatchDeleteSheet
+                    }
                     dialogError = ""
                     vm.trashSelected { result ->
                         result.onSuccess {
@@ -1133,7 +1271,10 @@ fun FilesScreen(
                     sheet = null
                     onOpenOffline()
                 },
-                onOpenCleanup = { openSheet(FileSheet.Cleanup) },
+                onOpenCleanup = {
+                    if (remoteActionBusy()) rejectRemoteAction()
+                    else openSheet(FileSheet.Cleanup)
+                },
                 onUnavailable = { message ->
                     sheet = null
                     toast(message)
@@ -1167,6 +1308,60 @@ fun FilesScreen(
                 files = targets,
                 onDismiss = { fastlinkTargets = null },
                 onToast = { toast(it) },
+            )
+        }
+
+        val pendingSafeBoxFiles = remember(safeBoxTarget, safeBoxTargets) {
+            when {
+                safeBoxTarget != null -> listOf(safeBoxTarget!!)
+                safeBoxTargets.isNotEmpty() -> safeBoxTargets
+                else -> emptyList()
+            }
+        }
+        if (pendingSafeBoxFiles.isNotEmpty()) {
+            SafeBoxMoveSheet(
+                fileName = if (pendingSafeBoxFiles.size == 1) pendingSafeBoxFiles.first().name else "${pendingSafeBoxFiles.size} 项",
+                busy = safeBoxBusy,
+                error = safeBoxError,
+                onDismiss = {
+                    if (!safeBoxBusy) {
+                        safeBoxTarget = null
+                        safeBoxTargets = emptyList()
+                        safeBoxError = ""
+                    }
+                },
+                onConfirm = { password ->
+                    if (remoteActionBusy()) {
+                        rejectRemoteAction()
+                        return@SafeBoxMoveSheet
+                    }
+                    val targets = pendingSafeBoxFiles
+                    safeBoxBusy = true
+                    batchBusy = true
+                    safeBoxError = ""
+                    scope.launch {
+                        try {
+                            val boxId = if (SafeBoxSession.unlocked) {
+                                SafeBoxSession.fileId
+                            } else {
+                                AppGraph.safeBox.unlock(password).also { SafeBoxSession.fileId = it }
+                            }
+                            AppGraph.files.move(targets.map { it.id }, boxId.toString())
+                            safeBoxTarget = null
+                            safeBoxTargets = emptyList()
+                            vm.exitSelection()
+                            vm.refreshSilently()
+                            toast(if (targets.size == 1) "已移入保险箱" else "已移入保险箱 ${targets.size} 项")
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (error: Exception) {
+                            safeBoxError = error.message?.takeIf { it.isNotBlank() } ?: "移入保险箱失败"
+                        } finally {
+                            safeBoxBusy = false
+                            batchBusy = false
+                        }
+                    }
+                },
             )
         }
 
@@ -2008,7 +2203,7 @@ internal fun BoxScope.FilesContent(
                         contentPadding = PaddingValues(bottom = bottomClearance + (if (page.selectionMode) 72.dp else Space.xl)),
                     ) {
                         if (page.crumbs.size == 1 && showSafeBoxEntry && !page.selectionMode) {
-                            item(key = "safe_box_entry") {
+                            item(key = "safe_box_entry", contentType = "safe_box_entry") {
                                 SafeBoxEntryRow(onClick = onOpenSafeBox)
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = Space.md + Control.listFileIcon + Space.sm, end = Space.md),
@@ -2017,7 +2212,7 @@ internal fun BoxScope.FilesContent(
                                 )
                             }
                         }
-                        items(page.files, key = { it.id }) { file ->
+                        items(page.files, key = { it.id }, contentType = { if (it.isFolder) "folder" else "file" }) { file ->
                             LaunchedEffect(file.id, file.folderSize, file.folderFileCount) {
                                 if (file.isFolder) onRequestFolderSize(file)
                             }
@@ -2038,7 +2233,9 @@ internal fun BoxScope.FilesContent(
                                 color = MiuixTheme.colorScheme.dividerLine,
                             )
                         }
-                        item { FooterHint(page.loadingMore, page.hasMore, page.paginationError, onRetryMore) }
+                        item(key = "footer", contentType = "footer") {
+                            FooterHint(page.loadingMore, page.hasMore, page.paginationError, onRetryMore)
+                        }
                     }
                     else -> LazyVerticalGrid(
                         state = pageGridState,
@@ -2055,9 +2252,9 @@ internal fun BoxScope.FilesContent(
                         verticalArrangement = Arrangement.spacedBy(Space.sm),
                     ) {
                         if (page.crumbs.size == 1 && showSafeBoxEntry && !page.selectionMode) {
-                            item(key = "safe_box_entry") { SafeBoxTile(onClick = onOpenSafeBox) }
+                            item(key = "safe_box_entry", contentType = "safe_box_entry") { SafeBoxTile(onClick = onOpenSafeBox) }
                         }
-                        items(page.files, key = { it.id }) { file ->
+                        items(page.files, key = { it.id }, contentType = { if (it.isFolder) "folder" else "file" }) { file ->
                             LaunchedEffect(file.id, file.folderSize, file.folderFileCount) {
                                 if (file.isFolder) onRequestFolderSize(file)
                             }
@@ -2072,7 +2269,7 @@ internal fun BoxScope.FilesContent(
                                 selected = file.id in page.selectedIds,
                             )
                         }
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "footer", contentType = "footer", span = { GridItemSpan(maxLineSpan) }) {
                             FooterHint(page.loadingMore, page.hasMore, page.paginationError, onRetryMore)
                         }
                     }
@@ -2120,4 +2317,3 @@ internal fun BoxScope.FilesContent(
         }
     }
 }
-

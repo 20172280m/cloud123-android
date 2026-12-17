@@ -176,6 +176,8 @@
           } catch (e) {
             notify({ type: 'error', message: '滑块验证未通过，请重试' });
           }
+        } else {
+          notify({ type: 'error', message: '滑块组件初始化异常，请重试' });
         }
       }, wait);
     }

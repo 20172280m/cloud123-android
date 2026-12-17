@@ -81,6 +81,8 @@ fun AudioPreviewDialog(
         url = null
         try {
             url = resolvePreviewUrl(file)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (e: Exception) {
             error = e.message?.takeIf { it.isNotBlank() } ?: "获取播放地址失败"
         } finally {
@@ -135,11 +137,11 @@ private fun AudioStage(
     val context = LocalContext.current
     var tags by remember(file.id, file.etag) { mutableStateOf(com.cloud123.app.data.AudioTags()) }
     LaunchedEffect(file.id, file.etag, url) { tags = com.cloud123.app.data.AudioTagRepository.read(file, url) }
-    val headers = DeviceIdentity.headers().toMutableMap().apply {
-        put("Referer", "https://www.123pan.com/")
-        put("Accept", "*/*")
-    }
     val player = remember(url) {
+        val headers = DeviceIdentity.headers().toMutableMap().apply {
+            put("Referer", "https://www.123pan.com/")
+            put("Accept", "*/*")
+        }
         val factory = OkHttpDataSource.Factory(AppGraph.http)
             .setDefaultRequestProperties(headers)
         ExoPlayer.Builder(context)

@@ -25,6 +25,7 @@ data class TrashUiState(
     val loadingMore: Boolean = false,
     val hasMore: Boolean = false,
     val error: String = "",
+    val paginationError: String = "",
     val filter: String = "",
     val selectionMode: Boolean = false,
     val selectedIds: Set<String> = emptySet(),
@@ -33,6 +34,8 @@ data class TrashUiState(
 ) {
     val visibleItems: List<PanFile>
         get() = if (filter.isBlank()) items else items.filter { it.name.contains(filter, ignoreCase = true) }
+    val allVisibleSelected: Boolean
+        get() = visibleItems.isNotEmpty() && visibleItems.all { it.id in selectedIds }
 }
 
 /** 回收站：列表 / 还原 / 彻底删除 / 清空，选择集与文件页同口径。 */
@@ -49,22 +52,28 @@ class TrashViewModel(private val api: FileApi) : ViewModel() {
 
     fun refresh() = load(reset = true, refreshing = true)
 
-    fun loadMore() {
+    fun loadMore(retry: Boolean = false) {
         val current = state
         if (current.loading || current.refreshing || current.loadingMore || !current.hasMore) return
+        if (!retry && current.paginationError.isNotEmpty()) return
         val token = generation
         val requestedPage = page
-        state = state.copy(loadingMore = true)
+        state = state.copy(loadingMore = true, paginationError = "")
         moreJob = viewModelScope.launch {
             try {
                 val result = api.trashList(requestedPage)
                 if (token != generation) return@launch
                 val merged = com.cloud123.app.data.FilePagination.append(state.items, result, requestedPage)
                 page = result.nextPage
-                state = state.copy(items = merged, hasMore = result.hasMore, loadingMore = false)
+                state = state.copy(items = merged, hasMore = result.hasMore, loadingMore = false, paginationError = "")
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
-                if (token == generation) state = state.copy(loadingMore = false, hasMore = false, error = error.message ?: "回收站分页失败")
+                if (token == generation) {
+                    state = state.copy(
+                        loadingMore = false,
+                        paginationError = error.message?.takeIf { it.isNotBlank() } ?: "回收站分页失败",
+                    )
+                }
             }
         }
     }
@@ -83,7 +92,11 @@ class TrashViewModel(private val api: FileApi) : ViewModel() {
     }
 
     fun selectAll() {
-        state = state.copy(selectionMode = true, selectedIds = state.visibleItems.map { it.id }.toSet())
+        val visible = state.visibleItems.map { it.id }.toSet()
+        if (visible.isEmpty()) return
+        val allSelected = visible.all { it in state.selectedIds }
+        val next = if (allSelected) state.selectedIds - visible else state.selectedIds + visible
+        state = state.copy(selectionMode = next.isNotEmpty(), selectedIds = next)
     }
 
     fun clearSelection() {
@@ -113,11 +126,15 @@ class TrashViewModel(private val api: FileApi) : ViewModel() {
     }
 
     /** 安全验证通过后的带 vCode 重试，由 SafetyVerifySheet 直接 await。 */
-    suspend fun deleteForeverVerified(ids: List<String>, vCode: String): Result<Unit> =
-        perform { api.deleteForever(ids, vCode) }
+    suspend fun deleteForeverVerified(ids: List<String>, vCode: String): Result<Unit> {
+        if (state.busy) return Result.failure(IllegalStateException("正在执行其他操作"))
+        return perform { api.deleteForever(ids, vCode) }
+    }
 
-    suspend fun clearAllVerified(vCode: String): Result<Unit> =
-        perform { api.clearTrash(vCode) }
+    suspend fun clearAllVerified(vCode: String): Result<Unit> {
+        if (state.busy) return Result.failure(IllegalStateException("正在执行其他操作"))
+        return perform { api.clearTrash(vCode) }
+    }
 
     private fun mutate(
         block: suspend () -> Unit,
@@ -152,7 +169,7 @@ class TrashViewModel(private val api: FileApi) : ViewModel() {
         val token = ++generation
         moreJob?.cancel(); job?.cancel()
         page = 1
-        state = state.copy(loading = !refreshing, refreshing = refreshing, loadingMore = false, error = "", actionError = "")
+        state = state.copy(loading = !refreshing, refreshing = refreshing, loadingMore = false, error = "", paginationError = "", actionError = "")
         job = viewModelScope.launch {
             runCatching { api.trashList(1) }
                 .onSuccess { result ->

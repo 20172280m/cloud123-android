@@ -118,29 +118,32 @@ fun OfflineList(
             }
             return@Column
         }
-        val (active, inactive) = tasks.partition { it.active }
-        val (done, failed) = inactive.partition { it.success }
+        val (active, failed, done) = remember(tasks) {
+            val (act, inact) = tasks.partition { it.active }
+            val (dn, fl) = inact.partition { it.success }
+            Triple(act, fl, dn)
+        }
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(start = Space.md, end = Space.md, bottom = bottomClearance),
         ) {
             if (active.isNotEmpty()) {
-                item { OfflineGroupHeader("进行中 ${active.size}") }
-                items(active, key = { it.id }) { task ->
+                item(key = "off_header_active", contentType = "header") { OfflineGroupHeader("进行中 ${active.size}") }
+                items(active, key = { it.id }, contentType = { "offline" }) { task ->
                     OfflineRow(task, onCancel, onRetry, onRemove)
                 }
             }
             if (failed.isNotEmpty()) {
-                item {
+                item(key = "off_header_failed", contentType = "header") {
                     val label = if (failed.all { it.status == 1 }) "下载失败" else "未完成"
                     OfflineGroupHeader("$label ${failed.size}")
                 }
-                items(failed, key = { it.id }) { task ->
+                items(failed, key = { it.id }, contentType = { "offline" }) { task ->
                     OfflineRow(task, onCancel, onRetry, onRemove)
                 }
             }
             if (done.isNotEmpty()) {
-                item {
+                item(key = "off_header_done", contentType = "header") {
                     OfflineGroupHeader("已完成 ${done.size}") {
                         TextButton(
                             text = "清空记录",
@@ -156,7 +159,7 @@ fun OfflineList(
                         )
                     }
                 }
-                items(done, key = { it.id }) { task ->
+                items(done, key = { it.id }, contentType = { "offline" }) { task ->
                     OfflineRow(task, onCancel, onRetry, onRemove)
                 }
             }

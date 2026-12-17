@@ -2,12 +2,17 @@ package com.cloud123.app.ui.components
 
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -16,7 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.DeviceIdentity
@@ -26,6 +31,8 @@ import com.cloud123.app.core.fileExtOf
 import com.cloud123.app.model.PanFile
 import java.security.MessageDigest
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+private val HEX_CHARS = "0123456789abcdef".toCharArray()
 
 /**
  * 列表缩略图：与鸿蒙 ThumbnailRepository 同口径。
@@ -54,8 +61,14 @@ internal fun fileImageCacheKey(
     val identity = buildString {
         fields.forEach { field -> append(field.length).append(':').append(field).append(';') }
     }
-    val digest = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+    val raw = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
+    val chars = CharArray(raw.size * 2)
+    for (i in raw.indices) {
+        val b = raw[i].toInt() and 0xFF
+        chars[i * 2] = HEX_CHARS[b ushr 4]
+        chars[i * 2 + 1] = HEX_CHARS[b and 0x0F]
+    }
+    val digest = String(chars)
     return "cloud123-image-v1:$digest"
 }
 
@@ -93,7 +106,11 @@ fun FileRowThumb(
         return
     }
     val context = LocalContext.current
-    val cacheKey = fileImageCacheKey(file, widthPx)
+    val account = AccountStorage.namespace
+    val cacheKey = remember(account, file.id, file.name, file.etag, file.size, file.modifiedAt, file.thumbnail, widthPx) {
+        fileImageCacheKey(file, widthPx, account = account)
+    }
+    val userAgent = remember { DeviceIdentity.headers()["user-agent"].orEmpty() }
     val model = remember(file.id, file.name, file.etag, file.size, file.modifiedAt, file.thumbnail, widthPx, url, cacheKey) {
         ImageRequest.Builder(context)
             .data(url)
@@ -101,20 +118,27 @@ fun FileRowThumb(
             .diskCacheKey(cacheKey)
             .addHeader("Accept", "*/*")
             .addHeader("Referer", "https://www.123pan.com/")
-            .addHeader("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
+            .addHeader("User-Agent", userAgent)
             .crossfade(120)
             .build()
     }
-    SubcomposeAsyncImage(
-        model = model,
-        contentDescription = null,
+    var loaded by remember(model) { mutableStateOf(false) }
+    Box(
         modifier = Modifier
             .size(size)
             .squircleClip(9.dp),
-        contentScale = ContentScale.Crop,
-        loading = { FileTypeIcon(file, size, badgeBorderColor = badgeBorderColor) },
-        error = { FileTypeIcon(file, size, badgeBorderColor = badgeBorderColor) },
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!loaded) FileTypeIcon(file, size, badgeBorderColor = badgeBorderColor)
+        AsyncImage(
+            model = model,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            onSuccess = { loaded = true },
+            onError = { loaded = false },
+        )
+    }
 }
 
 /** 平铺封面：图片/视频铺满 16:9，文件夹与其它类型维持原图标布局。 */
@@ -144,7 +168,11 @@ fun FileCoverVisual(
         return
     }
     val context = LocalContext.current
-    val cacheKey = fileImageCacheKey(file, widthPx)
+    val account = AccountStorage.namespace
+    val cacheKey = remember(account, file.id, file.name, file.etag, file.size, file.modifiedAt, file.thumbnail, widthPx) {
+        fileImageCacheKey(file, widthPx, account = account)
+    }
+    val userAgent = remember { DeviceIdentity.headers()["user-agent"].orEmpty() }
     val model = remember(file.id, file.name, file.etag, file.size, file.modifiedAt, file.thumbnail, widthPx, url, cacheKey) {
         ImageRequest.Builder(context)
             .data(url)
@@ -152,32 +180,29 @@ fun FileCoverVisual(
             .diskCacheKey(cacheKey)
             .addHeader("Accept", "*/*")
             .addHeader("Referer", "https://www.123pan.com/")
-            .addHeader("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
+            .addHeader("User-Agent", userAgent)
             .crossfade(120)
             .build()
     }
-    SubcomposeAsyncImage(
-        model = model,
-        contentDescription = null,
-        modifier = Modifier.fillMaxSize(),
-        contentScale = ContentScale.Crop,
-        loading = {
+    var loaded by remember(model) { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (!loaded) {
             FileTypeIcon(
                 file = file,
                 size = iconSize,
                 inCover = true,
                 badgeBorderColor = MiuixTheme.colorScheme.background,
             )
-        },
-        error = {
-            FileTypeIcon(
-                file = file,
-                size = iconSize,
-                inCover = true,
-                badgeBorderColor = MiuixTheme.colorScheme.background,
-            )
-        },
-    )
+        }
+        AsyncImage(
+            model = model,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            onSuccess = { loaded = true },
+            onError = { loaded = false },
+        )
+    }
 }
 
 /** 图片预览地址：GIF 保留原图，其余走 w=1920 + h=0 + type=jpg 的服务端缩图。 */

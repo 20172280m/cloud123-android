@@ -16,20 +16,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cloud123.app.core.fileExtOf
+import com.cloud123.app.core.Http
 import com.cloud123.app.data.MediaSourceRepository
 import com.cloud123.app.data.RemoteZip
 import com.cloud123.app.data.BoundedInput
 import com.cloud123.app.core.CancellableHttp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 import java.io.InputStream
+
+private val nfoHttpClient by lazy {
+    Http.client.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+}
 
 internal data class DocFact(val label: String, val value: String)
 
@@ -45,12 +53,16 @@ fun DocumentFactsSection(file: PanFile) {
     LaunchedEffect(file.id) {
         loading = true
         error = ""
-        facts = withContext(Dispatchers.IO) {
-            runCatching { readNfo(file) }
-                .onFailure { error = it.message ?: "读取失败" }
-                .getOrDefault(emptyList())
+        try {
+            facts = withContext(Dispatchers.IO) { readNfo(file) }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            error = e.message ?: "读取失败"
+            facts = emptyList()
+        } finally {
+            loading = false
         }
-        loading = false
     }
 
     if (loading || error.isNotEmpty() || facts.isEmpty()) return
@@ -100,12 +112,11 @@ internal fun readNfoWindow(
 private suspend fun readNfo(file: PanFile): List<DocFact> {
     val url = file.downloadUrl.takeIf { it.startsWith("http", true) }
         ?: MediaSourceRepository.downloadInfo(file)
-    val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     val request = Request.Builder().url(url)
         .header("Range", "bytes=0-${NFO_MAX_WINDOW_BYTES - 1}")
         .header("Accept-Encoding", "identity")
         .build()
-    val text = CancellableHttp.use(client.newCall(request)) { response, job ->
+    val text = CancellableHttp.use(nfoHttpClient.newCall(request)) { response, job ->
         readNfoWindow(
             status = response.code,
             contentRange = response.header("Content-Range"),
@@ -155,10 +166,10 @@ fun ArchiveFactsSection(file: PanFile) {
     LaunchedEffect(file.id) {
         loading = true
         var computedTitle = ""
-        facts = withContext(Dispatchers.IO) {
-            runCatching {
-                val url = file.downloadUrl.takeIf { it.startsWith("http", true) }
-                    ?: kotlinx.coroutines.runBlocking { MediaSourceRepository.downloadInfo(file) }
+        facts = try {
+            val url = file.downloadUrl.takeIf { it.startsWith("http", true) }
+                ?: MediaSourceRepository.downloadInfo(file)
+            withContext(Dispatchers.IO) {
                 val listing = RemoteZip.entries(url)
                 if (!listing.complete) {
                     computedTitle = if (ext in archiveExts) "压缩包目录" else "文档信息"
@@ -167,10 +178,10 @@ fun ArchiveFactsSection(file: PanFile) {
                     } else {
                         "无法完整读取压缩包目录；未把部分结果当成完整内容"
                     }
-                    return@runCatching listOf(DocFact("读取状态", status))
+                    return@withContext listOf(DocFact("读取状态", status))
                 }
                 val entries = listing.entries
-                if (entries.isEmpty()) return@runCatching emptyList()
+                if (entries.isEmpty()) return@withContext emptyList()
                 if (ext in archiveExts) {
                     computedTitle = "压缩包目录"
                     val total = entries.sumOf { it.uncompressedSize.coerceAtLeast(0) }
@@ -220,7 +231,11 @@ fun ArchiveFactsSection(file: PanFile) {
                         }
                     }
                 }
-            }.getOrDefault(emptyList())
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            emptyList()
         }
         title = computedTitle
         loading = false

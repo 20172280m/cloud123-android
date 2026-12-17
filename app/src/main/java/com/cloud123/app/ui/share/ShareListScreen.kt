@@ -774,8 +774,22 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
                     )
                     HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine, thickness = Control.hairline)
                 }
-                item {
-                    if (state.hasMore) {
+                item(key = "share_footer", contentType = "footer") {
+                    if (state.loadMoreError.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = Space.md),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(state.loadMoreError, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                            TextButton(
+                                text = "重试",
+                                onClick = onRetryLoadMore,
+                                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                minWidth = 0.dp,
+                            )
+                        }
+                    } else if (state.hasMore) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = Space.lg),
                             horizontalArrangement = Arrangement.Center,
@@ -791,20 +805,6 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
                             )
                             Spacer(Modifier.width(Space.xs))
                             Text("正在加载更多…", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        }
-                    } else if (state.loadMoreError.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = Space.md),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(state.loadMoreError, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
-                            TextButton(
-                                text = "重试",
-                                onClick = onRetryLoadMore,
-                                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                minWidth = 0.dp,
-                            )
                         }
                     } else {
                         Text(

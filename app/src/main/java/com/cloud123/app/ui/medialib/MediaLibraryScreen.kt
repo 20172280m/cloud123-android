@@ -63,6 +63,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -284,7 +285,7 @@ fun MediaLibraryScreen(
         return
     }
 
-    val continueItems = continueWatching(items)
+    val continueItems = remember(items) { continueWatching(items) }
     // 5000 部时逐条转拼音会卡住首帧，放到后台构建；未进入搜索时不构建。
     val searchIndex by produceState(emptyMap<String, String>(), items, searchMode) {
         value = if (!searchMode) {
@@ -761,11 +762,17 @@ private fun MediaDetailScreen(
         item.posterPath.isNotBlank() -> TmdbApi.posterUrl(item.posterPath, "w500")
         else -> ""
     }
-    val continuation = remember(item.key) {
+    val playbackRevision by AppGraph.playback.revision.collectAsState()
+    val continuation = remember(item.key, playbackRevision) {
         AppGraph.playback.list().firstOrNull { record ->
             record.fileId.isNotEmpty() && item.files.any { it.id == record.fileId } &&
                 !record.finished && record.positionMs > 5_000
         }
+    }
+    val playbackByFileId = remember(item.key, playbackRevision) {
+        AppGraph.playback.list()
+            .filter { it.fileId.isNotEmpty() }
+            .associateBy { it.fileId }
     }
     BackHandler(onBack = onBack)
 
@@ -774,7 +781,7 @@ private fun MediaDetailScreen(
             item = item,
             image = image,
             continuation = continuation,
-            recordFor = { id -> AppGraph.playback.list().firstOrNull { it.fileId == id } },
+            recordFor = { id -> playbackByFileId[id] },
             onBack = onBack,
             onPlay = onPlay,
             onOpenFolder = onOpenFolder,

@@ -7,6 +7,8 @@ import androidx.compose.runtime.setValue
 import com.cloud123.app.core.AccountStorage
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * 单文件播放状态：断点、看完标记、片头/片尾、文件元数据（播放记录页展示与跳回）。
@@ -80,6 +82,8 @@ internal fun decodePlaybackHistory(raw: String?): PlaybackHistoryDecode {
  */
 class PlaybackStore(context: Context) {
     private val prefs = AccountStorage.preferences(context.applicationContext, "cloud123_playback")
+    private val _revision = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = _revision
     private var readFailed = false
     private var corruptRaw: String? = null
     var storageError: String = ""
@@ -125,6 +129,7 @@ class PlaybackStore(context: Context) {
         val removed = try { prefs.edit().remove(KEY).commit() } catch (_: Exception) { false }
         if (removed) {
             storageError = ""
+            _revision.value = _revision.value + 1L
             return true
         }
         val restored = restoreRaw(previous)
@@ -149,6 +154,7 @@ class PlaybackStore(context: Context) {
         readFailed = false
         corruptRaw = null
         storageError = ""
+        _revision.value = _revision.value + 1L
         return true
     }
 
@@ -196,6 +202,7 @@ class PlaybackStore(context: Context) {
         val saved = try { prefs.edit().putString(KEY, array.toString()).commit() } catch (_: Exception) { false }
         if (saved) {
             storageError = ""
+            _revision.value = _revision.value + 1L
             return true
         }
         val restored = restoreRaw(previous)

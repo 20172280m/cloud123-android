@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +43,8 @@ import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Space
+
+private val FileRowMargin = PaddingValues(start = Space.md, end = Space.xs, top = Space.sm, bottom = Space.sm)
 
 /**
  * 文件列表行：文件页 / 搜索页 / 回收站共用。
@@ -58,14 +61,16 @@ fun FileListRow(
     metaText: String? = null,
     showCheckbox: Boolean = selected != null,
 ) {
-    val secondary = metaText ?: buildString {
-        append(formatShortDateTime(file.modifiedAt))
-        append("  ·  ")
-        append(when {
-            !file.isFolder -> formatSize(file.size)
-            file.folderSize != null -> formatSize(file.folderSize)
-            else -> "—"
-        })
+    val secondary = remember(metaText, file.modifiedAt, file.isFolder, file.size, file.folderSize) {
+        metaText ?: buildString {
+            append(formatShortDateTime(file.modifiedAt))
+            append("  ·  ")
+            append(when {
+                !file.isFolder -> formatSize(file.size)
+                file.folderSize != null -> formatSize(file.folderSize)
+                else -> "—"
+            })
+        }
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -79,7 +84,7 @@ fun FileListRow(
             title = file.name,
             summary = secondary,
             modifier = Modifier.fillMaxWidth(),
-            insideMargin = PaddingValues(start = Space.md, end = Space.xs, top = Space.sm, bottom = Space.sm),
+            insideMargin = FileRowMargin,
             startAction = {
                 FileRowThumb(file, Control.listFileIcon)
                 Spacer(Modifier.width(Space.sm))
@@ -113,6 +118,6 @@ fun FileListRow(
 @Composable
 fun SelectionCheck(selected: Boolean, onClick: () -> Unit) {
     Box(Modifier.size(Control.touch), contentAlignment = Alignment.Center) {
-        Checkbox(state = ToggleableState(selected), onClick = { onClick() })
+        Checkbox(state = ToggleableState(selected), onClick = onClick)
     }
 }

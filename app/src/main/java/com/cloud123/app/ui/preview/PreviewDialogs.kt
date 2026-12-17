@@ -124,7 +124,12 @@ fun PdfPreviewDialog(file: PanFile, onClose: () -> Unit) {
     var error by remember(file.id) { mutableStateOf("") }
     var truncated by remember(file.id) { mutableStateOf(false) }
     val owner = remember(file.id) { PdfBitmapOwner() }
-    androidx.compose.runtime.DisposableEffect(owner) { onDispose { owner.close() } }
+    androidx.compose.runtime.DisposableEffect(owner) {
+        onDispose {
+            pages = null
+            owner.close()
+        }
+    }
     LaunchedEffect(file.id) {
         try {
             val result = withContext(Dispatchers.IO) {
@@ -158,6 +163,7 @@ fun PdfPreviewDialog(file: PanFile, onClose: () -> Unit) {
                     }
                 } finally { cache.delete() }
             }
+            owner.transferToUi()
             pages = result.first
             truncated = result.second
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
@@ -177,15 +183,24 @@ fun PdfPreviewDialog(file: PanFile, onClose: () -> Unit) {
 /** 所有权覆盖取消后的后台返回，避免未交付给 UI 的 Bitmap 泄漏。 */
 private class PdfBitmapOwner {
     private var closed = false
+    private var transferredToUi = false
     private val images = mutableListOf<Bitmap>()
     @Synchronized fun render(bitmap: Bitmap, draw: () -> Unit) {
         if (closed) { bitmap.recycle(); throw kotlinx.coroutines.CancellationException("PDF preview closed") }
         images += bitmap
         draw()
     }
+    @Synchronized fun transferToUi() {
+        check(!closed) { "PDF preview closed before images were delivered" }
+        transferredToUi = true
+        images.clear()
+    }
     @Synchronized fun close() {
+        if (closed) return
         closed = true
-        images.forEach { if (!it.isRecycled) it.recycle() }
+        // UI-owned bitmaps may still be referenced by a recorded Compose draw pass.
+        // Drop our references and let Bitmap's native allocation be reclaimed after UI release.
+        if (!transferredToUi) images.forEach { if (!it.isRecycled) it.recycle() }
         images.clear()
     }
 }
@@ -336,6 +351,7 @@ internal fun PdfContent(
                     }
                 }
                 itemsIndexed(pages) { index, bitmap ->
+                    if (bitmap.isRecycled) return@itemsIndexed
                     Column(Modifier.fillMaxWidth().padding(horizontal = Space.xs)) {
                         Image(
                             bitmap = bitmap.asImageBitmap(),

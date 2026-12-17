@@ -205,12 +205,19 @@ private fun DocxTableBlock(block: DocxBlock.Table) {
 
 @Composable
 private fun XlsxReader(document: OfficeDocument.Xlsx) {
+    if (document.sheets.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("工作簿中没有可显示的工作表", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
+        return
+    }
     var selected by remember(document) { mutableIntStateOf(0) }
-    val sheet = document.sheets.getOrNull(selected) ?: document.sheets.first()
+    val safeIndex = selected.coerceIn(0, document.sheets.lastIndex)
+    val sheet = document.sheets[safeIndex]
     Column(Modifier.fillMaxSize()) {
         TabRow(
             tabs = document.sheets.map { it.name },
-            selectedTabIndex = selected,
+            selectedTabIndex = safeIndex,
             modifier = Modifier.padding(horizontal = Space.md, vertical = 6.dp),
             maxWidth = 180.dp,
             onTabSelected = { selected = it },

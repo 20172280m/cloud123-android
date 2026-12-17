@@ -114,7 +114,11 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
     var unlockError by remember { mutableStateOf("") }
     var toast by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    val sessionToken = remember { AppGraph.auth.currentTokenOrNull() } ?: return
+    val sessionToken = remember { AppGraph.auth.currentTokenOrNull() }
+    if (sessionToken == null) {
+        LaunchedEffect(Unit) { onClose() }
+        return
+    }
 
     fun showToast(message: String) {
         toast = message
@@ -343,7 +347,7 @@ internal fun SafeBoxUnlockSheet(
     onClose: () -> Unit,
 ) {
     var visible by remember { mutableStateOf(false) }
-    OverlayDialog(show = true, onDismissRequest = onClose) {
+    OverlayDialog(show = true, onDismissRequest = { if (!busy) onClose() }) {
         UnlockContent(
             supported = supported,
             password = password,

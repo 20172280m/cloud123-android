@@ -42,29 +42,7 @@ fun FileTypeIcon(
     inCover: Boolean = false,
     badgeBorderColor: Color = MiuixTheme.colorScheme.surface,
 ) {
-    FileTypeIcon(
-        file = PanFile(
-            id = "",
-            name = fileName,
-            isFolder = false,
-            size = 0,
-            downloadSize = 0,
-            modifiedAt = 0,
-            createdAt = 0,
-            isSystem = false,
-            parentId = "",
-            etag = "",
-            s3KeyFlag = "",
-            downloadUrl = "",
-            thumbnail = "",
-            directLink = 0,
-            liveSize = 0,
-            liveLink = "",
-        ),
-        size = size,
-        inCover = inCover,
-        badgeBorderColor = badgeBorderColor,
-    )
+    FileTypeIconContent(fileName = fileName, size = size, badgeBorderColor = badgeBorderColor)
 }
 
 @Composable
@@ -78,8 +56,16 @@ fun FileTypeIcon(
         FolderIcon(width = if (inCover) size * 0.8f else size)
         return
     }
+    FileTypeIconContent(fileName = file.name, size = size, badgeBorderColor = badgeBorderColor)
+}
 
-    val visual = remember(file.name) { fileVisualOf(file.name) }
+@Composable
+private fun FileTypeIconContent(
+    fileName: String,
+    size: Dp,
+    badgeBorderColor: Color,
+) {
+    val visual = remember(fileName) { fileVisualOf(fileName) }
     Box(modifier = Modifier.size(size)) {
         Image(
             painter = painterResource(visual.icon),

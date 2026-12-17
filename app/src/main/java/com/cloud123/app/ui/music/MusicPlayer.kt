@@ -444,9 +444,9 @@ internal fun LyricContent(
     onSeek: (Long) -> Unit,
 ) {
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(vertical = 30.dp)) {
-        itemsIndexed(lines) { index, line ->
+        itemsIndexed(lines, key = { index, line -> "${index}_${line.ms}" }, contentType = { _, _ -> "lyric" }) { index, line ->
             Button(
-                onClick = { onSeek(line.ms - 120) },
+                onClick = { onSeek((line.ms - 120L).coerceAtLeast(0L)) },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(color = Color.Transparent, disabledColor = Color.Transparent),
                 minWidth = 0.dp,

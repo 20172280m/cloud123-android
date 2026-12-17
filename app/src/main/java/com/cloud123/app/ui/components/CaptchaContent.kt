@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -69,11 +70,14 @@ private class CaptchaClient(
     private val served = AtomicBoolean()
     private var channel: WebMessagePort? = null
     private var pending: String? = null
-    private var closed = false
+    @Volatile private var closed = false
 
     fun close() {
         closed = true
-        channel?.close()
+        channel?.let { port ->
+            runCatching { port.setWebMessageCallback(null) }
+            runCatching { port.close() }
+        }
         channel = null
     }
 
@@ -167,27 +171,32 @@ internal fun CaptchaContent(
         }
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { context ->
-                WebView(context).apply {
-                    setBackgroundColor(AndroidColor.TRANSPARENT)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    webViewClient = client
-                    loadUrl(CAPTCHA_URL)
-                }
-            },
-            onReset = null,
-            onRelease = { view ->
-                client.close()
-                view.stopLoading()
-                view.destroy()
-            },
-        )
+        key(provider) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { context ->
+                    WebView(context).apply {
+                        setBackgroundColor(AndroidColor.TRANSPARENT)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        webViewClient = client
+                        loadUrl(CAPTCHA_URL)
+                    }
+                },
+                onReset = null,
+                onRelease = { view ->
+                    client.close()
+                    view.stopLoading()
+                    view.webViewClient = WebViewClient()
+                    view.loadUrl("about:blank")
+                    view.removeAllViews()
+                    view.destroy()
+                },
+            )
+        }
         if (loading) {
             Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(

@@ -149,6 +149,7 @@ fun SearchScreen(
     val context = LocalContext.current
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
+    var batchBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val attemptedShareLinks = remember { mutableSetOf<Pair<String, String>>() }
     val validShareLinks = remember { mutableSetOf<Pair<String, String>>() }
@@ -227,22 +228,23 @@ fun SearchScreen(
         scope.launch {
             safeBoxBusy = true
             safeBoxError = ""
-            val result = runCatching {
+            try {
                 val boxId = if (SafeBoxSession.unlocked) {
                     SafeBoxSession.fileId
                 } else {
                     AppGraph.safeBox.unlock(password.orEmpty()).also { SafeBoxSession.fileId = it }
                 }
                 AppGraph.files.move(files.map { it.id }, boxId.toString())
-            }
-            safeBoxBusy = false
-            result.onSuccess {
                 safeBoxTargets = emptyList()
                 selectedIds = emptySet()
                 toast = "已移入保险箱 ${files.size} 项"
                 vm.search()
-            }.onFailure {
-                safeBoxError = it.message ?: "移入保险箱失败"
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                safeBoxError = error.message ?: "移入保险箱失败"
+            } finally {
+                safeBoxBusy = false
             }
         }
     }
@@ -431,22 +433,28 @@ fun SearchScreen(
             excludeIds = selectedIds,
             sourceParentId = null,
             startCrumbs = listOf(rootCrumb()),
-            busy = false,
+            busy = batchBusy,
             serverError = "",
-            onDismiss = ::closeSheet,
+            onDismiss = { if (!batchBusy) closeSheet() },
             onMove = { targetId ->
+                if (batchBusy) return@MovePickerSheet
                 val ids = selectedIds.toList()
+                batchBusy = true
                 scope.launch {
-                    val result = try { Result.success(AppGraph.files.move(ids, targetId)) }
-                    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                    catch (error: Exception) { Result.failure(error) }
-                    closeSheet()
-                    if (result.isSuccess) {
-                        selectedIds = emptySet()
-                        toast = "已移动 ${ids.size} 项"
-                        vm.search()
-                    } else {
-                        toast = result.exceptionOrNull()?.message ?: "移动失败"
+                    try {
+                        val result = try { Result.success(AppGraph.files.move(ids, targetId)) }
+                        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                        catch (error: Exception) { Result.failure(error) }
+                        closeSheet()
+                        if (result.isSuccess) {
+                            selectedIds = emptySet()
+                            toast = "已移动 ${ids.size} 项"
+                            vm.search()
+                        } else {
+                            toast = result.exceptionOrNull()?.message ?: "移动失败"
+                        }
+                    } finally {
+                        batchBusy = false
                     }
                 }
             },
@@ -457,24 +465,30 @@ fun SearchScreen(
             excludeIds = target.files.map { it.id }.toSet(),
             sourceParentId = null,
             startCrumbs = listOf(rootCrumb()),
-            busy = false,
+            busy = batchBusy,
             serverError = "",
             title = "复制到",
             confirmText = "复制到这里",
-            onDismiss = ::closeSheet,
+            onDismiss = { if (!batchBusy) closeSheet() },
             onMove = { targetId ->
+                if (batchBusy) return@MovePickerSheet
                 val files = target.files
+                batchBusy = true
                 scope.launch {
-                    val result = try { Result.success(AppGraph.files.copyBatch(files, targetId)) }
-                    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                    catch (error: Exception) { Result.failure(error) }
-                    closeSheet()
-                    if (result.isSuccess) {
-                        selectedIds = emptySet()
-                        toast = "已复制 ${files.size} 项"
-                        vm.search()
-                    } else {
-                        toast = result.exceptionOrNull()?.message ?: "复制失败"
+                    try {
+                        val result = try { Result.success(AppGraph.files.copyBatch(files, targetId)) }
+                        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                        catch (error: Exception) { Result.failure(error) }
+                        closeSheet()
+                        if (result.isSuccess) {
+                            selectedIds = emptySet()
+                            toast = "已复制 ${files.size} 项"
+                            vm.search()
+                        } else {
+                            toast = result.exceptionOrNull()?.message ?: "复制失败"
+                        }
+                    } finally {
+                        batchBusy = false
                     }
                 }
             },
@@ -536,16 +550,29 @@ fun SearchScreen(
                 closeSheet()
                 if (targets.isEmpty()) {
                     toast = "所选项目不支持直链空间"
+                } else if (batchBusy) {
+                    toast = "批量操作正在进行，请稍候"
                 } else {
+                    batchBusy = true
                     scope.launch {
-                        var ok = 0
-                        var fail = 0
-                        targets.forEach { file ->
-                            runCatching { AppGraph.files.enableDirectLink(file.id) }
-                                .onSuccess { ok++ }.onFailure { fail++ }
+                        try {
+                            var ok = 0
+                            var fail = 0
+                            targets.forEach { file ->
+                                try {
+                                    AppGraph.files.enableDirectLink(file.id)
+                                    ok++
+                                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    fail++
+                                }
+                            }
+                            toast = if (fail == 0) "已开启 $ok 项直链空间" else "开启 $ok 项，失败 $fail 项"
+                            vm.search()
+                        } finally {
+                            batchBusy = false
                         }
-                        toast = if (fail == 0) "已开启 $ok 项直链空间" else "开启 $ok 项，失败 $fail 项"
-                        vm.search()
                     }
                 }
             },
@@ -554,16 +581,29 @@ fun SearchScreen(
                 closeSheet()
                 if (targets.isEmpty()) {
                     toast = "所选项目没有已开启的直链"
+                } else if (batchBusy) {
+                    toast = "批量操作正在进行，请稍候"
                 } else {
+                    batchBusy = true
                     scope.launch {
-                        var ok = 0
-                        var fail = 0
-                        targets.forEach { file ->
-                            runCatching { AppGraph.files.disableDirectLink(file.id) }
-                                .onSuccess { ok++ }.onFailure { fail++ }
+                        try {
+                            var ok = 0
+                            var fail = 0
+                            targets.forEach { file ->
+                                try {
+                                    AppGraph.files.disableDirectLink(file.id)
+                                    ok++
+                                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                    throw cancel
+                                } catch (_: Exception) {
+                                    fail++
+                                }
+                            }
+                            toast = if (fail == 0) "已关闭 $ok 项直链空间" else "关闭 $ok 项，失败 $fail 项"
+                            vm.search()
+                        } finally {
+                            batchBusy = false
                         }
-                        toast = if (fail == 0) "已关闭 $ok 项直链空间" else "关闭 $ok 项，失败 $fail 项"
-                        vm.search()
                     }
                 }
             },
@@ -571,20 +611,28 @@ fun SearchScreen(
 
         SearchSheet.BatchDelete -> BatchDeleteSheet(
             count = selectedIds.size,
-            busy = false,
+            busy = batchBusy,
             error = "",
-            onDismiss = ::closeSheet,
+            onDismiss = { if (!batchBusy) closeSheet() },
             onConfirm = {
+                if (batchBusy) return@BatchDeleteSheet
                 val ids = selectedIds.toList()
+                batchBusy = true
                 scope.launch {
-                    val result = runCatching { AppGraph.files.trash(ids) }
-                    closeSheet()
-                    if (result.isSuccess) {
-                        selectedIds = emptySet()
-                        toast = "已移入回收站 ${ids.size} 项"
-                        vm.search()
-                    } else {
-                        toast = result.exceptionOrNull()?.message ?: "删除失败"
+                    try {
+                        val result = try { Result.success(AppGraph.files.trash(ids)) }
+                        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                        catch (error: Exception) { Result.failure(error) }
+                        closeSheet()
+                        if (result.isSuccess) {
+                            selectedIds = emptySet()
+                            toast = "已移入回收站 ${ids.size} 项"
+                            vm.search()
+                        } else {
+                            toast = result.exceptionOrNull()?.message ?: "删除失败"
+                        }
+                    } finally {
+                        batchBusy = false
                     }
                 }
             },
