@@ -99,17 +99,6 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
     var downloadMessage by remember { mutableStateOf("") }
     var destinationLabel by remember { mutableStateOf(repository.destinationLabel()) }
     var isDefaultDestination by remember { mutableStateOf(repository.isDefaultDestination()) }
-    var allFilesAccess by remember { mutableStateOf(com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()) }
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                allFilesAccess = com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
     val destinationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if(uri!=null)scope.launch {
             val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.setDestination(uri) }
@@ -117,6 +106,21 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
             isDefaultDestination = repository.isDefaultDestination()
             downloadMessage = result.fold({ "保存目录已更新；暂停或失败的任务请点击继续/重试" }, { it.message ?: "保存目录授权失败" })
         }
+    }
+    var showAllFilesDialog by remember { mutableStateOf(false) }
+    var pendingDestinationPick by remember { mutableStateOf(false) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && pendingDestinationPick &&
+                com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()
+            ) {
+                pendingDestinationPick = false
+                destinationLauncher.launch(null)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
@@ -175,6 +179,14 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
         )
     }
 
+    if (showAllFilesDialog) {
+        com.cloud123.app.ui.components.AllFilesAccessDialog(
+            reason = "自选下载保存目录",
+            onDismiss = { showAllFilesDialog = false },
+            onAuthorize = { pendingDestinationPick = true },
+            onContinueWithout = { pendingDestinationPick = false; destinationLauncher.launch(null) },
+        )
+    }
     TransferContent(
         tab = tab,
         showAddMenu = showAddMenu,
@@ -187,7 +199,10 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
                 TransferTab.DOWNLOAD -> Column(Modifier.fillMaxSize()) {
                     if (repository.storageError.isNotBlank()) Text(repository.storageError, color = MiuixTheme.colorScheme.error, fontSize = FontSize.sub, modifier = Modifier.padding(Space.md))
                     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                        ArrowPreference(title = "保存目录", summary = destinationLabel, onClick = { destinationLauncher.launch(null) })
+                        ArrowPreference(title = "保存目录", summary = destinationLabel, onClick = {
+                            if (com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()) destinationLauncher.launch(null)
+                            else showAllFilesDialog = true
+                        })
                         if (!isDefaultDestination) {
                             BasicComponent(title = "恢复默认目录", summary = "Download/123云盘", onClick = {
                                 runCatching { repository.clearDestination() }
@@ -198,23 +213,6 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
                                     }
                                     .onFailure { downloadMessage = it.message ?: "恢复默认目录失败" }
                             })
-                        }
-                        if (!allFilesAccess) {
-                            ArrowPreference(
-                                title = "所有文件访问权限",
-                                summary = "未授权；授权后直接读写 Download/123云盘，不用目录授权",
-                                onClick = {
-                                    val intent = android.content.Intent(
-                                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                        android.net.Uri.parse("package:" + context.packageName),
-                                    )
-                                    runCatching { context.startActivity(intent) }.onFailure {
-                                        runCatching {
-                                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                                        }
-                                    }
-                                },
-                            )
                         }
                     }
                     if(downloadMessage.isNotBlank())Text(downloadMessage,modifier=Modifier.padding(horizontal=Space.md),fontSize=FontSize.caption,color=MiuixTheme.colorScheme.onSurfaceVariantSummary)

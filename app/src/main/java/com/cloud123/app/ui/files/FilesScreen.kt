@@ -286,6 +286,8 @@ fun FilesScreen(
         }
     }
     var sheet by remember { mutableStateOf<FileSheet?>(null) }
+    var showAllFilesDialog by remember { mutableStateOf(false) }
+    var pendingFolderPick by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf("") }
     var toastMessage by remember { mutableStateOf("") }
     var directLinkBusy by remember { mutableStateOf(false) }
@@ -1029,6 +1031,30 @@ fun FilesScreen(
                     }
                 },
             )
+            else -> Unit
+        }
+        if (showAllFilesDialog) {
+            com.cloud123.app.ui.components.AllFilesAccessDialog(
+                reason = "上传整个文件夹",
+                onDismiss = { showAllFilesDialog = false },
+                onAuthorize = { pendingFolderPick = true },
+                onContinueWithout = { pendingFolderPick = false; folderUploadLauncher.launch(null) },
+            )
+        }
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && pendingFolderPick &&
+                    com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()
+                ) {
+                    pendingFolderPick = false
+                    folderUploadLauncher.launch(null)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        when (sheet) {
             FileSheet.CreateMenu -> CreateMenuSheet(
                 folderName = state.crumbs.last().name,
                 onDismiss = { sheet = null },
@@ -1039,7 +1065,8 @@ fun FilesScreen(
                 },
                 onPickFolder = {
                     sheet = null
-                    folderUploadLauncher.launch(null)
+                    if (com.cloud123.app.data.PublicDownloads.hasAllFilesAccess()) folderUploadLauncher.launch(null)
+                    else showAllFilesDialog = true
                 },
                 onPickPhoto = {
                     sheet = null
