@@ -11,12 +11,20 @@ import java.io.File
 import java.util.Locale
 
 /**
- * 默认保存到公共 Download/123云盘（与官方一致），无需选目录、无需授权。
- * Android 10+ 走 MediaStore.Downloads；旧系统写公共 Download 目录（需存储权限，清单已声明 maxSdk 28）。
+ * 默认保存到公共 Download/123云盘（与官方一致），无需选目录。
+ * 给了所有文件访问权限（MANAGE_EXTERNAL_STORAGE）后直接读写该目录，不走目录授权；
+ * 未给时 Android 10+ 回退 MediaStore.Downloads，旧系统写公共 Download 目录。
  */
 internal object PublicDownloads {
     const val RELATIVE_DIR = "Download/123云盘"
     const val DESTINATION = "mediastore:$RELATIVE_DIR"
+
+    /** 是否已给所有文件访问权限（Android 11+）；旧系统看存储权限由系统弹窗处理。 */
+    fun hasAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
+    private fun useDirectFile(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || hasAllFilesAccess()
 
     fun mimeType(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -28,7 +36,7 @@ internal object PublicDownloads {
 
     /** 在 Download/123云盘[/subDirs] 新建一个待写入条目（IS_PENDING），返回 uri 与实际文件名（系统可能自动改名防重）。 */
     fun createPending(context: Context, subDirs: List<String>, displayName: String): Pair<Uri, String> {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (!useDirectFile()) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, displayName)

@@ -54,7 +54,28 @@ internal class ManagedDownloads(context: Context) {
     fun records()=tasks.map {DownloadRecord(it.id,it.file.id,it.file.name,it.total,it.createdAt)}
     fun snapshots()=tasks.map {DownloadSnapshot(it.id,it.path.joinToString("/"),it.total,it.bytes,it.status,it.speed,it.uri,true,it.saving,it.error)}
     fun hasActive()=tasks.any {it.status in setOf(DownloadManager.STATUS_PENDING,DownloadManager.STATUS_RUNNING)}
-    fun destinationLabel():String = PublicDownloads.RELATIVE_DIR
+    fun destinationLabel():String = prefs.getString("destination","").orEmpty().let {
+        if(it.isBlank()) PublicDownloads.RELATIVE_DIR else Uri.parse(it).lastPathSegment ?: "已选择保存目录"
+    }
+    fun isDefaultDestination():Boolean = prefs.getString("destination","").isNullOrBlank()
+    private fun preferredDestination():String =
+        prefs.getString("destination","").orEmpty().ifBlank { PublicDownloads.DESTINATION }
+    suspend fun setDestination(uri:Uri):Result<Unit> = try { Result.success(run {
+        check(storageError.isBlank()) { storageError }
+        withContext(Dispatchers.IO) {
+        context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val dir=DocumentFile.fromTreeUri(context,uri)
+        require(dir!=null && dir.isDirectory && dir.canWrite()) {"所选目录不可写"}
+        }
+        check(prefs.edit().putString("destination",uri.toString()).commit()) { "保存目录设置失败" }
+        tasks=tasks.map {if(it.uri.isBlank() && !it.saving && it.pendingName.isBlank() && it.status!=DownloadManager.STATUS_SUCCESSFUL)it.copy(destination=uri.toString()) else it}
+        persist()
+    }) } catch(e:CancellationException){throw e} catch(e:Exception){Result.failure(e)}
+    fun clearDestination() {
+        check(prefs.edit().remove("destination").commit()) { "保存目录设置失败" }
+        tasks=tasks.map {if(it.uri.isBlank() && !it.saving && it.pendingName.isBlank() && it.status!=DownloadManager.STATUS_SUCCESSFUL)it.copy(destination=PublicDownloads.DESTINATION) else it}
+        persist()
+    }
     fun enqueue(file:PanFile):Result<Long> = runCatching {
         check(storageError.isBlank()) { storageError }
         require(file.id.isNotBlank() && file.size>=0 && file.downloadSize>=0 && file.liveSize>=0) {"下载文件信息无效"}
@@ -62,7 +83,7 @@ internal class ManagedDownloads(context: Context) {
         val count = if (file.liveSize > 0 && !file.isFolder) 2 else 1
         require(tasks.size <= 10_000 - count) {"下载任务数量已达上限"}
         val id=-(++sequence)
-        val destination=PublicDownloads.DESTINATION
+        val destination=preferredDestination()
         val image=Task(id,file,listOf(DownloadProtocol.safeSegment(file.name)),System.currentTimeMillis(),destination=destination)
         val added=if(count==2) listOf(image,Task(-(++sequence),file,listOf(liveVideoName(file.name)),System.currentTimeMillis(),
             total=file.liveSize,destination=destination,liveVideo=true)) else listOf(image)
@@ -207,7 +228,7 @@ internal class ManagedDownloads(context: Context) {
         val newTasks=plan.files.flatMap {(path,id)->
             val file=nodes.getValue(id);val relative=mapped.getValue(path)+DownloadProtocol.safeSegment(file.name)
             require(paths.add(relative) && relative !in mapped.values){"云端文件名转换后冲突，请先重命名后下载"}
-            val image=Task(-(++sequence),file,relative,System.currentTimeMillis(),destination=PublicDownloads.DESTINATION,group=task.id)
+            val image=Task(-(++sequence),file,relative,System.currentTimeMillis(),destination=task.destination,group=task.id)
             if(file.liveSize>0) {
                 val videoPath=relative.dropLast(1)+liveVideoName(file.name)
                 require(paths.add(videoPath) && videoPath !in mapped.values) {"动态照片视频文件名与目录内容冲突，请先重命名后下载"}
@@ -215,7 +236,7 @@ internal class ManagedDownloads(context: Context) {
             } else listOf(image)
         }
         val previous = tasks
-        val destination = PublicDownloads.DESTINATION
+        val destination = this.task(task.id)?.destination ?: return
         tasks += newTasks.map { it.copy(destination=destination, status=DownloadManager.STATUS_PAUSED) }
         update(task.id){it.copy(ready=true,directories=mapped.values.toList(),childCount=newTasks.size)}
         try { persist(required=true) } catch (error: Exception) { tasks = previous; throw error }
@@ -575,7 +596,7 @@ internal class ManagedDownloads(context: Context) {
             sequence=restoredSequence
             // 未开始导出的旧任务统一改到默认目录，不再要求选保存目录。
             tasks=restored.map { row ->
-                if (row.status != DownloadManager.STATUS_SUCCESSFUL && row.pendingName.isBlank())
+                if (row.status != DownloadManager.STATUS_SUCCESSFUL && row.pendingName.isBlank() && row.destination.isBlank())
                     row.copy(destination=PublicDownloads.DESTINATION) else row
             }
             refreshFolders()
