@@ -99,6 +99,11 @@ object MediaSourceRepository {
         return urls.toList()
     }
 
+    internal fun newPlaybackCandidates(existing: List<String>, refreshed: List<String>): List<String> {
+        val tried = existing.toHashSet()
+        return refreshed.filter { tried.add(it) }
+    }
+
     /** 保留所有合法调度节点供下载失败时切换；不把缩略图当原文件。 */
     suspend fun downloadCandidates(file: PanFile): List<String> {
         if (file.etag.isEmpty() || file.s3KeyFlag.isEmpty()) {

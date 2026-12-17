@@ -35,6 +35,9 @@ class MusicService : Service() {
     private var requested = true
     private var candidates: List<String> = emptyList()
     private var candidateIndex = 0
+    private var metadataRefreshAttempted = false
+    private var candidateRefreshJob: Job? = null
+    private var playbackGeneration = 0L
     private var readySignal: CompletableDeferred<Unit>? = null
     private val channel = "cloud123_music_playback"
     private val notificationId = 12304
@@ -90,11 +93,16 @@ class MusicService : Service() {
                 }
                 override fun onPlayerError(error: PlaybackException) {
                     val song = active ?: return
-                    // IO 错误多为直链节点失效：逐个换候选直链重试，不要求重新扫库。
-                    if (error.errorCode in 2000..2999 && candidateIndex + 1 < candidates.size) {
-                        candidateIndex++
-                        startPlayback(song, candidates[candidateIndex])
-                    } else fail("播放失败，检查网络或音频格式后重试（${error.errorCodeName}）")
+                    if (error.errorCode in 2000..2999) {
+                        if (candidateIndex + 1 < candidates.size) {
+                            candidateIndex++
+                            startPlayback(song, candidates[candidateIndex])
+                        } else {
+                            refreshPlaybackCandidates(song, playbackGeneration)
+                        }
+                    } else {
+                        fail("播放失败，检查网络或音频格式后重试（${error.errorCodeName}）")
+                    }
                 }
             })
         }
@@ -125,6 +133,10 @@ class MusicService : Service() {
     }
 
     internal fun load(song: Song) {
+        playbackGeneration++
+        candidateRefreshJob?.cancel()
+        candidateRefreshJob = null
+        metadataRefreshAttempted = false
         candidates = emptyList()
         candidateIndex = 0
         readySignal = CompletableDeferred()
@@ -170,6 +182,38 @@ class MusicService : Service() {
         }
     }
 
+    private fun refreshPlaybackCandidates(song: Song, generation: Long) {
+        if (candidateRefreshJob?.isActive == true) return
+        if (metadataRefreshAttempted) {
+            fail("播放失败，检查网络或音频格式后重试")
+            return
+        }
+        metadataRefreshAttempted = true
+        candidateRefreshJob?.cancel()
+        candidateRefreshJob = scope.launch {
+            try {
+                // Preserve the 1.1.30 recovery path: after cached/direct and dispatch URLs fail,
+                // force a fresh info lookup so an expired cached URL cannot hide a new direct URL.
+                val refreshed = MediaSourceRepository.playbackUrls(song.file, forceRefresh = true)
+                if (generation != playbackGeneration || active != song) return@launch
+                val freshUrls = MediaSourceRepository.newPlaybackCandidates(candidates, refreshed)
+                if (freshUrls.isEmpty()) {
+                    fail("播放失败，检查网络或音频格式后重试")
+                } else {
+                    candidateIndex = candidates.size
+                    candidates = candidates + freshUrls
+                    startPlayback(song, candidates[candidateIndex])
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (generation == playbackGeneration && active == song) {
+                    fail("播放失败，检查网络或音频格式后重试")
+                }
+            }
+        }
+    }
+
     private fun startPlayback(song: Song, url: String) {
         Deck.loading = true
         Deck.error = ""
@@ -198,6 +242,9 @@ class MusicService : Service() {
     }
     internal fun seekTrack(ms: Long) { player.seekTo(ms); publish() }
     internal fun finishPlayback() {
+        playbackGeneration++
+        candidateRefreshJob?.cancel()
+        candidateRefreshJob = null
         active = null
         if (Deck.service === this) Deck.service = null
         scope.cancel()

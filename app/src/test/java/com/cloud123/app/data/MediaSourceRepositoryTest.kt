@@ -20,4 +20,14 @@ class MediaSourceRepositoryTest {
         assertTrue(MediaSourceRepository.compareEpisodeNames("E2.mkv", "E10.mkv") < 0)
         assertTrue(MediaSourceRepository.compareEpisodeNames("E10.mkv", "E2.mkv") > 0)
     }
+    @Test fun refreshedPlaybackCandidatesSkipPreviouslyTriedUrls() {
+        assertEquals(
+            listOf("https://cdn.example/new", "https://dispatch.example/new"),
+            MediaSourceRepository.newPlaybackCandidates(
+                listOf("https://cdn.example/expired", "https://cdn.example/old"),
+                listOf("https://cdn.example/expired", "https://cdn.example/new", "https://dispatch.example/new"),
+            ),
+        )
+    }
+
 }

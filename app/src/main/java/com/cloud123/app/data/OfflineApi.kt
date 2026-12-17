@@ -213,7 +213,9 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
                     if (total != null && total > 0) throw ApiException("离线任务列表格式无效")
                     emptyList()
                 }
-                is JsonArray -> listRaw.mapNotNull { it as? JsonObject }
+                is JsonArray -> listRaw.map {
+                    it as? JsonObject ?: throw ApiException("离线任务项目格式无效")
+                }
                 is JsonObject -> listOf(listRaw)
                 else -> throw ApiException("离线任务列表格式无效")
             }

@@ -53,6 +53,8 @@ class OfflineApiTest {
         val (tasks, _) = OfflineApi.parseListPage(json("""{"list":[{"task_id":"7","name":"a","status":0}],"total":"1"}"""), 1, 100)
         assertEquals(listOf("7"), tasks.map { it.id })
         reject { OfflineApi.parseListPage(json("""{"total":3}"""), 1, 100) }
+        reject { OfflineApi.parseListPage(json("""{"list":[{"task_id":"7"},null]}"""), 1, 100) }
+        reject { OfflineApi.parseListPage(json("""{"list":[false]}"""), 1, 100) }
     }
     @Test fun linksFilterUnsupportedSchemesAndDeduplicate() {
         val links = OfflineBatchRules.links("https://host/file\nftp://host/file\nhttps://host/file\nmagnet:?xt=urn:btih:abc\nhello\nhttps://user:pass@host/file")
