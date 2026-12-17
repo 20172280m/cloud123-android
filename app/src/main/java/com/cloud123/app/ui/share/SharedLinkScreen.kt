@@ -1098,14 +1098,15 @@ internal fun SharedLinkContent(
                     minHeight = 34.dp,
                 )
                 Spacer(Modifier.weight(1f))
-                TextButton(
-                    text = if (generating) "生成中…" else "生成秒传",
+                Button(
                     onClick = onGenerateFastlink,
                     enabled = !generating && !saving && (selected.isNotEmpty() || (!searchMode && files.isNotEmpty())),
-                    insideMargin = PaddingValues(6.dp),
-                    minWidth = 0.dp,
-                    minHeight = 34.dp,
-                )
+                    colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.secondaryContainer),
+                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(if (generating) "生成中…" else "生成秒传", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onSurface)
+                }
+                Spacer(Modifier.width(Space.sm))
                 Button(
                     onClick = onSave,
                     enabled = !saving && !saveOutcomeUnknown && selected.isNotEmpty(),

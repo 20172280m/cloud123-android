@@ -480,27 +480,14 @@ internal fun MineContent(
 
             // 快捷入口独立卡
             Card(modifier = panel) {
-                Column(
+                Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
-                    verticalArrangement = Arrangement.spacedBy(Space.xxs),
+                    horizontalArrangement = Arrangement.spacedBy(Space.xxs),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Space.xxs),
-                    ) {
-                        QuickEntry(MiuixIcons.Symbol.Favorites, "收藏夹", onClick = onOpenFavorites)
-                        QuickEntry(MiuixIcons.Symbol.Bookmark, "标签", onClick = onOpenTags)
-                        QuickEntry(MiuixIcons.Symbol.Share, "分享", onClick = onOpenShares)
-                        QuickEntry(MiuixIcons.Symbol.Delete, "回收站", onClick = onOpenTrash)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Space.xxs),
-                    ) {
-                        Spacer(Modifier.weight(1f))
-                        QuickEntry(MiuixIcons.Symbol.Rocket, "秒传与转存", onClick = onOpenSharedLink)
-                        Spacer(Modifier.weight(1f))
-                    }
+                    QuickEntry(MiuixIcons.Symbol.Favorites, "收藏夹", onClick = onOpenFavorites)
+                    QuickEntry(MiuixIcons.Symbol.Bookmark, "标签", onClick = onOpenTags)
+                    QuickEntry(MiuixIcons.Symbol.Share, "分享", onClick = onOpenShares)
+                    QuickEntry(MiuixIcons.Symbol.Delete, "回收站", onClick = onOpenTrash)
                 }
             }
 
@@ -520,6 +507,7 @@ internal fun MineContent(
                 PreferenceEntry(MiuixIcons.Symbol.Settings, "播放设置", onClick = onOpenPlaybackSettings)
             }
             PreferenceGroup("整理与备份") {
+                PreferenceEntry(MiuixIcons.Symbol.Rocket, "秒传与转存", onClick = onOpenSharedLink)
                 PreferenceEntry(MiuixIcons.Symbol.Ai, "整理设置", onClick = onOpenOrganize)
                 PreferenceEntry(MiuixIcons.Symbol.Folder, "整理还原", onClick = onOpenOrganizeRestore)
                 PreferenceEntry(MiuixIcons.Symbol.Backup, "备份与还原", onClick = onOpenBackup)
