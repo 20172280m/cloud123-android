@@ -10,6 +10,13 @@ class FilePaginationTest {
     @Test fun appendsOnlyNewIdsAndPreservesExistingOrder() {
         assertEquals(listOf("1","2"),FilePagination.append(listOf(file("1")),FilePage(listOf(file("2")),true,3),2).map { it.id })
     }
+    @Test fun duplicatePageCannotBeUsedAsAValidContinuation() {
+        try {
+            FilePagination.append(listOf(file("1"), file("2")), FilePage(listOf(file("2")), false, 1), 3)
+            fail("must reject repeated page id")
+        } catch (_: IllegalArgumentException) { }
+    }
+
     @Test fun rejectsRepeatedPageIdsEmptyNonTerminalAndNonAdvancingPage() {
         for (page in listOf(
             FilePage(listOf(file("1")),false,1),

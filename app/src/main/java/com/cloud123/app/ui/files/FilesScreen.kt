@@ -523,6 +523,7 @@ fun FilesScreen(
             onJumpTo = vm::jumpTo,
             onRefresh = vm::refresh,
             onReload = vm::reload,
+            onRetryMore = { vm.loadMore(retry = true) },
             onRequestFolderSize = vm::requestFolderSize,
             onToggleSelection = vm::toggleSelection,
             onEnterSelection = vm::enterSelection,
@@ -1401,7 +1402,12 @@ private fun FileTile(
 }
 
 @Composable
-private fun FooterHint(loadingMore: Boolean, hasMore: Boolean) {
+private fun FooterHint(
+    loadingMore: Boolean,
+    hasMore: Boolean,
+    paginationError: String = "",
+    onRetry: () -> Unit = {},
+) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1410,6 +1416,14 @@ private fun FooterHint(loadingMore: Boolean, hasMore: Boolean) {
     ) {
         when {
             loadingMore -> CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, size = 20.dp)
+            paginationError.isNotEmpty() -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("加载更多失败：$paginationError", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                TextButton(
+                    text = "重试加载", onClick = onRetry,
+                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                )
+            }
             hasMore -> Text("上拉加载更多", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             else -> Text("- 已加载全部内容 -", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
@@ -1849,6 +1863,7 @@ internal fun BoxScope.FilesContent(
     onJumpTo: (Int) -> Unit,
     onRefresh: () -> Unit,
     onReload: () -> Unit,
+    onRetryMore: () -> Unit,
     onRequestFolderSize: (PanFile) -> Unit,
     onToggleSelection: (PanFile) -> Unit,
     onEnterSelection: (PanFile) -> Unit,
@@ -1945,7 +1960,7 @@ internal fun BoxScope.FilesContent(
                                 color = MiuixTheme.colorScheme.dividerLine,
                             )
                         }
-                        item { FooterHint(page.loadingMore, page.hasMore) }
+                        item { FooterHint(page.loadingMore, page.hasMore, page.paginationError, onRetryMore) }
                     }
                     else -> LazyVerticalGrid(
                         state = pageGridState,
@@ -1980,7 +1995,7 @@ internal fun BoxScope.FilesContent(
                             )
                         }
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            FooterHint(page.loadingMore, page.hasMore)
+                            FooterHint(page.loadingMore, page.hasMore, page.paginationError, onRetryMore)
                         }
                     }
                 }

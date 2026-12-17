@@ -44,6 +44,7 @@ data class FilesUiState(
     val loadingMore: Boolean = false,
     val hasMore: Boolean = false,
     val error: String = "",
+    val paginationError: String = "",
     val sortKey: SortKey = SortKey.MODIFIED,
     val ascending: Boolean = false,
     val filter: FileTypeFilter? = null,
@@ -103,10 +104,12 @@ class FilesViewModel(
     /** 切换目录时暂留上一页直到新目录返回，避免空白闪烁；点击由 UI 导航遮罩拦截。 */
     private fun navigate() = load(reset = true, refreshing = false, preferCache = true)
 
-    fun loadMore() {
+    fun loadMore(retry: Boolean = false) {
         val current = state
-        if (current.loading || current.loadingMore || current.refreshing || !current.hasMore) return
-        state = current.copy(loadingMore = true)
+        if (current.loading || current.loadingMore || current.refreshing || !current.hasMore ||
+            (current.paginationError.isNotEmpty() && !retry)
+        ) return
+        state = current.copy(loadingMore = true, paginationError = "")
         val token = generation
         val parentId = currentFolderId()
         val requestedPage = page
@@ -116,7 +119,7 @@ class FilesViewModel(
                     if (token != generation) return@onSuccess
                     try { com.cloud123.app.data.FilePagination.append(state.files, result, requestedPage) }
                     catch (error: IllegalArgumentException) {
-                        state = state.copy(loadingMore = false, hasMore = false, error = messageOf(error))
+                        state = state.copy(loadingMore = false, hasMore = true, paginationError = messageOf(error))
                         return@onSuccess
                     }
                     page = result.nextPage
@@ -139,6 +142,7 @@ class FilesViewModel(
                         files = state.files + withSizes,
                         hasMore = result.hasMore,
                         loadingMore = false,
+                        paginationError = "",
                     )
                     FolderListingStore.cache.put(
                         listingKey(current),
@@ -148,7 +152,7 @@ class FilesViewModel(
                 .onFailure { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     if (token != generation) return@onFailure
-                    state = state.copy(loadingMore = false, error = messageOf(error))
+                    state = state.copy(loadingMore = false, paginationError = messageOf(error))
                 }
         }
     }
@@ -204,7 +208,7 @@ class FilesViewModel(
 
     fun setSort(key: SortKey, ascending: Boolean) {
         if (key == state.sortKey && ascending == state.ascending) return
-        state = state.copy(sortKey = key, ascending = ascending)
+        state = state.copy(sortKey = key, ascending = ascending, files = emptyList(), hasMore = false, paginationError = "")
         saveFolderSort()
         FolderListingStore.cache.invalidate(listingKey(state))
         load(reset = true, refreshing = false)
