@@ -15,6 +15,7 @@ import com.cloud123.app.AppGraph
 import com.cloud123.app.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -23,6 +24,8 @@ import kotlinx.coroutines.launch
 /** 用户发起上传时运行的 dataSync 前台服务；任务完成后自行退出。 */
 class UploadService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var monitorJob: Job? = null
+    @Volatile private var latestStartId = 0
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(NotificationManager::class.java)
@@ -34,15 +37,29 @@ class UploadService : Service() {
             // dataSync 类型常量自 API 29 才有；Android 8/9 传 0，由清单声明决定类型。
             if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
         )
-        scope.launch {
+    }
+    private fun startMonitorIfNeeded() {
+        if (monitorJob?.isActive == true) return
+        monitorJob = scope.launch {
+            val manager = getSystemService(NotificationManager::class.java)
             delay(1500)
             while (true) {
                 val tasks = AppGraph.activeUploadTasks()
-                if (tasks.isEmpty()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); break }
-                val total = tasks.sumOf { it.size }
-                val bytes = tasks.sumOf { it.bytes }
-                val percent = if (total > 0) (bytes.toDouble() * 100 / total).toInt().coerceIn(0, 100) else 0
-                manager.notify(12301, notification("${tasks.size} 个任务 · $percent%", percent))
+                if (tasks.isEmpty()) {
+                    val observedStartId = latestStartId
+                    if (canStopTransferServiceForStart(observedStartId, latestStartId) &&
+                        AppGraph.activeUploadTasks().isEmpty() && stopSelfResult(observedStartId)
+                    ) {
+                        monitorJob = null
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        return@launch
+                    }
+                } else {
+                    val total = tasks.sumOf { it.size }
+                    val bytes = tasks.sumOf { it.bytes }
+                    val percent = if (total > 0) (bytes.toDouble() * 100 / total).toInt().coerceIn(0, 100) else 0
+                    manager.notify(12301, notification("${tasks.size} 个任务 · $percent%", percent))
+                }
                 delay(1000)
             }
         }
@@ -55,7 +72,11 @@ class UploadService : Service() {
             .setContentIntent(intent).setOngoing(true).setOnlyAlertOnce(true)
             .setProgress(100, percent, percent == 0).build()
     }
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
+        startMonitorIfNeeded()
+        return START_NOT_STICKY
+    }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
     override fun onTimeout(startId: Int, fgsType: Int) {
