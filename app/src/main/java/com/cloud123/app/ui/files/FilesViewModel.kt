@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cloud123.app.core.BrowserPrefs
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.data.FileApi
 import com.cloud123.app.data.FolderSizeStore
@@ -513,6 +514,6 @@ class FilesViewModel(
 
     private fun messageOf(error: Throwable): String {
         if (error is AuthExpiredException) return ""
-        return error.message?.takeIf { it.isNotBlank() } ?: "加载失败，请重试"
+        return error.userMessage("加载失败，请重试")
     }
 }

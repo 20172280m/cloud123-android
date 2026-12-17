@@ -65,7 +65,7 @@ internal fun AnchoredActionMenu(
     ) {
         Column(
             modifier = Modifier
-                .width(224.dp * fontScale)
+                .width(192.dp * fontScale)
                 .semantics {
                     paneTitle = title
                     isTraversalGroup = true
@@ -79,7 +79,7 @@ internal fun AnchoredActionMenu(
     }
 }
 
-/** Minimum 48dp hit area; text can wrap and grow with system fonts instead of stretching the menu. */
+/** Compact menu row with a 40dp minimum hit area; text can wrap with system fonts. */
 @Composable
 internal fun AnchoredActionMenuItem(
     text: String,
@@ -105,8 +105,8 @@ internal fun AnchoredActionMenuItem(
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected == true) colors.secondaryContainer else Color.Transparent)
             .then(interaction)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .heightIn(min = 48.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .heightIn(min = 40.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, modifier = Modifier.size(20.dp), tint = foreground)

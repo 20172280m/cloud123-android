@@ -241,11 +241,11 @@ private fun CreateOptionRow(
         BasicComponent(
             title = title,
             summary = subtitle,
-            startAction = { Icon(icon, null, Modifier.padding(end = Space.sm).size(24.dp), tint = MiuixTheme.colorScheme.primary) },
+            startAction = { Icon(icon, null, Modifier.padding(end = Space.sm).size(24.dp), tint = MiuixTheme.colorScheme.onSurface) },
             endActions = {
                 if (badge.isNotEmpty()) Text(badge, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.primary)
                 if (onPickFolder != null) IconButton(onClick = onPickFolder) {
-                    Icon(MiuixSymbols.folder, "选择文件夹")
+                    Icon(MiuixSymbols.folder, "选择文件夹", tint = MiuixTheme.colorScheme.onSurface)
                 }
             },
             onClick = onClick,
@@ -616,7 +616,7 @@ private fun DetailQuickAction(icon: androidx.compose.ui.graphics.vector.ImageVec
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(icon, contentDescription = label, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = label, tint = MiuixTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
             Spacer(Modifier.height(2.dp))
             Text(label, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
@@ -894,7 +894,7 @@ private fun FileActionGrid(actions: List<FileGridAction>) {
                             modifier = Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.xs),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(action.icon, null, Modifier.size(20.dp), tint = MiuixTheme.colorScheme.primary)
+                            Icon(action.icon, null, Modifier.size(20.dp), tint = MiuixTheme.colorScheme.onSurface)
                             Spacer(Modifier.width(Space.xs))
                             Text(
                                 action.label,

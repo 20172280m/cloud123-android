@@ -216,6 +216,7 @@ private fun MainScreen(onLogout: () -> Unit) {
     // 切标签后重新计二次退出，避免跨标签的两次返回误退出。
     LaunchedEffect(tab) { lastExitPressAt = 0L }
     var overlay by rememberSaveable { mutableStateOf("") }
+    var pendingSharedLink by remember { mutableStateOf<String?>(null) }
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var devicesReturn by rememberSaveable { mutableStateOf("") }
     var organizeFromSettings by rememberSaveable { mutableStateOf(false) }
@@ -361,6 +362,10 @@ private fun MainScreen(onLogout: () -> Unit) {
                         organizeEntries = entries
                         overlay = "organize"
                     },
+                    onOpenSharedLink = { link ->
+                        pendingSharedLink = link
+                        overlay = "sharedLink"
+                    },
                 )
                 "themeSettings" -> ThemeSettingsScreen(onClose = { overlay = "settings" })
                 "settingsBackup" -> BackupScreen(onClose = { overlay = "settings" })
@@ -383,7 +388,10 @@ private fun MainScreen(onLogout: () -> Unit) {
                 "password" -> PasswordSettingsScreen(onClose = { overlay = "account" })
                 "changePhone" -> ChangePhoneScreen(onClose = { overlay = "account" })
                 "shares" -> ShareListScreen(onClose = { overlay = "" })
-                "sharedLink" -> SharedLinkScreen(onClose = { overlay = "" })
+                "sharedLink" -> SharedLinkScreen(
+                    initialLink = pendingSharedLink,
+                    onClose = { overlay = ""; pendingSharedLink = null },
+                )
                 "organizeSettings" -> OrganizeScreen(
                     onClose = { overlay = ""; mediaLibraryRefresh++ },
                     settingsMode = true,

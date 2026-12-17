@@ -80,6 +80,8 @@ import com.cloud123.app.AppGraph
 import com.cloud123.app.core.SearchHistoryStore
 import com.cloud123.app.data.LocalLibraryStore
 import com.cloud123.app.data.TagRecord
+import com.cloud123.app.data.ShareApi
+import com.cloud123.app.data.parseSharedLink
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.rootCrumb
@@ -126,6 +128,7 @@ fun SearchScreen(
     onClose: () -> Unit,
     onOpenFolder: (PanFile) -> Unit = {},
     onOrganize: (List<PanFile>) -> Unit = {},
+    onOpenSharedLink: (String) -> Unit = {},
 ) {
     val vm: SearchViewModel = viewModel(
         factory = viewModelFactory {
@@ -146,12 +149,62 @@ fun SearchScreen(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     val scope = rememberCoroutineScope()
+    val attemptedShareLinks = remember { mutableSetOf<Pair<String, String>>() }
+    val validShareLinks = remember { mutableSetOf<Pair<String, String>>() }
+    val failedShareLinks = remember { mutableSetOf<Pair<String, String>>() }
     val selectedFiles = state.results.filter { it.id in selectedIds }
     val tags = LocalLibraryStore.tags().take(10)
     var batchRenameFiles by remember { mutableStateOf<List<PanFile>?>(null) }
     var safeBoxTargets by remember { mutableStateOf<List<PanFile>>(emptyList()) }
     var safeBoxBusy by remember { mutableStateOf(false) }
     var safeBoxError by remember { mutableStateOf("") }
+
+    fun searchOrOpenShare(text: String, alreadyDebounced: Boolean = false) {
+        val ref = parseSharedLink(text)
+        if (ref == null) {
+            vm.search(text)
+            return
+        }
+        val key = ref.shareKey to ref.sharePwd
+        when {
+            key in validShareLinks -> {
+                onOpenSharedLink(ShareApi.shareUrl(ref.shareKey, ref.sharePwd))
+                return
+            }
+            key in failedShareLinks -> {
+                vm.search(text)
+                return
+            }
+            !attemptedShareLinks.add(key) -> return
+        }
+        scope.launch {
+            if (!alreadyDebounced) delay(400)
+            if (vm.state.query != text) {
+                attemptedShareLinks.remove(key)
+                return@launch
+            }
+            try {
+                val info = AppGraph.sharedLinks.info(ref)
+                if (vm.state.query != text) {
+                    attemptedShareLinks.remove(key)
+                    return@launch
+                }
+                if (!info.expired) {
+                    validShareLinks += key
+                    onOpenSharedLink(ShareApi.shareUrl(ref.shareKey, ref.sharePwd))
+                    return@launch
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                attemptedShareLinks.remove(key)
+                throw cancel
+            } catch (_: Exception) {
+                // Invalid/unreachable links remain ordinary search text without another error.
+            }
+            attemptedShareLinks.remove(key)
+            failedShareLinks += key
+            if (vm.state.query == text) vm.search(text)
+        }
+    }
 
     fun closeSheet() {
         sheet = null
@@ -193,9 +246,9 @@ fun SearchScreen(
         val text = state.query
         if (text.isBlank() || state.searched) return@LaunchedEffect
         delay(320)
-        // A history tap starts an immediate request; don't send the same request again
-        // when the debounce window expires.
-        if (vm.state.query == text && !vm.state.searched) vm.search(text)
+        if (vm.state.query == text && !vm.state.searched) {
+            searchOrOpenShare(text, alreadyDebounced = true)
+        }
     }
 
     LaunchedEffect(listState, state.results.size, state.hasMore) {
@@ -223,8 +276,8 @@ fun SearchScreen(
             onActions = { sheet = SearchSheet.Actions(it) },
             onZy = { zyQuery = it },
             onRemember = { vm.rememberTerm() },
-            onSearch = { vm.search() },
-            onSearchTerm = { vm.search(it) },
+            onSearch = { searchOrOpenShare(state.query) },
+            onSearchTerm = { searchOrOpenShare(it) },
             onLoadMore = { vm.loadMore() },
             onRetryMore = { vm.loadMore(retry = true) },
             onHideKeyboard = { keyboard?.hide() },

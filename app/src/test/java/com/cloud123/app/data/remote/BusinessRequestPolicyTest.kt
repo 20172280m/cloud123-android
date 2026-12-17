@@ -19,6 +19,18 @@ class BusinessRequestPolicyTest {
         assertFalse(BusinessRequestPolicy.isAuthExpired(403, 0))
     }
 
+    @Test fun retriesTransientNetworkFailuresOnlyForGetWithBoundedBackoff() {
+        assertTrue(BusinessRequestPolicy.retryReadNetwork("GET", 0))
+        assertTrue(BusinessRequestPolicy.retryReadNetwork("GET", 2))
+        assertFalse(BusinessRequestPolicy.retryReadNetwork("GET", 3))
+        for (method in listOf("POST", "DELETE", "PUT", "PATCH")) {
+            assertFalse(BusinessRequestPolicy.retryReadNetwork(method, 0))
+        }
+        assertEquals(800L, BusinessRequestPolicy.readNetworkRetryDelayMillis(0))
+        assertEquals(1_600L, BusinessRequestPolicy.readNetworkRetryDelayMillis(1))
+        assertEquals(3_000L, BusinessRequestPolicy.readNetworkRetryDelayMillis(2))
+    }
+
     @Test fun retriesOnlyReadOnceAfterExplicitRateLimit() {
         assertTrue(BusinessRequestPolicy.retry("GET", false, true))
         assertFalse(BusinessRequestPolicy.retry("GET", true, true))

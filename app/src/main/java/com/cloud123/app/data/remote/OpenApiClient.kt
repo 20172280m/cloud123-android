@@ -22,7 +22,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.net.URLEncoder
+import kotlin.random.Random
 
 /** 未按业务码拦截的原始回包：回收站接口允许 code=1，需要调用方自行判定。 */
 data class ApiEnvelope(
@@ -101,7 +103,17 @@ class OpenApiClient(
             DeviceIdentity.headers().forEach { (key, value) -> header(key, value) }
         }.post(body).build()
 
-        val (httpCode, text) = readResponse(request)
+        val (httpCode, text) = try {
+            readResponse(request)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: IOException) {
+            if (!BusinessRequestPolicy.retryReadNetwork(method, networkRetryIndex)) throw error
+            val jitter = Random.nextLong(0L, 251L)
+            delay(BusinessRequestPolicy.readNetworkRetryDelayMillis(networkRetryIndex) + jitter)
+            auth.ensureCurrent(token)
+            return@withContext execute(method, path, query, body, retried, networkRetryIndex + 1)
+        }
         auth.ensureCurrent(token)
         if (httpCode == 401) { auth.invalidate(token); throw AuthExpiredException() }
         com.cloud123.app.data.BackupValidation.depth(text, 64)
@@ -151,6 +163,7 @@ class OpenApiClient(
         query: Map<String, String>,
         body: String?,
         retried: Boolean = false,
+        networkRetryIndex: Int = 0,
     ): JsonObject = withContext(Dispatchers.IO) {
         val token = auth.requireToken()
         val url = buildUrl(path, query)
@@ -198,7 +211,7 @@ class OpenApiClient(
         if (BusinessRequestPolicy.retry(method, retried, rateLimited)) {
             delay(1200)
             auth.ensureCurrent(token)
-            return@withContext execute(method, path, query, body, true)
+            return@withContext execute(method, path, query, body, true, networkRetryIndex)
         }
         if (httpCode >= 300) {
             throw ApiException(message.ifEmpty { "123 接口返回异常（HTTP ${httpCode}）" }, httpCode)

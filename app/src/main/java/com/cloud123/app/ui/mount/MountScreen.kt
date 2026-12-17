@@ -8,6 +8,7 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
@@ -537,22 +538,13 @@ internal fun MountContent(
             },
         ) {
 
-            Row(Modifier.fillMaxWidth().padding(horizontal = Space.md), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                TextButton(
-                    text = "WebDAV 账号",
-                    onClick = { onTab(false) },
-                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = if (!toolTab) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    minWidth = 0.dp,
-                )
-                TextButton(
-                    text = "第三方应用授权",
-                    onClick = { onTab(true) },
-                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = if (toolTab) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    minWidth = 0.dp,
-                )
-            }
+            TabRowWithContour(
+                tabs = listOf("WebDAV 账号", "第三方应用授权"),
+                selectedTabIndex = if (toolTab) 1 else 0,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
+                maxWidth = 360.dp,
+                onTabSelected = { onTab(it == 1) },
+            )
             when {
                 toolTab -> ToolAuthorizationList(tools, toolsLoading, toolsError, onReloadTools, onRevoke)
                 loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -579,7 +571,7 @@ internal fun MountContent(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = Space.md, vertical = Space.xs),
                 ) {
-                    if (server.isNotBlank()) {
+                    if (server.isNotBlank() || passport.isNotBlank()) {
                         item {
                             Column(
                                 modifier = Modifier
@@ -589,23 +581,25 @@ internal fun MountContent(
                                     .padding(Space.md),
                             ) {
                                 Text("WebDAV 服务", fontSize = FontSize.callout, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
-                                Spacer(Modifier.height(Space.xs))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(server, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.weight(1f))
-                                    IconButton(
-                                        onClick = onCopy,
-                                        modifier = Modifier.size(28.dp),
-                                    ) {
-                                        Icon(
-                                            MiuixSymbols.copy,
-                                            "复制服务地址",
-                                            modifier = Modifier.size(18.dp),
-                                            tint = MiuixTheme.colorScheme.primary,
-                                        )
+                                if (server.isNotBlank()) {
+                                    Spacer(Modifier.height(Space.xs))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(server, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.weight(1f))
+                                        IconButton(
+                                            onClick = onCopy,
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                MiuixSymbols.copy,
+                                                "复制服务地址",
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MiuixTheme.colorScheme.primary,
+                                            )
+                                        }
                                     }
                                 }
                                 if (passport.isNotBlank()) {
-                                    Spacer(Modifier.height(Space.xxs))
+                                    Spacer(Modifier.height(if (server.isNotBlank()) Space.xxs else Space.xs))
                                     Text("账号：$passport", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantActions)
                                 }
                             }
@@ -667,34 +661,38 @@ internal fun MountContent(
                                         Text(formatShortDateTime(account.createdAt), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantActions)
                                     }
                                 }
-                                Column(horizontalAlignment = Alignment.End) {
+                                Row(
+                                    modifier = Modifier.width(156.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
                                     TextButton(
                                         text = "查看",
                                         onClick = { onDetail(account) },
+                                        modifier = Modifier.weight(1f),
                                         colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-                                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        insideMargin = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
                                         minWidth = 0.dp,
+                                        minHeight = 40.dp,
                                     )
                                     TextButton(
                                         text = "编辑",
                                         onClick = { onEdit(account) },
+                                        modifier = Modifier.weight(1f),
                                         colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-                                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        insideMargin = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
                                         minWidth = 0.dp,
+                                        minHeight = 40.dp,
+                                    )
+                                    TextButton(
+                                        text = "删除",
+                                        onClick = { onDelete(account) },
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.error),
+                                        insideMargin = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                                        minWidth = 0.dp,
+                                        minHeight = 40.dp,
                                     )
                                 }
-                                TextButton(
-                                    text = "删除",
-                                    onClick = { onDelete(account) },
-                                    colors = ButtonDefaults.textButtonColors(
-                                        color = Color.Transparent,
-                                        textColor = MiuixTheme.colorScheme.error,
-                                        disabledColor = Color.Transparent,
-                                    ),
-                                    insideMargin = PaddingValues(horizontal = Space.xs, vertical = 6.dp),
-                                    minWidth = 0.dp,
-                                    minHeight = 34.dp,
-                                )
                             }
                             HorizontalDivider(Modifier.padding(start = 56.dp), thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
                         }

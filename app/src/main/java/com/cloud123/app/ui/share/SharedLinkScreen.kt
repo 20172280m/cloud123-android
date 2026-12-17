@@ -101,7 +101,7 @@ private data class SelectedSharedFile(
  * 目录与转存参数对齐鸿蒙 SharedLinkPage / SharedLinkRepository。
  */
 @Composable
-fun SharedLinkScreen(onClose: () -> Unit) {
+fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     var input by remember { mutableStateOf("") }
@@ -212,6 +212,12 @@ fun SharedLinkScreen(onClose: () -> Unit) {
                     loading = false
                 }
         }
+    }
+
+    LaunchedEffect(initialLink) {
+        val link = initialLink?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        input = link
+        openLink(link)
     }
 
     fun enterSearch(query: String) {
