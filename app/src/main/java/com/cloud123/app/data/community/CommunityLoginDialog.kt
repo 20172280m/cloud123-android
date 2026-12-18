@@ -44,7 +44,6 @@ fun CommunityLoginDialog(
     domain: String,
     onDismiss: () -> Unit,
     onLoggedIn: (CommunityCredentials) -> Unit,
-    onValidationFailed: () -> Unit,
 ) {
     CommunitySite.requireDomain(domain)
     var webView by remember(domain) { mutableStateOf<WebView?>(null) }
@@ -56,19 +55,25 @@ fun CommunityLoginDialog(
         if (!checking) scope.launch {
             checking = true
             hint = "正在向社区服务器验证登录状态…"
-            val candidate = runCatching { CommunitySessionStore.webViewCredentials(domain) }.getOrNull()
-            val valid = candidate != null && runCatching { CommunityApi.isLoggedIn(domain, candidate) }.getOrDefault(false)
-            if (valid && candidate != null) {
-                runCatching { CommunitySessionStore.saveWebViewCookies(domain, CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()) }
-                    .onSuccess {
-                        hint = "登录状态已验证并保存"
-                        onLoggedIn(candidate)
-                    }
-                    .onFailure { hint = "登录状态保存失败，请重试" }
-            } else {
-                runCatching { CommunitySessionStore.clear(domain) }
-                onValidationFailed()
-                hint = if (candidate == null) "尚未检测到有效社区 Cookie，请完成登录后再检查" else "服务器未确认登录，旧登录状态已清除，请在此页面重新登录"
+            val cookieHeader = runCatching {
+                CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()
+            }.getOrDefault("")
+            val candidate = CommunitySessionStore.webViewCredentialsFromCookieHeader(cookieHeader)
+            when (val result = verifyAndSaveCommunityLogin(
+                candidate = candidate,
+                verify = { CommunityApi.isLoggedIn(domain, it) },
+                save = { CommunitySessionStore.saveWebViewCookies(domain, cookieHeader) },
+            )) {
+                is CommunityLoginCaptureResult.Saved -> {
+                    hint = "登录状态已验证并保存"
+                    onLoggedIn(result.credentials)
+                }
+                CommunityLoginCaptureResult.MissingCookies ->
+                    hint = "尚未检测到有效社区 Cookie，请完成登录后再检查。已有登录状态保持不变"
+                CommunityLoginCaptureResult.ServerRejected ->
+                    hint = "服务器暂未确认登录，请完成登录后重试。已有登录状态保持不变"
+                CommunityLoginCaptureResult.SaveFailed ->
+                    hint = "登录状态保存失败，请重试。已有登录状态保持不变"
             }
             checking = false
         }

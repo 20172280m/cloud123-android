@@ -56,7 +56,11 @@ object CommunitySessionStore {
     fun webViewCredentials(domain: String): CommunityCredentials? {
         CommunitySite.requireDomain(domain)
         val cookie = CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()
-        val parsed = parseCookieHeader(cookie)
+        return webViewCredentialsFromCookieHeader(cookie)
+    }
+
+    internal fun webViewCredentialsFromCookieHeader(cookieHeader: String): CommunityCredentials? {
+        val parsed = parseCookieHeader(cookieHeader)
         val sid = parsed["bbs_sid"].orEmpty()
         val token = parsed["bbs_token"].orEmpty()
         return CommunityCredentials(sid, token).takeIf { it.isValid && validCookieValue(sid) && validCookieValue(token) }

@@ -422,10 +422,6 @@ fun CommunityScreen(
                 loginOpen = false
                 error = "社区已登录"
             },
-            onValidationFailed = {
-                credentials = null
-                loggedIn = false
-            },
         )
     }
 }
