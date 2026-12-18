@@ -6340,7 +6340,7 @@ private fun parseSpecialNumber(fileName: String): Int? =
 private const val BARE_EPISODE_RELEASE_TOKEN =
     "2160p|1080p|720p|480p|4k|uhd|hdr10?|dv|dolby|vision|web[- ]?dl|webrip|blu[- ]?ray|bluray|hdtv|remux|bdrip|dvdrip|x264|x265|h264|h265|hevc|avc|aac|ac3|dts|truehd|atmos|nf|amzn|dsnp|hmax|atvp|hulu|proper|repack|limited|internal|extended|remastered|uncut"
 private val BARE_EPISODE_PATTERN = Regex(
-    "(?:^|[\\s._-])(?:\\[(\\d{1,3})\\]|(\\d{1,3}))(?:[\\s._-]*(?:\\[(?:$BARE_EPISODE_RELEASE_TOKEN)\\]|(?:$BARE_EPISODE_RELEASE_TOKEN)))*$",
+    "(?:^|[\\s._-])(?:\\[(\\d{1,3})\\]|(\\d{1,3}))(?:[\\s._-]*(?:\\[(?:$BARE_EPISODE_RELEASE_TOKEN)\\]|(?:$BARE_EPISODE_RELEASE_TOKEN)))*[\\s._-]*$",
     RegexOption.IGNORE_CASE,
 )
 
