@@ -38,6 +38,8 @@ internal fun communitySearchUrl(domain: String, keyword: String): String {
 data class CommunityCredentials(val sid: String, val token: String) {
     val cookieHeader: String get() = "bbs_sid=$sid; bbs_token=$token"
     val isValid: Boolean get() = sid.isNotBlank() && token.isNotBlank()
+
+    override fun toString(): String = "CommunityCredentials(sid=<redacted>, token=<redacted>)"
 }
 
 data class CommunityPost(
