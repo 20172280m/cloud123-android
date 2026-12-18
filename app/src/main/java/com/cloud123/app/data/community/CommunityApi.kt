@@ -117,7 +117,7 @@ internal fun parseCommunitySearchHtml(html: String): List<CommunityPost> {
             comments = findMetric(row, listOf("评论", "回复"), listOf("a[href*=\"#comments\"]", ".comments", ".replies", ".thread-reply", "[data-comments]")),
             likes = findMetric(row, listOf("点赞", "喜欢", "赞"), listOf(".likes", ".like-count", ".thread-like", "[data-likes]", "[class*=\"thumbs-up\"]")),
         )
-    }
+    }.distinctBy { it.id }
 }
 
 private fun findMetric(row: org.jsoup.nodes.Element, labels: List<String>, selectors: List<String>): String? {
@@ -228,8 +228,9 @@ object CommunityApi {
             .post(encodedBody)
         withContext(Dispatchers.IO) {
             CancellableHttp.use(writeClient.newCall(builder.build())) { res, job ->
+                val redirectLocation = res.header("Location")
                 if (!res.isSuccessful) {
-                    val outcome = classifyReplyOutcome(res.code, null, "")
+                    val outcome = classifyCommunityReplyResponse(res.code, redirectLocation, "", null, "")
                     if (outcome == ReplyOutcome.LOGIN_REQUIRED) throw CommunityLoginRequiredException()
                     throw CommunityReplyException("回复请求失败：HTTP ${res.code}", outcome)
                 }
@@ -237,11 +238,9 @@ object CommunityApi {
                     com.cloud123.app.data.BoundedInput.read(input, 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8)
                 }.orEmpty()
                 val obj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
-                    ?: throw CommunityReplyException("回复结果无法确认")
-                val code = obj["code"]?.jsonPrimitive?.content?.toIntOrNull()
-                    ?: throw CommunityReplyException("回复结果无法确认")
-                val messageText = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                when (classifyReplyOutcome(res.code, code, messageText)) {
+                val code = obj?.get("code")?.jsonPrimitive?.content?.toIntOrNull()
+                val messageText = obj?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
+                when (classifyCommunityReplyResponse(res.code, redirectLocation, text, code, messageText)) {
                     ReplyOutcome.SUCCESS -> Unit
                     ReplyOutcome.LOGIN_REQUIRED -> throw CommunityLoginRequiredException(messageText.ifBlank { "社区登录已失效，请重新登录" })
                     ReplyOutcome.REJECTED -> throw CommunityReplyException(messageText.ifBlank { "社区回复失败（$code）" }, ReplyOutcome.REJECTED)

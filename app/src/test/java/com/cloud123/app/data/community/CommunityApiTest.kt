@@ -82,6 +82,20 @@ class CommunityApiTest {
         assertTrue(thread.shareLink.orEmpty().contains("123456"))
     }
 
+
+    @Test fun duplicateThreadIdsAreRemovedFromSearchResults() {
+        val html = """
+            <ul>
+              <li class="media thread" data-tid="123"><a href="?thread-123.htm">第一行</a></li>
+              <li class="media thread" data-tid="123"><a href="?thread-123.htm">重复行</a></li>
+              <li class="media thread" data-tid="456"><a href="?thread-456.htm">另一帖</a></li>
+            </ul>
+        """.trimIndent()
+        val posts = parseCommunitySearchHtml(html)
+        assertEquals(listOf("123", "456"), posts.map { it.id })
+        assertEquals("第一行", posts.first().title)
+    }
+
     @Test fun searchUrlUsesForumRouteAndEncodesSpacesAsPercent20() {
         assertEquals("https://pan1.me/?search-%E6%98%9F%E9%99%85%E7%A9%BF%E8%B6%8A-1.htm", communitySearchUrl("pan1.me", "星际穿越"))
         assertEquals("https://123panfx.com/?search-hello%20world-1.htm", communitySearchUrl("123panfx.com", "hello world"))

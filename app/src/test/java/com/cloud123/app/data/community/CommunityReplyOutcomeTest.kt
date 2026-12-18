@@ -1,6 +1,8 @@
 package com.cloud123.app.data.community
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CommunityReplyOutcomeTest {
@@ -24,6 +26,34 @@ class CommunityReplyOutcomeTest {
 
     @Test fun tooManyRequestsIsDefiniteRejection() {
         assertEquals(ReplyOutcome.REJECTED, classifyReplyOutcome(429, null, ""))
+    }
+
+    @Test fun successCodeWinsOverMisleadingMessage() {
+        assertEquals(ReplyOutcome.SUCCESS, classifyReplyOutcome(200, 0, "请先登录后再回复"))
+    }
+
+    @Test fun unfamiliarBusinessCodeRemainsUnconfirmed() {
+        assertEquals(ReplyOutcome.UNCONFIRMED, classifyReplyOutcome(200, 721, "服务暂时不可用"))
+        assertEquals(ReplyOutcome.UNCONFIRMED, classifyReplyOutcome(200, -721, "未知错误"))
+    }
+
+    @Test fun loginRedirectsAndHtmlLoginPagesAreRecognized() {
+        assertTrue(isCommunityLoginRedirect(302, "?user-login.htm"))
+        assertTrue(isCommunityLoginRedirect(303, "/login"))
+        assertFalse(isCommunityLoginRedirect(302, "?thread-22.htm"))
+        assertTrue(isCommunityLoginHtml("""<html><form action="?user-login.htm"><input type=password></form></html>"""))
+        assertFalse(isCommunityLoginHtml("""<html><a href="?user-logout.htm">退出</a></html>"""))
+    }
+
+    @Test fun loginRedirectAndLoginHtmlAreClassifiedForReservationRelease() {
+        assertEquals(
+            ReplyOutcome.LOGIN_REQUIRED,
+            classifyCommunityReplyResponse(302, "?user-login.htm", "", null, ""),
+        )
+        assertEquals(
+            ReplyOutcome.LOGIN_REQUIRED,
+            classifyCommunityReplyResponse(200, null, """<form action="?user-login.htm"><input type=password></form>""", null, ""),
+        )
     }
 
     @Test fun serverFailureAndMissingResponseRemainUnconfirmed() {

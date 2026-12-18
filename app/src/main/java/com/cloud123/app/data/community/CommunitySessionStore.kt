@@ -108,6 +108,29 @@ object CommunitySessionStore {
         }
     }
 
+    fun hasReplyAttempt(domain: String, tid: String): Boolean {
+        CommunitySite.requireDomain(domain)
+        require(tid.matches(Regex("[0-9]{1,20}")))
+        return tid in prefs.getStringSet("reply_attempts", emptySet()).orEmpty()
+    }
+
+    /** Explicit user recovery clears one post reservation while preserving all daily timestamps. */
+    fun resetReplyAttempt(domain: String, tid: String): Boolean {
+        CommunitySite.requireDomain(domain)
+        require(tid.matches(Regex("[0-9]{1,20}")))
+        synchronized(lock) {
+            val key = "reply_attempts"
+            val attempted = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
+            if (tid !in attempted) return true
+            val reset = resetCommunityReplyAttempt(
+                CommunityReplyLedger(attempted, prefs.getStringSet("reply_timestamps", emptySet()).orEmpty()
+                    .mapNotNull { it.toLongOrNull() }.toSet()),
+                tid,
+            )
+            return prefs.edit().putStringSet(key, reset.attempted).commit()
+        }
+    }
+
     /** Releases the per-thread reservation only after a confirmed business rejection. */
     fun releaseReplyAttempt(domain: String, tid: String): Boolean {
         CommunitySite.requireDomain(domain)

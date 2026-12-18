@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.community
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +69,7 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -91,6 +93,8 @@ fun CommunityScreen(
     var thread by remember { mutableStateOf<CommunityThread?>(null) }
     var loadingThread by remember { mutableStateOf(false) }
     var transferBusy by remember { mutableStateOf(false) }
+    var replyReservationResetAvailable by remember { mutableStateOf(false) }
+    var resetReplyConfirmation by remember { mutableStateOf(false) }
     var deadLinkStatus by remember { mutableStateOf<CommunityDeadLinkStatus?>(null) }
     var deadLinkInfoOpen by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
@@ -147,6 +151,7 @@ fun CommunityScreen(
     fun openPost(post: CommunityPost) {
         deadLinkRequestId += 1
         selected = post
+        replyReservationResetAvailable = CommunitySessionStore.hasReplyAttempt(domain, post.id)
         thread = null
         deadLinkStatus = null
         deadLinkInfoOpen = false
@@ -204,35 +209,43 @@ fun CommunityScreen(
         error = ""
         progress = "获取链接中"
         scope.launch {
-            runCatching {
-                CommunityTransferFlow.prepareShareLink(domain, post.id) { progress = it }
-            }.onSuccess { link ->
-                progress = "进入转存"
-                parseSharedLink(link)?.let { CommunityDeadLinkContext.remember(post.id, it.shareKey) }
-                onOpenTransfer(link)
-            }.onFailure { problem ->
-                if (problem is kotlinx.coroutines.CancellationException) throw problem
-                error = when (problem) {
-                    is CommunityLoginRequiredException -> {
-                        runCatching { CommunitySessionStore.clear(domain) }
-                        credentials = null
-                        loggedIn = false
-                        loginOpen = true
-                        "请先登录社区后再解锁隐藏链接"
+            try {
+                runCatching {
+                    CommunityTransferFlow.prepareShareLink(domain, post.id) { progress = it }
+                }.onSuccess { link ->
+                    progress = "进入转存"
+                    parseSharedLink(link)?.let { CommunityDeadLinkContext.remember(post.id, it.shareKey) }
+                    onOpenTransfer(link)
+                }.onFailure { problem ->
+                    if (problem is kotlinx.coroutines.CancellationException) throw problem
+                    error = when (problem) {
+                        is CommunityLoginRequiredException -> {
+                            runCatching { CommunitySessionStore.clear(domain) }
+                            credentials = null
+                            loggedIn = false
+                            loginOpen = true
+                            "请先登录社区后再解锁隐藏链接"
+                        }
+                        is CommunityReplyException, is ApiException -> problem.message ?: "获取分享链接失败"
+                        else -> problem.message ?: "获取分享链接失败"
                     }
-                    is CommunityReplyException, is ApiException -> problem.message ?: "获取分享链接失败"
-                    else -> problem.message ?: "获取分享链接失败"
                 }
+            } finally {
+                transferBusy = false
+                replyReservationResetAvailable = runCatching {
+                    CommunitySessionStore.hasReplyAttempt(domain, post.id)
+                }.getOrDefault(false)
             }
-            transferBusy = false
         }
     }
 
     val post = selected
     val deadLinkStatusByTid = deadLinkStatuses.groupBy { it.tid }
+    BackHandler(enabled = transferBusy) { /* Keep the in-flight reservation visible until it resolves. */ }
     PageScaffold(
         title = if (post == null) "社区搜索" else "帖子详情",
         onBack = {
+            if (transferBusy) return@PageScaffold
             if (post != null) {
                 selected = null
                 thread = null
@@ -400,6 +413,15 @@ fun CommunityScreen(
                 if (error.isNotBlank()) Text(error, Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm), color = MiuixTheme.colorScheme.error)
                 if (progress.isNotBlank()) Text(progress, Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs), color = MiuixTheme.colorScheme.primary)
             }
+            if (replyReservationResetAvailable && !transferBusy) {
+                top.yukonga.miuix.kmp.basic.TextButton(
+                    text = "手动解除本帖回复限制",
+                    onClick = { resetReplyConfirmation = true },
+                    colors = ButtonDefaults.textButtonColors(),
+                    insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = Space.md, vertical = Space.xs),
+                    minWidth = 0.dp,
+                )
+            }
             Button(
                 onClick = { prepareTransfer(post) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.md),
@@ -408,6 +430,40 @@ fun CommunityScreen(
                 if (transferBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.size(8.dp))
                 Text(if (transferBusy) progress.ifBlank { "处理中" } else "转存")
+            }
+        }
+    }
+
+    if (resetReplyConfirmation && post != null) {
+        OverlayDialog(
+            show = true,
+            title = "解除本帖回复保护？",
+            onDismissRequest = { resetReplyConfirmation = false },
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    "仅在确认上次没有成功回复时解除。否则再次转存可能会重复回复。每日回复计数和 45 秒节流仍保留。",
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    top.yukonga.miuix.kmp.basic.TextButton(
+                        modifier = Modifier.weight(1f), text = "保留保护",
+                        onClick = { resetReplyConfirmation = false },
+                        colors = ButtonDefaults.textButtonColors(),
+                        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                    )
+                    top.yukonga.miuix.kmp.basic.TextButton(
+                        modifier = Modifier.weight(1f), text = "确认解除",
+                        onClick = {
+                            val reset = runCatching { CommunitySessionStore.resetReplyAttempt(domain, post.id) }.getOrDefault(false)
+                            replyReservationResetAvailable = !reset
+                            error = if (reset) "已解除本帖保护；每日计数仍保留，请确认没有重复回复再重试" else "无法保存回复保护变更，请勿重复尝试"
+                            resetReplyConfirmation = false
+                        },
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
+                    )
+                }
             }
         }
     }
