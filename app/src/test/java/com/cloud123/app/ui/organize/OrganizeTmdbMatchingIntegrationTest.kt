@@ -75,7 +75,7 @@ class OrganizeTmdbMatchingIntegrationTest {
 
         assertEquals(listOf("movie"), lookup.requestedTypes.distinct())
         assertEquals("movie", found?.mediaType)
-        assertTrue(found?.automaticSelectionAllowed == true)
+        assertTrue(found?.autoSelectable == true)
     }
 
     @Test
@@ -95,12 +95,12 @@ class OrganizeTmdbMatchingIntegrationTest {
             apiKey = "test",
             query = "Shared Title",
             year = "2022",
-            allowUnknown = true,
+            preferredType = "tv",
             lookup = lookup,
         )
 
         assertEquals(setOf("tv", "movie"), lookup.requestedTypes.toSet())
-        assertFalse(found?.automaticSelectionAllowed == true)
+        assertFalse(found?.autoSelectable == true)
     }
 
     @Test
@@ -119,6 +119,6 @@ class OrganizeTmdbMatchingIntegrationTest {
         )
 
         assertEquals("2022", found?.year)
-        assertTrue(found?.automaticSelectionAllowed == true)
+        assertTrue(found?.autoSelectable == true)
     }
 }

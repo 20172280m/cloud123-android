@@ -175,7 +175,7 @@ fun OrganizeScreen(
     var testOk by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var scanJob by remember { mutableStateOf<Job?>(null) }
-    var planGeneration by remember { mutableStateOf(0L) }
+    var scanGeneration by remember { mutableStateOf(0) }
     var confidenceFilter by remember { mutableStateOf("全部") }
     var scanned by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
@@ -223,29 +223,20 @@ fun OrganizeScreen(
 
     LaunchedEffect(items.toList(), config, scanning, executing, preparingExecution, extras.videos) {
         if (!scanning && !executing && !preparingExecution && items.isNotEmpty()) {
-            val generation = ++planGeneration
             val source = items.toList()
             val sourceConfig = config
             val sourceVideos = extras.videos.toList()
             organizeAttempt {
                 withContext(Dispatchers.Default) { applyOutputPlans(source, sourceConfig, sourceVideos) }
             }.onSuccess { planned ->
-                if (isOrganizePlanSnapshotCurrent(
-                    generationAtStart = generation,
-                    currentGeneration = planGeneration,
-                    sourceItems = source,
-                    currentItems = items.toList(),
-                    sourceConfig = sourceConfig,
-                    currentConfig = config,
-                    sourceVideos = sourceVideos,
-                    currentVideos = extras.videos.toList(),
-                    plannedSize = planned.size,
-                )) {
+                if (organizeSnapshotMatches(items.toList(), source, config, sourceConfig) &&
+                    extras.videos.toList() == sourceVideos && planned.size == source.size
+                ) {
                     Snapshot.withMutableSnapshot {
-                        planned.indices.forEach { index -> if (items[index] != planned[index]) items[index] = planned[index] }
+                        items.indices.forEach { index -> if (items[index] != planned[index]) items[index] = planned[index] }
                     }
                 }
-            }.onFailure { if (generation == planGeneration) toast = it.message ?: "整理计划无法生成，请重新扫描" }
+            }.onFailure { toast = it.message ?: "整理计划无法生成，请重新扫描" }
         }
     }
 
@@ -315,21 +306,35 @@ fun OrganizeScreen(
 
     fun scan() {
         if (scanning || executing || preparingExecution || !config.ready) return
+        scanGeneration += 1
+        val generation = scanGeneration
         val scanConfig = config
-        val scanGeneration = ++planGeneration
-        confidenceFilter = "全部"
+        val currentConfig = { config }
+        val config = scanConfig
         scanning = true
         scanned = true
+        confidenceFilter = "全部"
         extras = com.cloud123.app.data.OrganizeExtras.Snapshot()
         scannedPolicy = null
         cleanDiscarded = false
         items.clear()
         scanJob = scope.launch {
+            suspend fun ensureCurrentScan() {
+                if (!isOrganizeScanGenerationCurrent(scanGeneration, generation)) {
+                    throw kotlinx.coroutines.CancellationException()
+                }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            }
             try {
+                ensureCurrentScan()
                 AppGraph.auth.ensureCurrent(screenToken)
                 suspend fun scanList(id: String): List<PanFile> {
+                    ensureCurrentScan()
                     AppGraph.auth.ensureCurrent(screenToken)
-                    return listAllFiles(id).also { AppGraph.auth.ensureCurrent(screenToken) }
+                    return listAllFiles(id).also {
+                        ensureCurrentScan()
+                        AppGraph.auth.ensureCurrent(screenToken)
+                    }
                 }
                 suspend fun appendVideoCandidates(
                     videos: List<PanFile>,
@@ -337,8 +342,8 @@ fun OrganizeScreen(
                     forceMovie: Boolean = false,
                     companionFiles: List<PanFile> = emptyList(),
                     knownEpisodes: List<OrganizeEpisode> = emptyList(),
-                    parentTitleHint: String = "",
-                    parentYearHint: String = "",
+                    parentTitle: String = "",
+                    parentYear: String = "",
                 ) {
                     data class ParsedVideo(
                         val file: PanFile,
@@ -348,43 +353,18 @@ fun OrganizeScreen(
                         val explicitEpisode: Boolean,
                     )
                     val knownById = knownEpisodes.associateBy { it.file.id }
-                    val rawParsed = videos.map { video ->
-                        val recognized = recognizedFileName(video.name, scanConfig)
-                        val (query, year) = parseMediaName(
-                            video.name, scanConfig.wordRules, scanConfig.fixedMappings, scanConfig.specialGroups, scanConfig.wordRuleMode,
+                    val parsed = videos.map { video ->
+                        val recognized = recognizedFileName(video.name, config)
+                        val (parsedTitle, parsedYear) = parseMediaName(
+                            video.name, config.wordRules, config.fixedMappings, config.specialGroups, config.wordRuleMode,
                         )
-                        ParsedVideo(video, query, year, knownById[video.id], parseEpisode(recognized, 1) != null)
-                    }
-                    val needsParentTitle = rawParsed.any { it.explicitEpisode && isEpisodeOnlyTitle(it.query) }
-                    var titleHint = parentTitleHint.takeUnless(::isWeakMediaDirectory).orEmpty()
-                    var yearHint = parentYearHint
-                    if (needsParentTitle && titleHint.isBlank()) {
-                        val directParent = organizeAttempt { AppGraph.files.info(videos.firstOrNull()?.parentId.orEmpty()) }.getOrNull()
-                        val mediaParent = if (directParent != null && seasonOfFolder(recognizedFileName(directParent.name, scanConfig)) != null) {
-                            organizeAttempt { AppGraph.files.info(directParent.parentId) }.getOrNull() ?: directParent
-                        } else directParent
-                        if (mediaParent != null) {
-                            val (parsedTitle, parsedYear) = parseMediaName(
-                                mediaParent.name, scanConfig.wordRules, scanConfig.fixedMappings, scanConfig.specialGroups, scanConfig.wordRuleMode,
-                            )
-                            if (!isWeakMediaDirectory(parsedTitle) && !isEpisodeOnlyTitle(parsedTitle)) {
-                                titleHint = parsedTitle
-                                if (yearHint.isBlank()) yearHint = parsedYear
-                            }
+                        val (query, year) = inheritOrganizeTitle(parsedTitle, parsedYear, parentTitle, parentYear)
+                        val marker = parseOrganizeEpisodeMarker(recognized, 1, config.specialKinds)
+                        val marked = parseEpisode(recognized, 1)
+                        val episode = knownById[video.id] ?: marker?.let {
+                            OrganizeEpisode(video, it.season, it.episode, span = it.span, specialKind = it.specialKind)
                         }
-                    }
-                    val parsed = rawParsed.map { item ->
-                        val inheritedTitle = inheritEpisodeTitle(item.query, titleHint)
-                        if (item.explicitEpisode && inheritedTitle != item.query) {
-                            item.copy(query = inheritedTitle, year = item.year.ifBlank { yearHint })
-                        } else item
-                    }.map { item ->
-                        if (item.episode != null) item else {
-                            val marker = parseOrganizeEpisodeMarker(recognizedFileName(item.file.name, scanConfig), 1, scanConfig.specialKinds)
-                            if (marker == null) item else item.copy(
-                                episode = OrganizeEpisode(item.file, marker.season, marker.episode, span = marker.span, specialKind = marker.specialKind),
-                            )
-                        }
+                        ParsedVideo(video, query, year, episode, marked != null && parseBareEpisodeNumber(recognized) == null)
                     }
                     val groups = groupOrganizeMediaFiles(
                         parsed,
@@ -400,18 +380,27 @@ fun OrganizeScreen(
                         val explicitEpisodeCount = group.count { it.explicitEpisode }
                         val episodeMajority = hasTvEpisodeMajority(group.size, explicitEpisodeCount)
                         val anime = forceTv || group.any { looksLikeAnime(it.file.name) }
-                        val groupTv = anime || episodeMajority || group.any { it.episode?.season == 0 }
+                        val bareEpisodesInTrustedParent = inferTvFromBareEpisodes(
+                            bareEpisodeCount = group.count { parseBareEpisodeNumber(it.file.name) != null },
+                            hasTrustedTitleFolder = !isWeakOrganizeTitle(parentTitle),
+                            forceMovie = forceMovie,
+                        )
+                        val groupTv = !forceMovie && (anime || episodeMajority || group.any { it.episode?.season == 0 } || bareEpisodesInTrustedParent)
                         val typeKnown = groupTv || forceMovie
                         val groupEpisodes = group.mapNotNull { it.episode }
+                        val expectedType = when {
+                            forceMovie -> "movie"
+                            groupTv -> "tv"
+                            else -> null
+                        }
                         val result = if (query.isBlank()) null else organizeAttempt {
                             matchTmdb(
-                                scanConfig.apiKey,
+                                config.apiKey,
                                 if (groupTv) cleanTvQuery(query) else query,
                                 year,
-                                scanConfig.collectionFolder,
-                                preferTv = groupTv,
-                                allowUnknown = !typeKnown,
-                                expectedType = when { groupTv -> "tv"; forceMovie -> "movie"; else -> null },
+                                config.collectionFolder,
+                                expectedType = expectedType,
+                                preferredType = if (groupTv) "tv" else "movie",
                                 targetSeasons = groupEpisodes.map { it.season }.filter { it > 0 }.toSet(),
                             )
                         }.getOrNull()
@@ -425,12 +414,14 @@ fun OrganizeScreen(
                             episodesForCandidate: List<OrganizeEpisode>,
                             canAutoSelect: Boolean,
                         ) {
+                            ensureCurrentScan()
                             if (files.isEmpty()) return
                             val firstFile = files.first().file
                             var episodes = episodesForCandidate
                             if (episodes.isNotEmpty() && result?.mediaType == "tv" &&
-                                namingFieldEnabled("tv", "episodeTitle", scanConfig.namingRules)
-                            ) episodes = loadEpisodeTitles(scanConfig.apiKey, result.id, episodes)
+                                namingFieldEnabled("tv", "episodeTitle", config.namingRules)
+                            ) episodes = loadEpisodeTitles(config.apiKey, result.id, episodes)
+                            ensureCurrentScan()
                             items.add(
                                 OrganizeCandidate(
                                     file = firstFile,
@@ -450,13 +441,17 @@ fun OrganizeScreen(
                                     seasonDates = result?.seasonDates.orEmpty(),
                                     status = when {
                                         result == null -> "未匹配，按文件名识别"
+                                        !canAutoSelect -> "分集或类型信息不足，待确认"
                                         !typeKnown -> "类型待确认，手动选择"
-                                        !canAutoSelect -> "分集信息不足，待确认"
-                                        result.automaticSelectionAllowed -> "已匹配"
-                                        result.score < 0.72 -> "低置信度，待确认"
-                                        else -> "匹配待确认"
+                                        result.confirmationReason.isNotBlank() -> "${result.confirmationReason}，待确认"
+                                        result.score >= ORGANIZE_AUTO_SELECT_THRESHOLD -> "已匹配"
+                                        else -> "低置信度，待确认"
                                     },
-                                    selected = canAutoSelect && typeKnown && result?.automaticSelectionAllowed == true,
+                                    selected = canAutoSelect && typeKnown && result?.autoSelectable == true,
+                                    needsConfirmation = result != null && (
+                                        !canAutoSelect || !typeKnown || !result.autoSelectable ||
+                                            result.score < ORGANIZE_AUTO_SELECT_THRESHOLD
+                                        ),
                                     episodes = episodes,
                                     companionFiles = companionFiles,
                                     innerVideo = firstFile,
@@ -474,13 +469,20 @@ fun OrganizeScreen(
                         }
                     }
                 }
-                val categoryNames = setOf("电影", "剧集", "动漫", "综艺", "纪录片", "演唱会", "儿童", "其他")
+                val categoryNames = setOf(
+                    "电影", "剧集", "电视剧", "动漫", "综艺", "纪录片", "演唱会", "儿童", "其他",
+                    "movie", "movies", "tv", "series", "anime",
+                )
+                fun isCategoryName(name: String): Boolean = name.lowercase(java.util.Locale.ROOT) in categoryNames
+                val (rootParentTitle, rootParentYear) = parseMediaName(
+                    config.rootName, config.wordRules, config.fixedMappings, config.specialGroups, config.wordRuleMode,
+                ).takeUnless { isCategoryName(config.rootName) || isWeakMediaDirectory(config.rootName) } ?: ("" to "")
                 fun eligible(file: PanFile): Boolean = !file.trashed && !file.isSystem && !file.name.startsWith(".") &&
-                    !com.cloud123.app.data.OrganizeScanPolicy.excluded(file.name, emptyList(), scanConfig) &&
+                    !com.cloud123.app.data.OrganizeScanPolicy.excluded(file.name, emptyList(), config) &&
                     !com.cloud123.app.data.OrganizeScanPolicy.sample(file.name, emptyList())
                 fun usable(file: PanFile): Boolean = eligible(file) && (file.isFolder || isVideoFile(file.name))
                 // 旁挂和后缀清理只扫描此次选定范围；此处不做任何云端写入。
-                val rawRoots = (if (initialEntries.isNotEmpty()) initialEntries else scanList(scanConfig.rootId)).filter(::eligible)
+                val rawRoots = (if (initialEntries.isNotEmpty()) initialEntries else scanList(config.rootId)).filter(::eligible)
                 val rootEntries = rawRoots.filter(::usable)
                 // 鸿蒙扫描会递归进入分类目录；根选「媒体库」时，把分类下第一层媒体文件夹展开。
                 val entries = mutableListOf<PanFile>()
@@ -498,20 +500,34 @@ fun OrganizeScreen(
                 }
                 // 根直接选到单部剧/单个媒体文件夹时，不能把 Season 1 当成剧名去匹配；
                 // 用根目录自身合成一个条目，再递归读取分集。
-                val rootIsShow = scanConfig.rootId != "0" && initialEntries.isEmpty() && (
-                    rootEntries.any { it.isFolder && seasonOfFolder(recognizedFileName(it.name, scanConfig)) != null } ||
-                        (rootEntries.isNotEmpty() && rootEntries.all { !it.isFolder && parseEpisode(recognizedFileName(it.name, scanConfig), 1) != null })
-                    )
+                val rootBareEpisodeCount = rootEntries.count {
+                    !it.isFolder && isVideoFile(it.name) && parseBareEpisodeNumber(recognizedFileName(it.name, config)) != null
+                }
+                val rootTrustedTitle = rootParentTitle.isNotBlank()
+                val rootMovieCategory = config.rootName.lowercase(java.util.Locale.ROOT) in setOf("电影", "movie", "movies")
+                val rootBareEpisodesOnly = rootEntries.isNotEmpty() && rootBareEpisodeCount == rootEntries.size
+                val rootIsShow = config.rootId != "0" && initialEntries.isEmpty() && (
+                    rootEntries.any { it.isFolder && seasonOfFolder(recognizedFileName(it.name, config)) != null } ||
+                        (rootEntries.isNotEmpty() && rootEntries.all {
+                            !it.isFolder && parseEpisode(recognizedFileName(it.name, config), 1) != null &&
+                                parseBareEpisodeNumber(recognizedFileName(it.name, config)) == null
+                        }) ||
+                        (rootBareEpisodesOnly && inferTvFromBareEpisodes(rootBareEpisodeCount, rootTrustedTitle, rootMovieCategory))
+                )
                 // 根直接选到电影文件夹时，列表返回的是文件夹里的视频；合成根目录自身，
                 // 否则会拿视频文件名去匹配 TMDB，标题和年份都会跑偏。
-                val rootIsMovieFolder = scanConfig.rootId != "0" && initialEntries.isEmpty() && rootEntries.isNotEmpty() &&
-                    scanConfig.rootName !in categoryNames &&
-                    seasonOfFolder(recognizedFileName(scanConfig.rootName, scanConfig)) == null &&
+                val rootIsMovieFolder = config.rootId != "0" && initialEntries.isEmpty() && rootEntries.isNotEmpty() &&
+                    !isCategoryName(config.rootName) &&
+                    seasonOfFolder(recognizedFileName(config.rootName, config)) == null &&
                     rootEntries.all { !it.isFolder && isVideoFile(it.name) } &&
-                    rootEntries.none { parseEpisode(recognizedFileName(it.name, scanConfig), 1) != null }
+                    !rootIsShow && rootEntries.none {
+                        parseEpisode(recognizedFileName(it.name, config), 1) != null &&
+                            parseBareEpisodeNumber(recognizedFileName(it.name, config)) == null
+                    }
                 if (rootIsShow || rootIsMovieFolder) {
                     entries.clear()
-                    val root = AppGraph.files.info(scanConfig.rootId) ?: error("无法读取整理根目录，请重试")
+                    val root = AppGraph.files.info(config.rootId) ?: error("无法读取整理根目录，请重试")
+                    ensureCurrentScan()
                     require(root.isFolder && !root.trashed) { "整理根目录不可用" }
                     entries += root
                 } else {
@@ -527,13 +543,13 @@ fun OrganizeScreen(
                         val directVideos = children.any { !it.isFolder && isVideoFile(it.name) }
                         val childKeys = childFolders.mapNotNull { child ->
                             val (title, year) = parseMediaName(
-                                child.name, scanConfig.wordRules, scanConfig.fixedMappings, scanConfig.specialGroups, scanConfig.wordRuleMode,
+                                child.name, config.wordRules, config.fixedMappings, config.specialGroups, config.wordRuleMode,
                             )
                             title.takeIf { it.isNotBlank() && !isWeakMediaDirectory(it) }
                                 ?.let { "${normalize(it)}|$year" }
                         }.distinct()
                         val allSeasonFolders = childFolders.isNotEmpty() && childFolders.all {
-                            seasonOfFolder(recognizedFileName(it.name, scanConfig)) != null
+                            seasonOfFolder(recognizedFileName(it.name, config)) != null
                         }
                         if (!directVideos && childFolders.size >= 2 && childKeys.size >= 2 && !allSeasonFolders) {
                             childFolders.forEach { child ->
@@ -547,29 +563,27 @@ fun OrganizeScreen(
                     entries.clear()
                     entries += expanded
                 }
-                extras = com.cloud123.app.data.OrganizeExtras.scan(
-                    if (rootIsShow || rootIsMovieFolder) entries.toList() else rawRoots, scanConfig,
+                val scannedExtras = com.cloud123.app.data.OrganizeExtras.scan(
+                    if (rootIsShow || rootIsMovieFolder) entries.toList() else rawRoots, config,
                 ) { id -> scanList(id) }
+                ensureCurrentScan()
+                extras = scannedExtras
                 if (entries.isEmpty()) {
-                    scannedPolicy = scanConfig
+                    scannedPolicy = config
                     progress = if (extras.discarded.isNotEmpty()) "没有媒体条目；可检查下方后缀清理预览" else "媒体库里没有可整理的文件夹或视频"
                     return@launch
                 }
-                val rootNameParts = parseMediaName(scanConfig.rootName, scanConfig.wordRules, scanConfig.fixedMappings, scanConfig.specialGroups, scanConfig.wordRuleMode)
-                val rootTitleHint = rootNameParts.first.takeUnless { isWeakMediaDirectory(it) || isEpisodeOnlyTitle(it) }.orEmpty()
                 fun directVideoGroupKey(file: PanFile): String {
                     val (parsedTitle, parsedYear) = parseMediaName(
-                        file.name, scanConfig.wordRules, scanConfig.fixedMappings, scanConfig.specialGroups, scanConfig.wordRuleMode,
+                        file.name, config.wordRules, config.fixedMappings, config.specialGroups, config.wordRuleMode,
                     )
-                    val title = if (parseEpisode(recognizedFileName(file.name, scanConfig), 1) != null && isEpisodeOnlyTitle(parsedTitle)) {
-                        rootTitleHint.ifBlank { "__numbered_episodes__" }
-                    } else parsedTitle
-                    val year = parsedYear.ifBlank { rootNameParts.second.takeIf { title == rootTitleHint }.orEmpty() }
-                    return organizeMediaGroupKey(file.parentId, if (title == "__numbered_episodes__") "numbered-episodes" else file.id, title, year)
+                    val (title, year) = inheritOrganizeTitle(parsedTitle, parsedYear, rootParentTitle, rootParentYear)
+                    return organizeMediaGroupKey(file.parentId, file.id, title, year)
                 }
                 val directVideoGroups = entries.filter { !it.isFolder && isVideoFile(it.name) }.groupBy(::directVideoGroupKey)
                 val processedDirectVideoGroups = mutableSetOf<String>()
                 entries.forEachIndexed { index, entry ->
+                    ensureCurrentScan()
                     // 空目录没有可整理的内容，跳过；否则归档后残留的空壳会被再次识别。
                     val folderChildren = if (entry.isFolder) scanList(entry.id) else emptyList()
                     if (entry.isFolder && folderChildren.isEmpty()) return@forEachIndexed
@@ -577,129 +591,173 @@ fun OrganizeScreen(
                         val key = directVideoGroupKey(entry)
                         if (processedDirectVideoGroups.add(key)) {
                             val group = directVideoGroups[key].orEmpty()
-                            val category = categoryByEntryId[entry.id].orEmpty().lowercase(java.util.Locale.ROOT)
+                            val category = (categoryByEntryId[entry.id] ?: config.rootName.takeIf(::isCategoryName))
+                                .orEmpty().lowercase(java.util.Locale.ROOT)
                             val companions = group.flatMap { extras.companions[it.id].orEmpty() }.distinctBy { it.id }
                             appendVideoCandidates(
                                 group,
                                 forceTv = category in setOf("动漫", "anime", "剧集", "电视剧", "tv", "series"),
                                 forceMovie = category in setOf("电影", "movie", "movies"),
                                 companionFiles = companions,
-                                parentTitleHint = rootTitleHint,
-                                parentYearHint = rootNameParts.second,
+                                parentTitle = rootParentTitle,
+                                parentYear = rootParentYear,
                             )
                             progress = "正在识别 ${index + 1}/${entries.size}"
                         }
                         return@forEachIndexed
                     }
                     val folderVideos = folderChildren.filter { !it.isFolder && isVideoFile(it.name) &&
-                        !com.cloud123.app.data.OrganizeScanPolicy.excluded(it.name, listOf(entry.name), scanConfig) &&
+                        !com.cloud123.app.data.OrganizeScanPolicy.excluded(it.name, listOf(entry.name), config) &&
                         !com.cloud123.app.data.OrganizeScanPolicy.sample(it.name, listOf(entry.name)) }
                     val folderVideo = folderVideos.firstOrNull()
-                    val (directoryQuery, directoryYear) = parseMediaName(entry.name, scanConfig.wordRules, scanConfig.fixedMappings, scanConfig.specialGroups, scanConfig.wordRuleMode)
+                    val (directoryQuery, directoryYear) = parseMediaName(entry.name, config.wordRules, config.fixedMappings, config.specialGroups, config.wordRuleMode)
+                    val weakDirectory = isWeakMediaDirectory(entry.name)
                     val existingId = parseTmdbId(entry.name)
-                    val recognizedEntry = recognizedFileName(entry.name, scanConfig)
-                    val singleEpisode = if (!entry.isFolder) parseEpisode(recognizedEntry, 1)?.let { (season, episode) ->
+                    val recognizedEntry = recognizedFileName(entry.name, config)
+                    val singleEpisode = if (!entry.isFolder && parseBareEpisodeNumber(recognizedEntry) == null) {
+                        parseEpisode(recognizedEntry, 1)?.let { (season, episode) ->
                         OrganizeEpisode(entry, season, episode, span = parseEpisodeSpan(recognizedEntry))
+                        }
                     } else null
                     val explicitTv = looksLikeTv(recognizedEntry) || singleEpisode != null
                     // 有 TMDB 编号不代表是剧集：电影文件夹也带编号。只有文件名/Season 子目录/
                     // 分集文件明确像剧集时才递归取集，避免把电影文件夹当剧集扫一遍。
-                    val hasSeasonDir = folderChildren.any { it.isFolder && seasonOfFolder(recognizedFileName(it.name, scanConfig)) != null }
-                    val explicitEpisodeCount = folderVideos.count { parseEpisode(recognizedFileName(it.name, scanConfig), 1) != null }
+                    val hasSeasonDir = folderChildren.any { it.isFolder && seasonOfFolder(recognizedFileName(it.name, config)) != null }
+                    val explicitEpisodeCount = folderVideos.count {
+                        val name = recognizedFileName(it.name, config)
+                        parseEpisode(name, 1) != null && parseBareEpisodeNumber(name) == null
+                    }
                     val episodeMajority = hasTvEpisodeMajority(folderVideos.size, explicitEpisodeCount)
                     val hasSpecialEpisode = folderVideos.any {
-                        parseOrganizeEpisodeMarker(recognizedFileName(it.name, scanConfig), 1, scanConfig.specialKinds)?.season == 0
+                        parseOrganizeEpisodeMarker(recognizedFileName(it.name, config), 1, config.specialKinds)?.season == 0
                     }
-                    val tvFolder = entry.isFolder && (explicitTv || hasSeasonDir || episodeMajority || hasSpecialEpisode)
-                    val categoryName = categoryByEntryId[entry.id].orEmpty()
+                    val categoryName = categoryByEntryId[entry.id] ?: config.rootName.takeIf(::isCategoryName).orEmpty()
                     val animeCategory = categoryName.equals("动漫", ignoreCase = true) || categoryName.equals("anime", ignoreCase = true)
                     val tvCategory = categoryName.lowercase(java.util.Locale.ROOT) in setOf("剧集", "电视剧", "tv", "series")
                     val movieCategory = categoryName.lowercase(java.util.Locale.ROOT) in setOf("电影", "movie", "movies")
+                    val bareEpisodeCount = folderVideos.count {
+                        parseBareEpisodeNumber(recognizedFileName(it.name, config)) != null
+                    }
+                    val bareEpisodesInTitleFolder = entry.isFolder && inferTvFromBareEpisodes(
+                        bareEpisodeCount = bareEpisodeCount,
+                        hasTrustedTitleFolder = !weakDirectory || !isWeakOrganizeTitle(rootParentTitle),
+                        forceMovie = movieCategory,
+                    )
+                    val tvFolder = entry.isFolder && !movieCategory && (
+                        explicitTv || hasSeasonDir || episodeMajority || hasSpecialEpisode || bareEpisodesInTitleFolder
+                        )
                     val animeFolder = animeCategory || looksLikeAnime(entry.name) ||
                         (entry.isFolder && folderVideos.isNotEmpty() && folderVideos.all { looksLikeAnime(it.name) })
-                    val weakDirectory = isWeakMediaDirectory(entry.name)
                     // 未知目录按一个作品容器搜索 TMDB 综合类型；只有明确电影分类才锁定电影。
-                    val forceTv = explicitTv || tvFolder || animeFolder || tvCategory
+                    val forceTv = !movieCategory && (explicitTv || tvFolder || animeFolder || tvCategory)
                     val forceMovie = movieCategory
                     val typeKnown = forceTv || forceMovie
                     // Generic category/season folders are containers, never useful titles.
                     // A directory is trusted only if a title-like TMDB result validates it below.
                     val query = if (entry.isFolder && (weakDirectory || animeFolder)) {
                         folderVideos.firstNotNullOfOrNull { video ->
-                            parseMediaName(video.name, scanConfig.wordRules, scanConfig.fixedMappings, scanConfig.specialGroups, scanConfig.wordRuleMode)
+                            parseMediaName(video.name, config.wordRules, config.fixedMappings, config.specialGroups, config.wordRuleMode)
                                 .first.takeIf { it.isNotBlank() && !isWeakMediaDirectory(it) }
-                        } ?: ""
+                        }.orEmpty().ifBlank {
+                            // 动漫文件夹里是裸集号文件时视频标题为空，回退到文件夹自身标题，不能丢弃目录。
+                            directoryQuery.takeUnless { weakDirectory }.orEmpty().ifBlank { rootParentTitle }
+                        }
                     } else directoryQuery
                     val year = if (entry.isFolder && (weakDirectory || animeFolder)) {
                         folderVideos.firstNotNullOfOrNull { video ->
-                            parseMediaName(video.name, scanConfig.wordRules, scanConfig.fixedMappings, scanConfig.specialGroups, scanConfig.wordRuleMode).second
+                            parseMediaName(video.name, config.wordRules, config.fixedMappings, config.specialGroups, config.wordRuleMode).second
                                 .takeIf(String::isNotBlank)
-                        }.orEmpty()
+                        }.orEmpty().ifBlank { directoryYear.ifBlank { rootParentYear } }
                     } else directoryYear
+                    val parentTitle = if (isWeakOrganizeTitle(query)) rootParentTitle else query
+                    val parentYear = year.ifBlank { rootParentYear }
                     val folderEpisodes = if (entry.isFolder && forceTv) {
-                        loadEpisodes(entry.id, entry.name, scanConfig)
+                        loadEpisodes(entry.id, entry.name, config)
                     } else listOfNotNull(singleEpisode)
+                    ensureCurrentScan()
                     val hintedExistingType = when {
-                        forceTv -> "tv"
                         forceMovie -> "movie"
+                        forceTv -> "tv"
                         else -> ""
                     }
                     var existingType = hintedExistingType
                     var existingDetails: TmdbApi.Details? = null
+                    var existingTypeScore = 0.0
+                    var existingSecondTypeScore: Double? = null
                     if (existingId > 0) {
                         val typesToCheck = if (hintedExistingType.isNotBlank()) listOf(hintedExistingType) else listOf("tv", "movie")
+                        val detailsByType = mutableListOf<Pair<String, TmdbApi.Details>>()
                         for (candidateType in typesToCheck) {
+                            ensureCurrentScan()
                             val detail = organizeAttempt {
-                                AppGraph.tmdb.details(scanConfig.apiKey, existingId, candidateType, includeAlternativeTitles = true)
+                                AppGraph.tmdb.details(config.apiKey, existingId, candidateType, includeAlternativeTitles = true)
                             }.getOrNull()
-                            if (detail != null && detail.id == existingId && detail.mediaType == candidateType) {
-                                existingType = candidateType
-                                existingDetails = detail
-                                break
+                            ensureCurrentScan()
+                            if (detail != null) {
+                                detailsByType += candidateType to detail
                             }
+                        }
+                        val scoredExistingTypes = detailsByType.mapNotNull { (candidateType, detail) ->
+                            val detailType = detail.mediaType.ifBlank { candidateType }
+                            val score = scoreOrganizeCandidate(
+                                query = query,
+                                queryYear = year,
+                                resultYear = detail.year,
+                                requestedType = hintedExistingType.takeIf(String::isNotBlank),
+                                resultType = detailType,
+                                titles = listOf(detail.title, detail.originalTitle, detail.englishTitle) + detail.alternativeTitles,
+                            )
+                            if (hintedExistingType.isNotBlank() && score < ORGANIZE_DIRECTORY_TITLE_THRESHOLD) null
+                            else Triple(candidateType, detail, score)
+                        }.sortedByDescending { it.third }
+                        val selectedExistingType = chooseValidatedExistingOrganizeType(
+                            scoredExistingTypes.map { it.first to it.third },
+                            hintedExistingType.takeIf(String::isNotBlank),
+                        )
+                        val bestExistingType = scoredExistingTypes.firstOrNull { it.first == selectedExistingType }
+                        existingSecondTypeScore = scoredExistingTypes.getOrNull(1)?.third
+                        if (bestExistingType != null) {
+                            existingType = bestExistingType.second.mediaType.ifBlank { bestExistingType.first }
+                            existingDetails = bestExistingType.second
+                            existingTypeScore = bestExistingType.third
                         }
                     }
                     val directoryDetails = existingDetails
-                    val directoryPrimaryTitles = listOf(
-                        directoryDetails?.title.orEmpty(), directoryDetails?.originalTitle.orEmpty(), directoryDetails?.englishTitle.orEmpty(),
-                    )
-                    val directoryTitleScore = if (directoryDetails != null && query.isNotBlank()) scoreOrganizeCandidate(
-                        query = query,
-                        queryYear = year,
-                        resultYear = directoryDetails.year,
-                        requestedType = hintedExistingType.takeIf(String::isNotBlank),
-                        resultType = directoryDetails.mediaType,
-                        titles = directoryPrimaryTitles + directoryDetails.alternativeTitles,
-                    ) else 0.0
-                    val directoryTitleValidated = existingId > 0 && directoryDetails != null &&
-                        directoryDetails.id == existingId && directoryDetails.mediaType == existingType &&
-                        isTrustedOrganizeDirectoryMatch(
-                            score = directoryTitleScore,
-                            primaryTitleExact = isPrimaryOrganizeTitleExact(query, directoryPrimaryTitles),
-                            detailsVerified = true,
-                        )
+                    val directoryTitleValidated = existingId > 0 && directoryDetails != null && query.isNotBlank() &&
+                        existingTypeScore >= ORGANIZE_DIRECTORY_TITLE_THRESHOLD &&
+                        (hintedExistingType.isNotBlank() || existingSecondTypeScore == null ||
+                            existingTypeScore - existingSecondTypeScore >= ORGANIZE_MATCH_SCORE_MARGIN) &&
+                        scoreOrganizeCandidate(
+                            query = query,
+                            queryYear = year,
+                            resultYear = directoryDetails.year,
+                            requestedType = hintedExistingType.takeIf(String::isNotBlank),
+                            resultType = existingType,
+                            titles = listOf(directoryDetails.title, directoryDetails.originalTitle, directoryDetails.englishTitle) + directoryDetails.alternativeTitles,
+                        ) >= ORGANIZE_DIRECTORY_TITLE_THRESHOLD
                     if (existingId > 0 && !directoryTitleValidated && entry.isFolder && folderVideos.isNotEmpty()) {
                         // A directory TMDB tag that fails exact title validation is not authoritative.
                         // Split its videos into normal candidates so sequels and mixed folders survive.
                         appendVideoCandidates(
                             folderVideos,
-                            forceTv = explicitTv || animeFolder || tvCategory || hasSeasonDir,
+                            forceTv = forceTv,
                             forceMovie = forceMovie,
                             companionFiles = extras.companions[entry.id].orEmpty(),
                             knownEpisodes = folderEpisodes,
-                            parentTitleHint = directoryQuery.takeUnless { isWeakMediaDirectory(it) || isEpisodeOnlyTitle(it) }.orEmpty(),
-                            parentYearHint = directoryYear,
+                            parentTitle = parentTitle,
+                            parentYear = parentYear,
                         )
                         progress = "正在识别 ${index + 1}/${entries.size}"
                         return@forEachIndexed
                     }
                     if (existingId > 0 && directoryTitleValidated) {
-                        val existingCollection = if (scanConfig.collectionFolder) existingDetails?.collectionName.orEmpty() else ""
+                        val existingCollection = if (config.collectionFolder) existingDetails?.collectionName.orEmpty() else ""
                         val existingEpisodes = if (existingType == "tv" &&
-                            namingFieldEnabled("tv", "episodeTitle", scanConfig.namingRules)
+                            namingFieldEnabled("tv", "episodeTitle", config.namingRules)
                         ) {
-                            loadEpisodeTitles(scanConfig.apiKey, existingId, folderEpisodes)
+                            loadEpisodeTitles(config.apiKey, existingId, folderEpisodes)
                         } else folderEpisodes
+                        ensureCurrentScan()
                         items.add(
                             OrganizeCandidate(
                                 file = entry,
@@ -739,32 +797,30 @@ fun OrganizeScreen(
                     )
                     val match = if (query.isBlank()) Result.success(null) else organizeAttempt {
                         matchTmdb(
-                            scanConfig.apiKey, if (tvFolder) cleanTvQuery(query) else query, year,
-                            scanConfig.collectionFolder, preferTv = forceTv,
-                            allowUnknown = !typeKnown,
-                            expectedType = when { forceTv -> "tv"; forceMovie -> "movie"; else -> null },
+                            config.apiKey, if (tvFolder) cleanTvQuery(query) else query, year,
+                            config.collectionFolder,
+                            expectedType = when { forceMovie -> "movie"; forceTv -> "tv"; else -> null },
+                            preferredType = if (forceTv) "tv" else "movie",
                             targetSeasons = folderEpisodes.map { it.season }.filter { it > 0 }.toSet(),
                         )
                     }
+                    ensureCurrentScan()
                     val matchedDirectory = match.getOrNull()
                     val matchedDirectoryExactly = matchedDirectory != null &&
-                        isTrustedOrganizeDirectoryMatch(
-                            score = matchedDirectory.score,
-                            primaryTitleExact = matchedDirectory.primaryTitleExact,
-                            detailsVerified = matchedDirectory.detailsVerified,
-                        )
+                        matchedDirectory.score >= ORGANIZE_DIRECTORY_TITLE_THRESHOLD &&
+                        matchedDirectory.detailsAvailable && matchedDirectory.exactTitleMatch
                     if (entry.isFolder && folderVideos.isNotEmpty() && !matchedDirectoryExactly) {
                         // Trust a directory as one title only after an exact TMDB title check.
                         // Otherwise identify its video files separately.
                         items.removeAt(items.lastIndex)
                         appendVideoCandidates(
                             folderVideos,
-                            forceTv = explicitTv || animeFolder || tvCategory || hasSeasonDir,
+                            forceTv = forceTv,
                             forceMovie = forceMovie,
                             companionFiles = extras.companions[entry.id].orEmpty(),
                             knownEpisodes = folderEpisodes,
-                            parentTitleHint = directoryQuery.takeUnless { isWeakMediaDirectory(it) || isEpisodeOnlyTitle(it) }.orEmpty(),
-                            parentYearHint = directoryYear,
+                            parentTitle = parentTitle,
+                            parentYear = parentYear,
                         )
                         progress = "正在识别 ${index + 1}/${entries.size}"
                         return@forEachIndexed
@@ -776,12 +832,12 @@ fun OrganizeScreen(
                         else {
                             var episodes = if (entry.isFolder && (m.mediaType == "tv" || tvFolder)) {
                                 if (folderEpisodes.isNotEmpty()) folderEpisodes
-                                else loadEpisodes(entry.id, entry.name, scanConfig)
+                                else loadEpisodes(entry.id, entry.name, config)
                             } else if (m.mediaType == "tv") listOfNotNull(singleEpisode) else emptyList()
                             if (episodes.isNotEmpty() && m.mediaType == "tv" &&
-                                namingFieldEnabled("tv", "episodeTitle", scanConfig.namingRules)
+                                namingFieldEnabled("tv", "episodeTitle", config.namingRules)
                             ) {
-                                episodes = loadEpisodeTitles(scanConfig.apiKey, m.id, episodes)
+                                episodes = loadEpisodeTitles(config.apiKey, m.id, episodes)
                             }
                             current.copy(
                                 title = m.title,
@@ -800,11 +856,11 @@ fun OrganizeScreen(
                                 seasonDates = m.seasonDates,
                                 status = when {
                                     !typeKnown -> "类型待确认，手动选择"
-                                    m.automaticSelectionAllowed -> "已匹配"
-                                    m.score < 0.72 -> "低置信度，待确认"
-                                    else -> "匹配待确认"
+                                    m.confirmationReason.isNotBlank() -> "${m.confirmationReason}，待确认"
+                                    else -> "已匹配"
                                 },
-                                selected = typeKnown && m.automaticSelectionAllowed,
+                                selected = typeKnown && m.autoSelectable,
+                                needsConfirmation = !typeKnown || !m.autoSelectable,
                                 episodes = episodes,
                                 innerVideo = folderVideo,
                                 innerVideos = folderVideos,
@@ -815,48 +871,50 @@ fun OrganizeScreen(
                     }
                     progress = "正在识别 ${index + 1}/${entries.size}"
                 }
-                val scanItemSnapshot = items.toList()
-                val scanCandidates = scanItemSnapshot.map { item -> item.copy(
+                val planSource = items.toList()
+                val planVideos = extras.videos.toList()
+                val scanCandidates = planSource.map { item -> item.copy(
                     companionFiles = item.companionFiles.ifEmpty { extras.companions[item.file.id].orEmpty() },
-                    isRoot = item.file.id == scanConfig.rootId,
+                    isRoot = item.file.id == config.rootId,
                 ) }
-                val planInput = scanCandidates.toList()
-                val videosForPlan = extras.videos.toList()
                 val planned = withContext(Dispatchers.Default) {
-                    applyOutputPlans(planInput, scanConfig, videosForPlan)
+                    applyOutputPlans(scanCandidates, config, planVideos)
                 }
-                if (isOrganizePlanSnapshotCurrent(
-                    generationAtStart = scanGeneration,
-                    currentGeneration = planGeneration,
-                    sourceItems = scanItemSnapshot,
-                    currentItems = items.toList(),
-                    sourceConfig = scanConfig,
-                    currentConfig = config,
-                    sourceVideos = videosForPlan,
-                    currentVideos = extras.videos.toList(),
-                    plannedSize = planned.size,
-                )) {
-                    Snapshot.withMutableSnapshot {
-                        planned.indices.forEach { index -> items[index] = planned[index] }
-                    }
+                ensureCurrentScan()
+                if (!organizeSnapshotMatches(items.toList(), planSource, currentConfig(), scanConfig) ||
+                    extras.videos.toList() != planVideos || planned.size != planSource.size
+                ) {
+                    scannedPolicy = null
+                    progress = "扫描结果或设置已变化，请重新扫描"
+                    return@launch
                 }
-                scannedPolicy = scanConfig
+                Snapshot.withMutableSnapshot {
+                    items.indices.forEach { index -> items[index] = planned[index] }
+                }
+                scannedPolicy = config
                 progress = ""
             } catch (e: kotlinx.coroutines.CancellationException) {
-                planGeneration++
-                scanned = false
-                scannedPolicy = null
-                items.clear()
-                extras = com.cloud123.app.data.OrganizeExtras.Snapshot()
-                progress = "扫描已取消"
+                if (isOrganizeScanGenerationCurrent(scanGeneration, generation)) progress = "扫描已取消"
                 throw e
             } catch (e: Exception) {
-                progress = e.message ?: "扫描失败"
+                if (isOrganizeScanGenerationCurrent(scanGeneration, generation)) progress = e.message ?: "扫描失败"
             } finally {
-                scanning = false
-                scanJob = null
+                if (isOrganizeScanGenerationCurrent(scanGeneration, generation)) scanning = false
             }
         }
+    }
+
+    fun cancelScan() {
+        if (!scanning) return
+        scanGeneration += 1
+        scanJob?.cancel()
+        items.clear()
+        extras = com.cloud123.app.data.OrganizeExtras.Snapshot()
+        scannedPolicy = null
+        cleanDiscarded = false
+        scanned = false
+        progress = "扫描已取消"
+        scanning = false
     }
 
     fun execute(preparedPlan: List<OrganizeCandidate>? = null) {
@@ -1304,7 +1362,6 @@ fun OrganizeScreen(
     fun prepareAndExecute() {
         if (preparingExecution || executing || scanning || strategyBusy || searchBusy) return
         preparingExecution = true
-        val generationAtStart = planGeneration
         val source = items.toList()
         val sourceConfig = config
         val sourceVideos = extras.videos.toList()
@@ -1313,18 +1370,10 @@ fun OrganizeScreen(
                 val planned = withContext(Dispatchers.Default) {
                     applyOutputPlans(source, sourceConfig, sourceVideos)
                 }
-                if (!isOrganizePlanSnapshotCurrent(
-                    generationAtStart = generationAtStart,
-                    currentGeneration = planGeneration,
-                    sourceItems = source,
-                    currentItems = items.toList(),
-                    sourceConfig = sourceConfig,
-                    currentConfig = config,
-                    sourceVideos = sourceVideos,
-                    currentVideos = extras.videos.toList(),
-                    plannedSize = planned.size,
-                ) || !scanned) {
-                    toast = "预览在准备期间发生变化，请确认后再执行"
+                if (!organizeSnapshotMatches(items.toList(), source, config, sourceConfig) ||
+                    extras.videos.toList() != sourceVideos || planned.size != source.size
+                ) {
+                    toast = "识别结果或设置已变化，请重试"
                     return@launch
                 }
                 execute(planned)
@@ -1383,6 +1432,7 @@ fun OrganizeScreen(
                 posterPath = if (cleanId == item.tmdbId) item.posterPath else "",
                 status = if (cleanId > 0) "手动修改" else item.status,
                 selected = cleanId > 0,
+                needsConfirmation = false,
                 episodes = eps,
                 strategyKind = if (manualReset) SeasonStrategyKind.Default.name else item.strategyKind,
                 strategyLabel = if (manualReset) "" else item.strategyLabel,
@@ -1707,8 +1757,8 @@ fun OrganizeScreen(
         derivedStateOf {
             items.mapIndexedNotNull { index, candidate ->
                 val visible = when (confidenceFilter) {
-                    "低置信度" -> candidate.tmdbId > 0 && candidate.score > 0.0 && candidate.score < 0.72 && candidate.status != "已按 TMDB 命名"
-                    "待确认" -> candidate.status.contains("待确认") || candidate.status.contains("手动选择")
+                    "待确认" -> candidate.tmdbId > 0 && candidate.needsConfirmation
+                    "低置信度" -> isLowConfidenceOrganizeMatch(candidate.tmdbId, candidate.score)
                     "未匹配" -> candidate.tmdbId <= 0
                     else -> true
                 }
@@ -1721,6 +1771,7 @@ fun OrganizeScreen(
         val selectedGroups: Int,
         val selectedCandidates: Int,
         val selectableCandidates: Int,
+        val bulkSelectableCandidates: Int,
         val allSelected: Boolean,
     )
     val selectionSummary by remember(items, cleanDiscarded, extras.discarded.size) {
@@ -1728,25 +1779,31 @@ fun OrganizeScreen(
             var selectedFiles = if (cleanDiscarded) extras.discarded.size else 0
             var selectedGroups = 0
             var selectedCandidates = 0
-            var selectableCandidates = 0
+            var selectedBulkCandidates = 0
+            var bulkSelectableCandidates = 0
             items.forEach { item ->
-                val safeForBulk = isSafeBulkOrganizeCandidate(item.tmdbId, item.mediaType, item.status)
-                if (safeForBulk) {
-                    selectableCandidates++
-                    if (item.selected) selectedCandidates++
-                }
-                if (item.selected && item.tmdbId > 0) {
-                    selectedGroups++
-                    selectedFiles += (if (item.episodes.isNotEmpty()) item.episodes.count { it.selected }
-                        else 1 + item.innerVideos.size) + item.companionTargets.size
+                if (item.tmdbId > 0) {
+                    if (item.selected) {
+                        selectedGroups++
+                        selectedFiles += (if (item.episodes.isNotEmpty()) item.episodes.count { it.selected }
+                            else 1 + item.innerVideos.size) + item.companionTargets.size
+                    }
+                    if (isBulkOrganizeSelectionEligible(item.tmdbId, item.needsConfirmation, item.score)) {
+                        bulkSelectableCandidates++
+                        if (item.selected) {
+                            selectedBulkCandidates++
+                            selectedCandidates++
+                        }
+                    }
                 }
             }
             SelectionSummary(
                 selectedFiles = selectedFiles,
                 selectedGroups = selectedGroups,
                 selectedCandidates = selectedCandidates,
-                selectableCandidates = selectableCandidates,
-                allSelected = selectableCandidates > 0 && selectedCandidates == selectableCandidates,
+                selectableCandidates = bulkSelectableCandidates,
+                bulkSelectableCandidates = bulkSelectableCandidates,
+                allSelected = bulkSelectableCandidates > 0 && selectedBulkCandidates == bulkSelectableCandidates,
             )
         }
     }
@@ -2007,7 +2064,7 @@ fun OrganizeScreen(
                                 endActions = {
                                 TextButton(
                                     text = if (scanning) "取消扫描" else if (scanned) "重新扫描" else "开始扫描",
-                                    onClick = { if (scanning) scanJob?.cancel() else scan() },
+                                    onClick = { if (scanning) cancelScan() else scan() },
                                     enabled = !executing,
                                     colors = ButtonDefaults.textButtonColors(
                                         color = Color.Transparent,
@@ -2065,8 +2122,8 @@ fun OrganizeScreen(
                                     )
                                 }
                                 Spacer(Modifier.weight(1f))
-                                val filteredSelectable = visibleCandidates.filter { candidate ->
-                                    isSafeBulkOrganizeCandidate(candidate.second.tmdbId, candidate.second.mediaType, candidate.second.status)
+                                val filteredSelectable = visibleCandidates.filter {
+                                    isBulkOrganizeSelectionEligible(it.second.tmdbId, it.second.needsConfirmation, it.second.score)
                                 }
                                 val filteredAllSelected = filteredSelectable.isNotEmpty() && filteredSelectable.all { it.second.selected }
                                 TextButton(
@@ -2078,7 +2135,7 @@ fun OrganizeScreen(
                                             }
                                         }
                                     },
-                                    enabled = !executing && filteredSelectable.isNotEmpty(),
+                                    enabled = !executing && !preparingExecution && !scanning && filteredSelectable.isNotEmpty(),
                                     colors = ButtonDefaults.textButtonColorsPrimary(),
                                     insideMargin = PaddingValues(horizontal = Space.sm, vertical = 5.dp),
                                     minWidth = 0.dp,
@@ -2130,15 +2187,28 @@ fun OrganizeScreen(
                         items(visibleCandidates, key = { it.second.candidateKey }) { (index, item) ->
                             CandidateRow(
                                 item = item,
-                                onToggle = { checked -> items[index] = item.copy(selected = checked) },
-                                onEdit = { detailIndex = index },
-                                onToggleEpisode = { epIndex, checked ->
-                                    val eps = item.episodes.toMutableList()
-                                    eps[epIndex] = eps[epIndex].copy(selected = checked)
-                                    items[index] = applyOutputNames(item.copy(episodes = eps), config)
+                                onToggle = { checked ->
+                                    val currentIndex = items.indexOfFirst { it.candidateKey == item.candidateKey }
+                                    if (currentIndex >= 0) items[currentIndex] = items[currentIndex].copy(selected = checked)
                                 },
-                                onEditEpisode = { epIndex -> editingEpisode = index to epIndex },
-                                onPickEpisode = { epIndex -> episodePicker = index to epIndex },
+                                onEdit = { detailIndex = items.indexOfFirst { it.candidateKey == item.candidateKey }.takeIf { it >= 0 } },
+                                onToggleEpisode = { epIndex, checked ->
+                                    val currentIndex = items.indexOfFirst { it.candidateKey == item.candidateKey }
+                                    if (currentIndex >= 0) {
+                                        val current = items[currentIndex]
+                                        val eps = current.episodes.toMutableList()
+                                        eps[epIndex] = eps[epIndex].copy(selected = checked)
+                                        items[currentIndex] = applyOutputNames(current.copy(episodes = eps), config)
+                                    }
+                                },
+                                onEditEpisode = { epIndex ->
+                                    items.indexOfFirst { it.candidateKey == item.candidateKey }.takeIf { it >= 0 }
+                                        ?.let { editingEpisode = it to epIndex }
+                                },
+                                onPickEpisode = { epIndex ->
+                                    items.indexOfFirst { it.candidateKey == item.candidateKey }.takeIf { it >= 0 }
+                                        ?.let { episodePicker = it to epIndex }
+                                },
                                 archiveMode = config.archiveMode,
                                 config = config,
                                 categoryName = organizeCategory(config, item),
@@ -2154,40 +2224,42 @@ fun OrganizeScreen(
                     val selectableCount = selectionSummary.selectableCandidates
                     val selectedCount = selectionSummary.selectedCandidates
                     val allSelected = selectionSummary.allSelected
+                    val bulkSelectableCount = selectionSummary.bulkSelectableCandidates
                     Card(
                         modifier = Modifier.weight(1f),
                         colors = CardDefaults.defaultColors(color = Color.Transparent),
                         insideMargin = PaddingValues(vertical = 4.dp),
-                        onClick = if (!executing && !preparingExecution && selectableCount > 0) ({
+                        onClick = if (!executing && !preparingExecution && bulkSelectableCount > 0) ({
                             val target = !allSelected
                             Snapshot.withMutableSnapshot {
                                 items.indices.forEach { i ->
-                                    val item = items[i]
-                                    if (isSafeBulkOrganizeCandidate(item.tmdbId, item.mediaType, item.status)) {
-                                        items[i] = item.copy(selected = target)
+                                    if (isBulkOrganizeSelectionEligible(items[i].tmdbId, items[i].needsConfirmation, items[i].score)) {
+                                        items[i] = items[i].copy(selected = target)
                                     }
                                 }
                             }
                         }) else null,
-                        showIndication = !executing && !preparingExecution && selectableCount > 0,
+                        showIndication = !executing && !preparingExecution && bulkSelectableCount > 0,
                     ) {
                         Text(
                             if (executing) "正在归档 $executeIndex/$fileCount"
-                            else "已选 $selectedCount / $selectableCount",
+                            else "可自动项已选 $selectedCount / $selectableCount",
                             fontSize = FontSize.sub,
                             fontWeight = FontWeight.Medium,
                             color = MiuixTheme.colorScheme.onSurface,
                         )
                         Text(
                             "${selectionSummary.selectedGroups} 组 · $fileCount 个文件" +
-                                if (!executing && !preparingExecution && selectableCount > 0) " · 点此${if (allSelected) "取消全选" else "全选"}" else "",
+                                if (!executing && !preparingExecution && bulkSelectableCount > 0) {
+                                    " · 点此${if (allSelected) "取消批量全选" else "全选可自动项"}"
+                                } else "",
                             fontSize = FontSize.caption,
                             color = MiuixTheme.colorScheme.onSurfaceVariantActions,
                         )
                     }
                     Button(
                         onClick = { prepareAndExecute() },
-                        enabled = fileCount > 0 && !executing && !preparingExecution && !scanning && !strategyBusy && !searchBusy,
+                        enabled = fileCount > 0 && scannedPolicy != null && !executing && !preparingExecution && !scanning && !strategyBusy && !searchBusy,
                         colors = ButtonDefaults.buttonColorsPrimary(),
                         insideMargin = PaddingValues(horizontal = Space.xl, vertical = 12.dp),
                         minWidth = 0.dp,
@@ -2725,9 +2797,8 @@ fun OrganizeScreen(
                                             }
                                             var fresh = OrganizeCandidate(
                                                 file = file,
-                                                title = details.title.ifBlank { match.title },
-                                                candidateKey = splitOrganizeCandidateKey(current.candidateKey, targetFileId),
                                                 companionFiles = current.companionFiles.filter { it.parentId == file.parentId },
+                                                title = details.title.ifBlank { match.title },
                                                 englishTitle = details.englishTitle,
                                                 year = details.year,
                                                 tmdbId = details.id,
@@ -2744,6 +2815,7 @@ fun OrganizeScreen(
                                                 productionCountries = details.productionCountries,
                                                 status = "手动修改（单文件）",
                                                 selected = true,
+                                                needsConfirmation = false,
                                                 targetSeason = if (details.mediaType == "tv") parsed.first else 0,
                                                 fileFieldOverrides = current.fileFieldOverrides
                                                     .filterKeys { it == targetFileId },
@@ -2768,8 +2840,9 @@ fun OrganizeScreen(
                                                 items[index] = applyOutputNames(current.copy(episodes = remaining), config)
                                                 insertAt = index + 1
                                             }
-                                            items.add(insertAt.coerceIn(0, items.size), applyOutputNames(fresh, config))
-                                            detailIndex = items.indexOfFirst { it.file.id == targetFileId }.takeIf { it >= 0 }
+                                            val freshCandidate = applyOutputNames(fresh, config)
+                                            items.add(insertAt.coerceIn(0, items.size), freshCandidate)
+                                            detailIndex = items.indexOfFirst { it.candidateKey == freshCandidate.candidateKey }.takeIf { it >= 0 }
                                             detailVersion += 1
                                             searchIndex = null
                                             searchFileId = null
@@ -2790,6 +2863,7 @@ fun OrganizeScreen(
                                                 productionCountries = details.productionCountries,
                                                 status = "手动修改",
                                                 selected = true,
+                                                needsConfirmation = false,
                                                 seasonCounts = details.seasons
                                                     .associate { it.number to it.episodeCount },
                                                 seasonDates = details.seasons
@@ -2880,9 +2954,11 @@ fun OrganizeScreen(
             OrganizePosterWall(
                 items = items,
                 onClose = { wallOpen = false },
-                onToggle = { id, checked ->
-                    val index = items.indexOfFirst { it.file.id == id }
-                    if (index >= 0 && items[index].tmdbId > 0) items[index] = items[index].copy(selected = checked)
+                onToggle = { candidateKey, checked ->
+                    val index = items.indexOfFirst { it.candidateKey == candidateKey }
+                    if (index >= 0 && items[index].tmdbId > 0) {
+                        items[index] = items[index].copy(selected = checked)
+                    }
                 },
             )
         }
@@ -4796,7 +4872,7 @@ private fun OrganizePosterWall(
                 verticalArrangement = Arrangement.spacedBy(Space.md),
             ) {
                 gridItems(items, key = { it.candidateKey }) { item ->
-                    PosterCard(item) { onToggle(item.file.id, !item.selected) }
+                    PosterCard(item) { onToggle(item.candidateKey, !item.selected) }
                 }
             }
         }
@@ -5651,9 +5727,9 @@ internal fun OrganizeHistoryScreen(
 internal data class OrganizeCandidate(
     val file: PanFile,
     val title: String,
-    val candidateKey: String = file.id,
     val englishTitle: String = "",
     val year: String,
+    val candidateKey: String = java.util.UUID.randomUUID().toString(),
     val tmdbId: Int = 0,
     val mediaType: String = "",
     val episodes: List<OrganizeEpisode> = emptyList(),
@@ -5679,6 +5755,7 @@ internal data class OrganizeCandidate(
     val productionCountries: String = "",
     val status: String = "待匹配",
     val selected: Boolean = true,
+    val needsConfirmation: Boolean = false,
     /** 整理根就是这个条目本身（选了单部剧/单个媒体文件夹），执行时不要把它再移进自己。 */
     val isRoot: Boolean = false,
     val outputName: String = "",
@@ -6134,10 +6211,10 @@ internal data class ScoredMatch(
     val originalTitle: String = "",
     val searchQuery: String = "",
     val requestedType: String? = null,
-    val detailsVerified: Boolean = false,
-    val primaryTitleExact: Boolean = false,
-    val seasonVerified: Boolean = false,
-    val automaticSelectionAllowed: Boolean = false,
+    val detailsAvailable: Boolean = false,
+    val exactTitleMatch: Boolean = false,
+    val autoSelectable: Boolean = false,
+    val confirmationReason: String = "",
 )
 
 private fun looksLikeTv(name: String): Boolean =
@@ -6256,13 +6333,23 @@ private fun parseSpecialNumber(fileName: String): Int? =
     Regex("(?i)(?:^|[ ._-])(?:sp|special|特别篇|特典)[ ._-]*(\\d{1,3})(?![0-9])")
         .find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
-private fun bareNumberEpisodeMatch(fileName: String): MatchResult? {
-    if (Regex("(?i)(?:^|[ ._-])(?:season[ ._-]*|s)(\\d{1,2})(?:$|[ ._-])").containsMatchIn(fileName)) return null
-    return Regex("(?i)(?:^|[\\s._-])(?:\\[(\\d{1,3})\\]|(\\d{1,3}))(?=$|[\\s._-])").find(fileName)
-}
+private const val BARE_EPISODE_RELEASE_TOKEN =
+    "2160p|1080p|720p|480p|4k|uhd|hdr10?|dv|dolby|vision|web[- ]?dl|webrip|blu[- ]?ray|bluray|hdtv|remux|bdrip|dvdrip|x264|x265|h264|h265|hevc|avc|aac|ac3|dts|truehd|atmos|nf|amzn|dsnp|hmax|atvp|hulu|proper|repack|limited|internal|extended|remastered|uncut"
+private val BARE_EPISODE_PATTERN = Regex(
+    "(?:^|[\\s._-])(?:\\[(\\d{1,3})\\]|(\\d{1,3}))(?:[\\s._-]*(?:\\[(?:$BARE_EPISODE_RELEASE_TOKEN)\\]|(?:$BARE_EPISODE_RELEASE_TOKEN)))*$",
+    RegexOption.IGNORE_CASE,
+)
 
-internal fun isEpisodeOnlyTitle(title: String): Boolean =
-    Regex("(?i)^\\s*\\[?\\d{1,3}\\]?(?:\\.[a-z0-9]{2,5})?\\s*$").matches(title)
+internal fun parseBareEpisodeNumber(fileName: String): Int? {
+    val extension = fileName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+    val stem = if (extension in PARSE_EXTENSIONS || isVideoFile(fileName)) {
+        fileName.substringBeforeLast('.', fileName)
+    } else {
+        fileName
+    }.trim()
+    val match = BARE_EPISODE_PATTERN.find(stem) ?: return null
+    return (match.groupValues[1].ifBlank { match.groupValues[2] }).toIntOrNull()
+}
 
 internal fun parseEpisode(fileName: String, defaultSeason: Int): Pair<Int, Int>? {
     Regex("(?i)s(\\d{1,2})[ ._-]*e(\\d{1,3})").find(fileName)?.let {
@@ -6280,12 +6367,7 @@ internal fun parseEpisode(fileName: String, defaultSeason: Int): Pair<Int, Int>?
     Regex("(?i)(?:^|[ ._-])e(?:p)?(\\d{1,3})(?:[ ._-]|$)").find(fileName)?.let {
         return defaultSeason to it.groupValues[1].toInt()
     }
-    bareNumberEpisodeMatch(fileName)?.let { match ->
-        val episodeText = match.groupValues.getOrNull(1)?.takeIf(String::isNotBlank)
-            ?: match.groupValues.getOrNull(2)
-        val episode = episodeText?.toIntOrNull() ?: return null
-        return defaultSeason to episode
-    }
+    parseBareEpisodeNumber(fileName)?.let { return defaultSeason to it }
     return null
 }
 
@@ -6382,7 +6464,7 @@ internal fun parseMediaName(
         }
     Regex("(?i)(?:^|[\\s._-])(?:\\d{1,2}\\s*x\\s*\\d{1,3}|(?:ep|episode|e)\\s*\\d{1,3}|第\\s*\\d+\\s*[集话]|\\d{1,3}\\s*集)(?=$|[\\s._-])")
         .find(title)?.let { marker -> if (marker.range.first > 0) title = title.substring(0, marker.range.first) }
-    bareNumberEpisodeMatch(title)?.let { marker -> if (marker.range.first > 0) title = title.removeRange(marker.range) }
+    BARE_EPISODE_PATTERN.find(title)?.let { marker -> title = title.removeRange(marker.range) }
     listOf(
         "2160p", "1080p", "720p", "480p", "4k", "uhd", "hdr", "hdr10", "dv", "dolby", "vision",
         "bluray", "blu-ray", "web-dl", "webrip", "web", "hdtv", "remux", "bdrip", "dvdrip",
@@ -6393,7 +6475,7 @@ internal fun parseMediaName(
     }
     title = title.replace(Regex("(?i)(^|[\\s._-])(season\\s*\\d+|第\\s*\\d+\\s*季|s\\d{1,2})([\\s._-]|$)"), " ")
     title = title.replace(Regex("\\s+"), " ").trim().trim('-', '–', '—', ':', '：').trim()
-    return (title.ifBlank { raw }) to year
+    return (title.ifBlank { if (parseBareEpisodeNumber(raw) != null) "" else raw }) to year
 }
 
 private fun cleanTvQuery(query: String): String =
@@ -6412,18 +6494,13 @@ internal suspend fun matchTmdb(
     query: String,
     year: String,
     withCollection: Boolean = false,
-    preferTv: Boolean = false,
-    allowUnknown: Boolean = false,
     expectedType: String? = null,
+    preferredType: String? = null,
     targetSeasons: Set<Int> = emptySet(),
     lookup: OrganizeTmdbLookup = AppGraphOrganizeTmdbLookup(apiKey),
 ): ScoredMatch? {
-    val tvLike = preferTv || Regex("(?i)(s\\d{1,2}\\s*e\\d{1,2}|season\\s*\\d|第\\s*\\d+\\s*季)").containsMatchIn(query)
-    val types = when (expectedType) {
-        "tv" -> listOf("tv")
-        "movie" -> listOf("movie")
-        else -> if (allowUnknown || tvLike) listOf("tv", "movie") else listOf("movie", "tv")
-    }
+    val tvLike = Regex("(?i)(s\\d{1,2}\\s*e\\d{1,2}|season\\s*\\d|第\\s*\\d+\\s*季)").containsMatchIn(query)
+    val types = organizeSearchTypes(expectedType, preferredType ?: if (tvLike) "tv" else "movie")
     val queries = buildSearchQueries(query)
     val candidates = linkedMapOf<String, ScoredMatch>()
     fun bestSearchScore(): Double = candidates.values.maxOfOrNull { it.score } ?: 0.0
@@ -6431,12 +6508,11 @@ internal suspend fun matchTmdb(
     fun consider(
         matches: List<TmdbApi.Match>,
         candidateQuery: String,
-        requestedType: String?,
         englishSearch: Boolean = false,
     ) {
         matches.forEach { match ->
-            if (requestedType != null && match.mediaType != requestedType) return@forEach
-            val score = similarity(candidateQuery, match.title, match.originalTitle, year, match.year, requestedType, match.mediaType)
+            if (expectedType != null && match.mediaType != expectedType) return@forEach
+            val score = similarity(candidateQuery, match.title, match.originalTitle, year, match.year, expectedType, match.mediaType)
             val candidate = ScoredMatch(
                 id = match.id,
                 title = match.title,
@@ -6450,7 +6526,7 @@ internal suspend fun matchTmdb(
                 originalLanguage = match.originalLanguage,
                 originCountries = match.originCountry,
                 searchQuery = candidateQuery,
-                requestedType = requestedType,
+                requestedType = expectedType,
             )
             val key = "${match.mediaType}:${match.id}"
             if (candidates[key]?.score?.let { it >= score } != true) candidates[key] = candidate
@@ -6459,18 +6535,20 @@ internal suspend fun matchTmdb(
 
     for (type in types) {
         for (candidateQuery in queries) {
-            val primary = organizeAttempt { lookup.search(candidateQuery, year.takeIf { it.isNotBlank() }, type, "zh-CN") }
+            val primary = organizeAttempt {
+                lookup.search(candidateQuery, year.takeIf { it.isNotBlank() }, type, "zh-CN")
+            }
                 .getOrDefault(emptyList())
             val hasExactYearMatch = primary.any { candidate ->
-                similarity(candidateQuery, candidate.title, candidate.originalTitle, year, candidate.year) >= 0.98
+                similarity(candidateQuery, candidate.title, candidate.originalTitle, year, candidate.year, expectedType, candidate.mediaType) >= 0.98
             }
             val relaxed = if (year.isNotBlank() && !hasExactYearMatch) {
                 organizeAttempt { lookup.search(candidateQuery, null, type, "zh-CN") }.getOrDefault(emptyList())
             } else emptyList()
-            consider(primary + relaxed, candidateQuery, expectedType)
+            consider(primary + relaxed, candidateQuery)
             if (bestSearchScore() >= 0.93) break
         }
-        if (bestSearchScore() >= 0.93 && !allowUnknown) break
+        if (bestSearchScore() >= 0.93 && expectedType != null) break
     }
 
     // 中文检索拿到的 title / original_title 可能都是中文（如日本电影《国宝》的英文检索词 Kokuho），
@@ -6481,10 +6559,10 @@ internal suspend fun matchTmdb(
                 val matches = organizeAttempt {
                     lookup.search(candidateQuery, year.takeIf { it.isNotBlank() }, type, "en-US")
                 }.getOrDefault(emptyList())
-                consider(matches, candidateQuery, expectedType, englishSearch = true)
+                consider(matches, candidateQuery, englishSearch = true)
                 if (bestSearchScore() >= 0.93) break
             }
-            if (bestSearchScore() >= 0.93 && !allowUnknown) break
+            if (bestSearchScore() >= 0.93 && expectedType != null) break
         }
     }
 
@@ -6492,34 +6570,35 @@ internal suspend fun matchTmdb(
     // aliases can improve the match without issuing a details request for every search result.
     val ranked = candidates.values.sortedByDescending { it.score }.take(10)
     if (ranked.isEmpty()) return null
-    val evaluated = mutableListOf<ScoredMatch>()
-    for (candidate in ranked) {
+    val resolved = ranked.map { candidate ->
         val details = organizeAttempt {
             lookup.details(candidate.id, candidate.mediaType)
         }.getOrNull()
-        val detailsTypeMatches = details != null && details.id == candidate.id && details.mediaType == candidate.mediaType
-        val primaryTitles = listOf(candidate.title, candidate.originalTitle, candidate.englishTitle,
-            details?.title.orEmpty(), details?.originalTitle.orEmpty(), details?.englishTitle.orEmpty())
-        val primaryTitleExact = isPrimaryOrganizeTitleExact(candidate.searchQuery, primaryTitles)
-        val availableSeasons = details?.seasons?.map { it.number }?.toSet().orEmpty()
-        val regularSeasons = targetSeasons.filter { it > 0 }
-        val seasonVerified = regularSeasons.isNotEmpty() && regularSeasons.all { it in availableSeasons }
-        val scored = if (details == null) {
+        val detailsType = details?.mediaType?.ifBlank { candidate.mediaType }
+        if (details == null || details.id != candidate.id || detailsType != candidate.mediaType) {
             candidate
         } else {
+            val titles = listOf(
+                candidate.title, candidate.originalTitle, candidate.englishTitle,
+                details.title, details.originalTitle, details.englishTitle,
+            ) + details.alternativeTitles
+            val resultYear = details.year.ifBlank { candidate.year }
             val detailScore = scoreOrganizeCandidate(
                 query = candidate.searchQuery,
                 queryYear = year,
-                resultYear = details.year.ifBlank { candidate.year },
-                requestedType = candidate.requestedType,
-                resultType = details.mediaType,
-                titles = primaryTitles + details.alternativeTitles,
+                resultYear = resultYear,
+                requestedType = expectedType,
+                resultType = details.mediaType.ifBlank { candidate.mediaType },
+                titles = titles,
             )
             candidate.copy(
                 title = details.title.ifBlank { candidate.title },
                 englishTitle = details.englishTitle.ifBlank { candidate.englishTitle },
-                year = details.year.ifBlank { candidate.year },
-                score = penalizeMissingTargetSeasons(detailScore, targetSeasons, availableSeasons),
+                score = penalizeMissingTargetSeasons(
+                    detailScore,
+                    targetSeasons,
+                    details.seasons.map { it.number }.toSet(),
+                ),
                 collectionName = if (withCollection) details.collectionName else "",
                 genreIds = details.genreIds.ifBlank { candidate.genreIds },
                 originalLanguage = details.originalLanguage.ifBlank { candidate.originalLanguage },
@@ -6527,34 +6606,28 @@ internal suspend fun matchTmdb(
                 productionCountries = details.productionCountries,
                 seasonCounts = details.seasons.associate { it.number to it.episodeCount },
                 seasonDates = details.seasons.associate { it.number to it.airDate },
-                detailsVerified = detailsTypeMatches,
-                primaryTitleExact = primaryTitleExact,
-                seasonVerified = seasonVerified,
+                year = resultYear,
+                detailsAvailable = true,
+                exactTitleMatch = hasExactOrganizeTitleMatch(query, titles) ||
+                    hasExactOrganizeTitleMatch(candidate.searchQuery, titles),
             )
         }
-        evaluated += if (details == null) scored else scored.copy(
-            detailsVerified = detailsTypeMatches,
-            primaryTitleExact = primaryTitleExact,
-            seasonVerified = seasonVerified,
-        )
     }
-    val sorted = evaluated.sortedByDescending { it.score }
-    val best = sorted.firstOrNull()?.copy(
-        automaticSelectionAllowed = sorted.firstOrNull()?.let { candidate ->
-            canAutoSelectOrganizeMatch(
-                score = candidate.score,
-                runnerUpScore = sorted.getOrNull(1)?.score,
-                expectedType = expectedType,
-                resultType = candidate.mediaType,
-                queryYear = year,
-                resultYear = candidate.year,
-                primaryTitleExact = candidate.primaryTitleExact,
-                seasonVerified = candidate.seasonVerified,
-                detailsVerified = candidate.detailsVerified,
-            )
-        } == true,
+    val ordered = resolved.sortedByDescending { it.score }
+    val best = ordered.firstOrNull() ?: return null
+    val reason = organizeMatchConfirmationReason(
+        expectedType = expectedType,
+        score = best.score,
+        exactTitleMatch = best.exactTitleMatch,
+        queryYear = year,
+        resultYear = best.year,
+        secondScore = ordered.getOrNull(1)?.score,
+        detailsAvailable = best.detailsAvailable,
     )
-    return best?.takeIf { it.score >= 0.55 }
+    return best.copy(
+        autoSelectable = reason == null,
+        confirmationReason = reason.orEmpty(),
+    ).takeIf { it.score >= 0.55 }
 }
 
 internal fun buildSearchQueries(query: String): List<String> {

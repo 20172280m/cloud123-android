@@ -1,7 +1,10 @@
 package com.cloud123.app.ui.organize
 
+import com.cloud123.app.model.PanFile
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,76 +35,167 @@ class OrganizeMatchingTest {
     }
 
     @Test
+    fun missingSeasonMetadataLowersConfidenceWhenTargetSeasonIsKnown() {
+        val penalized = penalizeMissingTargetSeasons(
+            score = 0.98,
+            targetSeasons = setOf(1),
+            availableSeasons = emptySet(),
+        )
+
+        assertTrue(penalized < 0.72)
+    }
+
+    @Test
     fun specialsDoNotRequireRegularSeasonMetadata() {
         assertEquals(0.95, penalizeMissingTargetSeasons(0.95, setOf(0), setOf(1, 2)), 0.001)
     }
 
     @Test
-    fun emptySeasonDetailsLowerConfidenceWhenASeasonIsRequested() {
-        assertEquals(0.68, penalizeMissingTargetSeasons(0.98, setOf(2), emptySet()), 0.001)
+    fun knownTypesRestrictSearchAndWrongTypeIsPenalized() {
+        assertEquals(listOf("movie"), organizeSearchTypes("movie"))
+        assertEquals(listOf("tv"), organizeSearchTypes("tv"))
+        assertEquals(listOf("tv", "movie"), organizeSearchTypes(null))
+        val wrongTypeScore = scoreOrganizeCandidate(
+            query = "The Movie",
+            queryYear = "2020",
+            resultYear = "2020",
+            requestedType = "movie",
+            resultType = "tv",
+            titles = listOf("The Movie"),
+        )
+        assertTrue(wrongTypeScore < ORGANIZE_AUTO_SELECT_THRESHOLD)
     }
 
     @Test
-    fun typeMismatchNeverAutoSelects() {
-        assertFalse(canAutoSelectOrganizeMatch(0.99, null, "movie", "tv", "2020", "2020", true, false, true))
+    fun existingUnknownTypeNeedsExactTitleAndUnambiguousType() {
+        assertEquals("tv", chooseValidatedExistingOrganizeType(listOf("tv" to 0.99), expectedType = null))
+        assertEquals(null, chooseValidatedExistingOrganizeType(listOf("tv" to 0.97), expectedType = null))
+        assertEquals(null, chooseValidatedExistingOrganizeType(listOf("tv" to 0.99, "movie" to 0.95), expectedType = null))
+        assertEquals("movie", chooseValidatedExistingOrganizeType(listOf("movie" to 0.99, "tv" to 0.99), expectedType = "movie"))
+        assertEquals(null, chooseValidatedExistingOrganizeType(listOf("movie" to 0.97, "tv" to 0.99), expectedType = "movie"))
     }
 
     @Test
-    fun closeRunnerUpPreventsAutomaticSelection() {
-        assertFalse(canAutoSelectOrganizeMatch(0.91, 0.87, "movie", "movie", "2020", "2020", true, false, true))
+    fun substringYearConflictAndCloseAlternativesRequireConfirmation() {
+        fun reason(
+            exact: Boolean,
+            queryYear: String = "2020",
+            resultYear: String = "2020",
+            secondScore: Double? = null,
+            detailsAvailable: Boolean = true,
+            expectedType: String? = "movie",
+        ) = organizeMatchConfirmationReason(
+            expectedType = expectedType,
+            score = 0.86,
+            exactTitleMatch = exact,
+            queryYear = queryYear,
+            resultYear = resultYear,
+            secondScore = secondScore,
+            detailsAvailable = detailsAvailable,
+        )
+
+        assertEquals("非精确匹配", reason(exact = false))
+        assertEquals("年份冲突", reason(exact = true, resultYear = "2022"))
+        assertEquals("候选分差不足", reason(exact = true, secondScore = 0.80))
+        assertEquals("详情不可用", reason(exact = true, detailsAvailable = false))
+        assertEquals("类型待确认", reason(exact = true, expectedType = null))
+        assertEquals(null, organizeMatchConfirmationReason(
+            expectedType = "movie",
+            score = 0.98,
+            exactTitleMatch = true,
+            queryYear = "2020",
+            resultYear = "2020",
+            secondScore = 0.88,
+            detailsAvailable = true,
+        ))
+        assertTrue(hasExactOrganizeTitleMatch("Alias Title", listOf("Original Title", "Alias Title")))
+        assertFalse(hasExactOrganizeTitleMatch("Alias Title extended", listOf("Original Title", "Alias Title")))
     }
 
     @Test
-    fun containmentAndAliasOnlyMatchesNeedYearOrSeasonEvidence() {
-        assertFalse(canAutoSelectOrganizeMatch(0.86, null, "tv", "tv", "", "2022", false, false, true))
-        assertFalse(canAutoSelectOrganizeMatch(1.0, null, "tv", "tv", "", "2022", false, false, true))
-        assertTrue(canAutoSelectOrganizeMatch(0.86, null, "tv", "tv", "2022", "2022", false, false, true))
-        assertTrue(canAutoSelectOrganizeMatch(0.86, null, "tv", "tv", "", "2022", false, true, true))
+    fun bulkSelectionExcludesItemsNeedingConfirmation() {
+        assertTrue(isBulkOrganizeSelectionEligible(123, needsConfirmation = false, score = 0.98))
+        assertFalse(isBulkOrganizeSelectionEligible(123, needsConfirmation = true, score = 0.98))
+        assertFalse(isBulkOrganizeSelectionEligible(0, needsConfirmation = false, score = 0.98))
+        // 已按 TMDB 命名的条目 score=0，批量全选不能把它们重新勾上。
+        assertFalse(isBulkOrganizeSelectionEligible(123, needsConfirmation = false, score = 0.0))
     }
 
     @Test
-    fun conflictingYearRequiresSeasonConfirmation() {
-        assertFalse(canAutoSelectOrganizeMatch(1.0, null, "movie", "movie", "2020", "2022", true, false, true))
-        assertTrue(canAutoSelectOrganizeMatch(1.0, null, "tv", "tv", "2020", "2022", true, true, true))
+    fun zeroScoreExistingTagsAreNotLowConfidence() {
+        assertFalse(isLowConfidenceOrganizeMatch(123, 0.0))
+        assertTrue(isLowConfidenceOrganizeMatch(123, 0.5))
+        assertFalse(isLowConfidenceOrganizeMatch(0, 0.5))
     }
 
     @Test
-    fun unverifiedDetailsNeverAutoSelect() {
-        assertFalse(canAutoSelectOrganizeMatch(1.0, null, "movie", "movie", "2020", "2020", true, false, false))
+    fun outputPlanSnapshotMustStillMatchItemsAndConfig() {
+        assertTrue(organizeSnapshotMatches(listOf("a", "b"), listOf("a", "b"), "config", "config"))
+        assertFalse(organizeSnapshotMatches(listOf("a"), listOf("a", "b"), "config", "config"))
+        assertFalse(organizeSnapshotMatches(listOf("b", "a"), listOf("a", "b"), "config", "config"))
+        assertFalse(organizeSnapshotMatches(listOf("a"), listOf("a"), "new", "old"))
     }
 
     @Test
-    fun bulkSelectionExcludesUnconfirmedAndUnknownTypes() {
-        assertTrue(isSafeBulkOrganizeCandidate(4, "movie", "已匹配"))
-        assertTrue(isSafeBulkOrganizeCandidate(4, "tv", "手动修改"))
-        assertFalse(isSafeBulkOrganizeCandidate(4, "", "类型待确认，手动选择"))
-        assertFalse(isSafeBulkOrganizeCandidate(4, "movie", "匹配待确认"))
+    fun cancelledScanGenerationCannotContinueWriting() {
+        assertTrue(isOrganizeScanGenerationCurrent(3, 3))
+        assertFalse(isOrganizeScanGenerationCurrent(4, 3))
     }
 
     @Test
-    fun directoryMatchNeedsExactPrimaryTitleAndVerifiedDetails() {
-        assertTrue(isTrustedOrganizeDirectoryMatch(0.99, primaryTitleExact = true, detailsVerified = true))
-        assertFalse(isTrustedOrganizeDirectoryMatch(0.99, primaryTitleExact = false, detailsVerified = true))
-        assertFalse(isTrustedOrganizeDirectoryMatch(0.99, primaryTitleExact = true, detailsVerified = false))
-        assertFalse(isTrustedOrganizeDirectoryMatch(0.97, primaryTitleExact = true, detailsVerified = true))
+    fun weakFileTitlesInheritParentTitleAndYear() {
+        assertEquals("Show" to "2020", inheritOrganizeTitle("", "", "Show", "2020"))
+        assertEquals("Show" to "2021", inheritOrganizeTitle("01", "2021", "Show", "2020"))
+        assertEquals("Feature Film" to "2022", inheritOrganizeTitle("Feature Film", "2022", "Show", "2020"))
     }
 
     @Test
-    fun staleOrChangedOutputPlanSnapshotCannotWriteBack() {
-        val source = listOf("candidate-a", "candidate-b")
-        val videos = listOf("video-a")
-        assertTrue(isOrganizePlanSnapshotCurrent(4L, 4L, source, source, "cfg", "cfg", videos, videos, 2))
-        assertFalse(isOrganizePlanSnapshotCurrent(4L, 5L, source, source, "cfg", "cfg", videos, videos, 2))
-        assertFalse(isOrganizePlanSnapshotCurrent(4L, 4L, source, listOf("edited", "candidate-b"), "cfg", "cfg", videos, videos, 2))
-        assertFalse(isOrganizePlanSnapshotCurrent(4L, 4L, source, source, "cfg", "new-cfg", videos, videos, 2))
-        assertFalse(isOrganizePlanSnapshotCurrent(4L, 4L, source, source, "cfg", "cfg", videos, listOf("changed"), 2))
-        assertFalse(isOrganizePlanSnapshotCurrent(4L, 4L, source, source, "cfg", "cfg", videos, videos, 1))
+    fun inheritedBareEpisodeTitlesGroupTogetherButDoNotOverrideMovieCategory() {
+        val sourceNames = listOf("01.mkv", "02.mkv")
+        val files = sourceNames.mapIndexed { index, name ->
+            val parsed = parseMediaName(name)
+            index to inheritOrganizeTitle(parsed.first, parsed.second, "Show", "2020")
+        }
+        val groups = groupOrganizeMediaFiles(
+            files = files,
+            parentId = { "parent" },
+            fileId = { it.first.toString() },
+            title = { it.second.first },
+            year = { it.second.second },
+        )
+
+        assertEquals(1, groups.size)
+        assertFalse(hasTvEpisodeMajority(videoCount = 2, explicitEpisodeCount = 0))
+        assertTrue(inferTvFromBareEpisodes(2, hasTrustedTitleFolder = true, forceMovie = false))
+        assertFalse(inferTvFromBareEpisodes(2, hasTrustedTitleFolder = true, forceMovie = true))
+        assertFalse(inferTvFromBareEpisodes(2, hasTrustedTitleFolder = false, forceMovie = false))
     }
 
     @Test
-    fun splitCandidatesGetDistinctStableKeys() {
-        assertEquals("source:split:file-2", splitOrganizeCandidateKey("source", "file-2"))
-        assertTrue(splitOrganizeCandidateKey("source", "file-2") != "source")
+    fun candidatesHaveStableIndependentKeys() {
+        val file = PanFile(
+            id = "same-file",
+            name = "01.mkv",
+            isFolder = false,
+            size = 0,
+            downloadSize = 0,
+            modifiedAt = 0,
+            createdAt = 0,
+            isSystem = false,
+            parentId = "parent",
+            etag = "",
+            s3KeyFlag = "",
+            downloadUrl = "",
+            thumbnail = "",
+            directLink = 0,
+            liveSize = 0,
+            liveLink = "",
+        )
+        val first = OrganizeCandidate(file = file, title = "Show", year = "2020")
+        val second = OrganizeCandidate(file = file, title = "Show", year = "2020")
+
+        assertNotEquals(first.candidateKey, second.candidateKey)
+        assertEquals(first.candidateKey, first.copy(selected = false).candidateKey)
     }
 }
 
