@@ -42,4 +42,17 @@ class OrganizeRecognitionLogicTest {
         assertTrue(wrongType < 0.6)
         assertTrue(wrongYear < exact)
     }
+
+    @Test
+    fun specialEpisodeMarkersAlwaysUseTmdbSpecialSeason() {
+        val kinds = com.cloud123.app.core.OrganizePrefs.DEFAULT_SPECIAL_KINDS
+        assertEquals(0, parseOrganizeEpisodeMarker("Show S01E02 OVA.mkv", 1, kinds)?.season)
+        assertEquals(2, parseOrganizeEpisodeMarker("Show SP02.mkv", 1, kinds)?.episode)
+        assertEquals(0, parseOrganizeEpisodeMarker("Show NCOP.mkv", 1, kinds)?.season)
+        assertEquals(0, parseOrganizeEpisodeMarker("Show Trailer.mkv", 1, kinds)?.season)
+        assertEquals(1 to 2, parseEpisodeMarkerCoordinates("Show S01E02.mkv", 1, kinds))
+    }
+
+    private fun parseEpisodeMarkerCoordinates(name: String, season: Int, kinds: List<String>): Pair<Int, Int>? =
+        parseOrganizeEpisodeMarker(name, season, kinds)?.let { it.season to it.episode }
 }
