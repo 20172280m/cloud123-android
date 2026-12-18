@@ -33,14 +33,14 @@ class SessionRecoveryTest {
         assertNotEquals("b", transferOwnerToClear("a", true))
     }
 
-    @Test fun coldStartWithExpiredSessionIsClearedBeforeLogin() = runBlocking {
+    @Test fun coldStartWithLegacyTokenOnlyLeavesStorageUntouched() = runBlocking {
         val fake = Fake(Session("expired", 1))
         val auth = AuthRepository(fake)
         auth.restore()
         assertEquals(AuthState.LoggedOut, auth.state.value)
         assertNull(auth.currentTokenOrNull())
-        assertEquals(1, fake.clears)
-        assertEquals(Session("", 0), fake.saved)
+        assertEquals(0, fake.clears)
+        assertEquals(Session("expired", 1), fake.saved)
     }
 
     @Test fun expiredStoredTokenIsClearedBeforeShowingLogin() = runBlocking {
