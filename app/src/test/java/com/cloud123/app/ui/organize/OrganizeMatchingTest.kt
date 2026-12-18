@@ -1,6 +1,7 @@
 package com.cloud123.app.ui.organize
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
