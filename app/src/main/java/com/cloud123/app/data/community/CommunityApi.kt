@@ -14,6 +14,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.jsoup.Jsoup
 import java.net.URLEncoder
@@ -202,7 +203,7 @@ object CommunityApi {
         if (!credentials.isValid) return false
         val url = "${CommunitySite.baseUrl(domain)}/?my.htm"
         val result = requestHtmlWithFinalUrl(url, domain, credentials)
-        val finalHost = runCatching { HttpUrl.get(result.second).host }.getOrDefault("")
+        val finalHost = runCatching { result.second.toHttpUrl().host }.getOrDefault("")
         if (!shouldAttachCommunityCredentials(domain, finalHost)) {
             // Redirected to the mirror host without our cookies: login state is
             // unconfirmed, not expired; callers must keep the stored session.
@@ -325,7 +326,7 @@ object CommunityApi {
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         var currentUrl = url
         for (redirectCount in 0..MAX_COMMUNITY_REDIRECTS) {
-            val currentHost = runCatching { HttpUrl.get(currentUrl).host }.getOrDefault("")
+            val currentHost = runCatching { currentUrl.toHttpUrl().host }.getOrDefault("")
             val result: Any = CancellableHttp.use(
                 communityClient.newCall(
                     Request.Builder().url(currentUrl).header("User-Agent", USER_AGENT)
