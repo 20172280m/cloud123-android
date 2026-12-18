@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
+import okhttp3.HttpUrl
 import okhttp3.Request
 import org.jsoup.Jsoup
 import java.net.URLEncoder
@@ -274,38 +275,71 @@ object CommunityApi {
     private suspend fun requestHtml(url: String, domain: String, credentials: CommunityCredentials?): String =
         requestHtmlWithFinalUrl(url, domain, credentials).first
 
+    private data class CommunityHtmlResponse(val body: String, val finalUrl: String)
+    private data class CommunityRedirectResponse(val url: HttpUrl)
+
     private suspend fun requestHtmlWithFinalUrl(
         url: String,
         domain: String,
         credentials: CommunityCredentials?,
     ): Pair<String, String> = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url(url).header("User-Agent", USER_AGENT)
-            .header("Referer", "${CommunitySite.baseUrl(domain)}/")
-        credentials?.takeIf { it.isValid }?.let { builder.header("Cookie", it.cookieHeader) }
-        CancellableHttp.use(communityClient.newCall(builder.build())) { response, job ->
-            if (response.isRedirect) {
-                val location = response.header("Location")?.let { response.request.url.resolve(it) }
-                if (location?.query.orEmpty().contains("user-login.htm", ignoreCase = true)) {
-                    throw CommunityLoginRequiredException()
+        var currentUrl = url
+        var currentCredentials = credentials
+        for (redirectCount in 0..MAX_COMMUNITY_REDIRECTS) {
+            val result: Any = CancellableHttp.use(
+                communityClient.newCall(
+                    Request.Builder().url(currentUrl).header("User-Agent", USER_AGENT)
+                        .header("Referer", "${CommunitySite.baseUrl(domain)}/")
+                        // Cookies are attached only to the original request. A redirect may cross to the
+                        // mirror host, so never carry a manually supplied session cookie across hops.
+                        .apply {
+                            currentCredentials?.takeIf { it.isValid }?.let { header("Cookie", it.cookieHeader) }
+                        }
+                        .build(),
+                ),
+            ) { response, job ->
+                if (response.isRedirect) {
+                    val location = response.header("Location")?.let { response.request.url.resolve(it) }
+                    if (location?.toString().orEmpty().contains("user-login.htm", ignoreCase = true)) {
+                        throw CommunityLoginRequiredException()
+                    }
+                    if (location == null || location.scheme != "https" ||
+                        location.host.lowercase(Locale.ROOT) !in CommunitySite.domains
+                    ) {
+                        throw ApiException("社区请求重定向到非白名单地址，已拦截", response.code)
+                    }
+                    CommunityRedirectResponse(location)
+                } else {
+                    if (!response.isSuccessful) throw ApiException("社区请求失败：HTTP ${response.code}", response.code)
+                    val html = response.body?.byteStream()?.use { input ->
+                        com.cloud123.app.data.BoundedInput.read(input, 8L * 1024 * 1024) { job.ensureActive() }
+                            .toString(Charsets.UTF_8)
+                    }.orEmpty()
+                    val finalUrl = response.request.url
+                    if (finalUrl.scheme != "https" ||
+                        finalUrl.host.lowercase(Locale.ROOT) !in CommunitySite.domains
+                    ) {
+                        throw ApiException("社区请求最终域名不在白名单内，已拦截")
+                    }
+                    if (finalUrl.toString().contains("user-login.htm", ignoreCase = true) ||
+                        html.contains("name=\"user-login\"", ignoreCase = true)
+                    ) throw CommunityLoginRequiredException()
+                    CommunityHtmlResponse(html, finalUrl.toString().lowercase(Locale.ROOT))
                 }
-                if (location == null || location.scheme != "https" || location.host.lowercase(Locale.ROOT) !in CommunitySite.domains) {
-                    throw ApiException("社区请求重定向到非白名单地址，已拦截", response.code)
+            }
+            when (result) {
+                is CommunityHtmlResponse -> return@withContext result.body to result.finalUrl
+                is CommunityRedirectResponse -> {
+                    if (redirectCount == MAX_COMMUNITY_REDIRECTS) {
+                        throw ApiException("社区请求重定向次数过多")
+                    }
+                    currentUrl = result.url.toString()
+                    currentCredentials = null
                 }
-                // Do not forward a manually supplied Cookie header through a redirect, even to the mirror.
-                throw ApiException("社区请求发生重定向，已安全拦截", response.code)
             }
-            if (!response.isSuccessful) throw ApiException("社区请求失败：HTTP ${response.code}", response.code)
-            val html = response.body?.byteStream()?.use { input ->
-                com.cloud123.app.data.BoundedInput.read(input, 8L * 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8)
-            }.orEmpty()
-            val finalUrl = response.request.url
-            if (finalUrl.scheme != "https" || finalUrl.host.lowercase(Locale.ROOT) !in CommunitySite.domains) {
-                throw ApiException("社区请求最终域名不在白名单内，已拦截")
-            }
-            if (finalUrl.query.orEmpty().contains("user-login.htm", ignoreCase = true) ||
-                html.contains("name=\"user-login\"", ignoreCase = true)
-            ) throw CommunityLoginRequiredException()
-            html to finalUrl.toString().lowercase(Locale.ROOT)
         }
+        throw ApiException("社区请求重定向次数过多")
     }
+
+    private const val MAX_COMMUNITY_REDIRECTS = 5
 }
