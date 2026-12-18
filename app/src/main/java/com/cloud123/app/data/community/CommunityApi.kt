@@ -42,6 +42,25 @@ data class CommunityCredentials(val sid: String, val token: String) {
     override fun toString(): String = "CommunityCredentials(sid=<redacted>, token=<redacted>)"
 }
 
+/**
+ * Session cookies belong to the selected domain only: they are kept across
+ * same-host redirects and dropped when a redirect crosses to the mirror host.
+ */
+internal fun shouldAttachCommunityCredentials(domain: String, host: String): Boolean =
+    host.equals(domain, ignoreCase = true)
+
+/**
+ * Only a login page/redirect on the selected domain itself proves the stored
+ * session expired. A mirror host asking for login must not clear it.
+ */
+internal fun isCommunitySessionExpiredTarget(domain: String, host: String, url: String): Boolean =
+    shouldAttachCommunityCredentials(domain, host) &&
+        url.contains("user-login.htm", ignoreCase = true)
+
+internal fun isCommunityLoginPage(html: String): Boolean =
+    html.contains("name=\"user-login\"", ignoreCase = true) ||
+        html.contains("?user-login.htm", ignoreCase = true)
+
 data class CommunityPost(
     val id: String,
     val title: String,
@@ -90,7 +109,7 @@ internal fun parseCommunitySearchHtml(html: String): List<CommunityPost> {
             comments = findMetric(row, listOf("评论", "回复"), listOf("a[href*=\"#comments\"]", ".comments", ".replies", ".thread-reply", "[data-comments]")),
             likes = findMetric(row, listOf("点赞", "喜欢", "赞"), listOf(".likes", ".like-count", ".thread-like", "[data-likes]", "[class*=\"thumbs-up\"]")),
         )
-    }
+    }.distinctBy { it.id }
 }
 
 private fun findMetric(row: org.jsoup.nodes.Element, labels: List<String>, selectors: List<String>): String? {
@@ -183,6 +202,12 @@ object CommunityApi {
         if (!credentials.isValid) return false
         val url = "${CommunitySite.baseUrl(domain)}/?my.htm"
         val result = requestHtmlWithFinalUrl(url, domain, credentials)
+        val finalHost = runCatching { HttpUrl.get(result.second).host }.getOrDefault("")
+        if (!shouldAttachCommunityCredentials(domain, finalHost)) {
+            // Redirected to the mirror host without our cookies: login state is
+            // unconfirmed, not expired; callers must keep the stored session.
+            throw ApiException("社区请求跳转到镜像站，无法确认登录状态，原登录状态已保留")
+        }
         return result.first.contains("?user-logout.htm") && !result.second.contains("?user-login.htm")
     }
 
@@ -201,6 +226,15 @@ object CommunityApi {
             .post(encodedBody)
         withContext(Dispatchers.IO) {
             CancellableHttp.use(writeClient.newCall(builder.build())) { res, job ->
+                if (res.isRedirect) {
+                    val location = res.header("Location")?.let { res.request.url.resolve(it) }
+                    // Redirected to the login page: the reply was not posted, so
+                    // this is a definite login failure and the reservation is released.
+                    if (location != null && isCommunitySessionExpiredTarget(domain, location.host, location.toString())) {
+                        throw CommunityLoginRequiredException()
+                    }
+                    throw CommunityReplyException("回复结果无法确认")
+                }
                 if (!res.isSuccessful) {
                     val outcome = classifyReplyOutcome(res.code, null, "")
                     if (outcome == ReplyOutcome.LOGIN_REQUIRED) throw CommunityLoginRequiredException()
@@ -210,7 +244,11 @@ object CommunityApi {
                     com.cloud123.app.data.BoundedInput.read(input, 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8)
                 }.orEmpty()
                 val obj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
-                    ?: throw CommunityReplyException("回复结果无法确认")
+                if (obj == null) {
+                    // A login page instead of JSON also means the reply was not posted.
+                    if (isCommunityLoginPage(text)) throw CommunityLoginRequiredException()
+                    throw CommunityReplyException("回复结果无法确认")
+                }
                 val code = obj["code"]?.jsonPrimitive?.content?.toIntOrNull()
                     ?: throw CommunityReplyException("回复结果无法确认")
                 val messageText = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -286,29 +324,36 @@ object CommunityApi {
         credentials: CommunityCredentials?,
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         var currentUrl = url
-        var currentCredentials = credentials
         for (redirectCount in 0..MAX_COMMUNITY_REDIRECTS) {
+            val currentHost = runCatching { HttpUrl.get(currentUrl).host }.getOrDefault("")
             val result: Any = CancellableHttp.use(
                 communityClient.newCall(
                     Request.Builder().url(currentUrl).header("User-Agent", USER_AGENT)
                         .header("Referer", "${CommunitySite.baseUrl(domain)}/")
-                        // Cookies are attached only to the original request. A redirect may cross to the
-                        // mirror host, so never carry a manually supplied session cookie across hops.
+                        // Cookies stay on the selected domain across same-host
+                        // redirects and are never carried to the mirror host.
                         .apply {
-                            currentCredentials?.takeIf { it.isValid }?.let { header("Cookie", it.cookieHeader) }
+                            if (shouldAttachCommunityCredentials(domain, currentHost)) {
+                                credentials?.takeIf { it.isValid }?.let { header("Cookie", it.cookieHeader) }
+                            }
                         }
                         .build(),
                 ),
             ) { response, job ->
                 if (response.isRedirect) {
                     val location = response.header("Location")?.let { response.request.url.resolve(it) }
-                    if (location?.toString().orEmpty().contains("user-login.htm", ignoreCase = true)) {
-                        throw CommunityLoginRequiredException()
-                    }
                     if (location == null || location.scheme != "https" ||
                         location.host.lowercase(Locale.ROOT) !in CommunitySite.domains
                     ) {
                         throw ApiException("社区请求重定向到非白名单地址，已拦截", response.code)
+                    }
+                    if (isCommunitySessionExpiredTarget(domain, location.host, location.toString())) {
+                        throw CommunityLoginRequiredException()
+                    }
+                    if (location.toString().contains("user-login.htm", ignoreCase = true)) {
+                        // Mirror host wants its own login; the stored session for
+                        // the selected domain is not proven expired, keep it.
+                        throw ApiException("社区请求跳转到镜像站登录页，未判定原登录状态过期")
                     }
                     CommunityRedirectResponse(location)
                 } else {
@@ -323,8 +368,9 @@ object CommunityApi {
                     ) {
                         throw ApiException("社区请求最终域名不在白名单内，已拦截")
                     }
-                    if (finalUrl.toString().contains("user-login.htm", ignoreCase = true) ||
-                        html.contains("name=\"user-login\"", ignoreCase = true)
+                    if (isCommunitySessionExpiredTarget(domain, finalUrl.host, finalUrl.toString()) ||
+                        (shouldAttachCommunityCredentials(domain, finalUrl.host) &&
+                            html.contains("name=\"user-login\"", ignoreCase = true))
                     ) throw CommunityLoginRequiredException()
                     CommunityHtmlResponse(html, finalUrl.toString().lowercase(Locale.ROOT))
                 }
@@ -336,7 +382,6 @@ object CommunityApi {
                         throw ApiException("社区请求重定向次数过多")
                     }
                     currentUrl = result.url.toString()
-                    currentCredentials = null
                 }
             }
         }

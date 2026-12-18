@@ -175,7 +175,9 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                         pwdRequired = true
                         toast = it.message ?: "提取码错误"
                     } else {
-                        reportDeadIfDefinitive(target, it)
+                        // Dead-link reports only from share info / root listing;
+                        // a subdirectory failure does not prove the share is dead.
+                        if (parentId == 0L) reportDeadIfDefinitive(target, it)
                         error = it.message ?: "打开分享失败"
                     }
                 }

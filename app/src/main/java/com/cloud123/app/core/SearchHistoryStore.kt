@@ -1,6 +1,9 @@
 package com.cloud123.app.core
 
 import android.content.Context
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONArray
 
 internal data class SearchHistoryDecode(
@@ -13,11 +16,14 @@ internal data class SearchHistoryDecode(
 internal fun decodeSearchHistory(raw: String?): SearchHistoryDecode {
     if (raw == null) return SearchHistoryDecode(emptyList())
     return try {
-        val array = JSONArray(raw)
+        // Strict JSON: org.json leniently parses unquoted tokens (e.g. [broken]) as
+        // strings, which would silently treat corrupt storage as valid history.
+        val array = Json.parseToJsonElement(raw) as? JsonArray
+            ?: return SearchHistoryDecode(emptyList(), corruptRaw = raw)
         val terms = buildList {
-            for (index in 0 until array.length()) {
-                val value = array.get(index)
-                require(value is String) { "搜索历史包含非文本条目" }
+            for (element in array) {
+                val value = (element as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?: return SearchHistoryDecode(emptyList(), corruptRaw = raw)
                 value.takeIf { it.isNotBlank() }?.let(::add)
             }
         }

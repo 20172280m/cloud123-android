@@ -7,20 +7,15 @@ const MUTATION_RATE_LIMIT_PER_MINUTE = 30;
 const REPORT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const TID_PATTERN = /^[0-9]{1,20}$/;
 const LINK_HASH_PATTERN = /^[a-f0-9]{64}$/;
+const LINK_HASH_PREFIX_PATTERN = /^[a-f0-9]{16}$/;
+const LINK_HASH_PREFIX_LENGTH = 16;
 const ERROR_TYPES = new Set(['expired', 'deleted', 'not_found']);
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
-  'Access-Control-Max-Age': '86400',
-};
-
+// Native-app API only: no CORS headers are emitted.
 function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
-      ...CORS_HEADERS,
       'Cache-Control': 'no-store',
       'Content-Type': 'application/json; charset=utf-8',
       ...extraHeaders,
@@ -34,6 +29,10 @@ function validTid(value) {
 
 function validHash(value) {
   return typeof value === 'string' && LINK_HASH_PATTERN.test(value);
+}
+
+function validHashPrefix(value) {
+  return typeof value === 'string' && LINK_HASH_PREFIX_PATTERN.test(value);
 }
 
 function exactKeys(value, expected) {
@@ -126,13 +125,16 @@ async function status(db, tids, now) {
   for (const row of result.results ?? []) {
     if (!validTid(row.tid) || !validHash(row.linkHash)) continue;
     if (!Number.isInteger(Number(row.reports)) || !Number.isFinite(Number(row.lastReportedAt))) continue;
-    const key = `${row.tid}:${row.linkHash}`;
+    // Never return the full hash; a 16-hex prefix is enough for the client
+    // to match the link it already holds.
+    const linkHashPrefix = row.linkHash.slice(0, LINK_HASH_PREFIX_LENGTH);
+    const key = `${row.tid}:${linkHashPrefix}`;
     if (!latest.has(key)) {
       latest.set(key, {
         tid: row.tid,
         reports: Number(row.reports),
         lastReportedAt: Number(row.lastReportedAt),
-        linkHash: row.linkHash,
+        linkHashPrefix,
         status: 'suspected_dead',
       });
     }
@@ -156,8 +158,8 @@ async function report(db, ipHash, body, now) {
 }
 
 async function alive(db, body) {
-  const result = await db.prepare('DELETE FROM reports WHERE tid = ? AND link_hash = ?')
-    .bind(body.tid, body.linkHash).run();
+  const result = await db.prepare('DELETE FROM reports WHERE tid = ? AND substr(link_hash, 1, 16) = ?')
+    .bind(body.tid, body.linkHashPrefix).run();
   return { ok: true, cleared: Number(result.meta?.changes ?? 0) > 0 };
 }
 
@@ -173,7 +175,7 @@ function validateBody(path, body) {
     return body;
   }
   if (path === '/v1/alive') {
-    if (!exactKeys(body, ['tid', 'linkHash']) || !validTid(body.tid) || !validHash(body.linkHash)) return null;
+    if (!exactKeys(body, ['tid', 'linkHashPrefix']) || !validTid(body.tid) || !validHashPrefix(body.linkHashPrefix)) return null;
     return body;
   }
   return null;
@@ -182,9 +184,8 @@ function validateBody(path, body) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
     if (!['/v1/status', '/v1/report', '/v1/alive'].includes(url.pathname)) return jsonResponse({ error: 'not_found' }, 404);
-    if (request.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST, OPTIONS' });
+    if (request.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
 
     const path = url.pathname;
     const limit = path === '/v1/status' ? MAX_STATUS_BODY_BYTES : MAX_MUTATION_BODY_BYTES;

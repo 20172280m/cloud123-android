@@ -59,16 +59,22 @@ fun CommunityLoginDialog(
             val candidate = runCatching { CommunitySessionStore.webViewCredentials(domain) }.getOrNull()
             val valid = candidate != null && runCatching { CommunityApi.isLoggedIn(domain, candidate) }.getOrDefault(false)
             if (valid && candidate != null) {
-                runCatching { CommunitySessionStore.saveWebViewCookies(domain, CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()) }
-                    .onSuccess {
-                        hint = "登录状态已验证并保存"
-                        onLoggedIn(candidate)
-                    }
-                    .onFailure { hint = "登录状态保存失败，请重试" }
+                // saveWebViewCookies returns null when the cookie pair is not
+                // persistable; that is a failure, not a successful login.
+                val saved = runCatching {
+                    CommunitySessionStore.saveWebViewCookies(domain, CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty())
+                }.getOrNull()
+                if (saved != null) {
+                    hint = "登录状态已验证并保存"
+                    onLoggedIn(saved)
+                } else {
+                    hint = "登录状态保存失败，请重试"
+                }
             } else {
-                runCatching { CommunitySessionStore.clear(domain) }
+                // Auto-validation failure must not clear the stored session or
+                // the WebView cookies; the user may just not have logged in yet.
                 onValidationFailed()
-                hint = if (candidate == null) "尚未检测到有效社区 Cookie，请完成登录后再检查" else "服务器未确认登录，旧登录状态已清除，请在此页面重新登录"
+                hint = if (candidate == null) "尚未检测到有效社区 Cookie，请完成登录后再检查" else "服务器未确认登录，原登录状态已保留，请在此页面重新登录后重试"
             }
             checking = false
         }

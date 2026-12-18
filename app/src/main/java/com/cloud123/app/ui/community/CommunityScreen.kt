@@ -54,7 +54,8 @@ import com.cloud123.app.data.community.CommunitySite
 import com.cloud123.app.data.community.CommunityThread
 import com.cloud123.app.data.community.CommunityTransferFlow
 import com.cloud123.app.data.community.formatCommunityDeadLinkDate
-import com.cloud123.app.data.community.replacedDeadLinkHashes
+import com.cloud123.app.data.community.communityLinkHashPrefix
+import com.cloud123.app.data.community.replacedDeadLinkHashPrefixes
 import com.cloud123.app.data.community.shareKeyHash
 import com.cloud123.app.data.community.shouldClearDeadLink
 import com.cloud123.app.ui.components.PageScaffold
@@ -166,15 +167,15 @@ fun CommunityScreen(
                             if (currentHash != null) {
                                 // The thread now points at a different link. Clear only the old exact
                                 // hashes, while keeping the current link subject to real transfer checks.
-                                replacedDeadLinkHashes(statuses, post.id, currentHash).forEach { oldHash ->
-                                    if (CommunityDeadLinkApi.reportAliveHash(post.id, oldHash)) {
-                                        statuses = statuses.filterNot { it.linkHash == oldHash }
+                                replacedDeadLinkHashPrefixes(statuses, post.id, currentHash).forEach { oldPrefix ->
+                                    if (CommunityDeadLinkApi.reportAliveHashPrefix(post.id, oldPrefix)) {
+                                        statuses = statuses.filterNot { it.linkHashPrefix == oldPrefix }
                                     }
                                 }
                             }
                             deadLinkStatuses = deadLinkStatuses.filterNot { it.tid == post.id } + statuses
                             deadLinkStatus = if (currentHash != null) {
-                                statuses.firstOrNull { it.linkHash == currentHash }
+                                statuses.firstOrNull { it.linkHashPrefix == communityLinkHashPrefix(currentHash) }
                             } else {
                                 // Hidden link: warn before the user spends a reply.
                                 statuses.maxByOrNull { it.lastReportedAt }
@@ -233,7 +234,10 @@ fun CommunityScreen(
     PageScaffold(
         title = if (post == null) "社区搜索" else "帖子详情",
         onBack = {
-            if (post != null) {
+            if (transferBusy) {
+                // Returning mid-transfer would orphan the reply/transfer flow.
+                error = "转存处理中，请等待完成后再返回"
+            } else if (post != null) {
                 selected = null
                 thread = null
                 error = ""
@@ -244,6 +248,7 @@ fun CommunityScreen(
                 top.yukonga.miuix.kmp.basic.TextButton(
                     text = "退出社区",
                     onClick = {
+                        if (transferBusy) return@TextButton
                         CommunitySessionStore.clear(domain)
                         credentials = null
                         loggedIn = false
@@ -255,7 +260,7 @@ fun CommunityScreen(
             } else {
                 top.yukonga.miuix.kmp.basic.TextButton(
                     text = "社区登录",
-                    onClick = { loginOpen = true },
+                    onClick = { if (!transferBusy) loginOpen = true },
                     colors = ButtonDefaults.textButtonColors(),
                     insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                     minWidth = 0.dp,
@@ -341,7 +346,7 @@ fun CommunityScreen(
             LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(posts, key = { it.id }) { row ->
                     val rowStatuses = deadLinkStatusByTid[row.id].orEmpty()
-                    val uniqueLinkHashes = rowStatuses.map { it.linkHash }.distinct()
+                    val uniqueLinkHashes = rowStatuses.map { it.linkHashPrefix }.distinct()
                     CommunityPostRow(
                         row,
                         rowStatuses.maxByOrNull { it.lastReportedAt }
@@ -363,7 +368,7 @@ fun CommunityScreen(
                     val shareHash = share?.let { runCatching { shareKeyHash(it.shareKey) }.getOrNull() }
                     val matchingStatus = deadLinkStatus?.takeIf {
                         deadLinkSharingEnabled && it.tid == post.id &&
-                            (shareHash == null || it.linkHash == shareHash)
+                            (shareHash == null || it.linkHashPrefix == communityLinkHashPrefix(shareHash))
                     }
                     if (matchingStatus != null) {
                         Column(
@@ -423,8 +428,8 @@ fun CommunityScreen(
                 error = "社区已登录"
             },
             onValidationFailed = {
-                credentials = null
-                loggedIn = false
+                // Keep the previously stored session; only re-read it.
+                credentials = CommunitySessionStore.credentials(domain)
             },
         )
     }

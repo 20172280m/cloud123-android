@@ -82,6 +82,32 @@ class CommunityApiTest {
         assertTrue(thread.shareLink.orEmpty().contains("123456"))
     }
 
+    @Test fun searchResultsAreDeduplicatedByThreadId() {
+        val row = """<li class="media thread" data-tid="7"><a href="?thread-7.htm">标题</a></li>"""
+        val posts = parseCommunitySearchHtml("<ul>$row$row</ul>")
+        assertEquals(1, posts.size)
+        assertEquals("7", posts.single().id)
+    }
+
+    @Test fun credentialsStayOnSelectedDomainAcrossRedirects() {
+        assertTrue(shouldAttachCommunityCredentials("pan1.me", "pan1.me"))
+        assertTrue(shouldAttachCommunityCredentials("pan1.me", "PAN1.ME"))
+        assertFalse(shouldAttachCommunityCredentials("pan1.me", "123panfx.com"))
+    }
+
+    @Test fun onlySelectedDomainLoginTargetProvesSessionExpired() {
+        assertTrue(isCommunitySessionExpiredTarget("pan1.me", "pan1.me", "https://pan1.me/?user-login.htm"))
+        // Mirror host asking for login must not clear the stored session.
+        assertFalse(isCommunitySessionExpiredTarget("pan1.me", "123panfx.com", "https://123panfx.com/?user-login.htm"))
+        assertFalse(isCommunitySessionExpiredTarget("pan1.me", "pan1.me", "https://pan1.me/?thread-1.htm"))
+    }
+
+    @Test fun loginPageBodyIsRecognizedForReplyResponses() {
+        assertTrue(isCommunityLoginPage("<form name=\"user-login\"></form>"))
+        assertTrue(isCommunityLoginPage("<a href=\"?user-login.htm\">登录</a>"))
+        assertFalse(isCommunityLoginPage("{\"code\":0}"))
+    }
+
     @Test fun searchUrlUsesForumRouteAndEncodesSpacesAsPercent20() {
         assertEquals("https://pan1.me/?search-%E6%98%9F%E9%99%85%E7%A9%BF%E8%B6%8A-1.htm", communitySearchUrl("pan1.me", "星际穿越"))
         assertEquals("https://123panfx.com/?search-hello%20world-1.htm", communitySearchUrl("123panfx.com", "hello world"))

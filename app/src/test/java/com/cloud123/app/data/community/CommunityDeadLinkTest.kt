@@ -39,18 +39,19 @@ class CommunityDeadLinkTest {
         val hash = "a".repeat(64)
         val payload = """
             {"items":[
-              {"tid":"123","reports":3,"lastReportedAt":1730000000000,"linkHash":"$hash","status":"suspected_dead"},
-              {"tid":"123","reports":4,"lastReportedAt":1730000001000,"linkHash":"${"b".repeat(64)}","status":"suspected_dead"},
-              {"tid":"999","reports":9,"lastReportedAt":1730000002000,"linkHash":"$hash","status":"suspected_dead"},
-              {"tid":"456","reports":1,"lastReportedAt":1730000003000,"linkHash":"bad","status":"suspected_dead"},
-              {"tid":"456","reports":{},"lastReportedAt":1730000003000,"linkHash":[],"status":{}}
+              {"tid":"123","reports":3,"lastReportedAt":1730000000000,"linkHashPrefix":"${hash.take(16)}","status":"suspected_dead"},
+              {"tid":"123","reports":4,"lastReportedAt":1730000001000,"linkHashPrefix":"${"b".repeat(16)}","status":"suspected_dead"},
+              {"tid":"999","reports":9,"lastReportedAt":1730000002000,"linkHashPrefix":"${hash.take(16)}","status":"suspected_dead"},
+              {"tid":"456","reports":1,"lastReportedAt":1730000003000,"linkHashPrefix":"bad","status":"suspected_dead"},
+              {"tid":"456","reports":5,"lastReportedAt":1730000003000,"linkHash":"$hash","status":"suspected_dead"},
+              {"tid":"456","reports":{},"lastReportedAt":1730000003000,"linkHashPrefix":[],"status":{}}
             ]}
         """.trimIndent()
 
         val statuses = parseCommunityDeadLinkStatuses(payload, setOf("123", "456"))
 
         assertEquals(2, statuses.size)
-        val newest = statuses.single { it.linkHash == "b".repeat(64) }
+        val newest = statuses.single { it.linkHashPrefix == "b".repeat(16) }
         assertEquals("123", newest.tid)
         assertEquals(4, newest.reports)
         assertEquals(1730000001000L, newest.lastReportedAt)
@@ -58,7 +59,7 @@ class CommunityDeadLinkTest {
 
     @Test fun onlyMatchingCurrentLinkHashCanClearACommunityWarning() {
         val hash = "c".repeat(64)
-        val status = CommunityDeadLinkStatus("123", 3, 1730000000000L, hash)
+        val status = CommunityDeadLinkStatus("123", 3, 1730000000000L, hash.take(16))
 
         assertTrue(shouldClearDeadLink(status, hash))
         assertFalse(shouldClearDeadLink(status, "d".repeat(64)))
@@ -70,13 +71,13 @@ class CommunityDeadLinkTest {
         val current = "d".repeat(64)
         val otherThread = "e".repeat(64)
         val statuses = listOf(
-            CommunityDeadLinkStatus("123", 2, 10, old),
-            CommunityDeadLinkStatus("123", 2, 11, current),
-            CommunityDeadLinkStatus("456", 2, 12, otherThread),
+            CommunityDeadLinkStatus("123", 2, 10, old.take(16)),
+            CommunityDeadLinkStatus("123", 2, 11, current.take(16)),
+            CommunityDeadLinkStatus("456", 2, 12, otherThread.take(16)),
         )
 
-        assertEquals(listOf(old), replacedDeadLinkHashes(statuses, "123", current))
-        assertTrue(replacedDeadLinkHashes(statuses, "123", "invalid").isEmpty())
+        assertEquals(listOf(old.take(16)), replacedDeadLinkHashPrefixes(statuses, "123", current))
+        assertTrue(replacedDeadLinkHashPrefixes(statuses, "123", "invalid").isEmpty())
     }
 
     @Test fun tidsAreBoundedAndValidatedBeforeSending() {
