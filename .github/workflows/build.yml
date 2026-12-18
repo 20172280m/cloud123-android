@@ -63,6 +63,9 @@ jobs:
           echo "APK_NAME=123cloud-$VERSION_NAME.apk" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_ENV"
 
+      - name: Run community dead-link Worker tests
+        run: node --test cloudflare/community-dead-link/test/*.test.js
+
       - name: Run unit tests
         run: |
           chmod +x gradlew
