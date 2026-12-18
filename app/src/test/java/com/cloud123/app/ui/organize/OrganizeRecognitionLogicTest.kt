@@ -20,9 +20,31 @@ class OrganizeRecognitionLogicTest {
         assertEquals(1 to 2, parseEpisode("Show S01E02.mkv", 1))
         assertEquals(2 to 3, parseEpisode("Show 2x03.mkv", 1))
         assertEquals(1 to 12, parseEpisode("Show EP12.mkv", 1))
+        assertEquals(1 to 1, parseEpisode("01.mkv", 1))
+        assertEquals(1 to 1, parseEpisode("[01].mkv", 1))
+        assertEquals(1 to 1, parseEpisode("Title - 01.mkv", 1))
+        assertEquals("Title", parseMediaName("Title - 01.mkv").first)
+        assertEquals("Title", inheritEpisodeTitle("01.mkv", "Title"))
+        assertEquals("01.mkv", inheritEpisodeTitle("01.mkv", "Season 1"))
         assertEquals(3, parseEpisodeSpan("Show S01E02-E04.mkv"))
         assertEquals("Show", parseMediaName("Show EP12 1080p.mkv").first)
         assertEquals("Show", parseMediaName("Show 2x03 WEB-DL.mkv").first)
+    }
+
+    @Test
+    fun bareNumericEpisodeFilesInheritFolderTitleAndGroupTogether() {
+        data class ParsedFile(val id: String, val title: String, val year: String, val episode: Int)
+        val files = listOf("01.mkv", "[02].mkv", "Title - 03.mkv").mapIndexed { index, name ->
+            val parsedTitle = parseMediaName(name).first
+            val episode = parseEpisode(name, 1)!!.second
+            ParsedFile("$index", inheritEpisodeTitle(parsedTitle, "Title"), "2022", episode)
+        }
+
+        val groups = groupOrganizeMediaFiles(files, { "season" }, ParsedFile::id, ParsedFile::title, ParsedFile::year)
+
+        assertEquals(1, groups.size)
+        assertEquals(listOf(1, 2, 3), groups.single().map { it.episode })
+        assertEquals(setOf("Title"), groups.single().map { it.title }.toSet())
     }
 
     @Test
