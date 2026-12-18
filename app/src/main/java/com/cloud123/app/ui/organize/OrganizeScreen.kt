@@ -2166,7 +2166,7 @@ fun OrganizeScreen(
                             ).first.ifBlank {
                                 targetFile.name.substringBeforeLast('.').ifBlank { targetFile.name }
                             }
-                            searchType = if (item.mediaType == "tv" || item.episodes.isNotEmpty()) "movie" else "tv"
+                            searchType = if (item.mediaType == "tv" || item.episodes.isNotEmpty()) "tv" else "movie"
                             searchResults = emptyList()
                             searchError = ""
                             searchIndex = index
@@ -4178,7 +4178,20 @@ internal fun CandidateRow(
         targetPath
     } else "/" + segments.dropLast(1).joinToString("/")
     val targetText = when {
-        isTv -> targetPath
+        isTv -> {
+            // 剧集行也要在折叠状态下展示一个实际目标文件和位置，避免执行前只能看到目录。
+            val previewEpisode = item.episodes.minWithOrNull(compareBy({ it.season }, { it.episode }))
+            val episodeName = previewEpisode?.let {
+                previewMediaFileName(item, it.file.id, it.file.name, config, it)
+            }
+            val seasonPath = if (previewEpisode != null && config.archiveMode && config.seasonFolder) {
+                "/${organizeSeasonName(item, previewEpisode.season, config)}"
+            } else ""
+            val target = episodeName?.takeIf { it.isNotBlank() }
+            val shown = if (target != null) "$targetPath$seasonPath/$target" else "$targetPath$seasonPath"
+            val remaining = (item.episodes.size - 1).coerceAtLeast(0)
+            if (remaining > 0) "$shown（另 ${remaining} 集）" else shown
+        }
         item.file.isFolder && item.innerOutputs.isNotEmpty() -> "$targetPath/${item.innerOutputs.first()}"
         item.file.isFolder -> targetPath
         else -> "$movieBasePath/${item.proposed}"
