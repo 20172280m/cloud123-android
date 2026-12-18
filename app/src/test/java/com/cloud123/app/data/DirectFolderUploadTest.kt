@@ -2,12 +2,13 @@ package com.cloud123.app.data
 
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import kotlin.io.path.createTempDirectory
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class DirectFolderUploadTest {
     @Test fun scansDirectoriesAndFilesUsingCanonicalFilePaths() = runBlocking {
-        val root = createTempDir(prefix = "cloud123-folder-")
+        val root = createTempDirectory(prefix = "cloud123-folder-").toFile()
         try {
             val nested = File(root, "nested").apply { mkdir() }
             File(nested, "inside.txt").writeText("content")

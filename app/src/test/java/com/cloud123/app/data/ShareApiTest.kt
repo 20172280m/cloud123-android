@@ -1,20 +1,23 @@
 package com.cloud123.app.data
 
+import com.cloud123.app.core.ApiException
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class ShareApiTest {
 
     private fun record(
         name: String = "电影.mkv",
+        shareId: String = "1",
         key: String = "abcd",
         pwd: String = "K9X2",
         expiration: String = "2099-12-12T08:00:00+08:00",
         expired: Boolean = false,
     ) = ShareRecord(
-        shareId = "1",
+        shareId = shareId,
         shareName = name,
         shareKey = key,
         sharePwd = pwd,
