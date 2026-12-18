@@ -1,7 +1,7 @@
 const MAX_STATUS_BODY_BYTES = 16 * 1024;
 const MAX_MUTATION_BODY_BYTES = 4 * 1024;
 const MAX_TIDS = 50;
-const MIN_REPORTS = 1;
+const MIN_REPORTS = 2;
 const STATUS_RATE_LIMIT_PER_MINUTE = 120;
 const MUTATION_RATE_LIMIT_PER_MINUTE = 30;
 const REPORT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -156,8 +156,8 @@ async function report(db, ipHash, body, now) {
 }
 
 async function alive(db, body) {
-  const result = await db.prepare('DELETE FROM reports WHERE tid = ?')
-    .bind(body.tid).run();
+  const result = await db.prepare('DELETE FROM reports WHERE tid = ? AND link_hash = ?')
+    .bind(body.tid, body.linkHash).run();
   return { ok: true, cleared: Number(result.meta?.changes ?? 0) > 0 };
 }
 

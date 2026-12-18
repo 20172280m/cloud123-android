@@ -129,7 +129,16 @@ fun CommunityScreen(
                     posts = it
                     refreshDeadLinkStatuses(it)
                 }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else error = it.message ?: "搜索失败" }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    if (it is CommunityLoginRequiredException) {
+                        runCatching { CommunitySessionStore.clear(domain) }
+                        credentials = null
+                        loggedIn = false
+                        loginOpen = true
+                    }
+                    error = it.message ?: "搜索失败"
+                }
             searching = false
         }
     }
@@ -138,7 +147,7 @@ fun CommunityScreen(
         deadLinkRequestId += 1
         selected = post
         thread = null
-        deadLinkStatus = deadLinkStatuses.filter { it.tid == post.id }.maxByOrNull { it.lastReportedAt }
+        deadLinkStatus = null
         deadLinkInfoOpen = false
         error = ""
         loadingThread = true
@@ -155,23 +164,26 @@ fun CommunityScreen(
                             if (selected?.id != post.id || !deadLinkSharingEnabled) return@launch
                             deadLinkStatuses = deadLinkStatuses.filterNot { it.tid == post.id } + statuses
                             deadLinkStatus = if (currentHash != null) {
-                                statuses.firstOrNull { shouldClearDeadLink(it, currentHash) }
+                                statuses.firstOrNull { it.linkHash == currentHash }
                             } else {
                                 // Hidden link: warn before the user spends a reply.
                                 statuses.maxByOrNull { it.lastReportedAt }
                             }
-                            if (share != null && currentHash != null && statuses.isNotEmpty() &&
-                                statuses.none { shouldClearDeadLink(it, currentHash) }
-                            ) {
-                                if (CommunityDeadLinkApi.reportAlive(post.id, share.shareKey)) {
-                                    deadLinkStatuses = deadLinkStatuses.filterNot { it.tid == post.id }
-                                    deadLinkStatus = null
-                                }
-                            }
+                            // Merely revealing a link does not establish that it works.
+                            // reportAlive is sent after the existing transfer flow confirms success.
                         }
                     }
                 }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else error = it.message ?: "帖子加载失败" }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    if (it is CommunityLoginRequiredException) {
+                        runCatching { CommunitySessionStore.clear(domain) }
+                        credentials = null
+                        loggedIn = false
+                        loginOpen = true
+                    }
+                    error = it.message ?: "帖子加载失败"
+                }
             if (selected?.id == post.id) loadingThread = false
         }
     }
@@ -205,7 +217,6 @@ fun CommunityScreen(
 
     val post = selected
     val deadLinkStatusByTid = deadLinkStatuses.groupBy { it.tid }
-        .mapValues { (_, statuses) -> statuses.maxByOrNull { it.lastReportedAt } }
     PageScaffold(
         title = if (post == null) "社区搜索" else "帖子详情",
         onBack = {
@@ -259,7 +270,7 @@ fun CommunityScreen(
                                 deadLinkRequestId += 1
                             }
                         },
-                        colors = if (domain == option) ButtonDefaults.buttonColors() else ButtonDefaults.textButtonColors(),
+                        colors = if (domain == option) ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.tertiaryContainer) else ButtonDefaults.buttonColors(),
                         insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) { Text(option) }
                 }
@@ -316,9 +327,12 @@ fun CommunityScreen(
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(posts, key = { it.id }) { row ->
+                    val rowStatuses = deadLinkStatusByTid[row.id].orEmpty()
+                    val uniqueLinkHashes = rowStatuses.map { it.linkHash }.distinct()
                     CommunityPostRow(
                         row,
-                        deadLinkStatusByTid[row.id].takeIf { deadLinkSharingEnabled },
+                        rowStatuses.maxByOrNull { it.lastReportedAt }
+                            .takeIf { deadLinkSharingEnabled && uniqueLinkHashes.size == 1 },
                         onClick = { openPost(row) },
                     )
                 }
@@ -394,6 +408,10 @@ fun CommunityScreen(
                 loggedIn = true
                 loginOpen = false
                 error = "社区已登录"
+            },
+            onValidationFailed = {
+                credentials = null
+                loggedIn = false
             },
         )
     }

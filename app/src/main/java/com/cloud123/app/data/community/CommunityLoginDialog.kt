@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -42,17 +44,34 @@ fun CommunityLoginDialog(
     domain: String,
     onDismiss: () -> Unit,
     onLoggedIn: (CommunityCredentials) -> Unit,
+    onValidationFailed: () -> Unit,
 ) {
     CommunitySite.requireDomain(domain)
     var webView by remember(domain) { mutableStateOf<WebView?>(null) }
     var hint by remember(domain) { mutableStateOf("请在网页中自行完成验证码和登录") }
     val handler = remember { Handler(Looper.getMainLooper()) }
+    val scope = rememberCoroutineScope()
+    var checking by remember(domain) { mutableStateOf(false) }
     val verifyCookies: () -> Unit = {
-        val saved = runCatching { CommunitySessionStore.captureWebViewCookies(domain) }.getOrNull()
-        if (saved != null) {
-            hint = "登录状态已保存"
-            onLoggedIn(saved)
-        } else hint = "尚未检测到 bbs_sid / bbs_token，请完成登录后再检查"
+        if (!checking) scope.launch {
+            checking = true
+            hint = "正在向社区服务器验证登录状态…"
+            val candidate = runCatching { CommunitySessionStore.webViewCredentials(domain) }.getOrNull()
+            val valid = candidate != null && runCatching { CommunityApi.isLoggedIn(domain, candidate) }.getOrDefault(false)
+            if (valid && candidate != null) {
+                runCatching { CommunitySessionStore.saveWebViewCookies(domain, CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()) }
+                    .onSuccess {
+                        hint = "登录状态已验证并保存"
+                        onLoggedIn(candidate)
+                    }
+                    .onFailure { hint = "登录状态保存失败，请重试" }
+            } else {
+                runCatching { CommunitySessionStore.clear(domain) }
+                onValidationFailed()
+                hint = if (candidate == null) "尚未检测到有效社区 Cookie，请完成登录后再检查" else "服务器未确认登录，旧登录状态已清除，请在此页面重新登录"
+            }
+            checking = false
+        }
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -63,7 +82,7 @@ fun CommunityLoginDialog(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("社区登录 · $domain", Modifier.weight(1f), color = MiuixTheme.colorScheme.onSurface)
-                Button(onClick = onDismiss, colors = ButtonDefaults.textButtonColors()) { Text("关闭") }
+                Button(onClick = onDismiss) { Text("关闭") }
             }
             Text(hint, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             AndroidView(
@@ -101,8 +120,8 @@ fun CommunityLoginDialog(
                 update = { webView = it },
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { webView?.reload() }, modifier = Modifier.weight(1f)) { Text("刷新") }
-                Button(onClick = verifyCookies, modifier = Modifier.weight(1f)) { Text("检查登录") }
+                Button(onClick = { webView?.reload() }, modifier = Modifier.weight(1f), enabled = !checking) { Text("刷新") }
+                Button(onClick = verifyCookies, modifier = Modifier.weight(1f), enabled = !checking) { Text(if (checking) "验证中" else "检查登录") }
             }
             Text("仅保存此域名的社区会话 Cookie，不保存密码。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }

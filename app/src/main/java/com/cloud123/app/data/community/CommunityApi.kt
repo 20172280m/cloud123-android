@@ -52,7 +52,11 @@ data class CommunityThread(
 )
 
 class CommunityLoginRequiredException(message: String = "社区登录已失效，请重新登录") : Exception(message)
-class CommunityReplyException(message: String) : Exception(message)
+enum class ReplyOutcome { SUCCESS, LOGIN_REQUIRED, REJECTED, UNCONFIRMED }
+class CommunityReplyException(
+    message: String,
+    val outcome: ReplyOutcome = ReplyOutcome.UNCONFIRMED,
+) : Exception(message)
 
 /** HTML parsing stays pure and is tested against fixed markup, not a logged-in account. */
 internal fun parseCommunitySearchHtml(html: String): List<CommunityPost> {
@@ -142,7 +146,14 @@ internal fun communityReplyForm(message: String = "感谢分享"): Map<String, S
 /** Forum HTML API. POSTs use a client with automatic connection retries disabled. */
 object CommunityApi {
     private val json = Json { ignoreUnknownKeys = true }
-    private val writeClient by lazy { Http.client.newBuilder().retryOnConnectionFailure(false).build() }
+    private val communityClient by lazy {
+        Http.client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+    private val writeClient by lazy { communityClient }
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
 
     suspend fun search(domain: String, keyword: String, credentials: CommunityCredentials? = null): List<CommunityPost> {
@@ -182,7 +193,11 @@ object CommunityApi {
             .post(encodedBody)
         withContext(Dispatchers.IO) {
             CancellableHttp.use(writeClient.newCall(builder.build())) { res, job ->
-                if (!res.isSuccessful) throw ApiException("回复请求失败：HTTP ${res.code}", res.code)
+                if (!res.isSuccessful) {
+                    if (res.code == 401 || res.code == 403) throw CommunityLoginRequiredException()
+                    val outcome = if (res.code in 400..499) ReplyOutcome.REJECTED else ReplyOutcome.UNCONFIRMED
+                    throw CommunityReplyException("回复请求失败：HTTP ${res.code}", outcome)
+                }
                 val text = res.body?.byteStream()?.use { input ->
                     com.cloud123.app.data.BoundedInput.read(input, 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8)
                 }.orEmpty()
@@ -192,7 +207,7 @@ object CommunityApi {
                     ?: throw CommunityReplyException("回复结果无法确认")
                 if (code != 0) {
                     val messageText = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "社区回复失败（$code）" }
-                    throw CommunityReplyException(messageText)
+                    throw CommunityReplyException(messageText, ReplyOutcome.REJECTED)
                 }
                 Unit
             }
@@ -212,16 +227,26 @@ object CommunityApi {
         if (!post.locked) throw ApiException("帖子正文中没有找到 123 云盘分享链接")
         val session = credentials?.takeIf { it.isValid } ?: throw CommunityLoginRequiredException("隐藏链接需要先登录社区")
         if (!isLoggedIn(domain, session)) throw CommunityLoginRequiredException()
-        if (!CommunitySessionStore.markReplyAttempt(domain, tid)) {
+        val reservation = CommunitySessionStore.reserveReplyAttempt(domain, tid)
+        if (reservation == null) throw CommunityReplyException("回复节流记录保存失败，已取消自动回复")
+        if (reservation == -1L) {
             throw CommunityReplyException("该帖子已尝试自动回复；为避免重复发帖，本次不会再次回复")
         }
+        if (reservation > 0L) throw CommunityReplyException("社区回复间隔限制，请在 ${((reservation + 999) / 1000)} 秒后重试")
         onProgress("回复解锁中")
         try {
             reply(domain, tid, session)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
-            if (failure is CommunityReplyException && failure.message != "回复结果无法确认") throw failure
+            if (failure is CommunityLoginRequiredException ||
+                (failure is CommunityReplyException && failure.outcome == ReplyOutcome.REJECTED)
+            ) {
+                if (!CommunitySessionStore.releaseReplyAttempt(domain, tid)) {
+                    throw CommunityReplyException("回复已确定失败，但本地回复标记回滚失败。为避免重复发帖，仍保留已尝试状态", ReplyOutcome.UNCONFIRMED)
+                }
+                throw failure
+            }
             // Transport/parse/HTTP uncertainty: a safe GET may show that the first POST succeeded.
             onProgress("提取链接中")
             post = try { thread(domain, tid, session) } catch (checkFailure: Exception) {
@@ -247,12 +272,30 @@ object CommunityApi {
         val builder = Request.Builder().url(url).header("User-Agent", USER_AGENT)
             .header("Referer", "${CommunitySite.baseUrl(domain)}/")
         credentials?.takeIf { it.isValid }?.let { builder.header("Cookie", it.cookieHeader) }
-        CancellableHttp.use(Http.client.newCall(builder.build())) { response, job ->
+        CancellableHttp.use(communityClient.newCall(builder.build())) { response, job ->
+            if (response.isRedirect) {
+                val location = response.header("Location")?.let { response.request.url.resolve(it) }
+                if (location?.query.orEmpty().contains("user-login.htm", ignoreCase = true)) {
+                    throw CommunityLoginRequiredException()
+                }
+                if (location == null || location.scheme != "https" || location.host.lowercase(Locale.ROOT) !in CommunitySite.domains) {
+                    throw ApiException("社区请求重定向到非白名单地址，已拦截", response.code)
+                }
+                // Do not forward a manually supplied Cookie header through a redirect, even to the mirror.
+                throw ApiException("社区请求发生重定向，已安全拦截", response.code)
+            }
             if (!response.isSuccessful) throw ApiException("社区请求失败：HTTP ${response.code}", response.code)
             val html = response.body?.byteStream()?.use { input ->
                 com.cloud123.app.data.BoundedInput.read(input, 8L * 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8)
             }.orEmpty()
-            html to response.request.url.toString().lowercase(Locale.ROOT)
+            val finalUrl = response.request.url
+            if (finalUrl.scheme != "https" || finalUrl.host.lowercase(Locale.ROOT) !in CommunitySite.domains) {
+                throw ApiException("社区请求最终域名不在白名单内，已拦截")
+            }
+            if (finalUrl.query.orEmpty().contains("user-login.htm", ignoreCase = true) ||
+                html.contains("name=\"user-login\"", ignoreCase = true)
+            ) throw CommunityLoginRequiredException()
+            html to finalUrl.toString().lowercase(Locale.ROOT)
         }
     }
 }

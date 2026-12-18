@@ -106,7 +106,7 @@ fun formatCommunityDeadLinkDate(timestamp: Long): String =
     Instant.ofEpochMilli(timestamp).atZone(ZoneOffset.UTC).format(DateTimeFormatter.ISO_LOCAL_DATE)
 
 private const val MAX_COMMUNITY_DEAD_LINK_TIDS = 50
-private const val MIN_DEAD_LINK_REPORTS = 1
+private const val MIN_DEAD_LINK_REPORTS = 2
 private const val MAX_WORKER_RESPONSE_BYTES = 16L * 1024
 private const val COMMUNITY_DEAD_LINK_WORKER_URL = ""
 

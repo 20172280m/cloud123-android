@@ -130,13 +130,19 @@ test('reports are deduplicated per thread, hash, IP, and UTC day', async () => {
   assert.equal(env.DB.reports.length, 1);
 });
 
-test('status exposes a hash after a single report in the last 30 days', async () => {
+test('status waits for two distinct IP reports for the same link hash', async () => {
   const env = makeEnv();
   const body = { tid: '123', linkHash, errorType: 'not_found', appVersion: '1.1.33' };
   await worker.fetch(request('/v1/report', body, '192.0.2.1'), env);
+  const belowThreshold = await worker.fetch(request('/v1/status', { tids: ['123'] }), env);
+  assert.deepEqual((await json(belowThreshold)).items, []);
+  await worker.fetch(request('/v1/report', body, '192.0.2.1'), env);
+  const duplicateIp = await worker.fetch(request('/v1/status', { tids: ['123'] }), env);
+  assert.deepEqual((await json(duplicateIp)).items, []);
+  await worker.fetch(request('/v1/report', body, '192.0.2.2'), env);
   const after = await worker.fetch(request('/v1/status', { tids: ['123'] }), env);
   assert.deepEqual((await json(after)).items, [{
-    tid: '123', reports: 1, lastReportedAt: env.DB.reports[0].createdAt, linkHash, status: 'suspected_dead',
+    tid: '123', reports: 2, lastReportedAt: Math.max(...env.DB.reports.map((row) => row.createdAt)), linkHash, status: 'suspected_dead',
   }]);
 });
 
@@ -151,10 +157,10 @@ test('reports older than 30 days are removed before status is returned', async (
   assert.equal(env.DB.reports.length, 0);
 });
 
-test('status keeps separate share hashes for the same thread', async () => {
+test('status keeps separate share hashes for the same thread after two distinct reports each', async () => {
   const env = makeEnv();
   for (const hash of [linkHash, 'b'.repeat(64)]) {
-    for (const ip of ['192.0.2.1', '192.0.2.2', '192.0.2.3']) {
+    for (const ip of ['192.0.2.1', '192.0.2.2']) {
       await worker.fetch(request('/v1/report', {
         tid: '123', linkHash: hash, errorType: 'deleted', appVersion: '1.1.33',
       }, ip), env);
@@ -164,15 +170,16 @@ test('status keeps separate share hashes for the same thread', async () => {
   assert.deepEqual(new Set((await json(response)).items.map((item) => item.linkHash)), new Set([linkHash, 'b'.repeat(64)]));
 });
 
-test('alive clears all report hashes for the matching thread only', async () => {
+test('alive clears only the exact thread and link hash', async () => {
   const env = makeEnv();
   for (const [tid, hash] of [['123', linkHash], ['456', linkHash], ['123', 'b'.repeat(64)]]) {
     await worker.fetch(request('/v1/report', { tid, linkHash: hash, errorType: 'deleted', appVersion: '1.1.33' }, `${tid}-${hash[0]}`), env);
   }
   const response = await worker.fetch(request('/v1/alive', { tid: '123', linkHash }), env);
   assert.deepEqual(await json(response), { ok: true, cleared: true });
-  assert.equal(env.DB.reports.length, 1);
-  assert.equal(env.DB.reports[0].tid, '456');
+  assert.equal(env.DB.reports.length, 2);
+  assert.ok(env.DB.reports.some((row) => row.tid === '123' && row.linkHash === 'b'.repeat(64)));
+  assert.ok(env.DB.reports.some((row) => row.tid === '456'));
 });
 
 test('validates methods, IDs, hashes, error types, count limits, and bounded request bodies', async () => {

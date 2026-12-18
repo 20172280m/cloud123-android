@@ -53,6 +53,15 @@ object CommunitySessionStore {
         return saveWebViewCookies(domain, cookie)
     }
 
+    fun webViewCredentials(domain: String): CommunityCredentials? {
+        CommunitySite.requireDomain(domain)
+        val cookie = CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()
+        val parsed = parseCookieHeader(cookie)
+        val sid = parsed["bbs_sid"].orEmpty()
+        val token = parsed["bbs_token"].orEmpty()
+        return CommunityCredentials(sid, token).takeIf { it.isValid && validCookieValue(sid) && validCookieValue(token) }
+    }
+
     fun clear(domain: String) {
         CommunitySite.requireDomain(domain)
         check(prefs.edit().remove("sid:$domain").remove("token:$domain").commit()) { "清除社区登录状态失败" }
@@ -65,22 +74,41 @@ object CommunitySessionStore {
         manager.flush()
     }
 
-    /** Fail closed if preferences cannot durably reserve an automatic reply. */
-    fun markReplyAttempt(domain: String, tid: String): Boolean {
+    /** Atomically reserves a unique post reply and the global cooldown before its POST. */
+    fun reserveReplyAttempt(domain: String, tid: String, nowMillis: Long = System.currentTimeMillis()): Long? {
         CommunitySite.requireDomain(domain)
         require(tid.matches(Regex("[0-9]{1,20}")))
         synchronized(lock) {
             // Both hosts serve the same forum data, so a thread can only receive one POST total.
             val key = "reply_attempts"
             val attempted = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
-            if (tid in attempted || attempted.size >= 10_000) return false
+            if (tid in attempted) return -1L
+            if (attempted.size >= 10_000) return null
+            val last = prefs.getLong("last_reply_at", 0L)
+            val wait = REPLY_COOLDOWN_MILLIS - (nowMillis - last)
+            if (wait > 0) return wait
             attempted += tid
-            if (!prefs.edit().putStringSet(key, attempted).commit()) return false
-            return true
+            if (!prefs.edit().putStringSet(key, attempted).putLong("last_reply_at", nowMillis).commit()) return null
+            return 0L
         }
     }
 
-    private fun validCookieValue(value: String): Boolean = value.matches(Regex("[A-Za-z0-9._~%+\-/=]{1,2048}"))
+    /** Releases the per-thread reservation only after a confirmed business rejection. */
+    fun releaseReplyAttempt(domain: String, tid: String): Boolean {
+        CommunitySite.requireDomain(domain)
+        require(tid.matches(Regex("[0-9]{1,20}")))
+        synchronized(lock) {
+            val key = "reply_attempts"
+            val attempted = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
+            if (tid !in attempted) return true
+            attempted.remove(tid)
+            return prefs.edit().putStringSet(key, attempted).commit()
+        }
+    }
+
+    private fun validCookieValue(value: String): Boolean = value.matches(Regex("[A-Za-z0-9._~%+/=-]{1,2048}"))
+
+    private const val REPLY_COOLDOWN_MILLIS = 45_000L
 
     internal fun parseCookieHeader(cookieHeader: String): Map<String, String> =
         cookieHeader.split(';').mapNotNull { part ->
