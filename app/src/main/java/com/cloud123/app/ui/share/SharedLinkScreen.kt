@@ -113,6 +113,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
     var input by remember { mutableStateOf("") }
     var ref by remember { mutableStateOf<SharedLinkRef?>(null) }
     var communityTid by remember { mutableStateOf<String?>(null) }
+    var communityReplacedLinkHashes by remember { mutableStateOf<Set<String>>(emptySet()) }
     var info by remember { mutableStateOf<com.cloud123.app.data.SharedLinkInfo?>(null) }
     var pwdRequired by remember { mutableStateOf(false) }
     var pwdInput by remember { mutableStateOf("") }
@@ -175,7 +176,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                         pwdRequired = true
                         toast = it.message ?: "提取码错误"
                     } else {
-                        reportDeadIfDefinitive(target, it)
+                        if (shouldReportDeadLinkFromDirectory(parentId)) reportDeadIfDefinitive(target, it)
                         error = it.message ?: "打开分享失败"
                     }
                 }
@@ -190,7 +191,9 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
             return
         }
         val currentHash = runCatching { shareKeyHash(parsed.shareKey) }.getOrNull()
-        communityTid = currentHash?.let(CommunityDeadLinkContext::consume)
+        val transferContext = currentHash?.let(CommunityDeadLinkContext::consume)
+        communityTid = transferContext?.tid
+        communityReplacedLinkHashes = transferContext?.replacedLinkHashes.orEmpty()
         val version = ++requestVersion
         searchMode = false; searchQuery = ""; searchNext = "-1"
         files = emptyList()
@@ -323,7 +326,12 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                 selected.clear()
                 saveOutcomeUnknown = false
                 communityTid?.let { tid ->
-                    scope.launch { CommunityDeadLinkApi.reportAlive(tid, target.shareKey) }
+                    scope.launch {
+                        CommunityDeadLinkApi.reportAlive(tid, target.shareKey)
+                        communityReplacedLinkHashes.forEach { oldHash ->
+                            CommunityDeadLinkApi.reportAliveHash(tid, oldHash)
+                        }
+                    }
                 }
             }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error

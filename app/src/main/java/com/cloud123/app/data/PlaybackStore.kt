@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.cloud123.app.core.AccountStorage
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +48,9 @@ internal data class PlaybackHistoryDecode(
 internal fun decodePlaybackHistory(raw: String?): PlaybackHistoryDecode {
     if (raw == null) return PlaybackHistoryDecode(emptyList())
     return try {
+        val strictArray = Json.parseToJsonElement(raw) as? JsonArray
+            ?: error("播放记录不是 JSON 数组")
+        require(strictArray.all { it is JsonObject }) { "播放记录包含非对象条目" }
         val array = JSONArray(raw)
         val rows = buildList {
             for (index in 0 until array.length()) {

@@ -65,7 +65,13 @@ class CommunityDeadLinkTest {
         assertFalse(shouldClearDeadLink(null, hash))
     }
 
-    @Test fun changedThreadLinkClearsOnlyOldReportedHashesForThatThread() {
+    @Test fun deadLinkReportsAreLimitedToInfoOrRootDirectoryStage() {
+        assertTrue(shouldReportDeadLinkFromDirectory(0L))
+        assertFalse(shouldReportDeadLinkFromDirectory(1L))
+        assertFalse(shouldReportDeadLinkFromDirectory(12345L))
+    }
+
+    @Test fun changedThreadLinkFindsOnlyOldHashesForLaterVerifiedTransfer() {
         val old = "c".repeat(64)
         val current = "d".repeat(64)
         val otherThread = "e".repeat(64)

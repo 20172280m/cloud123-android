@@ -168,15 +168,6 @@ fun CommunityScreen(
                         scope.launch {
                             var statuses = CommunityDeadLinkApi.queryStatuses(listOf(post.id))
                             if (selected?.id != post.id || !deadLinkSharingEnabled) return@launch
-                            if (currentHash != null) {
-                                // The thread now points at a different link. Clear only the old exact
-                                // hashes, while keeping the current link subject to real transfer checks.
-                                replacedDeadLinkHashes(statuses, post.id, currentHash).forEach { oldHash ->
-                                    if (CommunityDeadLinkApi.reportAliveHash(post.id, oldHash)) {
-                                        statuses = statuses.filterNot { it.linkHash == oldHash }
-                                    }
-                                }
-                            }
                             deadLinkStatuses = deadLinkStatuses.filterNot { it.tid == post.id } + statuses
                             deadLinkStatus = if (currentHash != null) {
                                 statuses.firstOrNull { it.linkHash == currentHash }
@@ -214,7 +205,13 @@ fun CommunityScreen(
                     CommunityTransferFlow.prepareShareLink(domain, post.id) { progress = it }
                 }.onSuccess { link ->
                     progress = "进入转存"
-                    parseSharedLink(link)?.let { CommunityDeadLinkContext.remember(post.id, it.shareKey) }
+                    parseSharedLink(link)?.let { parsed ->
+                        val currentHash = runCatching { shareKeyHash(parsed.shareKey) }.getOrNull()
+                        val replacedHashes = if (deadLinkSharingEnabled && currentHash != null) {
+                            replacedDeadLinkHashes(deadLinkStatuses, post.id, currentHash).toSet()
+                        } else emptySet()
+                        CommunityDeadLinkContext.remember(post.id, parsed.shareKey, replacedHashes)
+                    }
                     onOpenTransfer(link)
                 }.onFailure { problem ->
                     if (problem is kotlinx.coroutines.CancellationException) throw problem

@@ -1,7 +1,9 @@
 package com.cloud123.app.core
 
 import android.content.Context
-import org.json.JSONArray
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 internal data class SearchHistoryDecode(
     val terms: List<String>,
@@ -13,12 +15,14 @@ internal data class SearchHistoryDecode(
 internal fun decodeSearchHistory(raw: String?): SearchHistoryDecode {
     if (raw == null) return SearchHistoryDecode(emptyList())
     return try {
-        val array = JSONArray(raw)
+        val array = Json.parseToJsonElement(raw) as? JsonArray
+            ?: error("搜索历史不是 JSON 数组")
+        require(array.all { it is JsonPrimitive && it.isString }) { "搜索历史包含非文本条目" }
         val terms = buildList {
-            for (index in 0 until array.length()) {
-                val value = array.get(index)
-                require(value is String) { "搜索历史包含非文本条目" }
-                value.takeIf { it.isNotBlank() }?.let(::add)
+            array.forEach { value ->
+                (value as JsonPrimitive).content
+                    .takeIf { it.isNotBlank() }
+                    ?.let(::add)
             }
         }
         SearchHistoryDecode(terms)

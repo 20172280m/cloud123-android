@@ -14,6 +14,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.jsoup.Jsoup
 import java.net.URLEncoder
@@ -312,12 +313,12 @@ object CommunityApi {
         credentials: CommunityCredentials?,
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         var currentUrl = url
-        val requestedHost = Request.Builder().url(url).build().url.host.lowercase(Locale.ROOT)
+        val requestedHost = url.toHttpUrl().host.lowercase(Locale.ROOT)
         val currentCredentials = credentials
         for (redirectCount in 0..MAX_COMMUNITY_REDIRECTS) {
             val result: Any = CancellableHttp.use(
                 communityClient.newCall(
-                    Request.Builder().url(currentUrl).header("User-Agent", USER_AGENT)
+                    Request.Builder().url(currentUrl.toHttpUrl()).header("User-Agent", USER_AGENT)
                         .header("Referer", "${CommunitySite.baseUrl(domain)}/")
                         // Cookies are attached only to the original request. A redirect may cross to the
                         // mirror host, so never carry a manually supplied session cookie across hops.
