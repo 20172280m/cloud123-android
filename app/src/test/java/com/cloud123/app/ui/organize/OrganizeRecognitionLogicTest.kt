@@ -26,6 +26,20 @@ class OrganizeRecognitionLogicTest {
     }
 
     @Test
+    fun bareEpisodeNumbersAreRecognizedWithoutTreatingYearsAsEpisodes() {
+        assertEquals(1 to 1, parseEpisode("01.mkv", 1))
+        assertEquals(1 to 1, parseEpisode("[01].mkv", 1))
+        assertEquals(1 to 1, parseEpisode("Title - 01 [1080p].mkv", 1))
+        assertEquals(1 to 1, parseEpisode("Title - 01 WEB-DL 1080p.mkv", 1))
+        assertEquals(1 to 1, parseOrganizeEpisodeMarker("01.mkv", 1, emptyList())?.let { it.season to it.episode })
+        assertEquals(null, parseEpisode("1917.mkv", 1))
+        assertEquals(null, parseBareEpisodeNumber("1917.mkv"))
+        assertEquals("Title", parseMediaName("Title - 01 [1080p].mkv").first)
+        assertEquals("", parseMediaName("[01].mkv").first)
+        assertEquals("", parseMediaName("01.mkv").first)
+    }
+
+    @Test
     fun queryVariantsRemoveTechnicalSuffixesAndSeparateLanguages() {
         val queries = buildSearchQueries("葬送的芙莉莲 Sousou no Frieren 1080p WEB-DL")
         assertTrue(queries.contains("葬送的芙莉莲 Sousou no Frieren"))
