@@ -1,5 +1,12 @@
 package com.cloud123.app.ui.organize
 
+import com.cloud123.app.data.TmdbApi
+
+internal interface OrganizeTmdbLookup {
+    suspend fun search(query: String, year: String?, mediaType: String, language: String): List<TmdbApi.Match>
+    suspend fun details(id: Int, mediaType: String): TmdbApi.Details
+}
+
 internal const val ORGANIZE_AUTO_SELECT_THRESHOLD = 0.72
 internal const val ORGANIZE_MATCH_SCORE_MARGIN = 0.08
 internal const val ORGANIZE_DIRECTORY_TITLE_THRESHOLD = 0.98

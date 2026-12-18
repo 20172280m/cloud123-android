@@ -305,7 +305,7 @@ fun OrganizeScreen(
     }
 
     fun scan() {
-        if (scanning || executing || !config.ready) return
+        if (scanning || executing || preparingExecution || !config.ready) return
         scanGeneration += 1
         val generation = scanGeneration
         val scanConfig = config
@@ -722,15 +722,9 @@ fun OrganizeScreen(
                             existingTypeScore = bestExistingType.third
                         }
                     }
-                    val distinctFileWorks = folderVideos.map { video ->
-                        val (fileTitle, fileYear) = parseMediaName(
-                            video.name, config.wordRules, config.fixedMappings, config.specialGroups, config.wordRuleMode,
-                        )
-                        "${normalize(fileTitle)}|$fileYear"
-                    }.filterNot { it.startsWith("|") }.distinct().size > 1
                     val directoryDetails = existingDetails
                     val directoryTitleValidated = existingId > 0 && directoryDetails != null && query.isNotBlank() &&
-                        !distinctFileWorks && existingTypeScore >= ORGANIZE_DIRECTORY_TITLE_THRESHOLD &&
+                        existingTypeScore >= ORGANIZE_DIRECTORY_TITLE_THRESHOLD &&
                         (hintedExistingType.isNotBlank() || existingSecondTypeScore == null ||
                             existingTypeScore - existingSecondTypeScore >= ORGANIZE_MATCH_SCORE_MARGIN) &&
                         scoreOrganizeCandidate(
@@ -812,7 +806,9 @@ fun OrganizeScreen(
                     }
                     ensureCurrentScan()
                     val matchedDirectory = match.getOrNull()
-                    val matchedDirectoryExactly = matchedDirectory != null && !distinctFileWorks && matchedDirectory.score >= 0.98
+                    val matchedDirectoryExactly = matchedDirectory != null &&
+                        matchedDirectory.score >= ORGANIZE_DIRECTORY_TITLE_THRESHOLD &&
+                        matchedDirectory.detailsAvailable && matchedDirectory.exactTitleMatch
                     if (entry.isFolder && folderVideos.isNotEmpty() && !matchedDirectoryExactly) {
                         // Trust a directory as one title only after an exact TMDB title check.
                         // Otherwise identify its video files separately.
@@ -6197,7 +6193,7 @@ private fun organizeProposed(file: PanFile, title: String, year: String, tmdbId:
     return if (ext.isBlank()) base else "$base.$ext"
 }
 
-private data class ScoredMatch(
+internal data class ScoredMatch(
     val id: Int,
     val title: String,
     val englishTitle: String,
@@ -6485,7 +6481,15 @@ internal fun parseMediaName(
 private fun cleanTvQuery(query: String): String =
     query.replace(Regex("(?i)\\s*(?:s|season\\s*)\\d{1,2}\\s*$"), "").trim()
 
-private suspend fun matchTmdb(
+private class AppGraphOrganizeTmdbLookup(private val apiKey: String) : OrganizeTmdbLookup {
+    override suspend fun search(query: String, year: String?, mediaType: String, language: String): List<TmdbApi.Match> =
+        AppGraph.tmdb.search(apiKey, query, year, mediaType, language)
+
+    override suspend fun details(id: Int, mediaType: String): TmdbApi.Details =
+        AppGraph.tmdb.details(apiKey, id, mediaType, includeAlternativeTitles = true)
+}
+
+internal suspend fun matchTmdb(
     apiKey: String,
     query: String,
     year: String,
@@ -6493,6 +6497,7 @@ private suspend fun matchTmdb(
     expectedType: String? = null,
     preferredType: String? = null,
     targetSeasons: Set<Int> = emptySet(),
+    lookup: OrganizeTmdbLookup = AppGraphOrganizeTmdbLookup(apiKey),
 ): ScoredMatch? {
     val tvLike = Regex("(?i)(s\\d{1,2}\\s*e\\d{1,2}|season\\s*\\d|第\\s*\\d+\\s*季)").containsMatchIn(query)
     val types = organizeSearchTypes(expectedType, preferredType ?: if (tvLike) "tv" else "movie")
@@ -6506,6 +6511,7 @@ private suspend fun matchTmdb(
         englishSearch: Boolean = false,
     ) {
         matches.forEach { match ->
+            if (expectedType != null && match.mediaType != expectedType) return@forEach
             val score = similarity(candidateQuery, match.title, match.originalTitle, year, match.year, expectedType, match.mediaType)
             val candidate = ScoredMatch(
                 id = match.id,
@@ -6529,13 +6535,15 @@ private suspend fun matchTmdb(
 
     for (type in types) {
         for (candidateQuery in queries) {
-            val primary = organizeAttempt { AppGraph.tmdb.search(apiKey, candidateQuery, year.takeIf { it.isNotBlank() }, type) }
+            val primary = organizeAttempt {
+                lookup.search(candidateQuery, year.takeIf { it.isNotBlank() }, type, "zh-CN")
+            }
                 .getOrDefault(emptyList())
             val hasExactYearMatch = primary.any { candidate ->
                 similarity(candidateQuery, candidate.title, candidate.originalTitle, year, candidate.year, expectedType, candidate.mediaType) >= 0.98
             }
             val relaxed = if (year.isNotBlank() && !hasExactYearMatch) {
-                organizeAttempt { AppGraph.tmdb.search(apiKey, candidateQuery, null, type) }.getOrDefault(emptyList())
+                organizeAttempt { lookup.search(candidateQuery, null, type, "zh-CN") }.getOrDefault(emptyList())
             } else emptyList()
             consider(primary + relaxed, candidateQuery)
             if (bestSearchScore() >= 0.93) break
@@ -6549,7 +6557,7 @@ private suspend fun matchTmdb(
         for (type in types) {
             for (candidateQuery in queries) {
                 val matches = organizeAttempt {
-                    AppGraph.tmdb.search(apiKey, candidateQuery, year.takeIf { it.isNotBlank() }, type, language = "en-US")
+                    lookup.search(candidateQuery, year.takeIf { it.isNotBlank() }, type, "en-US")
                 }.getOrDefault(emptyList())
                 consider(matches, candidateQuery, englishSearch = true)
                 if (bestSearchScore() >= 0.93) break
@@ -6564,9 +6572,10 @@ private suspend fun matchTmdb(
     if (ranked.isEmpty()) return null
     val resolved = ranked.map { candidate ->
         val details = organizeAttempt {
-            AppGraph.tmdb.details(apiKey, candidate.id, candidate.mediaType, includeAlternativeTitles = true)
+            lookup.details(candidate.id, candidate.mediaType)
         }.getOrNull()
-        if (details == null) {
+        val detailsType = details?.mediaType?.ifBlank { candidate.mediaType }
+        if (details == null || details.id != candidate.id || detailsType != candidate.mediaType) {
             candidate
         } else {
             val titles = listOf(
