@@ -63,6 +63,14 @@ jobs:
           echo "APK_NAME=123cloud-$VERSION_NAME.apk" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_ENV"
 
+      - name: Run organize unit tests
+        if: github.ref == 'refs/heads/feat/organize-rewrite'
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon --console=plain \
+            --tests '*Organize*Test' \
+            --tests '*TmdbAlternativeTitlesTest'
+
       - name: Build release APK
         run: |
           chmod +x gradlew
