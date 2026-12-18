@@ -65,6 +65,20 @@ class CommunityDeadLinkTest {
         assertFalse(shouldClearDeadLink(null, hash))
     }
 
+    @Test fun changedThreadLinkClearsOnlyOldReportedHashesForThatThread() {
+        val old = "c".repeat(64)
+        val current = "d".repeat(64)
+        val otherThread = "e".repeat(64)
+        val statuses = listOf(
+            CommunityDeadLinkStatus("123", 2, 10, old),
+            CommunityDeadLinkStatus("123", 2, 11, current),
+            CommunityDeadLinkStatus("456", 2, 12, otherThread),
+        )
+
+        assertEquals(listOf(old), replacedDeadLinkHashes(statuses, "123", current))
+        assertTrue(replacedDeadLinkHashes(statuses, "123", "invalid").isEmpty())
+    }
+
     @Test fun tidsAreBoundedAndValidatedBeforeSending() {
         assertEquals(listOf("123", "456"), normalizeCommunityDeadLinkTids(listOf("123", "123", "456")))
         assertEquals(listOf("123"), normalizeCommunityDeadLinkTids(List(100) { "123" }))

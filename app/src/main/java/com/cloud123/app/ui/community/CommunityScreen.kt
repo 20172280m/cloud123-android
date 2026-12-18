@@ -54,6 +54,7 @@ import com.cloud123.app.data.community.CommunitySite
 import com.cloud123.app.data.community.CommunityThread
 import com.cloud123.app.data.community.CommunityTransferFlow
 import com.cloud123.app.data.community.formatCommunityDeadLinkDate
+import com.cloud123.app.data.community.replacedDeadLinkHashes
 import com.cloud123.app.data.community.shareKeyHash
 import com.cloud123.app.data.community.shouldClearDeadLink
 import com.cloud123.app.ui.components.PageScaffold
@@ -160,8 +161,17 @@ fun CommunityScreen(
                     val currentHash = share?.let { runCatching { shareKeyHash(it.shareKey) }.getOrNull() }
                     if (deadLinkSharingEnabled) {
                         scope.launch {
-                            val statuses = CommunityDeadLinkApi.queryStatuses(listOf(post.id))
+                            var statuses = CommunityDeadLinkApi.queryStatuses(listOf(post.id))
                             if (selected?.id != post.id || !deadLinkSharingEnabled) return@launch
+                            if (currentHash != null) {
+                                // The thread now points at a different link. Clear only the old exact
+                                // hashes, while keeping the current link subject to real transfer checks.
+                                replacedDeadLinkHashes(statuses, post.id, currentHash).forEach { oldHash ->
+                                    if (CommunityDeadLinkApi.reportAliveHash(post.id, oldHash)) {
+                                        statuses = statuses.filterNot { it.linkHash == oldHash }
+                                    }
+                                }
+                            }
                             deadLinkStatuses = deadLinkStatuses.filterNot { it.tid == post.id } + statuses
                             deadLinkStatus = if (currentHash != null) {
                                 statuses.firstOrNull { it.linkHash == currentHash }

@@ -102,6 +102,18 @@ private fun JsonObject.stringValue(key: String): String? = (this[key] as? JsonPr
 fun shouldClearDeadLink(status: CommunityDeadLinkStatus?, currentHash: String): Boolean =
     currentHash.matches(Regex("[a-f0-9]{64}")) && status?.linkHash == currentHash
 
+/** A newly visible link proves older reported hashes on this thread were replaced. */
+internal fun replacedDeadLinkHashes(
+    statuses: List<CommunityDeadLinkStatus>,
+    tid: String,
+    currentHash: String,
+): List<String> = if (!tid.matches(Regex("[0-9]{1,20}")) || !currentHash.matches(Regex("[a-f0-9]{64}"))) {
+    emptyList()
+} else {
+    statuses.asSequence().filter { it.tid == tid && it.linkHash != currentHash }
+        .map { it.linkHash }.filter { it.matches(Regex("[a-f0-9]{64}")) }.distinct().toList()
+}
+
 fun formatCommunityDeadLinkDate(timestamp: Long): String =
     Instant.ofEpochMilli(timestamp).atZone(ZoneOffset.UTC).format(DateTimeFormatter.ISO_LOCAL_DATE)
 
@@ -152,16 +164,22 @@ object CommunityDeadLinkApi {
     }
 
     suspend fun reportAlive(tid: String, shareKey: String): Boolean {
+        val hash = try { shareKeyHash(shareKey) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { return false }
+        return reportAliveHash(tid, hash)
+    }
+
+    /** Clears only a previously reported hash, including a link replaced in the thread body. */
+    suspend fun reportAliveHash(tid: String, linkHash: String): Boolean {
         if (!CommunitySessionStore.deadLinkSharingEnabled()) return false
         val validTid = try { normalizeCommunityDeadLinkTids(listOf(tid)).single() }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { return false }
-        val hash = try { shareKeyHash(shareKey) }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { return false }
+        if (!linkHash.matches(Regex("[a-f0-9]{64}"))) return false
         val response = post("/v1/alive", buildJsonObject {
             put("tid", validTid)
-            put("linkHash", hash)
+            put("linkHash", linkHash)
         }) ?: return false
         return response.stringValue("ok") == "true" && response.stringValue("cleared") == "true"
     }
