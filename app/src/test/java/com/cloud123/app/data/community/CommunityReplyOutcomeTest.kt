@@ -10,6 +10,16 @@ class CommunityReplyOutcomeTest {
         assertEquals(ReplyOutcome.SUCCESS, classifyReplyOutcome(200, 0, ""))
     }
 
+    @Test fun successCodeWinsOverLoginWording() {
+        assertEquals(ReplyOutcome.SUCCESS, classifyReplyOutcome(200, 0, "登录后可见"))
+    }
+
+    @Test fun unknownNonzeroCodeWithoutMessageStaysUnconfirmed() {
+        assertEquals(ReplyOutcome.UNCONFIRMED, classifyReplyOutcome(200, 999, ""))
+        assertEquals(ReplyOutcome.UNCONFIRMED, classifyReplyOutcome(200, -99, ""))
+        assertEquals(ReplyOutcome.UNCONFIRMED, classifyReplyOutcome(408, null, ""))
+    }
+
     @Test fun negativeBusinessCodeIsRejectedAndReleasable() {
         assertEquals(ReplyOutcome.REJECTED, classifyReplyOutcome(200, -2, "回复过于频繁"))
     }

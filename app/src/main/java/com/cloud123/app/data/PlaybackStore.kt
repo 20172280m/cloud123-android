@@ -8,6 +8,11 @@ import com.cloud123.app.core.AccountStorage
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,30 +53,39 @@ internal data class PlaybackHistoryDecode(
 internal fun decodePlaybackHistory(raw: String?): PlaybackHistoryDecode {
     if (raw == null) return PlaybackHistoryDecode(emptyList())
     return try {
-        val strictArray = Json.parseToJsonElement(raw) as? JsonArray
-            ?: error("播放记录不是 JSON 数组")
-        require(strictArray.all { it is JsonObject }) { "播放记录包含非对象条目" }
-        val array = JSONArray(raw)
+        // Strict JSON: org.json leniently parses unquoted tokens (e.g. [broken]) and
+        // optJSONObject would skip them, silently treating corrupt storage as valid.
+        val array = Json.parseToJsonElement(raw) as? JsonArray
+            ?: return PlaybackHistoryDecode(emptyList(), corruptRaw = raw)
         val rows = buildList {
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val etag = item.optString("etag")
+            for (element in array) {
+                val item = element as? JsonObject
+                    ?: return PlaybackHistoryDecode(emptyList(), corruptRaw = raw)
+                fun text(key: String): String =
+                    (item[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                fun long(key: String): Long = (item[key] as? JsonPrimitive)
+                    ?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() } ?: 0L
+                fun int(key: String): Int = (item[key] as? JsonPrimitive)
+                    ?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() } ?: 0
+                fun bool(key: String): Boolean = (item[key] as? JsonPrimitive)
+                    ?.let { it.booleanOrNull ?: it.contentOrNull?.toBooleanStrictOrNull() } ?: false
+                val etag = text("etag")
                 if (etag.isEmpty()) continue
                 add(
                     PlaybackRecord(
                         etag = etag,
-                        fileId = item.optString("fileId"),
-                        name = item.optString("name"),
-                        parentId = item.optString("parentId"),
-                        size = item.optLong("size", 0),
-                        positionMs = item.optLong("positionMs", 0),
-                        finished = item.optBoolean("finished", false),
-                        introSeconds = item.optInt("introSeconds", 0),
-                        introStartSeconds = item.optInt("introStartSeconds", 0),
-                        outroSeconds = item.optInt("outroSeconds", 0),
-                        durationMs = item.optLong("durationMs", 0),
-                        subtitlesDisabled = item.optBoolean("subtitlesDisabled", false),
-                        updatedAt = item.optLong("updatedAt", 0),
+                        fileId = text("fileId"),
+                        name = text("name"),
+                        parentId = text("parentId"),
+                        size = long("size"),
+                        positionMs = long("positionMs"),
+                        finished = bool("finished"),
+                        introSeconds = int("introSeconds"),
+                        introStartSeconds = int("introStartSeconds"),
+                        outroSeconds = int("outroSeconds"),
+                        durationMs = long("durationMs"),
+                        subtitlesDisabled = bool("subtitlesDisabled"),
+                        updatedAt = long("updatedAt"),
                     ),
                 )
             }

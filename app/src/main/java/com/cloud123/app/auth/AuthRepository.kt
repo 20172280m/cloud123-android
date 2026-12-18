@@ -73,7 +73,9 @@ class AuthRepository(private val store: SessionPersistence) {
         }
         val valid = loaded.isValid()
         session = if (valid) loaded else Session("", 0)
-        if (!valid && (loaded.token.isNotEmpty() || loaded.expiresAt != 0L || loaded.loginUuid.isNotEmpty())) {
+        // Only a complete stored session (with loginUuid) is wiped from disk when expired.
+        // A legacy token-only record is ignored in memory but left untouched on disk.
+        if (!valid && loaded.loginUuid.isNotEmpty()) {
             try {
                 withContext(Dispatchers.IO) { store.clear() }
             } catch (cancel: kotlinx.coroutines.CancellationException) {

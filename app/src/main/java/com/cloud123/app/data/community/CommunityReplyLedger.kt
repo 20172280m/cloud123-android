@@ -27,7 +27,8 @@ internal fun classifyReplyOutcome(httpStatus: Int?, businessCode: Int?, message:
     if (httpStatus == 401 || httpStatus == 403) return ReplyOutcome.LOGIN_REQUIRED
     if (httpStatus == 429) return ReplyOutcome.REJECTED
     if (httpStatus != null && httpStatus !in 200..299) {
-        return if (httpStatus in 400..499) ReplyOutcome.REJECTED else ReplyOutcome.UNCONFIRMED
+        // 408 may mean the POST was already processed; stay unconfirmed.
+        return if (httpStatus in 400..499 && httpStatus != 408) ReplyOutcome.REJECTED else ReplyOutcome.UNCONFIRMED
     }
     // A successful business code takes precedence over free-form message text.
     if (businessCode == 0) return ReplyOutcome.SUCCESS

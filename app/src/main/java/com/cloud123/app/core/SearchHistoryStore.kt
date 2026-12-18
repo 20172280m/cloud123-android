@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import org.json.JSONArray
 
 internal data class SearchHistoryDecode(
     val terms: List<String>,
@@ -15,14 +16,15 @@ internal data class SearchHistoryDecode(
 internal fun decodeSearchHistory(raw: String?): SearchHistoryDecode {
     if (raw == null) return SearchHistoryDecode(emptyList())
     return try {
+        // Strict JSON: org.json leniently parses unquoted tokens (e.g. [broken]) as
+        // strings, which would silently treat corrupt storage as valid history.
         val array = Json.parseToJsonElement(raw) as? JsonArray
-            ?: error("搜索历史不是 JSON 数组")
-        require(array.all { it is JsonPrimitive && it.isString }) { "搜索历史包含非文本条目" }
+            ?: return SearchHistoryDecode(emptyList(), corruptRaw = raw)
         val terms = buildList {
-            array.forEach { value ->
-                (value as JsonPrimitive).content
-                    .takeIf { it.isNotBlank() }
-                    ?.let(::add)
+            for (element in array) {
+                val value = (element as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?: return SearchHistoryDecode(emptyList(), corruptRaw = raw)
+                value.takeIf { it.isNotBlank() }?.let(::add)
             }
         }
         SearchHistoryDecode(terms)

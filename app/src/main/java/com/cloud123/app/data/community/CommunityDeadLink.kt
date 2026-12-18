@@ -28,8 +28,14 @@ data class CommunityDeadLinkStatus(
     val tid: String,
     val reports: Int,
     val lastReportedAt: Long,
-    val linkHash: String,
+    /** First 16 hex chars of the share-key hash; the Worker never returns the full hash. */
+    val linkHashPrefix: String,
 )
+
+internal const val COMMUNITY_LINK_HASH_PREFIX_LENGTH = 16
+
+internal fun communityLinkHashPrefix(linkHash: String): String =
+    linkHash.take(COMMUNITY_LINK_HASH_PREFIX_LENGTH)
 
 enum class DeadLinkErrorType(val wireValue: String) {
     EXPIRED("expired"),
@@ -84,13 +90,13 @@ internal fun parseCommunityDeadLinkStatuses(payload: String, requestedTids: Set<
         val tid = item.stringValue("tid") ?: return@forEach
         val reports = item.stringValue("reports")?.toIntOrNull() ?: return@forEach
         val lastReportedAt = item.stringValue("lastReportedAt")?.toLongOrNull() ?: return@forEach
-        val hash = item.stringValue("linkHash") ?: return@forEach
+        val hashPrefix = item.stringValue("linkHashPrefix") ?: return@forEach
         if (tid !in requestedTids || !tid.matches(Regex("[0-9]{1,20}")) || reports < MIN_DEAD_LINK_REPORTS ||
-            lastReportedAt < 0 || !hash.matches(Regex("[a-f0-9]{64}")) ||
+            lastReportedAt < 0 || !hashPrefix.matches(Regex("[a-f0-9]{16}")) ||
             item.stringValue("status") != "suspected_dead"
         ) return@forEach
-        val status = CommunityDeadLinkStatus(tid, reports, lastReportedAt, hash)
-        val key = tid to hash
+        val status = CommunityDeadLinkStatus(tid, reports, lastReportedAt, hashPrefix)
+        val key = tid to hashPrefix
         if (status.lastReportedAt > (statuses[key]?.lastReportedAt ?: -1L)) statuses[key] = status
     }
     return statuses.values.sortedWith(compareBy<CommunityDeadLinkStatus> { it.tid }.thenByDescending { it.lastReportedAt })
@@ -100,18 +106,20 @@ private fun JsonObject.stringValue(key: String): String? = (this[key] as? JsonPr
 
 /** Clear only a warning for the exact link currently being checked. */
 fun shouldClearDeadLink(status: CommunityDeadLinkStatus?, currentHash: String): Boolean =
-    currentHash.matches(Regex("[a-f0-9]{64}")) && status?.linkHash == currentHash
+    currentHash.matches(Regex("[a-f0-9]{64}")) &&
+        status?.linkHashPrefix == communityLinkHashPrefix(currentHash)
 
 /** A newly visible link proves older reported hashes on this thread were replaced. */
-internal fun replacedDeadLinkHashes(
+internal fun replacedDeadLinkHashPrefixes(
     statuses: List<CommunityDeadLinkStatus>,
     tid: String,
     currentHash: String,
 ): List<String> = if (!tid.matches(Regex("[0-9]{1,20}")) || !currentHash.matches(Regex("[a-f0-9]{64}"))) {
     emptyList()
 } else {
-    statuses.asSequence().filter { it.tid == tid && it.linkHash != currentHash }
-        .map { it.linkHash }.filter { it.matches(Regex("[a-f0-9]{64}")) }.distinct().toList()
+    val currentPrefix = communityLinkHashPrefix(currentHash)
+    statuses.asSequence().filter { it.tid == tid && it.linkHashPrefix != currentPrefix }
+        .map { it.linkHashPrefix }.filter { it.matches(Regex("[a-f0-9]{16}")) }.distinct().toList()
 }
 
 fun formatCommunityDeadLinkDate(timestamp: Long): String =
@@ -167,22 +175,25 @@ object CommunityDeadLinkApi {
         val hash = try { shareKeyHash(shareKey) }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { return false }
-        return reportAliveHash(tid, hash)
+        return reportAliveHashPrefix(tid, communityLinkHashPrefix(hash))
     }
 
-    /** Clears only a previously reported hash, including a link replaced in the thread body. */
-    suspend fun reportAliveHash(tid: String, linkHash: String): Boolean {
+    /** Clears only a previously reported hash prefix, including a link replaced in the thread body. */
+    suspend fun reportAliveHashPrefix(tid: String, linkHashPrefix: String): Boolean {
         if (!CommunitySessionStore.deadLinkSharingEnabled()) return false
         val validTid = try { normalizeCommunityDeadLinkTids(listOf(tid)).single() }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { return false }
-        if (!linkHash.matches(Regex("[a-f0-9]{64}"))) return false
+        if (!linkHashPrefix.matches(Regex("[a-f0-9]{16}"))) return false
         val response = post("/v1/alive", buildJsonObject {
             put("tid", validTid)
-            put("linkHash", linkHash)
+            put("linkHashPrefix", linkHashPrefix)
         }) ?: return false
         return response.stringValue("ok") == "true" && response.stringValue("cleared") == "true"
     }
+
+    suspend fun reportAliveHash(tid: String, linkHash: String): Boolean =
+        reportAliveHashPrefix(tid, if (linkHash.length == 64) communityLinkHashPrefix(linkHash) else linkHash)
 
     private suspend fun post(path: String, payload: JsonObject): JsonObject? {
         if (COMMUNITY_DEAD_LINK_WORKER_URL.isBlank()) {
@@ -233,7 +244,8 @@ object CommunityDeadLinkContext {
         if (runCatching { normalizeCommunityDeadLinkTids(listOf(tid)) }.isFailure) return
         val hash = runCatching { shareKeyHash(shareKey) }.getOrNull() ?: return
         val replaced = replacedLinkHashes
-            .filter { it.matches(Regex("[a-f0-9]{64}")) && it != hash }
+            .map { if (it.matches(Regex("[a-f0-9]{64}"))) communityLinkHashPrefix(it) else it }
+            .filter { it.matches(Regex("[a-f0-9]{16}")) && it != communityLinkHashPrefix(hash) }
             .take(MAX_COMMUNITY_DEAD_LINK_TIDS)
             .toSet()
         pending = Pending(tid, hash, replaced, System.currentTimeMillis() + 2 * 60 * 1000)

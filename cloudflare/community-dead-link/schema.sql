@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 
 CREATE TABLE IF NOT EXISTS alive_confirmations (
   tid TEXT NOT NULL CHECK(length(tid) BETWEEN 1 AND 20),
-  link_hash TEXT NOT NULL CHECK(length(link_hash) = 64),
+  link_hash TEXT NOT NULL CHECK(length(link_hash) = 16),
   ip_hash TEXT NOT NULL CHECK(length(ip_hash) = 64),
   created_at INTEGER NOT NULL,
   PRIMARY KEY (tid, link_hash, ip_hash)

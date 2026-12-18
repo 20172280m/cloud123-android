@@ -43,6 +43,25 @@ data class CommunityCredentials(val sid: String, val token: String) {
     override fun toString(): String = "CommunityCredentials(sid=<redacted>, token=<redacted>)"
 }
 
+/**
+ * Session cookies belong to the selected domain only: they are kept across
+ * same-host redirects and dropped when a redirect crosses to the mirror host.
+ */
+internal fun shouldAttachCommunityCredentials(domain: String, host: String): Boolean =
+    host.equals(domain, ignoreCase = true)
+
+/**
+ * Only a login page/redirect on the selected domain itself proves the stored
+ * session expired. A mirror host asking for login must not clear it.
+ */
+internal fun isCommunitySessionExpiredTarget(domain: String, host: String, url: String): Boolean =
+    shouldAttachCommunityCredentials(domain, host) &&
+        url.contains("user-login.htm", ignoreCase = true)
+
+internal fun isCommunityLoginPage(html: String): Boolean =
+    html.contains("name=\"user-login\"", ignoreCase = true) ||
+        html.contains("?user-login.htm", ignoreCase = true)
+
 data class CommunityPost(
     val id: String,
     val title: String,
@@ -211,6 +230,12 @@ object CommunityApi {
         if (!credentials.isValid) return false
         val url = "${CommunitySite.baseUrl(domain)}/?my.htm"
         val result = requestHtmlWithFinalUrl(url, domain, credentials)
+        val finalHost = runCatching { result.second.toHttpUrl().host }.getOrDefault("")
+        if (!shouldAttachCommunityCredentials(domain, finalHost)) {
+            // Redirected to the mirror host without our cookies: login state is
+            // unconfirmed, not expired; callers must keep the stored session.
+            throw ApiException("社区请求跳转到镜像站，无法确认登录状态，原登录状态已保留")
+        }
         return result.first.contains("?user-logout.htm") && !result.second.contains("?user-login.htm")
     }
 
@@ -230,6 +255,15 @@ object CommunityApi {
         withContext(Dispatchers.IO) {
             CancellableHttp.use(writeClient.newCall(builder.build())) { res, job ->
                 val redirectLocation = res.header("Location")
+                if (res.isRedirect) {
+                    val location = res.header("Location")?.let { res.request.url.resolve(it) }
+                    // Redirected to the login page: the reply was not posted, so
+                    // this is a definite login failure and the reservation is released.
+                    if (location != null && isCommunitySessionExpiredTarget(domain, location.host, location.toString())) {
+                        throw CommunityLoginRequiredException()
+                    }
+                    throw CommunityReplyException("回复结果无法确认")
+                }
                 if (!res.isSuccessful) {
                     val outcome = classifyCommunityReplyResponse(res.code, redirectLocation, "", null, "")
                     if (outcome == ReplyOutcome.LOGIN_REQUIRED) throw CommunityLoginRequiredException()
