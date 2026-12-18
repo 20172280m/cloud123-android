@@ -77,12 +77,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.ApiException
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.data.SharedLinkRef
 import com.cloud123.app.data.parseSharedLink
 import com.cloud123.app.data.parseFastlinkInput
+import com.cloud123.app.data.community.CommunityDeadLinkApi
+import com.cloud123.app.data.community.CommunityDeadLinkContext
+import com.cloud123.app.data.community.DeadLinkErrorType
+import com.cloud123.app.data.community.classifyDeadLinkError
+import com.cloud123.app.data.community.shareKeyHash
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
@@ -106,6 +112,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
     val clipboard = LocalClipboardManager.current
     var input by remember { mutableStateOf("") }
     var ref by remember { mutableStateOf<SharedLinkRef?>(null) }
+    var communityTid by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<com.cloud123.app.data.SharedLinkInfo?>(null) }
     var pwdRequired by remember { mutableStateOf(false) }
     var pwdInput by remember { mutableStateOf("") }
@@ -145,6 +152,12 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
 
     var requestVersion by remember { mutableStateOf(0) }
     var pickerVersion by remember { mutableStateOf(0) }
+    fun reportDeadIfDefinitive(target: SharedLinkRef, problem: Throwable) {
+        val tid = communityTid ?: return
+        val errorType = classifyDeadLinkError(problem.message, (problem as? ApiException)?.code ?: 0) ?: return
+        scope.launch { CommunityDeadLinkApi.reportDead(tid, target.shareKey, errorType) }
+    }
+
     fun load(target: SharedLinkRef, parentId: Long) {
         val version = ++requestVersion
         files = emptyList()
@@ -162,6 +175,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                         pwdRequired = true
                         toast = it.message ?: "提取码错误"
                     } else {
+                        reportDeadIfDefinitive(target, it)
                         error = it.message ?: "打开分享失败"
                     }
                 }
@@ -175,6 +189,8 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
             error = "未识别到 123 云盘分享链接"
             return
         }
+        val currentHash = runCatching { shareKeyHash(parsed.shareKey) }.getOrNull()
+        communityTid = currentHash?.let(CommunityDeadLinkContext::consume)
         val version = ++requestVersion
         searchMode = false; searchQuery = ""; searchNext = "-1"
         files = emptyList()
@@ -195,6 +211,9 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                     info = loaded
                     when {
                         loaded.expired -> {
+                            communityTid?.let { tid ->
+                                scope.launch { CommunityDeadLinkApi.reportDead(tid, parsed.shareKey, DeadLinkErrorType.EXPIRED) }
+                            }
                             error = "分享已过期"
                             loading = false
                         }
@@ -208,6 +227,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     if (version != requestVersion) return@onFailure
+                    reportDeadIfDefinitive(parsed, it)
                     error = it.message ?: "分享不存在或已失效"
                     loading = false
                 }
@@ -302,6 +322,9 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                 toast = "已转存 ${picked.size} 项到我的云盘"
                 selected.clear()
                 saveOutcomeUnknown = false
+                communityTid?.let { tid ->
+                    scope.launch { CommunityDeadLinkApi.reportAlive(tid, target.shareKey) }
+                }
             }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 if (requestAccepted || error is com.cloud123.app.data.SaveResultPending) {

@@ -1,0 +1,258 @@
+package com.cloud123.app.data.community
+
+import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.CancellableHttp
+import com.cloud123.app.core.Http
+import com.cloud123.app.data.parseSharedLink
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
+import okhttp3.Request
+import org.jsoup.Jsoup
+import java.net.URLEncoder
+import java.util.Locale
+
+/** Community host selection is deliberately allow-listed; callers never supply an arbitrary URL. */
+object CommunitySite {
+    const val DEFAULT_DOMAIN = "pan1.me"
+    val domains = listOf("pan1.me", "123panfx.com")
+    fun requireDomain(domain: String): String = domain.also {
+        require(it in domains) { "社区域名无效" }
+    }
+    fun baseUrl(domain: String) = "https://${requireDomain(domain)}"
+}
+
+data class CommunityCredentials(val sid: String, val token: String) {
+    val cookieHeader: String get() = "bbs_sid=$sid; bbs_token=$token"
+    val isValid: Boolean get() = sid.isNotBlank() && token.isNotBlank()
+}
+
+data class CommunityPost(
+    val id: String,
+    val title: String,
+    val tags: List<String>,
+    val author: String,
+    val publishedAt: String,
+    val comments: String,
+    val likes: String,
+)
+
+data class CommunityThread(
+    val id: String,
+    val title: String,
+    val body: String,
+    val locked: Boolean,
+    val shareLink: String?,
+)
+
+class CommunityLoginRequiredException(message: String = "社区登录已失效，请重新登录") : Exception(message)
+class CommunityReplyException(message: String) : Exception(message)
+
+/** HTML parsing stays pure and is tested against fixed markup, not a logged-in account. */
+internal fun parseCommunitySearchHtml(html: String): List<CommunityPost> {
+    val document = Jsoup.parse(html)
+    return document.select("li.media.thread[data-tid]").mapNotNull { row ->
+        val id = row.attr("data-tid").trim()
+        if (id.isEmpty()) return@mapNotNull null
+        val title = row.selectFirst("a[href=\"?thread-$id.htm\"]")
+            ?: row.selectFirst("a[href*=\"thread-$id.htm\"]")
+        val tags = row.select("a[href*=\"tagids=\"]").map { it.text().trim() }.filter { it.isNotEmpty() }.distinct()
+        val author = (row.selectFirst(".username, .user-name, [data-username]") ?: row.selectFirst("a[href*=user-]"))
+            ?.let { it.attr("data-username").ifBlank { it.text() }.trim() }.orEmpty()
+        val published = row.selectFirst("time[datetime], time, .date, .time, [data-time]")?.let {
+            it.attr("datetime").ifBlank { it.attr("data-time") }.ifBlank { it.attr("title") }.ifBlank { it.text() }.trim()
+        }.orEmpty()
+        CommunityPost(
+            id = id,
+            title = title?.text()?.trim().orEmpty(),
+            tags = tags,
+            author = author,
+            publishedAt = published,
+            comments = findMetric(row, listOf("评论", "回复"), listOf("a[href*=\"#comments\"]", ".comments", ".replies", ".thread-reply", "[data-comments]")),
+            likes = findMetric(row, listOf("点赞", "喜欢", "赞"), listOf(".likes", ".like-count", ".thread-like", "[data-likes]", "[class*=\"thumbs-up\"]")),
+        )
+    }
+}
+
+private fun findMetric(row: org.jsoup.nodes.Element, labels: List<String>, selectors: List<String>): String {
+    selectors.forEach { selector ->
+        row.selectFirst(selector)?.let { element ->
+            val value = element.attr("data-comments").ifBlank { element.attr("data-likes") }
+                .ifBlank { Regex("\\d+").find(element.text().ifBlank { element.parent()?.text().orEmpty() })?.value.orEmpty() }
+            if (value.isNotBlank()) return value
+        }
+    }
+    val candidates = row.select("small, .small, .text-muted, .badge, span, a")
+    for (element in candidates) {
+        val text = element.text().trim()
+        if (labels.any { text.contains(it) }) {
+            Regex("\\d+").find(text)?.value?.let { return it }
+            val next = element.nextElementSibling()?.text().orEmpty()
+            Regex("\\d+").find(next)?.value?.let { return it }
+        }
+    }
+    return "0"
+}
+
+internal fun parseCommunityThreadHtml(html: String, tid: String): CommunityThread {
+    val document = Jsoup.parse(html)
+    val title = document.selectFirst("h1")?.text()?.trim().orEmpty()
+    val message = document.selectFirst("div.message[isfirst=1]")
+        ?: throw ApiException("帖子正文未找到")
+    val body = message.text().trim()
+    val visible = message.select("a[href]").firstNotNullOfOrNull { anchor ->
+        val label = anchor.text().ifBlank { anchor.parent()?.text().orEmpty() }
+        val position = label.takeIf(String::isNotBlank)?.let { body.indexOf(it) }?.takeIf { it >= 0 }
+        val nearby = if (position != null) {
+            body.substring((position - 100).coerceAtLeast(0), (position + label.length + 100).coerceAtMost(body.length))
+        } else anchor.parent()?.text().orEmpty()
+        extractCommunityShare("${anchor.attr("abs:href")}\n${anchor.attr("href")}\n$nearby")
+    } ?: extractCommunityShare(body)
+    val locked = visible == null && body.contains("您好，本帖含有特定内容，请回复后再查看")
+    return CommunityThread(tid, title, body, locked, visible)
+}
+
+private fun extractCommunityShare(text: String): String? {
+    val urlPattern = Regex("https?://(?:www\\.)?(?:123pan\\.(?:com|cn)|123912\\.com|123635\\.com|123865\\.com|123684\\.com)/(?:s|ps|123pan)/[A-Za-z0-9-]+(?:\\.html)?(?:\\?[^\\s<>]*)?", RegexOption.IGNORE_CASE)
+    val url = urlPattern.find(text)?.value ?: return null
+    val parsed = parseSharedLink(url) ?: return null
+    if (parsed.sharePwd.isNotEmpty()) return url
+    val start = text.indexOf(url).coerceAtLeast(0)
+    val context = text.substring((start - 100).coerceAtLeast(0), (start + url.length + 100).coerceAtMost(text.length))
+    val password = Regex("(?:提取码|密码|访问码)\\s*[:：=]?\\s*([A-Za-z0-9]{4})", RegexOption.IGNORE_CASE)
+        .find(context)?.groupValues?.get(1)
+    return if (password == null) url else "$url\n提取码：$password"
+}
+
+/** Exact forum reply fields; kept separate so the form contract has a unit test. */
+internal fun communityReplyForm(message: String = "感谢分享"): Map<String, String> = linkedMapOf(
+    "doctype" to "1",
+    "return_html" to "1",
+    "quotepid" to "0",
+    "message" to message,
+    "quick_reply_message" to "0",
+)
+
+/** Forum HTML API. POSTs use a client with automatic connection retries disabled. */
+object CommunityApi {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val writeClient by lazy { Http.client.newBuilder().retryOnConnectionFailure(false).build() }
+    private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36"
+
+    suspend fun search(domain: String, keyword: String, credentials: CommunityCredentials? = null): List<CommunityPost> {
+        require(keyword.isNotBlank()) { "请输入搜索关键词" }
+        val encoded = URLEncoder.encode(keyword, Charsets.UTF_8.name()).replace("+", "%20")
+        val url = "${CommunitySite.baseUrl(domain)}/?search-$encoded-1.htm"
+        val html = requestHtml(url, domain, credentials)
+        if (html.contains("无结果")) return emptyList()
+        return parseCommunitySearchHtml(html).take(50)
+    }
+
+    suspend fun thread(domain: String, tid: String, credentials: CommunityCredentials? = null): CommunityThread {
+        require(tid.matches(Regex("[0-9]{1,20}"))) { "帖子 ID 无效" }
+        val html = requestHtml("${CommunitySite.baseUrl(domain)}/?thread-$tid.htm", domain, credentials)
+        return parseCommunityThreadHtml(html, tid)
+    }
+
+    suspend fun isLoggedIn(domain: String, credentials: CommunityCredentials): Boolean {
+        if (!credentials.isValid) return false
+        val url = "${CommunitySite.baseUrl(domain)}/?my.htm"
+        val result = requestHtmlWithFinalUrl(url, domain, credentials)
+        return result.first.contains("?user-logout.htm") && !result.second.contains("?user-login.htm")
+    }
+
+    suspend fun reply(domain: String, tid: String, credentials: CommunityCredentials, message: String = "感谢分享") {
+        require(tid.matches(Regex("[0-9]{1,20}"))) { "帖子 ID 无效" }
+        if (!credentials.isValid) throw CommunityLoginRequiredException()
+        val encodedBody = FormBody.Builder(Charsets.UTF_8).apply {
+            communityReplyForm(message).forEach { (key, value) -> add(key, value) }
+        }.build()
+        val builder = Request.Builder()
+            .url("${CommunitySite.baseUrl(domain)}/?post-create-$tid-1.htm")
+            .header("User-Agent", USER_AGENT)
+            .header("Referer", "${CommunitySite.baseUrl(domain)}/?thread-$tid.htm")
+            .header("Cookie", credentials.cookieHeader)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .post(encodedBody)
+        withContext(Dispatchers.IO) {
+            CancellableHttp.use(writeClient.newCall(builder.build())) { res, job ->
+                if (!res.isSuccessful) throw ApiException("回复请求失败：HTTP ${res.code}", res.code)
+                val text = res.body?.byteStream()?.use { input ->
+                    com.cloud123.app.data.BoundedInput.read(input, 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8)
+                }.orEmpty()
+                val obj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+                    ?: throw CommunityReplyException("回复结果无法确认")
+                val code = obj["code"]?.jsonPrimitive?.content?.toIntOrNull()
+                    ?: throw CommunityReplyException("回复结果无法确认")
+                if (code != 0) {
+                    val messageText = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "社区回复失败（$code）" }
+                    throw CommunityReplyException(messageText)
+                }
+                Unit
+            }
+        }
+    }
+
+    /** One POST maximum per post, persisted before sending; uncertain results are resolved by GET. */
+    suspend fun transferLink(
+        domain: String,
+        tid: String,
+        credentials: CommunityCredentials?,
+        onProgress: (String) -> Unit = {},
+    ): String {
+        onProgress("获取链接中")
+        var post = thread(domain, tid, credentials)
+        post.shareLink?.let { return it }
+        if (!post.locked) throw ApiException("帖子正文中没有找到 123 云盘分享链接")
+        val session = credentials?.takeIf { it.isValid } ?: throw CommunityLoginRequiredException("隐藏链接需要先登录社区")
+        if (!isLoggedIn(domain, session)) throw CommunityLoginRequiredException()
+        if (!CommunitySessionStore.markReplyAttempt(domain, tid)) {
+            throw CommunityReplyException("该帖子已尝试自动回复；为避免重复发帖，本次不会再次回复")
+        }
+        onProgress("回复解锁中")
+        try {
+            reply(domain, tid, session)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            if (failure is CommunityReplyException && failure.message != "回复结果无法确认") throw failure
+            // Transport/parse/HTTP uncertainty: a safe GET may show that the first POST succeeded.
+            onProgress("提取链接中")
+            post = try { thread(domain, tid, session) } catch (checkFailure: Exception) {
+                if (checkFailure is CancellationException) throw checkFailure
+                throw CommunityReplyException("回复结果无法确认；为避免重复发帖已停止：${failure.message.orEmpty()}")
+            }
+            post.shareLink?.let { return it }
+            throw CommunityReplyException("回复结果无法确认，帖子仍未显示链接；未重试回复")
+        }
+        onProgress("提取链接中")
+        post = thread(domain, tid, session)
+        return post.shareLink ?: throw CommunityReplyException("回复后仍未找到分享链接，已停止且不会重复回复")
+    }
+
+    private suspend fun requestHtml(url: String, domain: String, credentials: CommunityCredentials?): String =
+        requestHtmlWithFinalUrl(url, domain, credentials).first
+
+    private suspend fun requestHtmlWithFinalUrl(
+        url: String,
+        domain: String,
+        credentials: CommunityCredentials?,
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url(url).header("User-Agent", USER_AGENT)
+            .header("Referer", "${CommunitySite.baseUrl(domain)}/")
+        credentials?.takeIf { it.isValid }?.let { builder.header("Cookie", it.cookieHeader) }
+        CancellableHttp.use(Http.client.newCall(builder.build())) { response, job ->
+            if (!response.isSuccessful) throw ApiException("社区请求失败：HTTP ${response.code}", response.code)
+            val html = response.body?.byteStream()?.use { input ->
+                com.cloud123.app.data.BoundedInput.read(input, 8L * 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8)
+            }.orEmpty()
+            html to response.request.url.toString().lowercase(Locale.ROOT)
+        }
+    }
+}

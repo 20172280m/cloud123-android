@@ -1,0 +1,124 @@
+package com.cloud123.app.data.community
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.viewinterop.AndroidView
+
+/** User completes the forum's own captcha flow; no password field or password persistence exists here. */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun CommunityLoginDialog(
+    domain: String,
+    onDismiss: () -> Unit,
+    onLoggedIn: (CommunityCredentials) -> Unit,
+) {
+    CommunitySite.requireDomain(domain)
+    var webView by remember(domain) { mutableStateOf<WebView?>(null) }
+    var hint by remember(domain) { mutableStateOf("请在网页中自行完成验证码和登录") }
+    val handler = remember { Handler(Looper.getMainLooper()) }
+    val verifyCookies: () -> Unit = {
+        val saved = runCatching { CommunitySessionStore.captureWebViewCookies(domain) }.getOrNull()
+        if (saved != null) {
+            hint = "登录状态已保存"
+            onLoggedIn(saved)
+        } else hint = "尚未检测到 bbs_sid / bbs_token，请完成登录后再检查"
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().height(660.dp).clip(RoundedCornerShape(24.dp))
+                .background(MiuixTheme.colorScheme.surface).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("社区登录 · $domain", Modifier.weight(1f), color = MiuixTheme.colorScheme.onSurface)
+                Button(onClick = onDismiss, colors = ButtonDefaults.textButtonColors()) { Text("关闭") }
+            }
+            Text(hint, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            AndroidView(
+                modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)),
+                factory = { viewContext ->
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    WebView(viewContext).apply {
+                        webView = this
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                if (!request.isForMainFrame) return false
+                                val host = request.url.host.orEmpty().lowercase()
+                                return host !in CommunitySite.domains && CommunitySite.domains.none { host == "www.$it" }
+                            }
+                            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                hint = "请在网页中自行完成验证码和登录"
+                            }
+                            override fun onPageFinished(view: WebView, url: String?) {
+                                super.onPageFinished(view, url)
+                                CookieManager.getInstance().flush()
+                                handler.postDelayed({ verifyCookies() }, 350)
+                            }
+                        }
+                        loadUrl("${CommunitySite.baseUrl(domain)}/?user-login.htm")
+                    }
+                },
+                update = { webView = it },
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { webView?.reload() }, modifier = Modifier.weight(1f)) { Text("刷新") }
+                Button(onClick = verifyCookies, modifier = Modifier.weight(1f)) { Text("检查登录") }
+            }
+            Text("仅保存此域名的社区会话 Cookie，不保存密码。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
+    }
+    DisposableEffect(domain) {
+        onDispose {
+            handler.removeCallbacksAndMessages(null)
+            webView?.let { view ->
+                runCatching { CookieManager.getInstance().flush() }
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.stopLoading()
+                view.webChromeClient = null
+                view.webViewClient = WebViewClient()
+                view.destroy()
+            }
+            webView = null
+        }
+    }
+}

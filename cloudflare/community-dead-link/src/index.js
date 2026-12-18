@@ -1,0 +1,217 @@
+const MAX_STATUS_BODY_BYTES = 16 * 1024;
+const MAX_MUTATION_BODY_BYTES = 4 * 1024;
+const MAX_TIDS = 50;
+const MIN_REPORTS = 1;
+const STATUS_RATE_LIMIT_PER_MINUTE = 120;
+const MUTATION_RATE_LIMIT_PER_MINUTE = 30;
+const REPORT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const TID_PATTERN = /^[0-9]{1,20}$/;
+const LINK_HASH_PATTERN = /^[a-f0-9]{64}$/;
+const ERROR_TYPES = new Set(['expired', 'deleted', 'not_found']);
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Max-Age': '86400',
+};
+
+function jsonResponse(body, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      ...CORS_HEADERS,
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/json; charset=utf-8',
+      ...extraHeaders,
+    },
+  });
+}
+
+function validTid(value) {
+  return typeof value === 'string' && TID_PATTERN.test(value);
+}
+
+function validHash(value) {
+  return typeof value === 'string' && LINK_HASH_PATTERN.test(value);
+}
+
+function exactKeys(value, expected) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === expected.length && expected.every((key) => Object.hasOwn(value, key));
+}
+
+async function readJson(request, maxBytes) {
+  const declaredLength = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) return { error: 413 };
+  if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')) return { error: 415 };
+  if (!request.body) return { error: 400 };
+
+  const reader = request.body.getReader();
+  const chunks = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxBytes) {
+        await reader.cancel();
+        return { error: 413 };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) return { error: 400 };
+    return { body };
+  } catch {
+    return { error: 400 };
+  }
+}
+
+async function sha256(value) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function clientIpHash(request, salt) {
+  const ip = request.headers.get('CF-Connecting-IP')?.trim();
+  if (!ip || ip.length > 128) return null;
+  return sha256(`${salt}\u0000${ip}`);
+}
+
+async function checkRateLimit(db, ipHash, scope, limit, now) {
+  const minute = Math.floor(now / 60_000);
+  const row = await db.prepare(`
+    INSERT INTO rate_limits (ip_hash, scope, minute_bucket, requests)
+    VALUES (?, ?, ?, 1)
+    ON CONFLICT(ip_hash, scope, minute_bucket) DO UPDATE SET requests = requests + 1
+    RETURNING requests
+  `).bind(ipHash, scope, minute).first();
+  return Number(row?.requests) <= limit;
+}
+
+async function cleanupExpiredRows(db, now) {
+  const cutoff = now - REPORT_WINDOW_MS;
+  const oldMinute = Math.floor(now / 60_000) - 2;
+  await db.prepare('DELETE FROM reports WHERE created_at < ?').bind(cutoff).run();
+  await db.prepare('DELETE FROM rate_limits WHERE minute_bucket < ?').bind(oldMinute).run();
+}
+
+async function status(db, tids, now) {
+  if (tids.length === 0) return { items: [] };
+  const placeholders = tids.map(() => '?').join(',');
+  const result = await db.prepare(`
+    SELECT tid, link_hash AS linkHash,
+      COUNT(DISTINCT ip_hash) AS reports,
+      MAX(created_at) AS lastReportedAt
+    FROM reports
+    WHERE tid IN (${placeholders}) AND created_at >= ?
+    GROUP BY tid, link_hash
+    HAVING COUNT(DISTINCT ip_hash) >= ?
+    ORDER BY lastReportedAt DESC
+  `).bind(...tids, now - REPORT_WINDOW_MS, MIN_REPORTS).all();
+
+  const latest = new Map();
+  for (const row of result.results ?? []) {
+    if (!validTid(row.tid) || !validHash(row.linkHash)) continue;
+    if (!Number.isInteger(Number(row.reports)) || !Number.isFinite(Number(row.lastReportedAt))) continue;
+    const key = `${row.tid}:${row.linkHash}`;
+    if (!latest.has(key)) {
+      latest.set(key, {
+        tid: row.tid,
+        reports: Number(row.reports),
+        lastReportedAt: Number(row.lastReportedAt),
+        linkHash: row.linkHash,
+        status: 'suspected_dead',
+      });
+    }
+  }
+  return { items: [...latest.values()].sort((left, right) => left.tid.localeCompare(right.tid) || right.lastReportedAt - left.lastReportedAt) };
+}
+
+async function report(db, ipHash, body, now) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  await db.prepare(`
+    INSERT OR IGNORE INTO reports
+      (tid, link_hash, ip_hash, day, error_type, app_version, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).bind(body.tid, body.linkHash, ipHash, day, body.errorType, body.appVersion, now).run();
+  const row = await db.prepare(`
+    SELECT COUNT(DISTINCT ip_hash) AS reports
+    FROM reports
+    WHERE tid = ? AND link_hash = ? AND created_at >= ?
+  `).bind(body.tid, body.linkHash, now - REPORT_WINDOW_MS).first();
+  return { ok: true, reports: Number(row?.reports ?? 0) };
+}
+
+async function alive(db, body) {
+  const result = await db.prepare('DELETE FROM reports WHERE tid = ?')
+    .bind(body.tid).run();
+  return { ok: true, cleared: Number(result.meta?.changes ?? 0) > 0 };
+}
+
+function validateBody(path, body) {
+  if (path === '/v1/status') {
+    if (!exactKeys(body, ['tids']) || !Array.isArray(body.tids) || body.tids.length > MAX_TIDS || !body.tids.every(validTid)) return null;
+    return { tids: [...new Set(body.tids)] };
+  }
+  if (path === '/v1/report') {
+    if (!exactKeys(body, ['tid', 'linkHash', 'errorType', 'appVersion']) || !validTid(body.tid) ||
+      !validHash(body.linkHash) || !ERROR_TYPES.has(body.errorType) ||
+      typeof body.appVersion !== 'string' || !/^[A-Za-z0-9._+-]{1,32}$/.test(body.appVersion)) return null;
+    return body;
+  }
+  if (path === '/v1/alive') {
+    if (!exactKeys(body, ['tid', 'linkHash']) || !validTid(body.tid) || !validHash(body.linkHash)) return null;
+    return body;
+  }
+  return null;
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
+    if (!['/v1/status', '/v1/report', '/v1/alive'].includes(url.pathname)) return jsonResponse({ error: 'not_found' }, 404);
+    if (request.method !== 'POST') return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST, OPTIONS' });
+
+    const path = url.pathname;
+    const limit = path === '/v1/status' ? MAX_STATUS_BODY_BYTES : MAX_MUTATION_BODY_BYTES;
+    const decoded = await readJson(request, limit);
+    if (decoded.error) return jsonResponse({ error: decoded.error === 413 ? 'payload_too_large' : 'invalid_request' }, decoded.error);
+    const body = validateBody(path, decoded.body);
+    if (!body) return jsonResponse({ error: 'invalid_request' }, 400);
+
+    if (!env.DB || typeof env.IP_HASH_SALT !== 'string' || env.IP_HASH_SALT.length < 32) {
+      return jsonResponse({ error: 'service_unavailable' }, 503);
+    }
+    const ipHash = await clientIpHash(request, env.IP_HASH_SALT);
+    if (!ipHash) return jsonResponse({ error: 'client_ip_unavailable' }, 400);
+
+    const now = Date.now();
+    try {
+      const rateLimitScope = path === '/v1/status' ? 'status' : 'mutation';
+      const rateLimit = rateLimitScope === 'status' ? STATUS_RATE_LIMIT_PER_MINUTE : MUTATION_RATE_LIMIT_PER_MINUTE;
+      if (!await checkRateLimit(env.DB, ipHash, rateLimitScope, rateLimit, now)) {
+        return jsonResponse({ error: 'rate_limited' }, 429, { 'Retry-After': '60' });
+      }
+      await cleanupExpiredRows(env.DB, now);
+      if (path === '/v1/status') return jsonResponse(await status(env.DB, body.tids, now));
+      if (path === '/v1/report') return jsonResponse(await report(env.DB, ipHash, body, now));
+      return jsonResponse(await alive(env.DB, body));
+    } catch {
+      return jsonResponse({ error: 'service_unavailable' }, 503);
+    }
+  },
+};

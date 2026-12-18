@@ -1,0 +1,67 @@
+package com.cloud123.app.data.community
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CommunityApiTest {
+    @Test fun searchResultsRemoveHighlightedMarkupAndExtractFields() {
+        val html = """
+            <ul><li class="media thread tap" data-href="?thread-123.htm" data-tid="123">
+              <a href="?user-9.htm" tabindex="-1"><img class="avatar-3"></a>
+              <div class="media-body">
+                <div class="style3_subject">
+                  <a href="?thread-123.htm"><span class="text-danger">星</span>际穿越</a>
+                  <a href="?forum-1-1.htm&amp;tagids=2" class="badge">1080p</a>
+                  <a href="?forum-1-1.htm&amp;tagids=3" class="badge">欧美</a>
+                </div>
+                <a href="?user-9.htm" class="username">小明</a>
+                <span class="date">2024-01-02 12:34</span>
+                <a href="?thread-123.htm#comments"><span title="评论"><span>8</span></span></a>
+                <span class="ml-2"><span class="far fa-thumbs-up"></span><span>12</span></span>
+              </div>
+            </li></ul>
+        """.trimIndent()
+        val post = parseCommunitySearchHtml(html).single()
+        assertEquals("123", post.id)
+        assertEquals("星际穿越", post.title)
+        assertEquals(listOf("1080p", "欧美"), post.tags)
+        assertEquals("小明", post.author)
+        assertEquals("2024-01-02 12:34", post.publishedAt)
+        assertEquals("8", post.comments)
+        assertEquals("12", post.likes)
+    }
+
+    @Test fun directShareIsOnlyReadFromFirstPostBodyAndIncludesAccessCode() {
+        val html = """
+            <h1>资源帖</h1>
+            <div class="message" isfirst="1">下载：<a href="https://www.123pan.com/s/AbCdEf">点此</a> 访问码：a1b2</div>
+            <div class="message">回复链接：https://www.123pan.com/s/ReplyWrong</div>
+        """.trimIndent()
+        val thread = parseCommunityThreadHtml(html, "12")
+        assertEquals("资源帖", thread.title)
+        assertTrue(thread.shareLink.orEmpty().contains("AbCdEf"))
+        assertTrue(thread.shareLink.orEmpty().contains("a1b2"))
+        assertFalse(thread.shareLink.orEmpty().contains("ReplyWrong"))
+        assertFalse(thread.locked)
+    }
+
+    @Test fun replyLockedPostIsRecognizedAndNeverMistakesReplyLinksForMainLink() {
+        val html = """
+            <div class="message" isfirst="1">您好，本帖含有特定内容，请回复后再查看。</div>
+            <div class="message">https://www.123pan.com/s/ReplyOnly</div>
+        """.trimIndent()
+        val thread = parseCommunityThreadHtml(html, "44")
+        assertTrue(thread.locked)
+        assertNull(thread.shareLink)
+    }
+
+    @Test fun replyFormMatchesForumContract() {
+        assertEquals(
+            linkedMapOf("doctype" to "1", "return_html" to "1", "quotepid" to "0", "message" to "感谢分享", "quick_reply_message" to "0"),
+            communityReplyForm(),
+        )
+    }
+}

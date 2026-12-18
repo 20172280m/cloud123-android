@@ -90,6 +90,7 @@ import com.cloud123.app.ui.login.LoginScreen
 import com.cloud123.app.ui.medialib.MediaLibraryScreen
 import com.cloud123.app.ui.mine.AccountSecurityScreen
 import com.cloud123.app.ui.mine.MineScreen
+import com.cloud123.app.ui.community.CommunityScreen
 import com.cloud123.app.ui.organize.OrganizeScreen
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.archive.ArchiveScreen
@@ -396,6 +397,14 @@ private fun MainScreen(onLogout: () -> Unit) {
         ) {
             when (overlay) {
                 "zy" -> com.cloud123.app.ui.zy.ZySettings { overlay = "" }
+                "community" -> CommunityScreen(
+                    onClose = { overlay = "" },
+                    onOpenTransfer = { link ->
+                        pendingSharedLink = link
+                        sharedLinkReturnOverlay = "community"
+                        overlay = "sharedLink"
+                    },
+                )
                 "music" -> com.cloud123.app.ui.music.MusicLibraryScreen { overlay = "" }
                 "trash" -> TrashScreen(onClose = {
                     overlay = ""
@@ -622,6 +631,7 @@ private fun MainScreen(onLogout: () -> Unit) {
                     onOpenPlaybackHistory = { overlay = "playbackHistory" },
                     onOpenMusic = { overlay = "music" },
                     onOpenZy = { overlay = "zy" },
+                    onOpenCommunity = { overlay = "community" },
                     active = active,
                 )
             }
