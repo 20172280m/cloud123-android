@@ -89,6 +89,7 @@ import com.cloud123.app.data.community.CommunityDeadLinkContext
 import com.cloud123.app.data.community.DeadLinkErrorType
 import com.cloud123.app.data.community.classifyDeadLinkError
 import com.cloud123.app.data.community.shareKeyHash
+import com.cloud123.app.data.community.shouldReportDeadLinkFromDirectory
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
