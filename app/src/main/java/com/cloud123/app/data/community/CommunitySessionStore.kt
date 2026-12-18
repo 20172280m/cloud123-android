@@ -84,11 +84,22 @@ object CommunitySessionStore {
             val attempted = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
             if (tid in attempted) return -1L
             if (attempted.size >= 10_000) return null
+            val timestampKey = "reply_timestamps"
+            val timestamps = prefs.getStringSet(timestampKey, emptySet()).orEmpty()
+                .mapNotNull { it.toLongOrNull()?.takeIf { time -> time > 0L } }.toSet()
+            val recent = pruneCommunityReplyTimestamps(timestamps, nowMillis)
+            if (recent.size >= COMMUNITY_REPLY_DAILY_CAP) return -2L
             val last = prefs.getLong("last_reply_at", 0L)
             val wait = REPLY_COOLDOWN_MILLIS - (nowMillis - last)
             if (wait > 0) return wait
             attempted += tid
-            if (!prefs.edit().putStringSet(key, attempted).putLong("last_reply_at", nowMillis).commit()) return null
+            val nextTimestamps = recent + nowMillis
+            if (!prefs.edit()
+                    .putStringSet(key, attempted)
+                    .putStringSet(timestampKey, nextTimestamps.map { it.toString() }.toSet())
+                    .putLong("last_reply_at", nowMillis)
+                    .commit()
+            ) return null
             return 0L
         }
     }
@@ -101,8 +112,12 @@ object CommunitySessionStore {
             val key = "reply_attempts"
             val attempted = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
             if (tid !in attempted) return true
-            attempted.remove(tid)
-            return prefs.edit().putStringSet(key, attempted).commit()
+            val released = releaseCommunityReplyAttempt(
+                CommunityReplyLedger(attempted, prefs.getStringSet("reply_timestamps", emptySet()).orEmpty()
+                    .mapNotNull { it.toLongOrNull() }.toSet()),
+                tid,
+            )
+            return prefs.edit().putStringSet(key, released.attempted).commit()
         }
     }
 

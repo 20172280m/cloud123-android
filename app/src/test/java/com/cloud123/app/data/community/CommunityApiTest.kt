@@ -64,4 +64,27 @@ class CommunityApiTest {
             communityReplyForm(),
         )
     }
+
+    @Test fun missingMetricsAreNullInsteadOfSyntheticZero() {
+        val post = parseCommunitySearchHtml("""
+            <ul><li class="media thread" data-tid="9">
+              <a href="?thread-9.htm">无统计</a>
+            </li></ul>
+        """.trimIndent()).single()
+        assertNull(post.comments)
+        assertNull(post.likes)
+    }
+
+    @Test fun extractionCodeDoesNotTruncateSixCharacters() {
+        val thread = parseCommunityThreadHtml("""
+            <div class="message" isfirst="1">https://www.123pan.com/s/AbCdEf 提取码：123456</div>
+        """.trimIndent(), "10")
+        assertTrue(thread.shareLink.orEmpty().contains("123456"))
+    }
+
+    @Test fun searchUrlUsesForumRouteAndEncodesSpacesAsPercent20() {
+        assertEquals("https://pan1.me/?search-%E6%98%9F%E9%99%85%E7%A9%BF%E8%B6%8A-1.htm", communitySearchUrl("pan1.me", "星际穿越"))
+        assertEquals("https://123panfx.com/?search-hello%20world-1.htm", communitySearchUrl("123panfx.com", "hello world"))
+        assertFalse(communitySearchUrl("pan1.me", "hello world").contains("+"))
+    }
 }

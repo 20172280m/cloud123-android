@@ -28,6 +28,12 @@ object CommunitySite {
     fun baseUrl(domain: String) = "https://${requireDomain(domain)}"
 }
 
+internal fun communitySearchUrl(domain: String, keyword: String): String {
+    require(keyword.isNotBlank()) { "请输入搜索关键词" }
+    val encoded = URLEncoder.encode(keyword, Charsets.UTF_8.name()).replace("+", "%20")
+    return "${CommunitySite.baseUrl(domain)}/?search-$encoded-1.htm"
+}
+
 data class CommunityCredentials(val sid: String, val token: String) {
     val cookieHeader: String get() = "bbs_sid=$sid; bbs_token=$token"
     val isValid: Boolean get() = sid.isNotBlank() && token.isNotBlank()
@@ -39,8 +45,8 @@ data class CommunityPost(
     val tags: List<String>,
     val author: String,
     val publishedAt: String,
-    val comments: String,
-    val likes: String,
+    val comments: String?,
+    val likes: String?,
 )
 
 data class CommunityThread(
@@ -84,7 +90,7 @@ internal fun parseCommunitySearchHtml(html: String): List<CommunityPost> {
     }
 }
 
-private fun findMetric(row: org.jsoup.nodes.Element, labels: List<String>, selectors: List<String>): String {
+private fun findMetric(row: org.jsoup.nodes.Element, labels: List<String>, selectors: List<String>): String? {
     selectors.forEach { selector ->
         row.selectFirst(selector)?.let { element ->
             val value = element.attr("data-comments").ifBlank { element.attr("data-likes") }
@@ -101,7 +107,7 @@ private fun findMetric(row: org.jsoup.nodes.Element, labels: List<String>, selec
             Regex("\\d+").find(next)?.value?.let { return it }
         }
     }
-    return "0"
+    return null
 }
 
 internal fun parseCommunityThreadHtml(html: String, tid: String): CommunityThread {
@@ -129,7 +135,7 @@ private fun extractCommunityShare(text: String): String? {
     if (parsed.sharePwd.isNotEmpty()) return url
     val start = text.indexOf(url).coerceAtLeast(0)
     val context = text.substring((start - 100).coerceAtLeast(0), (start + url.length + 100).coerceAtMost(text.length))
-    val password = Regex("(?:提取码|密码|访问码)\\s*[:：=]?\\s*([A-Za-z0-9]{4})", RegexOption.IGNORE_CASE)
+    val password = Regex("(?:提取码|密码|访问码)\\s*[:：=]?\\s*([A-Za-z0-9]{4,8})(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
         .find(context)?.groupValues?.get(1)
     return if (password == null) url else "$url\n提取码：$password"
 }
@@ -158,8 +164,7 @@ object CommunityApi {
 
     suspend fun search(domain: String, keyword: String, credentials: CommunityCredentials? = null): List<CommunityPost> {
         require(keyword.isNotBlank()) { "请输入搜索关键词" }
-        val encoded = URLEncoder.encode(keyword, Charsets.UTF_8.name()).replace("+", "%20")
-        val url = "${CommunitySite.baseUrl(domain)}/?search-$encoded-1.htm"
+        val url = communitySearchUrl(domain, keyword)
         val html = requestHtml(url, domain, credentials)
         if (html.contains("无结果")) return emptyList()
         return parseCommunitySearchHtml(html).take(50)
@@ -194,8 +199,8 @@ object CommunityApi {
         withContext(Dispatchers.IO) {
             CancellableHttp.use(writeClient.newCall(builder.build())) { res, job ->
                 if (!res.isSuccessful) {
-                    if (res.code == 401 || res.code == 403) throw CommunityLoginRequiredException()
-                    val outcome = if (res.code in 400..499) ReplyOutcome.REJECTED else ReplyOutcome.UNCONFIRMED
+                    val outcome = classifyReplyOutcome(res.code, null, "")
+                    if (outcome == ReplyOutcome.LOGIN_REQUIRED) throw CommunityLoginRequiredException()
                     throw CommunityReplyException("回复请求失败：HTTP ${res.code}", outcome)
                 }
                 val text = res.body?.byteStream()?.use { input ->
@@ -205,11 +210,13 @@ object CommunityApi {
                     ?: throw CommunityReplyException("回复结果无法确认")
                 val code = obj["code"]?.jsonPrimitive?.content?.toIntOrNull()
                     ?: throw CommunityReplyException("回复结果无法确认")
-                if (code != 0) {
-                    val messageText = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "社区回复失败（$code）" }
-                    throw CommunityReplyException(messageText, ReplyOutcome.REJECTED)
+                val messageText = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                when (classifyReplyOutcome(res.code, code, messageText)) {
+                    ReplyOutcome.SUCCESS -> Unit
+                    ReplyOutcome.LOGIN_REQUIRED -> throw CommunityLoginRequiredException(messageText.ifBlank { "社区登录已失效，请重新登录" })
+                    ReplyOutcome.REJECTED -> throw CommunityReplyException(messageText.ifBlank { "社区回复失败（$code）" }, ReplyOutcome.REJECTED)
+                    ReplyOutcome.UNCONFIRMED -> throw CommunityReplyException("回复结果无法确认")
                 }
-                Unit
             }
         }
     }
@@ -231,6 +238,9 @@ object CommunityApi {
         if (reservation == null) throw CommunityReplyException("回复节流记录保存失败，已取消自动回复")
         if (reservation == -1L) {
             throw CommunityReplyException("该帖子已尝试自动回复；为避免重复发帖，本次不会再次回复")
+        }
+        if (reservation == -2L) {
+            throw CommunityReplyException("已达到滚动 24 小时内自动回复上限（20 次）；请稍后再试")
         }
         if (reservation > 0L) throw CommunityReplyException("社区回复间隔限制，请在 ${((reservation + 999) / 1000)} 秒后重试")
         onProgress("回复解锁中")

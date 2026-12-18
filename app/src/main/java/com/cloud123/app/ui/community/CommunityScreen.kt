@@ -204,6 +204,9 @@ fun CommunityScreen(
                 if (problem is kotlinx.coroutines.CancellationException) throw problem
                 error = when (problem) {
                     is CommunityLoginRequiredException -> {
+                        runCatching { CommunitySessionStore.clear(domain) }
+                        credentials = null
+                        loggedIn = false
                         loginOpen = true
                         "请先登录社区后再解锁隐藏链接"
                     }
@@ -430,7 +433,7 @@ private fun CommunityPostRow(
             Text(post.title.ifBlank { "（无标题）" }, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (post.tags.isNotEmpty()) Text(post.tags.joinToString(" · "), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${post.author.ifBlank { "未知作者" }} · ${post.publishedAt.ifBlank { "时间未知" }}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            Text("评论 ${post.comments} · 点赞 ${post.likes}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Text("评论 ${post.comments ?: "—"} · 点赞 ${post.likes ?: "—"}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             if (deadLinkStatus != null) {
                 Text(
                     "⚠ ${deadLinkStatus.reports} 人报告分享链接疑似失效 · ${formatCommunityDeadLinkDate(deadLinkStatus.lastReportedAt)}",
