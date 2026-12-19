@@ -15,6 +15,13 @@ class CommunityReplyLedgerTest {
         assertEquals(before.timestamps, after.timestamps)
     }
 
+    @Test fun explicitReservationResetPreservesDailyReplyCount() {
+        val before = CommunityReplyLedger(setOf("123", "456"), setOf(now, now - 1_000))
+        val after = resetCommunityReplyAttempt(before, "123")
+        assertEquals(setOf("456"), after.attempted)
+        assertEquals(before.timestamps, after.timestamps)
+    }
+
     @Test fun rollingWindowPrunesOldEntriesAndKeepsRecentEntries() {
         val values = setOf(now - COMMUNITY_REPLY_DAY_MILLIS - 1, now - 1, now, -1)
         assertEquals(setOf(now - 1, now), pruneCommunityReplyTimestamps(values, now))

@@ -56,7 +56,11 @@ object CommunitySessionStore {
     fun webViewCredentials(domain: String): CommunityCredentials? {
         CommunitySite.requireDomain(domain)
         val cookie = CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()
-        val parsed = parseCookieHeader(cookie)
+        return webViewCredentialsFromCookieHeader(cookie)
+    }
+
+    internal fun webViewCredentialsFromCookieHeader(cookieHeader: String): CommunityCredentials? {
+        val parsed = parseCookieHeader(cookieHeader)
         val sid = parsed["bbs_sid"].orEmpty()
         val token = parsed["bbs_token"].orEmpty()
         return CommunityCredentials(sid, token).takeIf { it.isValid && validCookieValue(sid) && validCookieValue(token) }
@@ -101,6 +105,29 @@ object CommunitySessionStore {
                     .commit()
             ) return null
             return 0L
+        }
+    }
+
+    fun hasReplyAttempt(domain: String, tid: String): Boolean {
+        CommunitySite.requireDomain(domain)
+        require(tid.matches(Regex("[0-9]{1,20}")))
+        return tid in prefs.getStringSet("reply_attempts", emptySet()).orEmpty()
+    }
+
+    /** Explicit user recovery clears one post reservation while preserving all daily timestamps. */
+    fun resetReplyAttempt(domain: String, tid: String): Boolean {
+        CommunitySite.requireDomain(domain)
+        require(tid.matches(Regex("[0-9]{1,20}")))
+        synchronized(lock) {
+            val key = "reply_attempts"
+            val attempted = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
+            if (tid !in attempted) return true
+            val reset = resetCommunityReplyAttempt(
+                CommunityReplyLedger(attempted, prefs.getStringSet("reply_timestamps", emptySet()).orEmpty()
+                    .mapNotNull { it.toLongOrNull() }.toSet()),
+                tid,
+            )
+            return prefs.edit().putStringSet(key, reset.attempted).commit()
         }
     }
 

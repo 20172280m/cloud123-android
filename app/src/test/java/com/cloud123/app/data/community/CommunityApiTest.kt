@@ -82,6 +82,19 @@ class CommunityApiTest {
         assertTrue(thread.shareLink.orEmpty().contains("123456"))
     }
 
+    @Test fun duplicateThreadIdsAreRemovedFromSearchResults() {
+        val html = """
+            <ul>
+              <li class="media thread" data-tid="123"><a href="?thread-123.htm">第一行</a></li>
+              <li class="media thread" data-tid="123"><a href="?thread-123.htm">重复行</a></li>
+              <li class="media thread" data-tid="456"><a href="?thread-456.htm">另一帖</a></li>
+            </ul>
+        """.trimIndent()
+        val posts = parseCommunitySearchHtml(html)
+        assertEquals(listOf("123", "456"), posts.map { it.id })
+        assertEquals("第一行", posts.first().title)
+    }
+
     @Test fun searchResultsAreDeduplicatedByThreadId() {
         val row = """<li class="media thread" data-tid="7"><a href="?thread-7.htm">标题</a></li>"""
         val posts = parseCommunitySearchHtml("<ul>$row$row</ul>")

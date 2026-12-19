@@ -44,7 +44,6 @@ fun CommunityLoginDialog(
     domain: String,
     onDismiss: () -> Unit,
     onLoggedIn: (CommunityCredentials) -> Unit,
-    onValidationFailed: () -> Unit,
 ) {
     CommunitySite.requireDomain(domain)
     var webView by remember(domain) { mutableStateOf<WebView?>(null) }
@@ -56,25 +55,25 @@ fun CommunityLoginDialog(
         if (!checking) scope.launch {
             checking = true
             hint = "正在向社区服务器验证登录状态…"
-            val candidate = runCatching { CommunitySessionStore.webViewCredentials(domain) }.getOrNull()
-            val valid = candidate != null && runCatching { CommunityApi.isLoggedIn(domain, candidate) }.getOrDefault(false)
-            if (valid && candidate != null) {
-                // saveWebViewCookies returns null when the cookie pair is not
-                // persistable; that is a failure, not a successful login.
-                val saved = runCatching {
-                    CommunitySessionStore.saveWebViewCookies(domain, CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty())
-                }.getOrNull()
-                if (saved != null) {
+            val cookieHeader = runCatching {
+                CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()
+            }.getOrDefault("")
+            val candidate = CommunitySessionStore.webViewCredentialsFromCookieHeader(cookieHeader)
+            when (val result = verifyAndSaveCommunityLogin(
+                candidate = candidate,
+                verify = { CommunityApi.isLoggedIn(domain, it) },
+                save = { CommunitySessionStore.saveWebViewCookies(domain, cookieHeader) },
+            )) {
+                is CommunityLoginCaptureResult.Saved -> {
                     hint = "登录状态已验证并保存"
-                    onLoggedIn(saved)
-                } else {
-                    hint = "登录状态保存失败，请重试"
+                    onLoggedIn(result.credentials)
                 }
-            } else {
-                // Auto-validation failure must not clear the stored session or
-                // the WebView cookies; the user may just not have logged in yet.
-                onValidationFailed()
-                hint = if (candidate == null) "尚未检测到有效社区 Cookie，请完成登录后再检查" else "服务器未确认登录，原登录状态已保留，请在此页面重新登录后重试"
+                CommunityLoginCaptureResult.MissingCookies ->
+                    hint = "尚未检测到有效社区 Cookie，请完成登录后再检查。已有登录状态保持不变"
+                CommunityLoginCaptureResult.ServerRejected ->
+                    hint = "服务器暂未确认登录，请完成登录后重试。已有登录状态保持不变"
+                CommunityLoginCaptureResult.SaveFailed ->
+                    hint = "登录状态保存失败，请重试。已有登录状态保持不变"
             }
             checking = false
         }

@@ -5,6 +5,8 @@ const MIN_REPORTS = 2;
 const STATUS_RATE_LIMIT_PER_MINUTE = 120;
 const MUTATION_RATE_LIMIT_PER_MINUTE = 30;
 const REPORT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const ALIVE_CONFIRMATION_WINDOW_MS = 60 * 60 * 1000;
+const MIN_ALIVE_CONFIRMATIONS = 2;
 const TID_PATTERN = /^[0-9]{1,20}$/;
 const LINK_HASH_PATTERN = /^[a-f0-9]{64}$/;
 const LINK_HASH_PREFIX_PATTERN = /^[a-f0-9]{16}$/;
@@ -104,6 +106,8 @@ async function cleanupExpiredRows(db, now) {
   const cutoff = now - REPORT_WINDOW_MS;
   const oldMinute = Math.floor(now / 60_000) - 2;
   await db.prepare('DELETE FROM reports WHERE created_at < ?').bind(cutoff).run();
+  await db.prepare('DELETE FROM alive_confirmations WHERE created_at < ?')
+    .bind(now - ALIVE_CONFIRMATION_WINDOW_MS).run();
   await db.prepare('DELETE FROM rate_limits WHERE minute_bucket < ?').bind(oldMinute).run();
 }
 
@@ -157,10 +161,26 @@ async function report(db, ipHash, body, now) {
   return { ok: true, reports: Number(row?.reports ?? 0) };
 }
 
-async function alive(db, body) {
+async function alive(db, ipHash, body, now) {
+  await db.prepare(`
+    INSERT OR IGNORE INTO alive_confirmations (tid, link_hash, ip_hash, created_at)
+    VALUES (?, ?, ?, ?)
+  `).bind(body.tid, body.linkHashPrefix, ipHash, now).run();
+  const row = await db.prepare(`
+    SELECT COUNT(DISTINCT ip_hash) AS confirmations
+    FROM alive_confirmations
+    WHERE tid = ? AND link_hash = ? AND created_at >= ?
+  `).bind(body.tid, body.linkHashPrefix, now - ALIVE_CONFIRMATION_WINDOW_MS).first();
+  const confirmations = Number(row?.confirmations ?? 0);
+  if (confirmations < MIN_ALIVE_CONFIRMATIONS) {
+    return { ok: true, cleared: false, confirmations };
+  }
+
   const result = await db.prepare('DELETE FROM reports WHERE tid = ? AND substr(link_hash, 1, 16) = ?')
     .bind(body.tid, body.linkHashPrefix).run();
-  return { ok: true, cleared: Number(result.meta?.changes ?? 0) > 0 };
+  await db.prepare('DELETE FROM alive_confirmations WHERE tid = ? AND link_hash = ?')
+    .bind(body.tid, body.linkHashPrefix).run();
+  return { ok: true, cleared: Number(result.meta?.changes ?? 0) > 0, confirmations };
 }
 
 function validateBody(path, body) {
@@ -210,7 +230,7 @@ export default {
       await cleanupExpiredRows(env.DB, now);
       if (path === '/v1/status') return jsonResponse(await status(env.DB, body.tids, now));
       if (path === '/v1/report') return jsonResponse(await report(env.DB, ipHash, body, now));
-      return jsonResponse(await alive(env.DB, body));
+      return jsonResponse(await alive(env.DB, ipHash, body, now));
     } catch {
       return jsonResponse({ error: 'service_unavailable' }, 503);
     }

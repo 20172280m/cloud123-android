@@ -6,6 +6,7 @@ class FakeD1 {
   constructor() {
     this.reports = [];
     this.rateLimits = new Map();
+    this.aliveConfirmations = [];
     this.statements = [];
   }
 
@@ -34,6 +35,11 @@ class FakeStatement {
       const requests = (this.db.rateLimits.get(key) ?? 0) + 1;
       this.db.rateLimits.set(key, requests);
       return { requests };
+    }
+    if (this.sql.includes('FROM alive_confirmations')) {
+      const [tid, linkHash, cutoff] = this.values;
+      const rows = this.db.aliveConfirmations.filter((row) => row.tid === tid && row.linkHash === linkHash && row.createdAt >= cutoff);
+      return { confirmations: new Set(rows.map((row) => row.ipHash)).size };
     }
     if (this.sql.includes('COUNT(DISTINCT ip_hash)')) {
       const [tid, linkHash, cutoff] = this.values;
@@ -72,6 +78,11 @@ class FakeStatement {
       this.db.reports = this.db.reports.filter((row) => row.createdAt >= cutoff);
       return { meta: { changes: 0 } };
     }
+    if (this.sql.includes('DELETE FROM alive_confirmations WHERE created_at <')) {
+      const [cutoff] = this.values;
+      this.db.aliveConfirmations = this.db.aliveConfirmations.filter((row) => row.createdAt >= cutoff);
+      return { meta: { changes: 0 } };
+    }
     if (this.sql.includes('DELETE FROM rate_limits WHERE minute_bucket <')) {
       const [cutoff] = this.values;
       for (const key of this.db.rateLimits.keys()) {
@@ -79,11 +90,23 @@ class FakeStatement {
       }
       return { meta: { changes: 0 } };
     }
+    if (this.sql.includes('DELETE FROM alive_confirmations WHERE tid = ? AND link_hash = ?')) {
+      const [tid, linkHash] = this.values;
+      const before = this.db.aliveConfirmations.length;
+      this.db.aliveConfirmations = this.db.aliveConfirmations.filter((row) => row.tid !== tid || row.linkHash !== linkHash);
+      return { meta: { changes: before - this.db.aliveConfirmations.length } };
+    }
     if (this.sql.includes('DELETE FROM reports WHERE tid = ? AND substr(link_hash, 1, 16) = ?')) {
       const [tid, linkHashPrefix] = this.values;
       const before = this.db.reports.length;
       this.db.reports = this.db.reports.filter((row) => row.tid !== tid || row.linkHash.slice(0, 16) !== linkHashPrefix);
       return { meta: { changes: before - this.db.reports.length } };
+    }
+    if (this.sql.includes('INTO alive_confirmations')) {
+      const [tid, linkHash, ipHash, createdAt] = this.values;
+      const exists = this.db.aliveConfirmations.some((row) => row.tid === tid && row.linkHash === linkHash && row.ipHash === ipHash);
+      if (!exists) this.db.aliveConfirmations.push({ tid, linkHash, ipHash, createdAt });
+      return { meta: { changes: exists ? 0 : 1 } };
     }
     if (this.sql.includes('INTO reports')) {
       const [tid, linkHash, ipHash, day, errorType, appVersion, createdAt] = this.values;
@@ -174,16 +197,63 @@ test('status keeps separate share hashes for the same thread after two distinct 
   assert.ok(items.every((item) => !('linkHash' in item)));
 });
 
-test('alive clears only the exact thread and link hash prefix', async () => {
+test('alive clears only an exact thread and hash prefix after two distinct IP confirmations', async () => {
   const env = makeEnv();
   for (const [tid, hash] of [['123', linkHash], ['456', linkHash], ['123', 'b'.repeat(64)]]) {
     await worker.fetch(request('/v1/report', { tid, linkHash: hash, errorType: 'deleted', appVersion: '1.1.33' }, `${tid}-${hash[0]}`), env);
   }
-  const response = await worker.fetch(request('/v1/alive', { tid: '123', linkHashPrefix: linkHash.slice(0, 16) }), env);
-  assert.deepEqual(await json(response), { ok: true, cleared: true });
+
+  const linkHashPrefix = linkHash.slice(0, 16);
+  const first = await worker.fetch(request('/v1/alive', { tid: '123', linkHashPrefix }, '198.51.100.1'), env);
+  assert.deepEqual(await json(first), { ok: true, cleared: false, confirmations: 1 });
+  assert.equal(env.DB.reports.length, 3);
+  assert.equal(env.DB.aliveConfirmations.length, 1);
+  assert.equal(env.DB.aliveConfirmations[0].linkHash, linkHashPrefix);
+  assert.match(env.DB.aliveConfirmations[0].ipHash, /^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(env.DB.aliveConfirmations).includes('198.51.100.1'), false);
+
+  const sameIp = await worker.fetch(request('/v1/alive', { tid: '123', linkHashPrefix }, '198.51.100.1'), env);
+  assert.deepEqual(await json(sameIp), { ok: true, cleared: false, confirmations: 1 });
+  assert.equal(env.DB.aliveConfirmations.length, 1);
+
+  const otherThread = await worker.fetch(request('/v1/alive', { tid: '456', linkHashPrefix }, '198.51.100.2'), env);
+  assert.deepEqual(await json(otherThread), { ok: true, cleared: false, confirmations: 1 });
+  assert.equal(env.DB.reports.length, 3);
+
+  const secondIp = await worker.fetch(request('/v1/alive', { tid: '123', linkHashPrefix }, '198.51.100.3'), env);
+  assert.deepEqual(await json(secondIp), { ok: true, cleared: true, confirmations: 2 });
   assert.equal(env.DB.reports.length, 2);
   assert.ok(env.DB.reports.some((row) => row.tid === '123' && row.linkHash === 'b'.repeat(64)));
   assert.ok(env.DB.reports.some((row) => row.tid === '456'));
+  assert.ok(!env.DB.aliveConfirmations.some((row) => row.tid === '123' && row.linkHash === linkHash));
+});
+
+test('alive confirmations expire after one hour and cannot be combined with a new vote', async () => {
+  const env = makeEnv();
+  const now = Date.now();
+  const linkHashPrefix = linkHash.slice(0, 16);
+  env.DB.aliveConfirmations.push({
+    tid: '123', linkHash: linkHashPrefix, ipHash: 'a'.repeat(64), createdAt: now - 60 * 60 * 1000 - 1,
+  });
+  env.DB.reports.push({
+    tid: '123', linkHash, ipHash: 'b'.repeat(64), day: '2026-12-18',
+    errorType: 'deleted', appVersion: '1.1.33', createdAt: now,
+  });
+
+  const response = await worker.fetch(request('/v1/alive', { tid: '123', linkHashPrefix }, '203.0.113.8'), env);
+
+  assert.deepEqual(await json(response), { ok: true, cleared: false, confirmations: 1 });
+  assert.equal(env.DB.reports.length, 1);
+  assert.equal(env.DB.aliveConfirmations.length, 1);
+  assert.equal(env.DB.aliveConfirmations[0].createdAt >= now - 60 * 60 * 1000, true);
+});
+
+test('does not emit permissive CORS headers', async () => {
+  const env = makeEnv();
+  const response = await worker.fetch(request('/v1/status', { tids: ['123'] }), env);
+  const options = await worker.fetch(new Request('https://worker.test/v1/status', { method: 'OPTIONS' }), env);
+  assert.deepEqual([...response.headers.keys()].filter((name) => name.toLowerCase().startsWith('access-control-')), []);
+  assert.deepEqual([...options.headers.keys()].filter((name) => name.toLowerCase().startsWith('access-control-')), []);
 });
 
 test('validates methods, IDs, hashes, error types, count limits, and bounded request bodies', async () => {
@@ -252,12 +322,16 @@ test('expired rate-limit buckets from every scope are cleaned during requests', 
   const env = makeEnv();
   env.DB.rateLimits.set('old-status:status:1', 1);
   env.DB.rateLimits.set('old-mutation:mutation:1', 1);
+  env.DB.aliveConfirmations.push({
+    tid: '123', linkHash, ipHash: 'a'.repeat(64), createdAt: Date.now() - 60 * 60 * 1000 - 1,
+  });
 
   const response = await worker.fetch(request('/v1/status', { tids: ['123'] }), env);
 
   assert.equal(response.status, 200);
   assert.equal(env.DB.rateLimits.has('old-status:status:1'), false);
   assert.equal(env.DB.rateLimits.has('old-mutation:mutation:1'), false);
+  assert.equal(env.DB.aliveConfirmations.length, 0);
 });
 
 test('rejects requests without Cloudflare client IP metadata', async () => {

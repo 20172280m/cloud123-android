@@ -192,6 +192,9 @@ object CommunityDeadLinkApi {
         return response.stringValue("ok") == "true" && response.stringValue("cleared") == "true"
     }
 
+    suspend fun reportAliveHash(tid: String, linkHash: String): Boolean =
+        reportAliveHashPrefix(tid, if (linkHash.length == 64) communityLinkHashPrefix(linkHash) else linkHash)
+
     private suspend fun post(path: String, payload: JsonObject): JsonObject? {
         if (COMMUNITY_DEAD_LINK_WORKER_URL.isBlank()) {
             currentCoroutineContext().ensureActive()
@@ -219,23 +222,40 @@ object CommunityDeadLinkApi {
     }
 }
 
+internal data class CommunityDeadLinkTransferContext(
+    val tid: String,
+    val replacedLinkHashes: Set<String>,
+)
+
+internal fun shouldReportDeadLinkFromDirectory(parentId: Long): Boolean = parentId == 0L
+
 /** Ephemeral hand-off between community transfer and the shared-link screen; never persisted. */
 object CommunityDeadLinkContext {
-    private data class Pending(val tid: String, val linkHash: String, val expiresAt: Long)
+    private data class Pending(
+        val tid: String,
+        val linkHash: String,
+        val replacedLinkHashes: Set<String>,
+        val expiresAt: Long,
+    )
     private var pending: Pending? = null
 
     @Synchronized
-    fun remember(tid: String, shareKey: String) {
+    fun remember(tid: String, shareKey: String, replacedLinkHashes: Set<String> = emptySet()) {
         if (runCatching { normalizeCommunityDeadLinkTids(listOf(tid)) }.isFailure) return
         val hash = runCatching { shareKeyHash(shareKey) }.getOrNull() ?: return
-        pending = Pending(tid, hash, System.currentTimeMillis() + 2 * 60 * 1000)
+        val replaced = replacedLinkHashes
+            .map { if (it.matches(Regex("[a-f0-9]{64}"))) communityLinkHashPrefix(it) else it }
+            .filter { it.matches(Regex("[a-f0-9]{16}")) && it != communityLinkHashPrefix(hash) }
+            .take(MAX_COMMUNITY_DEAD_LINK_TIDS)
+            .toSet()
+        pending = Pending(tid, hash, replaced, System.currentTimeMillis() + 2 * 60 * 1000)
     }
 
     @Synchronized
-    fun consume(linkHash: String): String? {
+    internal fun consume(linkHash: String): CommunityDeadLinkTransferContext? {
         val current = pending
         pending = null
         if (current == null || current.expiresAt < System.currentTimeMillis() || current.linkHash != linkHash) return null
-        return current.tid
+        return CommunityDeadLinkTransferContext(current.tid, current.replacedLinkHashes)
     }
 }
