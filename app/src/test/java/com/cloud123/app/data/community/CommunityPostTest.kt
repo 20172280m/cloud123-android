@@ -168,11 +168,16 @@ class CommunityPostTest {
                 CommunityMediaType.ANIME,
             ),
         )
-        assertFalse(communityGenerateTags(
+        assertTrue(communityGenerateTags(
             CommunityPostMetadata(countries = listOf("JP")),
             CommunityVideoInfo("1080p", "web-dl"),
             CommunityMediaType.TV,
         ).contains(109))
+        assertTrue(communityGenerateTags(
+            CommunityPostMetadata(countries = listOf("JP"), status = "Released"),
+            CommunityVideoInfo("2160p", "web-dl"),
+            CommunityMediaType.ANIME,
+        ).contains(111))
     }
 
     @Test fun regionAndQualityMappingsHaveSafeFallbacks() {
