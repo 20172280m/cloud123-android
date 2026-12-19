@@ -64,5 +64,7 @@
 ### 发布新版本
 
 1. 修改 `app/build.gradle.kts` 中的 `versionCode` 和 `versionName`，并在 `CHANGELOG.md` 中补充对应版本的更新内容后提交代码。
-2. 创建并推送对应的 `v版本号` 标签（例如 `v1.2.0`）。
-3. 配置好仓库签名 Secrets（`KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`）后，GitHub Actions 的 `Build Release` 工作流会自动构建签名 APK、生成含版本号/SHA-256/更新日志的 `update.json` 并发布到 GitHub Release。
+2. 创建并推送对应的 `v版本号` 标签（例如 `v1.2.0`），或在 GitHub Actions 手动运行 `Build Release`。
+3. GitHub Actions 会自动构建可直接安装的 APK 并生成 `update.json` 发布到 GitHub Release：
+   - 配置好签名 Secrets（`KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`）时，构建正式签名 `123cloud-<version>.apk`；
+   - 未配置签名 Secrets 时，自动降级构建可直接安装的 `123cloud-<version>-debug.apk`。

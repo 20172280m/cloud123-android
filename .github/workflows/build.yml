@@ -38,20 +38,27 @@ jobs:
           "$SDKMANAGER" "platforms;android-37.2" "build-tools;37.0.0" || "$SDKMANAGER" "platforms;android-37" "build-tools;37.0.0"
           "$SDKMANAGER" --list_installed | head -50
 
-      - name: Decode signing keystore
+      - name: Configure signing mode
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > keys.keystore
-          {
-            echo "storeFile=keys.keystore"
-            echo "storePassword=$KEYSTORE_PASSWORD"
-            echo "keyAlias=$KEY_ALIAS"
-            echo "keyPassword=$KEY_PASSWORD"
-          } > keystore.properties
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > keys.keystore
+            {
+              echo "storeFile=keys.keystore"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASSWORD"
+            } > keystore.properties
+            echo "SIGN_MODE=release" >> "$GITHUB_ENV"
+            echo "Configured formal release signing."
+          else
+            echo "SIGN_MODE=debug" >> "$GITHUB_ENV"
+            echo "Signing secrets not configured; falling back to installable debug APK."
+          fi
 
       - name: Read app version
         run: |
@@ -60,18 +67,28 @@ jobs:
           test -n "$VERSION_NAME" && test -n "$VERSION_CODE"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "APK_NAME=123cloud-$VERSION_NAME.apk" >> "$GITHUB_ENV"
+          if [ "$SIGN_MODE" = "release" ]; then
+            echo "APK_NAME=123cloud-$VERSION_NAME.apk" >> "$GITHUB_ENV"
+            echo "APK_SOURCE=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+          else
+            echo "APK_NAME=123cloud-$VERSION_NAME-debug.apk" >> "$GITHUB_ENV"
+            echo "APK_SOURCE=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+          fi
           echo "RELEASE_TAG=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_ENV"
 
-      - name: Build release APK
+      - name: Build APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon -x lintVitalRelease --console=plain
+          if [ "$SIGN_MODE" = "release" ]; then
+            ./gradlew assembleRelease --no-daemon -x lintVitalRelease --console=plain
+          else
+            ./gradlew assembleDebug --no-daemon --console=plain
+          fi
 
       - name: Prepare release files and update manifest
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/$APK_NAME"
+          cp "$APK_SOURCE" "dist/$APK_NAME"
           SHA256=$(sha256sum "dist/$APK_NAME" | cut -d' ' -f1)
           SIZE=$(stat -c '%s' "dist/$APK_NAME")
           python3 - <<'PY' "$VERSION_CODE" "$VERSION_NAME" "$RELEASE_TAG" "$APK_NAME" "$SHA256" "$SIZE"
@@ -124,8 +141,14 @@ jobs:
           git rev-parse -q --verify "refs/tags/$RELEASE_TAG" > /dev/null && TARGET="$RELEASE_TAG"
           PREV_TAG=$(git describe --tags --abbrev=0 "$TARGET^" 2>/dev/null || true)
           {
+            echo "> 基于 [ssabv/cloud123-android](https://github.com/ssabv/cloud123-android)（\`v1.1.33\`）二次开发，光鸭协议部分参考 [ngfchl/guangya_flutter](https://github.com/ngfchl/guangya_flutter)。"
+            echo
             if [ -s dist/changelog_section.md ]; then
               cat dist/changelog_section.md
+              echo
+            fi
+            if [ "$SIGN_MODE" = "debug" ]; then
+              echo "> 注意：本次安装包在未配置正式签名 Secrets 的状态下由 GitHub Actions 自动降级为 Debug 签名构建，可直接安装使用；后续如启用正式签名证书需先备份并卸载重装。"
               echo
             fi
             echo "## 提交记录"
