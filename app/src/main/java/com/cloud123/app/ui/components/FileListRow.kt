@@ -118,9 +118,9 @@ fun FileListRow(
 @Composable
 fun SelectionCheck(
     selected: Boolean,
-    onClick: () -> Unit,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
     Box(modifier.size(Control.touch), contentAlignment = Alignment.Center) {
         Checkbox(state = ToggleableState(selected), onClick = onClick, enabled = enabled)
