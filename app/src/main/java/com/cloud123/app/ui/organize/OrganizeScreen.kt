@@ -6608,8 +6608,10 @@ internal suspend fun matchTmdb(
                 seasonDates = details.seasons.associate { it.number to it.airDate },
                 year = resultYear,
                 detailsAvailable = true,
-                exactTitleMatch = hasExactOrganizeTitleMatch(query, titles) ||
-                    hasExactOrganizeTitleMatch(candidate.searchQuery, titles),
+                // Only the full original query counts as exact: subset search queries
+                // drop digits/other-language parts (e.g. 「进击的巨人2」→「进击的巨人」),
+                // so a subset exact hit must not auto-select a sequel onto the first work.
+                exactTitleMatch = hasExactOrganizeTitleMatch(query, titles),
             )
         }
     }

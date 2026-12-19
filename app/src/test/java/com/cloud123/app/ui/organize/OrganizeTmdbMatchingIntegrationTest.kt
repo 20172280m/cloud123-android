@@ -104,6 +104,27 @@ class OrganizeTmdbMatchingIntegrationTest {
     }
 
     @Test
+    fun subsetQueryExactHitDoesNotAutoSelectSequelOntoFirstWork() = runBlocking {
+        // 「进击的巨人2」的中文子集查询是「进击的巨人」，子集精确命中不能自动勾选到第一部。
+        val lookup = FakeLookup(
+            results = mapOf("tv" to listOf(match(1, "进击的巨人", "tv", "2013"))),
+            detailsById = mapOf(1 to details(1, "进击的巨人", "tv", "2013")),
+        )
+
+        val found = matchTmdb(
+            apiKey = "test",
+            query = "进击的巨人2",
+            year = "",
+            expectedType = "tv",
+            lookup = lookup,
+        )
+
+        assertEquals(1, found?.id)
+        assertFalse(found?.exactTitleMatch == true)
+        assertFalse(found?.autoSelectable == true)
+    }
+
+    @Test
     fun detailsYearIsUsedForFinalAutomaticSelection() = runBlocking {
         val lookup = FakeLookup(
             results = mapOf("movie" to listOf(match(1, "Shared Title", "movie", "2021"))),
