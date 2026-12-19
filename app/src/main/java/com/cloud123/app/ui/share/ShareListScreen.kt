@@ -415,33 +415,33 @@ fun ShareListScreen(onClose: () -> Unit) {
                     Text("确定取消「${record.shareName}」吗？取消后分享链接立即失效，该操作不可恢复。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
-                            text = "保留",
-                            onClick = { pending = null },
-                            enabled = !state.busy,
-                            colors = ButtonDefaults.textButtonColors(),
-                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            minWidth = 0.dp,
-                        )
-                    }
-                    Box(Modifier.weight(1f)) {
-                        Button(
-                            onClick = {
-                                vm.cancel(record) { result ->
-                                    if (result.isSuccess) {
-                                        pending = null
-                                        Toast.makeText(context, "已取消分享，链接立即失效", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(context, result.exceptionOrNull()?.message ?: "取消分享失败", Toast.LENGTH_SHORT).show()
-                                    }
+                    TextButton(
+                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                        text = "保留",
+                        onClick = { pending = null },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.textButtonColors(),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        minWidth = 0.dp,
+                        minHeight = Control.buttonHeight,
+                    )
+                    Button(
+                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                        onClick = {
+                            vm.cancel(record) { result ->
+                                if (result.isSuccess) {
+                                    pending = null
+                                    Toast.makeText(context, "已取消分享，链接立即失效", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, result.exceptionOrNull()?.message ?: "取消分享失败", Toast.LENGTH_SHORT).show()
                                 }
-                            },
-                            enabled = !state.busy,
-                            colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
-                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        ) { Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary) }
-                    }
+                            }
+                        },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
+                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        minHeight = Control.buttonHeight,
+                    ) { Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary) }
                 }
             }
         }
@@ -458,34 +458,34 @@ fun ShareListScreen(onClose: () -> Unit) {
                     Text("确定取消已选的 ${state.selectedIds.size} 个分享吗？取消后分享链接立即失效，该操作不可恢复。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
-                            text = "保留",
-                            onClick = { confirmBatch = false },
-                            enabled = !state.busy,
-                            colors = ButtonDefaults.textButtonColors(),
-                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            minWidth = 0.dp,
-                        )
-                    }
-                    Box(Modifier.weight(1f)) {
-                        Button(
-                            onClick = {
-                                vm.cancelSelected { cancelled, error ->
-                                    confirmBatch = false
-                                    val message = if (error == null) {
-                                        "已取消 $cancelled 个分享"
-                                    } else {
-                                        "已取消 $cancelled 个，随后失败：$error"
-                                    }
-                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    TextButton(
+                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                        text = "保留",
+                        onClick = { confirmBatch = false },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.textButtonColors(),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        minWidth = 0.dp,
+                        minHeight = Control.buttonHeight,
+                    )
+                    Button(
+                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                        onClick = {
+                            vm.cancelSelected { cancelled, error ->
+                                confirmBatch = false
+                                val message = if (error == null) {
+                                    "已取消 $cancelled 个分享"
+                                } else {
+                                    "已取消 $cancelled 个，随后失败：$error"
                                 }
-                            },
-                            enabled = !state.busy,
-                            colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
-                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        ) { Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary) }
-                    }
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
+                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        minHeight = Control.buttonHeight,
+                    ) { Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary) }
                 }
             }
         }
