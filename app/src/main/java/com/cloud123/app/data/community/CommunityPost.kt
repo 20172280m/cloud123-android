@@ -191,7 +191,7 @@ private fun communityStatusTag(status: String, mediaType: CommunityMediaType): I
     val statuses = when (mediaType) {
         CommunityMediaType.TV -> listOf("ended" to 109, "canceled" to 109, "returning series" to 110, "planned" to 110, "in production" to 110)
         CommunityMediaType.MOVIE -> listOf("released" to 109, "post production" to 110, "in production" to 110)
-        CommunityMediaType.ANIME -> listOf("ended" to 111, "canceled" to 111, "returning series" to 112, "planned" to 112, "in production" to 112)
+        CommunityMediaType.ANIME -> listOf("released" to 111, "ended" to 111, "canceled" to 111, "returning series" to 112, "planned" to 112, "in production" to 112)
     }
     return statuses.firstOrNull { (key, _) -> normalized == key || key in normalized }?.second
 }
@@ -278,7 +278,7 @@ internal fun communityGenerateTags(
         add(communitySourceTag(videoInfo.source, mediaType))
         addAll(fixedTagIds)
         add(communityGenreTag(metadata.genres, mediaType))
-        if (mediaType != CommunityMediaType.MOVIE) communityStatusTag(metadata.status, mediaType)?.let(::add)
+        if (mediaType != CommunityMediaType.MOVIE) add(communityStatusTag(metadata.status, mediaType) ?: if (mediaType == CommunityMediaType.ANIME) 111 else 109)
     }
 }
 
