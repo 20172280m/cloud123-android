@@ -900,7 +900,10 @@ internal fun ShareDetailContent(
                 Text("共 ${record.fileCount} 个文件", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 if (!record.expired && record.fileCount == 1 && record.fileIds.size == 1 &&
                     com.cloud123.app.data.zy.ZyDraft.tmdb(record.shareName).isNotEmpty()) {
-                    com.cloud123.app.ui.community.CommunitySubmitEntry(record.fileIds.single(), record.url)
+                    Row {
+                        com.cloud123.app.ui.zy.SubmitEntry(record.fileIds.single(), record.url)
+                        com.cloud123.app.ui.community.CommunitySubmitEntry(record.fileIds.single(), record.url)
+                    }
                 }
             }
             Spacer(Modifier.height(Space.sm))
