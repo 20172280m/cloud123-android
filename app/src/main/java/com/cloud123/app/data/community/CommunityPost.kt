@@ -404,10 +404,5 @@ internal fun communityThreadMessageHtml(messageHtml: String, shareUrl: String): 
         "分享链接必须以 http:// 或 https:// 开头"
     }
     val escapedUrl = url.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
-    return """$messageHtml
-<p>&nbsp;[ttreply]
-  <a href="$escapedUrl" target="_blank" rel="noopener">
-    <span style="color: #0070c0;">$escapedUrl</span>
-  </a>
-[/ttreply]</p>"""
+    return "$messageHtml\n<p>[ttreply] $escapedUrl [/ttreply]</p>"
 }
