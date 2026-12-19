@@ -832,7 +832,8 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
                 modifier = Modifier.weight(1f).height(Control.buttonHeight),
                 enabled = !state.busy && state.selectedIds.isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
-                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                insideMargin = PaddingValues(horizontal = 12.dp),
+                minHeight = Control.buttonHeight,
             ) {
                 Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary, fontSize = FontSize.body)
             }
@@ -841,7 +842,8 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
                 modifier = Modifier.weight(1f).height(Control.buttonHeight),
                 enabled = !state.busy && state.selectedIds.isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.tertiaryContainer),
-                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                insideMargin = PaddingValues(horizontal = 12.dp),
+                minHeight = Control.buttonHeight,
             ) {
                 Text("复制口令", color = MiuixTheme.colorScheme.primary, fontSize = FontSize.body)
             }
@@ -898,7 +900,7 @@ internal fun ShareDetailContent(
                 Text("共 ${record.fileCount} 个文件", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 if (!record.expired && record.fileCount == 1 && record.fileIds.size == 1 &&
                     com.cloud123.app.data.zy.ZyDraft.tmdb(record.shareName).isNotEmpty()) {
-                    com.cloud123.app.ui.zy.SubmitEntry(record.fileIds.single(), record.url)
+                    com.cloud123.app.ui.community.CommunitySubmitEntry(record.fileIds.single(), record.url)
                 }
             }
             Spacer(Modifier.height(Space.sm))
@@ -933,7 +935,8 @@ internal fun ShareDetailContent(
                     modifier = Modifier.weight(1f).height(Control.buttonHeight),
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    insideMargin = PaddingValues(horizontal = 12.dp),
+                    minHeight = Control.buttonHeight,
                 ) {
                     Text(if (busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary, fontSize = FontSize.body)
                 }
@@ -942,7 +945,8 @@ internal fun ShareDetailContent(
                     modifier = Modifier.weight(1f).height(Control.buttonHeight),
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColorsPrimary(),
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    insideMargin = PaddingValues(horizontal = 12.dp),
+                    minHeight = Control.buttonHeight,
                 ) {
                     Text("复制口令", color = MiuixTheme.colorScheme.onPrimary, fontSize = FontSize.body)
                 }

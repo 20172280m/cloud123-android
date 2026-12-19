@@ -257,7 +257,7 @@ internal fun ColumnScope.ShareSheetContent(
                     }
                     Spacer(Modifier.height(2.dp))
                     files.firstOrNull { it.id == item.fileId && com.cloud123.app.ui.zy.canSubmit(it) }?.let { folder ->
-                        com.cloud123.app.ui.zy.SubmitEntry(folder.id, item.url, folder)
+                        com.cloud123.app.ui.community.CommunitySubmitEntry(folder.id, item.url, folder)
                     }
                     SelectionContainer {
                         Text(

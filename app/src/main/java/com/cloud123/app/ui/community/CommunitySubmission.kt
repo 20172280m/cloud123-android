@@ -3,6 +3,7 @@ package com.cloud123.app.ui.community
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,7 +56,20 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.Locale
 
 @Composable
-internal fun CommunitySubmission(fileId: String, original: PanFile?, close: () -> Unit) {
+internal fun CommunitySubmitEntry(fileId: String, link: String, file: PanFile? = null) {
+    var show by remember(fileId, link) { mutableStateOf(false) }
+    TextButton(
+        text = "投稿到社区",
+        onClick = { show = true },
+        colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        minWidth = 0.dp,
+    )
+    if (show) CommunitySubmission(fileId, file, link) { show = false }
+}
+
+@Composable
+internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink: String = "", close: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val domain = remember { CommunitySessionStore.currentDomain() }
@@ -108,6 +122,7 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, close: () -
                 countries = listOf(tmdb.originCountries, tmdb.productionCountries)
                     .filter(String::isNotBlank).joinToString(",")
                     .split(',').map(String::trim).filter(String::isNotBlank),
+                shareUrl = initialLink,
             )
             videoInfo = CommunityVideoInfo(
                 resolution = prepared.resolutions.firstOrNull().orEmpty(),
