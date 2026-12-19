@@ -74,19 +74,40 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "dist/$APK_NAME"
           SHA256=$(sha256sum "dist/$APK_NAME" | cut -d' ' -f1)
           SIZE=$(stat -c '%s' "dist/$APK_NAME")
-          cat > dist/update.json <<EOF
-          {
-            "versionCode": $VERSION_CODE,
-            "versionName": "$VERSION_NAME",
-            "tag": "$RELEASE_TAG",
-            "asset": "$APK_NAME",
-            "sha256": "$SHA256",
-            "size": $SIZE,
-            "changelog": [
-              "123 云盘 Android 客户端 $VERSION_NAME"
-            ]
+          python3 - <<'PY' "$VERSION_CODE" "$VERSION_NAME" "$RELEASE_TAG" "$APK_NAME" "$SHA256" "$SIZE"
+          import json, os, re, sys
+
+          version_code, version_name, tag, asset, sha256, size = sys.argv[1:7]
+          notes_lines = []
+          section_body = ""
+          if os.path.isfile("CHANGELOG.md"):
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+              m = re.search(rf"(?ms)^##\s+v?{re.escape(version_name)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)", text)
+              if m:
+                  section_body = m.group(1).strip()
+                  for line in section_body.splitlines():
+                      s = line.strip()
+                      if s.startswith("- "):
+                          item = re.sub(r"\*\*(.+?)\*\*", r"\1", s[2:].strip())
+                          item = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", item)
+                          notes_lines.append(item[:480])
+          if not notes_lines:
+              notes_lines = [f"123 & 光鸭云盘客户端 {version_name}"]
+          manifest = {
+              "versionCode": int(version_code),
+              "versionName": version_name,
+              "tag": tag,
+              "asset": asset,
+              "sha256": sha256,
+              "size": int(size),
+              "changelog": notes_lines[:32],
           }
-          EOF
+          with open("dist/update.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          with open("dist/changelog_section.md", "w", encoding="utf-8") as f:
+              f.write(section_body)
+          PY
           cat dist/update.json
           ls -lh dist/
 
@@ -103,7 +124,11 @@ jobs:
           git rev-parse -q --verify "refs/tags/$RELEASE_TAG" > /dev/null && TARGET="$RELEASE_TAG"
           PREV_TAG=$(git describe --tags --abbrev=0 "$TARGET^" 2>/dev/null || true)
           {
-            echo "## 更新内容"
+            if [ -s dist/changelog_section.md ]; then
+              cat dist/changelog_section.md
+              echo
+            fi
+            echo "## 提交记录"
             echo
             if [ -n "$PREV_TAG" ]; then
               git log --pretty='- %s (%h)' "$PREV_TAG..$TARGET"
@@ -119,7 +144,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          name: 123云盘 ${{ inputs.tag || github.ref_name }}
+          name: 123 & 光鸭云盘 ${{ inputs.tag || github.ref_name }}
           body_path: release-notes.md
           generate_release_notes: true
           files: |
