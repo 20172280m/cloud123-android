@@ -49,12 +49,13 @@ import com.cloud123.app.data.community.CommunityDeadLinkStatus
 import com.cloud123.app.data.community.CommunityLoginDialog
 import com.cloud123.app.data.community.CommunityLoginRequiredException
 import com.cloud123.app.data.community.CommunityPost
-import com.cloud123.app.data.community.CommunityReplyException
 import com.cloud123.app.data.community.CommunitySessionStore
 import com.cloud123.app.data.community.CommunitySite
 import com.cloud123.app.data.community.CommunityThread
 import com.cloud123.app.data.community.CommunityTransferFlow
+import com.cloud123.app.data.community.communityThreadMessageHtml
 import com.cloud123.app.data.community.formatCommunityDeadLinkDate
+import com.cloud123.app.data.community.parseCommunityTagIds
 import com.cloud123.app.data.community.communityLinkHashPrefix
 import com.cloud123.app.data.community.replacedDeadLinkHashPrefixes
 import com.cloud123.app.data.community.shareKeyHash
@@ -90,6 +91,14 @@ fun CommunityScreen(
     var loggedIn by remember(domain, credentials) { mutableStateOf(false) }
     var loginOpen by remember { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showThreadComposer by rememberSaveable { mutableStateOf(false) }
+    var threadCreateBusy by remember { mutableStateOf(false) }
+    var threadCreateMessage by remember { mutableStateOf("") }
+    var threadFid by rememberSaveable { mutableStateOf(48) }
+    var threadSubject by rememberSaveable { mutableStateOf("") }
+    var threadBodyHtml by rememberSaveable { mutableStateOf("") }
+    var threadShareUrl by rememberSaveable { mutableStateOf("") }
+    var threadTagIdsText by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf(initialQuery) }
     var posts by remember { mutableStateOf<List<CommunityPost>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
@@ -273,9 +282,58 @@ fun CommunityScreen(
         progress = ""
         deadLinkRequestId += 1
     }
+    fun createThread() {
+        val session = credentials?.takeIf { it.isValid }
+        if (session == null) {
+            loginOpen = true
+            error = "请先登录社区后再发帖"
+            return
+        }
+        val tagIds = parseCommunityTagIds(threadTagIdsText)
+        if (tagIds == null || threadSubject.isBlank() || threadBodyHtml.isBlank()) return
+        val messageHtml = try {
+            communityThreadMessageHtml(threadBodyHtml, threadShareUrl)
+        } catch (failure: IllegalArgumentException) {
+            error = failure.message ?: "分享链接格式无效"
+            return
+        }
+        threadCreateBusy = true
+        threadCreateMessage = ""
+        error = ""
+        scope.launch {
+            try {
+                threadCreateMessage = CommunityApi.createThread(
+                    domain = domain,
+                    credentials = session,
+                    fid = threadFid,
+                    subject = threadSubject.trim(),
+                    messageHtml = messageHtml,
+                    tagIds = tagIds,
+                )
+            } catch (failure: kotlinx.coroutines.CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                if (failure is CommunityLoginRequiredException) {
+                    runCatching { CommunitySessionStore.clear(domain) }
+                    credentials = null
+                    loggedIn = false
+                    loginOpen = true
+                }
+                error = failure.message ?: "发帖失败"
+            } finally {
+                threadCreateBusy = false
+            }
+        }
+    }
     val handleBack = {
         if (showSettings) {
             showSettings = false
+        } else if (threadCreateBusy) {
+            error = "发帖处理中，请等待完成后再返回"
+        } else if (showThreadComposer) {
+            showThreadComposer = false
+            error = ""
+            threadCreateMessage = ""
         } else if (transferBusy) {
             // Returning mid-transfer would orphan the reply/transfer flow.
             error = "转存处理中，请等待完成后再返回"
@@ -285,25 +343,39 @@ fun CommunityScreen(
             error = ""
         } else onClose()
     }
-    BackHandler(enabled = showSettings || post != null || transferBusy, onBack = handleBack)
+    BackHandler(enabled = showSettings || showThreadComposer || post != null || transferBusy, onBack = handleBack)
     PageScaffold(
         title = when {
             showSettings -> "社区设置"
+            showThreadComposer -> "发布帖子"
             post == null -> "社区搜索"
             else -> "帖子详情"
         },
         onBack = handleBack,
         actions = {
-            if (post == null && !showSettings) {
+            if (post == null && !showSettings && !showThreadComposer) {
                 PageIconButton(onClick = { showSettings = true }) {
                     Icon(MiuixSymbols.settings, "社区设置", Modifier.size(23.dp))
                 }
+            }
+            if (post == null && !showSettings && !showThreadComposer && loggedIn) {
+                top.yukonga.miuix.kmp.basic.TextButton(
+                    text = "发帖",
+                    onClick = {
+                        showThreadComposer = true
+                        error = ""
+                        threadCreateMessage = ""
+                    },
+                    colors = ButtonDefaults.textButtonColors(),
+                    insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    minWidth = 0.dp,
+                )
             }
             if (loggedIn) {
                 top.yukonga.miuix.kmp.basic.TextButton(
                     text = "退出社区",
                     onClick = {
-                        if (transferBusy) return@TextButton
+                        if (transferBusy || threadCreateBusy) return@TextButton
                         CommunitySessionStore.clear(domain)
                         credentials = null
                         loggedIn = false
@@ -381,6 +453,45 @@ fun CommunityScreen(
                                 fontSize = FontSize.caption,
                             )
                         }
+                    }
+                }
+            } else if (showThreadComposer) {
+                val parsedTagIds = parseCommunityTagIds(threadTagIdsText)
+                val canCreate = loggedIn && !threadCreateBusy && threadSubject.isNotBlank() &&
+                    threadBodyHtml.isNotBlank() && parsedTagIds != null
+                Column(
+                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                        .padding(horizontal = Space.md),
+                    verticalArrangement = Arrangement.spacedBy(Space.sm),
+                ) {
+                    Text("版块", fontSize = 16.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(48 to "电视剧", 2 to "电影", 37 to "动漫").forEach { (fid, label) ->
+                            Button(
+                                onClick = { threadFid = fid },
+                                modifier = Modifier.weight(1f),
+                                colors = if (threadFid == fid) ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.tertiaryContainer) else ButtonDefaults.buttonColors(),
+                                insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                            ) { Text(label) }
+                        }
+                    }
+                    CommunityEditorField("标题", threadSubject, { threadSubject = it })
+                    CommunityEditorField("正文 HTML", threadBodyHtml, { threadBodyHtml = it }, minLines = 5)
+                    CommunityEditorField("分享链接（可选，自动添加 [ttreply]）", threadShareUrl, { threadShareUrl = it })
+                    CommunityEditorField("标签 ID（逗号分隔，可留空）", threadTagIdsText, { threadTagIdsText = it })
+                    Text("发帖会在提交前随机等待 1.5–3.5 秒，并至少间隔 65 秒。标签 ID 可参考发帖接口说明。", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    if (threadCreateMessage.isNotBlank()) {
+                        Text(threadCreateMessage, color = MiuixTheme.colorScheme.primary)
+                    }
+                    if (error.isNotBlank()) Text(error, color = MiuixTheme.colorScheme.error)
+                    Button(
+                        onClick = ::createThread,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = canCreate,
+                    ) {
+                        if (threadCreateBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.size(8.dp))
+                        Text(if (threadCreateBusy) "发布中…" else "发布帖子")
                     }
                 }
             } else {
@@ -545,6 +656,33 @@ fun CommunityScreen(
                 error = "社区已登录"
             },
         )
+    }
+}
+
+@Composable
+private fun CommunityEditorField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    minLines: Int = 1,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        Text(label, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.sm))
+                .background(MiuixTheme.colorScheme.surface).padding(12.dp),
+        ) {
+            if (value.isEmpty()) Text("请输入$label", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = minLines == 1,
+                minLines = minLines,
+                textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp, lineHeight = 22.sp),
+                cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+            )
+        }
     }
 }
 

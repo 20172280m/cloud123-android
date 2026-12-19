@@ -6,6 +6,7 @@ import com.cloud123.app.core.Http
 import com.cloud123.app.data.parseSharedLink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -20,6 +21,7 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import java.net.URLEncoder
 import java.util.Locale
+import kotlin.random.Random
 
 /** Community host selection is deliberately allow-listed; callers never supply an arbitrary URL. */
 object CommunitySite {
@@ -101,7 +103,12 @@ data class CommunityThread(
     val shareLink: String?,
 )
 
-class CommunityLoginRequiredException(message: String = "社区登录已失效，请重新登录") : Exception(message)
+open class CommunityLoginRequiredException(message: String = "社区登录已失效，请重新登录") : Exception(message)
+class CommunityAuthException(message: String = "社区登录已失效，请重新登录") : CommunityLoginRequiredException(message)
+class CommunityThreadCreateException(
+    message: String,
+    val outcome: CommunityThreadCreateOutcome = CommunityThreadCreateOutcome.UNCONFIRMED,
+) : Exception(message)
 /** A mirror redirect is blocked without treating the original domain's saved session as expired. */
 class CommunityMirrorRedirectException(message: String = "社区跳转到了另一个镜像，已停止请求；原域名登录状态已保留") : Exception(message)
 internal enum class CommunityRedirectPolicy { SAME_HOST, CROSS_MIRROR, DISALLOWED }
@@ -285,6 +292,94 @@ object CommunityApi {
             throw ApiException("社区请求跳转到镜像站，无法确认登录状态，原登录状态已保留")
         }
         return result.first.contains("?user-logout.htm") && !result.second.contains("?user-login.htm")
+    }
+
+    suspend fun createThread(
+        domain: String,
+        credentials: CommunityCredentials,
+        fid: Int,
+        subject: String,
+        messageHtml: String,
+        tagIds: List<Int>,
+    ): String {
+        CommunitySite.requireDomain(domain)
+        if (!credentials.isValid) throw CommunityAuthException()
+        require(fid in setOf(48, 2, 37)) { "版块 ID 无效" }
+        require(subject.isNotBlank()) { "请输入帖子标题" }
+        require(messageHtml.isNotBlank()) { "请输入帖子正文" }
+        require(tagIds.all { it > 0 }) { "标签 ID 无效" }
+        val cooldown = CommunitySessionStore.reserveThreadCreate()
+            ?: throw CommunityThreadCreateException("发帖节流记录保存失败，已取消请求")
+        if (cooldown > 0L) {
+            throw CommunityThreadCreateException("发帖间隔限制，请在 ${(cooldown + 999L) / 1000L} 秒后重试", CommunityThreadCreateOutcome.REJECTED)
+        }
+        val form = FormBody.Builder(Charsets.UTF_8).apply {
+            communityThreadCreateForm(fid, subject, messageHtml, tagIds).forEach { (key, value) -> add(key, value) }
+        }.build()
+        val builder = Request.Builder()
+            .url("${CommunitySite.baseUrl(domain)}/thread-create.htm")
+            .header("User-Agent", USER_AGENT)
+            .header("Referer", "${CommunitySite.baseUrl(domain)}/thread-create-$fid.htm")
+            .header("Cookie", credentials.cookieHeader)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .post(form)
+        try {
+            return withContext(Dispatchers.IO) {
+                delay(Random.nextLong(1_500L, 3_501L))
+                CancellableHttp.use(writeClient.newCall(builder.build())) { res, job ->
+                    val location = res.header("Location")
+                    val body = res.body?.byteStream()?.use { input ->
+                        com.cloud123.app.data.BoundedInput.read(input, 1024 * 1024) { job.ensureActive() }
+                            .toString(Charsets.UTF_8)
+                    }.orEmpty()
+                    val obj = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+                    val code = obj?.get("code")?.jsonPrimitive?.content?.toIntOrNull()
+                    val message = obj?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    when (classifyCommunityThreadCreateResponse(res.code, location, code, message, body)) {
+                        CommunityThreadCreateOutcome.SUCCESS -> message.ifBlank { "发帖成功" }
+                        CommunityThreadCreateOutcome.AUTH_REQUIRED -> throw CommunityAuthException(
+                            message.ifBlank { "社区登录已失效，请重新登录" },
+                        )
+                        CommunityThreadCreateOutcome.REJECTED -> throw CommunityThreadCreateException(
+                            message.ifBlank { "社区发帖失败（HTTP ${res.code}${code?.let { ", $it" }.orEmpty()}）" },
+                            CommunityThreadCreateOutcome.REJECTED,
+                        )
+                        CommunityThreadCreateOutcome.UNCONFIRMED -> throw CommunityThreadCreateException(
+                            "发帖结果无法确认，请检查社区是否已发布；为避免重复发帖，未自动重试",
+                        )
+                    }
+                }
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (problem: CommunityLoginRequiredException) {
+            throw problem
+        } catch (problem: CommunityThreadCreateException) {
+            throw problem
+        } catch (problem: Exception) {
+            throw CommunityThreadCreateException(
+                "发帖结果无法确认，请检查社区是否已发布；为避免重复发帖，未自动重试：${problem.message.orEmpty()}",
+            )
+        }
+    }
+
+    internal suspend fun createThreadFromMetadata(
+        domain: String,
+        credentials: CommunityCredentials,
+        metadata: CommunityPostMetadata,
+        videoInfo: CommunityVideoInfo,
+        mediaType: CommunityMediaType,
+        fixedTagIds: List<Int> = emptyList(),
+    ): String {
+        val draft = communityBuildThreadDraft(metadata, videoInfo, mediaType, fixedTagIds)
+        return createThread(
+            domain = domain,
+            credentials = credentials,
+            fid = mediaType.fid,
+            subject = draft.subject,
+            messageHtml = draft.messageHtml,
+            tagIds = draft.tagIds,
+        )
     }
 
     suspend fun reply(domain: String, tid: String, credentials: CommunityCredentials, message: String = "感谢分享") {

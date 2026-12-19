@@ -9,6 +9,7 @@ object CommunitySessionStore {
     private const val PREFS = "cloud123_community_session"
     private const val DOMAIN_KEY = "domain"
     private const val DEAD_LINK_SHARING_ENABLED_KEY = "dead_link_sharing_enabled"
+    private const val LAST_THREAD_CREATE_AT_KEY = "last_thread_create_at"
     private val lock = Any()
     private val prefs get() = AppGraph.appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -24,6 +25,15 @@ object CommunitySessionStore {
 
     fun setDeadLinkSharingEnabled(enabled: Boolean) {
         check(prefs.edit().putBoolean(DEAD_LINK_SHARING_ENABLED_KEY, enabled).commit()) { "失效标记设置保存失败" }
+    }
+
+    /** Atomically reserves the shared forum-wide post cooldown before a create-thread request. */
+    fun reserveThreadCreate(nowMillis: Long = System.currentTimeMillis()): Long? = synchronized(lock) {
+        val lastPostMillis = prefs.getLong(LAST_THREAD_CREATE_AT_KEY, 0L)
+        val waitMillis = communityThreadCreateCooldownRemaining(lastPostMillis, nowMillis)
+        if (waitMillis > 0L) return@synchronized waitMillis
+        if (!prefs.edit().putLong(LAST_THREAD_CREATE_AT_KEY, nowMillis).commit()) return@synchronized null
+        0L
     }
 
     fun credentials(domain: String): CommunityCredentials? {
