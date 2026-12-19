@@ -77,6 +77,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun CommunityScreen(
     onClose: () -> Unit,
     onOpenTransfer: (String) -> Unit,
+    initialQuery: String = "",
 ) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -84,7 +85,7 @@ fun CommunityScreen(
     var credentials by remember(domain) { mutableStateOf(CommunitySessionStore.credentials(domain)) }
     var loggedIn by remember(domain, credentials) { mutableStateOf(false) }
     var loginOpen by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
     var posts by remember { mutableStateOf<List<CommunityPost>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var deadLinkStatuses by remember { mutableStateOf<List<CommunityDeadLinkStatus>>(emptyList()) }
@@ -146,6 +147,13 @@ fun CommunityScreen(
                     error = it.message ?: "搜索失败"
                 }
             searching = false
+        }
+    }
+
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank()) {
+            query = initialQuery
+            search()
         }
     }
 
