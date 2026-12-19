@@ -7,39 +7,54 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.cloud123.app.ui.theme.MiuixSymbols
 import kotlinx.coroutines.launch
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.viewinterop.AndroidView
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /** User completes the forum's own captcha flow; no password field or password persistence exists here. */
 @SuppressLint("SetJavaScriptEnabled")
@@ -50,8 +65,15 @@ fun CommunityLoginDialog(
     onLoggedIn: (CommunityCredentials) -> Unit,
 ) {
     CommunitySite.requireDomain(domain)
+    val colors = MiuixTheme.colorScheme
     var webView by remember(domain) { mutableStateOf<WebView?>(null) }
     var hint by remember(domain) { mutableStateOf("请在网页中自行完成验证码和登录") }
+    var canGoBack by remember(domain) { mutableStateOf(false) }
+    var canGoForward by remember(domain) { mutableStateOf(false) }
+    var loading by remember(domain) { mutableStateOf(true) }
+    var loadProgress by remember(domain) { mutableIntStateOf(0) }
+    var zoomPercent by remember(domain) { mutableIntStateOf(100) }
+    var pageLoadFailed by remember(domain) { mutableStateOf(false) }
     val handler = remember { Handler(Looper.getMainLooper()) }
     val scope = rememberCoroutineScope()
     var checking by remember(domain) { mutableStateOf(false) }
@@ -104,65 +126,221 @@ fun CommunityLoginDialog(
         }
         Column(
             Modifier.fillMaxSize()
-                .background(MiuixTheme.colorScheme.surface).imePadding().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .background(colors.background)
+                .imePadding(),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("社区登录 · $domain", Modifier.weight(1f), color = MiuixTheme.colorScheme.onSurface)
-                Button(onClick = onDismiss) { Text("关闭") }
-            }
-            Text(hint, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            AndroidView(
-                modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)),
-                factory = { viewContext ->
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    WebView(viewContext).apply {
-                        webView = this
-                        isFocusable = true
-                        isFocusableInTouchMode = true
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        // 与臻影一致按手机宽度排版；不设宽视口时社区登录页会按
-                        // 桌面宽度排，左侧装饰图占满、登录表单被挤到看不见。
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = false
-                        settings.setSupportZoom(true)
-                        settings.builtInZoomControls = true
-                        settings.displayZoomControls = false
-                        settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                if (!request.isForMainFrame) return false
-                                val host = request.url.host.orEmpty().lowercase()
-                                return host !in CommunitySite.domains && CommunitySite.domains.none { host == "www.$it" }
-                            }
-                            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                                super.onPageStarted(view, url, favicon)
-                                hint = "请在网页中自行完成验证码和登录"
-                            }
-                            override fun onPageFinished(view: WebView, url: String?) {
-                                super.onPageFinished(view, url)
-                                // 登录页左侧是装饰图、右侧才是表单，手机上把装饰图
-                                // 藏掉、表单撑满并滚到表单处，和臻影修弹窗同理。
-                                view.evaluateJavascript(LOGIN_PAGE_FIX_SCRIPT, null)
-                                CookieManager.getInstance().flush()
-                                handler.postDelayed({ verifyCookies() }, 350)
-                            }
+            Row(
+                Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
+                    Icon(MiuixSymbols.close1, "关闭社区登录", tint = colors.onSurfaceVariantSummary)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("社区官网登录", fontSize = 15.sp, color = colors.onSurfaceVariantSummary)
+                    Text("仅在社区官网登录 · $domain", fontSize = 11.sp, color = colors.onSurfaceVariantSummary)
+                }
+                IconButton(
+                    onClick = {
+                        val target = (zoomPercent - 10).coerceAtLeast(50)
+                        webView?.let { view ->
+                            val scale = view.scale
+                            if (scale.isFinite() && scale > 0f) view.zoomBy(target / (scale * 100f))
                         }
-                        loadUrl("${CommunitySite.baseUrl(domain)}/?user-login.htm")
-                    }
-                },
-                update = { webView = it },
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { webView?.reload() }, modifier = Modifier.weight(1f), enabled = !checking) { Text("刷新") }
-                Button(onClick = verifyCookies, modifier = Modifier.weight(1f), enabled = !checking) { Text(if (checking) "验证中" else "检查登录") }
+                        zoomPercent = target
+                    },
+                    enabled = zoomPercent > 50,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(MiuixSymbols.remove1, "缩小网页", tint = colors.onSurfaceVariantSummary)
+                }
+                TextButton(
+                    text = "$zoomPercent%",
+                    onClick = {
+                        webView?.let { view ->
+                            val scale = view.scale
+                            if (scale.isFinite() && scale > 0f) view.zoomBy(1f / scale)
+                        }
+                        zoomPercent = 100
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = colors.primary,
+                    ),
+                    insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    minWidth = 48.dp,
+                )
+                IconButton(
+                    onClick = {
+                        val target = (zoomPercent + 10).coerceAtMost(300)
+                        webView?.let { view ->
+                            val scale = view.scale
+                            if (scale.isFinite() && scale > 0f) view.zoomBy(target / (scale * 100f))
+                        }
+                        zoomPercent = target
+                    },
+                    enabled = zoomPercent < 300,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(MiuixSymbols.add, "放大网页", tint = colors.onSurfaceVariantSummary)
+                }
             }
-            Text("仅保存此域名的社区会话 Cookie，不保存密码。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Row(
+                Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = { webView?.goBack() },
+                    enabled = canGoBack,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(MiuixSymbols.chevronBackward, "网页后退", tint = colors.onSurfaceVariantSummary)
+                }
+                IconButton(
+                    onClick = { webView?.goForward() },
+                    enabled = canGoForward,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(MiuixSymbols.chevronForward, "网页前进", tint = colors.onSurfaceVariantSummary)
+                }
+                IconButton(
+                    onClick = { webView?.reload() },
+                    enabled = !loading && !checking,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(MiuixSymbols.refresh, "刷新网页", tint = colors.onSurfaceVariantSummary)
+                }
+                Text(
+                    hint,
+                    Modifier.weight(1f).padding(start = 8.dp),
+                    color = if (checking) colors.primary else colors.onSurfaceVariantSummary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+                TextButton(
+                    text = if (checking) "检查中…" else "检查登录",
+                    onClick = verifyCookies,
+                    enabled = !checking,
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = colors.primary,
+                    ),
+                    insideMargin = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    minWidth = 0.dp,
+                )
+            }
+            if (loading || checking) {
+                LinearProgressIndicator(
+                    progress = if (loading) (loadProgress / 100f).coerceIn(0f, 1f) else 1f,
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                )
+            } else {
+                Spacer(Modifier.fillMaxWidth().height(2.dp))
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewContext ->
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        WebView(viewContext).apply {
+                            webView = this
+                            isFocusable = true
+                            isFocusableInTouchMode = true
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = false
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            setInitialScale(100)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                    if (!request.isForMainFrame) return false
+                                    return !isAllowedCommunityWebViewUrl(request.url.toString())
+                                }
+
+                                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                    if (webView !== view) return
+                                    loading = true
+                                    loadProgress = 0
+                                    pageLoadFailed = false
+                                    hint = "请在网页中自行完成验证码和登录"
+                                    canGoBack = view.canGoBack()
+                                    canGoForward = view.canGoForward()
+                                }
+
+                                override fun onPageFinished(view: WebView, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (webView !== view) return
+                                    loading = false
+                                    loadProgress = 100
+                                    canGoBack = view.canGoBack()
+                                    canGoForward = view.canGoForward()
+                                    if (!isAllowedCommunityWebViewUrl(url)) {
+                                        hint = "已拦截非社区域名跳转"
+                                        return
+                                    }
+                                    if (!pageLoadFailed) {
+                                        // 登录页左侧是装饰图、右侧才是表单，手机上把装饰图藏掉并铺满表单。
+                                        view.evaluateJavascript(LOGIN_PAGE_FIX_SCRIPT, null)
+                                        hint = "请在网页中自行完成验证码和登录"
+                                    }
+                                    CookieManager.getInstance().flush()
+                                    handler.postDelayed({ verifyCookies() }, 350)
+                                }
+
+                                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                                    if (webView !== view) return
+                                    canGoBack = view.canGoBack()
+                                    canGoForward = view.canGoForward()
+                                }
+
+                                override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
+                                    if (webView === view && newScale.isFinite() && newScale > 0f) {
+                                        zoomPercent = (newScale * 100f).roundToInt().coerceIn(50, 300)
+                                    }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView,
+                                    request: WebResourceRequest,
+                                    error: WebResourceError,
+                                ) {
+                                    if (webView === view && request.isForMainFrame) {
+                                        pageLoadFailed = true
+                                        loading = false
+                                        loadProgress = 0
+                                        hint = "网页加载失败，请检查网络后重试"
+                                    }
+                                }
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView, newProgress: Int) {
+                                    if (webView !== view) return
+                                    loadProgress = newProgress.coerceIn(0, 100)
+                                    loading = newProgress < 100
+                                }
+                            }
+                            loadUrl("${CommunitySite.baseUrl(domain)}/?user-login.htm")
+                        }
+                    },
+                    update = { webView = it },
+                )
+            }
+            Text(
+                "仅保存此域名的社区会话 Cookie，不保存密码。",
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                color = colors.onSurfaceVariantSummary,
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
         }
     }
     DisposableEffect(domain) {
@@ -179,6 +357,13 @@ fun CommunityLoginDialog(
             webView = null
         }
     }
+}
+
+private fun isAllowedCommunityWebViewUrl(url: String?): Boolean {
+    val uri = runCatching { android.net.Uri.parse(url.orEmpty()) }.getOrNull() ?: return false
+    val host = uri.host.orEmpty().lowercase(Locale.ROOT)
+    return uri.scheme.equals("https", ignoreCase = true) &&
+        (host in CommunitySite.domains || CommunitySite.domains.any { host == "www.$it" })
 }
 
 private const val LOGIN_PAGE_FIX_SCRIPT =
