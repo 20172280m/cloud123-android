@@ -1458,7 +1458,7 @@ fun OrganizeScreen(
                     sourceConfig,
                 )
                 val orderSource = if (loaded.isNotEmpty()) "识别集号顺序" else "文件名顺序"
-                toast = "已读到 ${eps.size} 个视频，按$orderSource从第 $seasonNo 季第 $startNo 集起编号"
+                toast = "已读到 ${eps.size} 个视频，按${orderSource}从第 $seasonNo 季第 $startNo 集起编号"
             }
             return
         }
