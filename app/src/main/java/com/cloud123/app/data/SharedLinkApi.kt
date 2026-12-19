@@ -450,7 +450,7 @@ private val SHARE_QUERY_PARAM = Regex("[?&]([^=&#]+)=([^&#\\s]*)")
 private val SHARE_PASSWORD_PARAM_NAMES = setOf("pwd", "password", "passcode", "code", "secret", "p", "提取码")
 private val SHARE_BARE_PREFIX_CONTEXT = Regex("(?i)(?:分享链接|网盘链接|云盘链接|分享码|分享代码|网盘码|云盘码|share\\s+(?:link|code))\\s*[:：]?\\s*$")
 private val SHARE_BARE_SUFFIX_CONTEXT = Regex("(?i)^\\s*[,，:：]?\\s*(?:提取码|提取密码|访问码|密码|pwd|password)\\s*[:：=]")
-private val SHARE_NATURAL_TITLE_CODE = Regex("(?:[A-Z][a-z]+-(?:[A-Z][a-z]+|[A-Z]{2,}|\\d{2,4})|(?:19|20)\\d{2}-[A-Z][a-z]+|[a-z]+[A-Z][A-Za-z]*-[a-z]+|[A-Z]{2,}-[A-Z][a-z]+)")
+private val SHARE_NATURAL_TITLE_CODE = Regex("(?:[A-Z][a-z]+-(?:[A-Z][a-z]+|[A-Z]{2,}|\\d{2,4})|(?:19|20)\\d{2}-[A-Z][a-z]+|[a-z]+[A-Z][A-Za-z]*-[a-z]+|[A-Z]{2,}-[A-Z][a-z]+|[a-z]{4,}-[a-z]+[A-Z][A-Za-z]*)")
 private val SHARE_PWD_TEXT = Regex(
     "(?i)(?:提取码|提取密码|访问码|密码|pwd|password)\\s*[:：=]\\s*([A-Za-z0-9]{1,8})",
 )
