@@ -330,14 +330,17 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
                 useLabelAsPlaceholder = false,
             )
             ZyChoice("分辨率", ZyDraft.resolutionOptions, listOf(currentVideoInfo.resolution).filter(String::isNotBlank)) {
-                videoInfo = currentVideoInfo.copy(resolution = if (currentVideoInfo.resolution == it) "" else it)
+                val info = currentVideoInfo ?: return@ZyChoice
+                videoInfo = info.copy(resolution = if (info.resolution == it) "" else it)
             }
             ZyChoice(
                 "资源渠道",
                 ZyDraft.channelOptions,
-                ZyDraft.channelOptions.filter { communitySourceLabel(it) == currentVideoInfo.source },
+                ZyDraft.channelOptions.filter { communitySourceLabel("", it) == currentVideoInfo.source },
             ) {
-                videoInfo = currentVideoInfo.copy(source = if (currentVideoInfo.source == communitySourceLabel(it)) "" else communitySourceLabel(it))
+                val info = currentVideoInfo ?: return@ZyChoice
+                val source = communitySourceLabel("", it)
+                videoInfo = info.copy(source = if (info.source == source) "" else source)
             }
             HorizontalDivider()
             Text("版块：${currentType.forumLabel}（fid ${currentType.fid}）", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
