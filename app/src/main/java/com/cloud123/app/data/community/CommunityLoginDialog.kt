@@ -374,7 +374,7 @@ fun CommunityLoginDialog(
                                 WebViewCompat.addDocumentStartJavaScript(
                                     this,
                                     COMMUNITY_FORM_NAVIGATION_GUARD_SCRIPT,
-                                    CommunitySite.domains.flatMap { listOf("https://$it/*", "https://www.$it/*") }.toSet(),
+                                    communityWebViewAllowedOriginRules(),
                                 )
                                 loadUrl("${CommunitySite.baseUrl(domain)}/?user-login.htm")
                             } else {

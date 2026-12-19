@@ -61,6 +61,18 @@ class CommunityRedirectPolicyTest {
         assertFalse(shouldBlockCommunityWebViewNavigation(false, "https://outside.example/"))
     }
 
+    @Test fun documentStartScriptUsesOriginRulesWithoutPathComponents() {
+        assertEquals(
+            setOf(
+                "https://pan1.me",
+                "https://www.pan1.me",
+                "https://123panfx.com",
+                "https://www.123panfx.com",
+            ),
+            communityWebViewAllowedOriginRules(),
+        )
+    }
+
     @Test fun requestInterceptionOnlyBlocksDisallowedMainFrameRequests() {
         assertTrue(shouldInterceptCommunityMainFrameRequest(true, "https://outside.example/"))
         assertTrue(shouldInterceptCommunityMainFrameRequest(true, null))

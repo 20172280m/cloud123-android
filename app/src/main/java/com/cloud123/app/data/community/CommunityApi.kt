@@ -59,6 +59,10 @@ internal fun isAllowedCommunityWebViewUrl(url: String?): Boolean {
         parsed.username.isEmpty() && parsed.password.isEmpty()
 }
 
+internal fun communityWebViewAllowedOriginRules(): Set<String> = CommunitySite.domains
+    .flatMap { listOf("https://$it", "https://www.$it") }
+    .toSet()
+
 internal fun shouldBlockCommunityWebViewNavigation(isMainFrame: Boolean, url: String?): Boolean =
     isMainFrame && !isAllowedCommunityWebViewUrl(url)
 
