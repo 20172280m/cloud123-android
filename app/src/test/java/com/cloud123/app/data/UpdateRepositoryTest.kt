@@ -28,7 +28,7 @@ class UpdateRepositoryTest {
         assertEquals(123456L, update.sizeBytes)
         assertEquals(listOf("修复更新检查", "优化下载"), update.changelog)
         assertEquals(
-            "https://github.com/ssabv/cloud123-android/releases/download/v1.1.17/123cloud-1.1.17.apk",
+            "https://github.com/20172280m/cloud123-android/releases/download/v1.1.17/123cloud-1.1.17.apk",
             UpdateRepository.releaseAssetUrl(update),
         )
     }

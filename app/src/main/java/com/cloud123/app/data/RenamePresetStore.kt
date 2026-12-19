@@ -27,71 +27,147 @@ data class RenameHistoryEntry(
     val items: List<RenameHistoryItem>,
 )
 
-/** 批量重命名的用户预设与最近执行记录；只存本机，限制条数避免无限增长。 */
+/**
+ * 批量重命名的用户预设与最近执行记录：
+ * - 常用组合（presets）跨云盘通用，123云盘与光鸭云盘共用一套命名组合；
+ * - 重命名撤回历史（history）绑定具体云盘 fileId/parentId，仍按账号隔离存储。
+ */
 object RenamePresetStore {
     private const val PREFS = "cloud123_rename_presets"
+    private const val SHARED_PREFS = "cloud123_shared_rename_presets"
     private const val KEY_PRESETS = "presets"
     private const val KEY_HISTORY = "history"
     private const val MAX_PRESETS = 50
     private const val MAX_HISTORY = 20
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    fun presets(context: Context, account: String = com.cloud123.app.core.AccountStorage.namespace): List<UserRenamePreset> = runCatching { readPresets(context, account) }.getOrDefault(emptyList())
+    fun presets(context: Context, account: String = com.cloud123.app.core.AccountStorage.namespace): List<UserRenamePreset> =
+        presets(sharedPrefs(context), prefs(context, account))
 
-    private fun readPresets(context: Context, account: String): List<UserRenamePreset> {
-        val raw = prefs(context, account).getString(KEY_PRESETS, "").orEmpty()
+    internal fun presets(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences): List<UserRenamePreset> =
+        runCatching { readPresets(shared, scoped) }.getOrDefault(emptyList())
+
+    private fun readPresets(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences): List<UserRenamePreset> {
+        ensurePresetsMigrated(shared, scoped)
+        val raw = shared.getString(KEY_PRESETS, "").orEmpty()
         if (raw.isBlank()) return emptyList()
         BackupValidation.validate(PREFS, KEY_PRESETS, raw)
         return json.decodeFromString<List<UserRenamePreset>>(raw)
     }
 
-    fun addPreset(context: Context, name: String, rules: List<RenameRule>, keepExtension: Boolean = true, account: String = com.cloud123.app.core.AccountStorage.namespace): List<UserRenamePreset> {
+    private fun ensurePresetsMigrated(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences) {
+        if (shared.contains(KEY_PRESETS)) return
+        val legacy = scoped.getString(KEY_PRESETS, "").orEmpty()
+        if (legacy.isBlank()) return
+        val valid = runCatching { BackupValidation.validate(PREFS, KEY_PRESETS, legacy) }.isSuccess
+        if (valid) {
+            shared.edit().putString(KEY_PRESETS, legacy).commit()
+        }
+    }
+
+    private fun writePresets(shared: android.content.SharedPreferences, next: List<UserRenamePreset>): List<UserRenamePreset> {
+        val encoded = json.encodeToString(next)
+        BackupValidation.validate(PREFS, KEY_PRESETS, encoded)
+        check(shared.edit().putString(KEY_PRESETS, encoded).commit()) { "预设保存失败" }
+        return next
+    }
+
+    fun addPreset(
+        context: Context,
+        name: String,
+        rules: List<RenameRule>,
+        keepExtension: Boolean = true,
+        account: String = com.cloud123.app.core.AccountStorage.namespace,
+    ): List<UserRenamePreset> = addPreset(sharedPrefs(context), prefs(context, account), name, rules, keepExtension)
+
+    internal fun addPreset(
+        shared: android.content.SharedPreferences,
+        scoped: android.content.SharedPreferences,
+        name: String,
+        rules: List<RenameRule>,
+        keepExtension: Boolean = true,
+    ): List<UserRenamePreset> {
         val trimmed = name.trim().take(30)
-        if (trimmed.isEmpty() || rules.isEmpty()) return readPresets(context, account)
-        val next = (listOf(UserRenamePreset(trimmed, rules.map { it.copy(dateParts = it.dateParts.toMutableList()) }, keepExtension = keepExtension)) + readPresets(context, account)
+        if (trimmed.isEmpty() || rules.isEmpty()) return readPresets(shared, scoped)
+        val next = (listOf(UserRenamePreset(trimmed, rules.map { it.deepCopy() }, keepExtension = keepExtension)) + readPresets(shared, scoped)
             .filterNot { it.name.equals(trimmed, ignoreCase = true) })
             .take(MAX_PRESETS)
-        BackupValidation.validate(PREFS, KEY_PRESETS, json.encodeToString(next))
-        check(prefs(context, account).edit().putString(KEY_PRESETS, json.encodeToString(next)).commit()) { "预设保存失败" }
-        return next
+        return writePresets(shared, next)
     }
 
-    fun removePreset(context: Context, name: String, account: String = com.cloud123.app.core.AccountStorage.namespace): List<UserRenamePreset> {
-        val next = readPresets(context, account).filterNot { it.name == name }
-        BackupValidation.validate(PREFS, KEY_PRESETS, json.encodeToString(next))
-        check(prefs(context, account).edit().putString(KEY_PRESETS, json.encodeToString(next)).commit()) { "预设保存失败" }
-        return next
+    fun renamePreset(
+        context: Context,
+        oldName: String,
+        newName: String,
+        account: String = com.cloud123.app.core.AccountStorage.namespace,
+    ): List<UserRenamePreset> = renamePreset(sharedPrefs(context), prefs(context, account), oldName, newName)
+
+    internal fun renamePreset(
+        shared: android.content.SharedPreferences,
+        scoped: android.content.SharedPreferences,
+        oldName: String,
+        newName: String,
+    ): List<UserRenamePreset> {
+        val trimmed = newName.trim().take(30)
+        val current = readPresets(shared, scoped)
+        if (trimmed.isEmpty()) return current
+        require(current.none { it.name.equals(trimmed, ignoreCase = true) && it.name != oldName }) { "已存在同名组合" }
+        val next = current.map { if (it.name == oldName) it.copy(name = trimmed) else it }
+        return writePresets(shared, next)
     }
 
-    fun history(context: Context, account: String = com.cloud123.app.core.AccountStorage.namespace): List<RenameHistoryEntry> = runCatching { readHistory(context, account) }.getOrDefault(emptyList())
+    fun removePreset(context: Context, name: String, account: String = com.cloud123.app.core.AccountStorage.namespace): List<UserRenamePreset> =
+        removePreset(sharedPrefs(context), prefs(context, account), name)
 
-    private fun readHistory(context: Context, account: String): List<RenameHistoryEntry> {
-        val raw = prefs(context, account).getString(KEY_HISTORY, "").orEmpty()
+    internal fun removePreset(
+        shared: android.content.SharedPreferences,
+        scoped: android.content.SharedPreferences,
+        name: String,
+    ): List<UserRenamePreset> {
+        val next = readPresets(shared, scoped).filterNot { it.name == name }
+        return writePresets(shared, next)
+    }
+
+    fun history(context: Context, account: String = com.cloud123.app.core.AccountStorage.namespace): List<RenameHistoryEntry> =
+        runCatching { readHistory(prefs(context, account)) }.getOrDefault(emptyList())
+
+    internal fun history(scoped: android.content.SharedPreferences): List<RenameHistoryEntry> =
+        runCatching { readHistory(scoped) }.getOrDefault(emptyList())
+
+    private fun readHistory(scoped: android.content.SharedPreferences): List<RenameHistoryEntry> {
+        val raw = scoped.getString(KEY_HISTORY, "").orEmpty()
         if (raw.isBlank()) return emptyList()
         BackupValidation.validate(PREFS, KEY_HISTORY, raw)
         return json.decodeFromString<List<RenameHistoryEntry>>(raw)
     }
 
-    fun appendHistory(context: Context, items: List<RenameHistoryItem>, account: String = com.cloud123.app.core.AccountStorage.namespace): List<RenameHistoryEntry> {
-        if (items.isEmpty()) return history(context, account)
-        val next = (listOf(RenameHistoryEntry(beginBatch(context, account), items)) + readHistory(context, account)).take(MAX_HISTORY)
+    fun appendHistory(context: Context, items: List<RenameHistoryItem>, account: String = com.cloud123.app.core.AccountStorage.namespace): List<RenameHistoryEntry> =
+        appendHistory(prefs(context, account), items)
+
+    internal fun appendHistory(scoped: android.content.SharedPreferences, items: List<RenameHistoryItem>): List<RenameHistoryEntry> {
+        if (items.isEmpty()) return history(scoped)
+        val next = (listOf(RenameHistoryEntry(beginBatch(scoped), items)) + readHistory(scoped)).take(MAX_HISTORY)
         BackupValidation.validate(PREFS, KEY_HISTORY, json.encodeToString(next))
-        check(prefs(context, account).edit().putString(KEY_HISTORY, json.encodeToString(next)).commit()) { "改名记录保存失败" }
+        check(scoped.edit().putString(KEY_HISTORY, json.encodeToString(next)).commit()) { "改名记录保存失败" }
         return next
     }
 
     fun removeHistory(context: Context, at: Long, account: String = com.cloud123.app.core.AccountStorage.namespace): List<RenameHistoryEntry> {
-        val next = readHistory(context, account).filterNot { it.at == at }
+        val next = readHistory(prefs(context, account)).filterNot { it.at == at }
         BackupValidation.validate(PREFS, KEY_HISTORY, json.encodeToString(next))
         check(prefs(context, account).edit().putString(KEY_HISTORY, json.encodeToString(next)).commit()) { "改名记录保存失败" }
         return next
     }
 
-    fun beginBatch(context: Context, account: String = com.cloud123.app.core.AccountStorage.namespace): Long = maxOf(System.currentTimeMillis(), (readHistory(context, account).maxOfOrNull { it.at } ?: 0) + 1)
+    fun beginBatch(context: Context, account: String = com.cloud123.app.core.AccountStorage.namespace): Long =
+        beginBatch(prefs(context, account))
+
+    private fun beginBatch(scoped: android.content.SharedPreferences): Long =
+        maxOf(System.currentTimeMillis(), (readHistory(scoped).maxOfOrNull { it.at } ?: 0) + 1)
 
     /** 请求前保存一项，最多20批；同批请求逐项追加，取消不丢已发送操作。 */
     fun checkpoint(context: Context, at: Long, item: RenameHistoryItem, account: String = com.cloud123.app.core.AccountStorage.namespace): List<RenameHistoryEntry> {
-        val current = readHistory(context, account)
+        val current = readHistory(prefs(context, account))
         val previous = current.firstOrNull { it.at == at }
         val old = previous?.items.orEmpty()
         val next = listOf(RenameHistoryEntry(at, old.filterNot { it.id == item.id } + item)) + current.filterNot { it.at == at }
@@ -99,7 +175,7 @@ object RenamePresetStore {
     }
 
     fun completeRestore(context: Context, at: Long, item: RenameHistoryItem, account: String = com.cloud123.app.core.AccountStorage.namespace): List<RenameHistoryEntry> =
-        saveHistory(context, readHistory(context, account).mapNotNull { entry ->
+        saveHistory(context, readHistory(prefs(context, account)).mapNotNull { entry ->
             if (entry.at != at) entry else entry.items.filterNot { it == item }.takeIf { it.isNotEmpty() }?.let { entry.copy(items = it) }
         }, account)
 
@@ -110,5 +186,37 @@ object RenamePresetStore {
         return entries
     }
 
-    private fun prefs(context: Context, account: String) = com.cloud123.app.core.AccountStorage.preferences(context, PREFS, account)
+    internal fun snapshot(context: Context, account: String): Map<String, Any?> =
+        snapshot(sharedPrefs(context), prefs(context, account))
+
+    internal fun snapshot(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences): Map<String, Any?> {
+        ensurePresetsMigrated(shared, scoped)
+        val merged = linkedMapOf<String, Any?>()
+        val historyRaw = scoped.all[KEY_HISTORY]
+        if (historyRaw != null) merged[KEY_HISTORY] = historyRaw
+        val presetsRaw = shared.all[KEY_PRESETS]
+        if (presetsRaw != null) merged[KEY_PRESETS] = presetsRaw
+        return merged
+    }
+
+    internal fun restoreBackup(context: Context, values: Map<String, Any?>, account: String) =
+        restoreBackup(sharedPrefs(context), prefs(context, account), values)
+
+    internal fun restoreBackup(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences, values: Map<String, Any?>) {
+        val scopedEditor = scoped.edit().clear()
+        val history = values[KEY_HISTORY] as? String
+        if (history != null) scopedEditor.putString(KEY_HISTORY, history)
+        check(scopedEditor.commit()) { "写入 $PREFS 失败，请检查可用空间" }
+
+        val sharedEditor = shared.edit().clear()
+        val presets = values[KEY_PRESETS] as? String
+        if (presets != null) sharedEditor.putString(KEY_PRESETS, presets)
+        check(sharedEditor.commit()) { "写入共享重命名预设失败，请检查可用空间" }
+    }
+
+    private fun sharedPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE)
+
+    private fun prefs(context: Context, account: String) =
+        com.cloud123.app.core.AccountStorage.preferences(context, PREFS, account)
 }

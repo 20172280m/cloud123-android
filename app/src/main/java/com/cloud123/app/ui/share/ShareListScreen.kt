@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.share
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.activity.compose.BackHandler
 import com.cloud123.app.ui.theme.MiuixSymbols
@@ -19,9 +20,11 @@ import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import com.cloud123.app.ui.components.CloudSearch
 import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.PageScaffold
+import com.cloud123.app.ui.components.TopBarProviderSwitcher
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -47,6 +50,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -83,16 +87,72 @@ import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
+enum class ShareStatusFilter(val label: String) {
+    ALL("全部"),
+    ACTIVE("有效"),
+    EXPIRED("已失效"),
+}
+
+enum class ShareSortMode(val label: String) {
+    NEWEST("最新创建"),
+    MOST_SAVED("转存最多"),
+    MOST_DOWNLOADED("下载最多"),
+}
+
+data class ShareSummaryMetrics(
+    val totalCount: Int,
+    val activeCount: Int,
+    val totalSaves: Int,
+    val totalDownloads: Int,
+    val totalPreviews: Int,
+)
+
+fun summarizeShares(records: List<ShareRecord>): ShareSummaryMetrics = ShareSummaryMetrics(
+    totalCount = records.size,
+    activeCount = records.count { !it.expired },
+    totalSaves = records.sumOf { it.saveCount },
+    totalDownloads = records.sumOf { it.downloadCount },
+    totalPreviews = records.sumOf { it.previewCount },
+)
+
+fun filterAndSortShares(
+    records: List<ShareRecord>,
+    filter: ShareStatusFilter,
+    sort: ShareSortMode,
+): List<ShareRecord> {
+    val filtered = when (filter) {
+        ShareStatusFilter.ALL -> records
+        ShareStatusFilter.ACTIVE -> records.filterNot { it.expired }
+        ShareStatusFilter.EXPIRED -> records.filter { it.expired }
+    }
+    return when (sort) {
+        ShareSortMode.NEWEST -> filtered
+        ShareSortMode.MOST_SAVED -> filtered.sortedWith(
+            compareByDescending<ShareRecord> { it.saveCount }.thenByDescending { it.createdAt },
+        )
+        ShareSortMode.MOST_DOWNLOADED -> filtered.sortedWith(
+            compareByDescending<ShareRecord> { it.downloadCount }.thenByDescending { it.createdAt },
+        )
+    }
+}
 
 data class ShareListState(
     val records: List<ShareRecord> = emptyList(),
     val keyword: String = "",
+    val filter: ShareStatusFilter = ShareStatusFilter.ALL,
+    val sort: ShareSortMode = ShareSortMode.NEWEST,
     val loading: Boolean = true,
     val loadingMore: Boolean = false,
     val hasMore: Boolean = false,
+    val enrichingStats: Boolean = false,
     val error: String = "",
     val loadMoreError: String = "",
     val busy: Boolean = false,
@@ -102,21 +162,23 @@ data class ShareListState(
     val detail: ShareRecord? = null,
 )
 
-class ShareListViewModel(private val api: ShareApi) : ViewModel() {
+class ShareListViewModel(private val api: com.cloud123.app.data.CloudShareBackend) : ViewModel() {
     var state by mutableStateOf(ShareListState())
         private set
 
     private var seq = 0
     private var searchJob: Job? = null
+    private var enrichJob: Job? = null
     private var nextCursor = ""
     private val cursors = mutableSetOf<String>()
     private val removedIds = mutableSetOf<String>()
 
     fun load() {
         val requestSeq = ++seq
+        enrichJob?.cancel()
         val keyword = state.keyword
         state = state.copy(
-            loading = true, loadingMore = false, error = "", loadMoreError = "",
+            loading = true, loadingMore = false, enrichingStats = false, error = "", loadMoreError = "",
             hasMore = false, records = emptyList(),
             selecting = false, selectedIds = emptySet(), detail = null,
         )
@@ -134,13 +196,66 @@ class ShareListViewModel(private val api: ShareApi) : ViewModel() {
                     )
                     nextCursor = page.nextCursor
                     if (page.hasMore) cursors.add(page.nextCursor)
+                    enqueueStatsEnrichment(requestSeq, page.records)
                 }
                 .onFailure { error ->
-                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    if (error is CancellationException) throw error
                     if (requestSeq != seq) return@onFailure
                     state = state.copy(loading = false, error = error.message ?: "加载失败")
                 }
         }
+    }
+
+    private fun enqueueStatsEnrichment(requestSeq: Int, incoming: List<ShareRecord>) {
+        val targets = incoming.filter { !it.statsResolved }
+        if (targets.isEmpty()) return
+        val priorJob = enrichJob
+        enrichJob = viewModelScope.launch {
+            priorJob?.join()
+            if (requestSeq != seq) return@launch
+            state = state.copy(enrichingStats = true)
+            val semaphore = Semaphore(4)
+            try {
+                coroutineScope {
+                    targets.forEach { target ->
+                        launch {
+                            semaphore.withPermit {
+                                if (requestSeq != seq) return@withPermit
+                                val enriched = runCatching { api.enrichStats(target) }
+                                    .onFailure { if (it is CancellationException) throw it }
+                                    .getOrElse { target.copy(statsResolved = true) }
+                                if (requestSeq != seq) return@withPermit
+                                applyEnrichedRecord(enriched)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (requestSeq == seq) {
+                    state = state.copy(enrichingStats = false)
+                }
+            }
+        }
+    }
+
+    private fun applyEnrichedRecord(enriched: ShareRecord) {
+        val currentList = state.records
+        val idx = currentList.indexOfFirst { it.shareId == enriched.shareId }
+        val updatedList = if (idx >= 0) {
+            currentList.toMutableList().apply { set(idx, enriched) }
+        } else currentList
+        val updatedDetail = if (state.detail?.shareId == enriched.shareId) enriched else state.detail
+        state = state.copy(records = updatedList, detail = updatedDetail)
+    }
+
+    fun setFilter(filter: ShareStatusFilter) {
+        if (filter == state.filter) return
+        state = state.copy(filter = filter)
+    }
+
+    fun setSort(sort: ShareSortMode) {
+        if (sort == state.sort) return
+        state = state.copy(sort = sort)
     }
 
     fun setKeyword(value: String) {
@@ -195,9 +310,10 @@ class ShareListViewModel(private val api: ShareApi) : ViewModel() {
                         loadMoreError = "",
                     )
                     nextCursor = page.nextCursor
+                    enqueueStatsEnrichment(requestSeq, incoming)
                 }
                 .onFailure { error ->
-                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    if (error is CancellationException) throw error
                     if (requestSeq != seq) return@onFailure
                     state = state.copy(loadingMore = false, loadMoreError = error.message ?: "加载更多失败")
                 }
@@ -212,7 +328,15 @@ class ShareListViewModel(private val api: ShareApi) : ViewModel() {
     }
 
     fun openDetail(record: ShareRecord) {
+        val requestSeq = seq
         state = state.copy(detail = record)
+        viewModelScope.launch {
+            runCatching { api.enrichStats(record) }
+                .onFailure { if (it is CancellationException) throw it }
+                .onSuccess { fresh ->
+                    if (requestSeq == seq) applyEnrichedRecord(fresh)
+                }
+        }
     }
 
     fun closeDetail() {
@@ -318,9 +442,14 @@ class ShareListViewModel(private val api: ShareApi) : ViewModel() {
     }
 }
 
-/** 分享管理：服务端搜索 + 游标分页、详情、批量取消、导出 CSV，与鸿蒙 ShareListView 同口径。 */
+/** 分享管理：服务端搜索 + 游标分页、转存统计、详情、批量取消、导出 CSV。 */
 @Composable
-fun ShareListScreen(onClose: () -> Unit) {
+fun ShareListScreen(
+    onClose: (() -> Unit)? = null,
+    bottomClearance: Dp = 0.dp,
+    onOpenSharedLink: (() -> Unit)? = null,
+    active: Boolean = true,
+) {
     val vm: ShareListViewModel = viewModel(
         factory = viewModelFactory { initializer { ShareListViewModel(AppGraph.shares) } },
     )
@@ -332,10 +461,10 @@ fun ShareListScreen(onClose: () -> Unit) {
     val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) { vm.load() }
-    BackHandler(enabled = state.selecting && !confirmBatch && pending == null) { vm.exitSelect() }
+    BackHandler(enabled = active && state.selecting && !confirmBatch && pending == null) { vm.exitSelect() }
     // 确认弹窗打开时返回先关弹窗，不穿透到 AppRoot 关整页；
     // 弹窗自带返回处理时优先级更高，这里是兜底。忙碌时与弹窗 onDismissRequest 一致吞掉。
-    BackHandler(enabled = confirmBatch || pending != null) {
+    BackHandler(enabled = active && (confirmBatch || pending != null)) {
         if (!state.busy) {
             confirmBatch = false
             pending = null
@@ -346,11 +475,11 @@ fun ShareListScreen(onClose: () -> Unit) {
         snapshotFlow {
             Triple(
                 listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
-                vm.state.records.size,
+                listState.layoutInfo.totalItemsCount,
                 vm.state.hasMore,
             )
-        }.collect { (lastVisible, size, hasMore) ->
-            if (hasMore && lastVisible >= size - 1) vm.loadMore()
+        }.collect { (lastVisible, totalItems, hasMore) ->
+            if (hasMore && totalItems > 0 && lastVisible >= (totalItems - 2).coerceAtLeast(0)) vm.loadMore()
         }
     }
 
@@ -359,6 +488,10 @@ fun ShareListScreen(onClose: () -> Unit) {
         state = state,
         listState = listState,
         onClose = onClose,
+        bottomClearance = bottomClearance,
+        onOpenSharedLink = onOpenSharedLink,
+        onSetFilter = vm::setFilter,
+        onSetSort = vm::setSort,
         onExport = {
             vm.export(context) { count, complete, path, error ->
                 val message = when {
@@ -370,6 +503,10 @@ fun ShareListScreen(onClose: () -> Unit) {
                 }
                 Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             }
+        },
+        onCopyQuick = { record ->
+            clipboard.setText(AnnotatedString(ShareApi.copyText(record.shareName, record.url)))
+            Toast.makeText(context, "已复制分享口令", Toast.LENGTH_SHORT).show()
         },
         onCopySelected = {
             val text = vm.selectedCopyText()
@@ -502,6 +639,7 @@ private fun ShareListRow(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onCopyQuick: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -530,24 +668,86 @@ private fun ShareListRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.height(3.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                ) {
                     Text(
                         text = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(record.createdAt)),
                         fontSize = FontSize.caption,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         maxLines = 1,
                     )
-                    Spacer(Modifier.width(Space.sm))
                     Text(
                         text = record.typeLabel,
                         fontSize = FontSize.caption,
                         color = if (record.expired) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         maxLines = 1,
                     )
+                    if (record.sharePwd.isNotBlank()) {
+                        Text(
+                            text = "码 ${record.sharePwd}",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(5.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                ) {
+                    val saveText = when {
+                        !record.statsResolved && record.saveCount == 0 -> "转存 …"
+                        record.maxSaveCount > 0 -> "转存 ${record.saveCount}/${record.maxSaveCount}"
+                        else -> "转存 ${record.saveCount}"
+                    }
+                    val saveHighlight = record.saveCount > 0
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Radius.sm))
+                            .background(
+                                if (saveHighlight) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                else MiuixTheme.colorScheme.secondaryContainer,
+                            )
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = saveText,
+                            fontSize = 11.sp,
+                            fontWeight = if (saveHighlight) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (saveHighlight) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 1,
+                        )
+                    }
+                    Text(
+                        text = "下载 ${record.downloadCount}",
+                        fontSize = 11.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "浏览 ${record.previewCount}",
+                        fontSize = 11.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        maxLines = 1,
+                    )
                 }
             }
             if (!selecting) {
+                IconButton(
+                    onClick = onCopyQuick,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        MiuixSymbols.copy,
+                        contentDescription = "复制分享口令",
+                        modifier = Modifier.size(17.dp),
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
                 Icon(
                     MiuixSymbols.chevronForward,
                     contentDescription = null,
@@ -579,16 +779,149 @@ internal fun ShareDetailSheet(
 }
 
 @Composable
-private fun ShareStatCard(count: Int, label: String, modifier: Modifier = Modifier) {
+private fun ShareSummaryHeader(
+    metrics: ShareSummaryMetrics,
+    hasMore: Boolean,
+    enrichingStats: Boolean,
+    filter: ShareStatusFilter,
+    sort: ShareSortMode,
+    onSetFilter: (ShareStatusFilter) -> Unit,
+    onSetSort: (ShareSortMode) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = Space.xs, bottom = Space.sm),
+        verticalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(Radius.lg))
+                .background(MiuixTheme.colorScheme.secondaryContainer)
+                .padding(horizontal = Space.md, vertical = Space.sm),
+            horizontalArrangement = Arrangement.spacedBy(Space.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("累计转存", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "${metrics.totalSaves}",
+                        fontSize = FontSize.title,
+                        fontWeight = FontWeight.Bold,
+                        color = MiuixTheme.colorScheme.primary,
+                    )
+                    if (enrichingStats) {
+                        Spacer(Modifier.width(Space.xs))
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.5.dp,
+                            colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.primary),
+                            size = 12.dp,
+                        )
+                    }
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text("分享数", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Text(
+                    text = "${metrics.totalCount}${if (hasMore) "+" else ""}（有效 ${metrics.activeCount}）",
+                    fontSize = FontSize.sub,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text("下载 / 浏览", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Text(
+                    text = "${metrics.totalDownloads} / ${metrics.totalPreviews}",
+                    fontSize = FontSize.sub,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ShareStatusFilter.entries.forEach { item ->
+                SharePillChip(
+                    text = item.label,
+                    selected = filter == item,
+                    onClick = { onSetFilter(item) },
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(Control.hairline)
+                    .height(14.dp)
+                    .background(MiuixTheme.colorScheme.dividerLine),
+            )
+            ShareSortMode.entries.forEach { item ->
+                SharePillChip(
+                    text = item.label,
+                    selected = sort == item,
+                    onClick = { onSetSort(item) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharePillChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(
+                if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+                else MiuixTheme.colorScheme.secondaryContainer,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = FontSize.caption,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ShareStatCard(count: Int, label: String, modifier: Modifier = Modifier, highlighted: Boolean = false) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(Radius.md))
-            .background(MiuixTheme.colorScheme.secondaryContainer)
+            .background(
+                if (highlighted) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)
+                else MiuixTheme.colorScheme.secondaryContainer,
+            )
             .padding(vertical = Space.md),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("$count", fontSize = FontSize.title, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
-        Text(label, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        Text(
+            "$count",
+            fontSize = FontSize.title,
+            fontWeight = FontWeight.Bold,
+            color = if (highlighted) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+        )
+        Text(
+            label,
+            fontSize = FontSize.sub,
+            color = if (highlighted) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
     }
 }
 
@@ -616,8 +949,13 @@ private fun shareFile(record: ShareRecord): PanFile = PanFile(
 internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
     state: ShareListState,
     listState: LazyListState = rememberLazyListState(),
-    onClose: () -> Unit,
+    onClose: (() -> Unit)? = null,
+    bottomClearance: Dp = 0.dp,
+    onOpenSharedLink: (() -> Unit)? = null,
+    onSetFilter: (ShareStatusFilter) -> Unit = {},
+    onSetSort: (ShareSortMode) -> Unit = {},
     onExport: () -> Unit,
+    onCopyQuick: (ShareRecord) -> Unit = {},
     onCopySelected: () -> Unit,
     onCancelSelected: () -> Unit,
     onExitSelect: () -> Unit,
@@ -630,11 +968,42 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
     onStartSelect: (ShareRecord) -> Unit,
     onRetryLoadMore: () -> Unit,
 ) {
+    val visibleRecords = remember(state.records, state.filter, state.sort) {
+        filterAndSortShares(state.records, state.filter, state.sort)
+    }
+    val metrics = remember(state.records) { summarizeShares(state.records) }
+    val embedded = onClose == null
+
     PageScaffold(
-        title = "分享",
-        onBack = { if (state.selecting) onExitSelect() else onClose() },
+        title = "分享管理",
+        onBack = if (state.selecting) onExitSelect else onClose,
         showTitle = !state.selecting,
         actions = {
+            if (embedded && !state.selecting) {
+                TopBarProviderSwitcher()
+                Spacer(Modifier.width(Space.xs))
+            }
+            if (onOpenSharedLink != null && !state.selecting) {
+                PageIconButton(onClick = onOpenSharedLink) {
+                    Icon(
+                        MiuixSymbols.rocket,
+                        contentDescription = "转存外链",
+                        modifier = Modifier.size(20.dp),
+                        tint = MiuixTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            PageIconButton(
+                onClick = onLoad,
+                enabled = !state.loading,
+            ) {
+                Icon(
+                    MiuixSymbols.refresh,
+                    contentDescription = "刷新列表",
+                    modifier = Modifier.size(20.dp),
+                    tint = MiuixTheme.colorScheme.onSurface,
+                )
+            }
             PageIconButton(
                 onClick = onExport,
                 enabled = !state.exporting,
@@ -728,7 +1097,10 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
             }
 
             state.records.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(bottom = bottomClearance),
+                ) {
                     Icon(MiuixSymbols.link, null, modifier = Modifier.size(52.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantActions)
                     Spacer(Modifier.height(Space.sm))
                     Text(
@@ -751,6 +1123,15 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
                             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             minWidth = 0.dp,
                         )
+                    } else if (onOpenSharedLink != null) {
+                        Spacer(Modifier.height(Space.sm))
+                        Button(
+                            onClick = onOpenSharedLink,
+                            colors = ButtonDefaults.buttonColorsPrimary(),
+                            insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text("转存他人分享链接", color = MiuixTheme.colorScheme.onPrimary, fontSize = FontSize.sub)
+                        }
                     }
                 }
             }
@@ -758,21 +1139,58 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
             else -> LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = Space.md, end = Space.md, bottom = 120.dp),
+                contentPadding = PaddingValues(
+                    start = Space.md,
+                    end = Space.md,
+                    bottom = if (embedded) bottomClearance + 24.dp else 120.dp,
+                ),
             ) {
-                items(state.records, key = { it.shareId }) { record ->
-                    ShareListRow(
-                        record = record,
-                        selecting = state.selecting,
-                        selected = state.selectedIds.contains(record.shareId),
-                        onClick = {
-                            if (state.selecting) onToggleSelect(record) else onOpenDetail(record)
-                        },
-                        onLongClick = {
-                            if (!state.selecting) onStartSelect(record)
-                        },
-                    )
-                    HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine, thickness = Control.hairline)
+                if (!state.selecting) {
+                    item(key = "share_summary_bar", contentType = "summary") {
+                        ShareSummaryHeader(
+                            metrics = metrics,
+                            hasMore = state.hasMore,
+                            enrichingStats = state.enrichingStats,
+                            filter = state.filter,
+                            sort = state.sort,
+                            onSetFilter = onSetFilter,
+                            onSetSort = onSetSort,
+                        )
+                    }
+                }
+                if (visibleRecords.isEmpty()) {
+                    item(key = "share_filter_empty", contentType = "empty") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = Space.xxl),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("当前筛选条件下暂无分享", fontSize = FontSize.callout, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            Spacer(Modifier.height(Space.xs))
+                            TextButton(
+                                text = "显示全部",
+                                onClick = { onSetFilter(ShareStatusFilter.ALL) },
+                                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                minWidth = 0.dp,
+                            )
+                        }
+                    }
+                } else {
+                    items(visibleRecords, key = { it.shareId }) { record ->
+                        ShareListRow(
+                            record = record,
+                            selecting = state.selecting,
+                            selected = state.selectedIds.contains(record.shareId),
+                            onClick = {
+                                if (state.selecting) onToggleSelect(record) else onOpenDetail(record)
+                            },
+                            onLongClick = {
+                                if (!state.selecting) onStartSelect(record)
+                            },
+                            onCopyQuick = { onCopyQuick(record) },
+                        )
+                        HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine, thickness = Control.hairline)
+                    }
                 }
                 item(key = "share_footer", contentType = "footer") {
                     if (state.loadMoreError.isNotEmpty()) {
@@ -825,7 +1243,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .then(if (embedded) Modifier.padding(bottom = bottomClearance) else Modifier.navigationBarsPadding())
                 .padding(horizontal = Space.md, vertical = Space.sm),
             horizontalArrangement = Arrangement.spacedBy(Space.sm),
             verticalAlignment = Alignment.CenterVertically,
@@ -927,7 +1345,42 @@ internal fun ShareDetailContent(
             Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                 ShareStatCard(record.previewCount, "浏览", Modifier.weight(1f))
                 ShareStatCard(record.downloadCount, "下载", Modifier.weight(1f))
-                ShareStatCard(record.saveCount, "转存", Modifier.weight(1f))
+                ShareStatCard(record.saveCount, "转存", Modifier.weight(1f), highlighted = record.saveCount > 0)
+            }
+            if (record.maxSaveCount > 0) {
+                Spacer(Modifier.height(Space.xs))
+                Text(
+                    text = "转存次数上限：已转存 ${record.saveCount} / ${record.maxSaveCount} 次",
+                    fontSize = FontSize.caption,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            if (record.url.isNotBlank()) {
+                Spacer(Modifier.height(Space.xs))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radius.md))
+                        .background(MiuixTheme.colorScheme.secondaryContainer)
+                        .padding(horizontal = Space.md, vertical = Space.sm),
+                ) {
+                    Text(
+                        text = record.url,
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (record.sharePwd.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "提取码：${record.sharePwd}",
+                            fontSize = FontSize.caption,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.primary,
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(Space.md))
             Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {

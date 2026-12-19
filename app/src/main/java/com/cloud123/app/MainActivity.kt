@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import com.cloud123.app.core.AppearanceStore
+import com.cloud123.app.core.OfflineLinkInbox
 import com.cloud123.app.core.SharedLinkInbox
 import com.cloud123.app.core.SharedUploadInbox
 import com.cloud123.app.core.ThemeMode
@@ -55,14 +56,33 @@ class MainActivity : ComponentActivity() {
         handleSharedUpload(intent)
     }
 
-    /** 分享文件收集 Uri 快捷上传；文本中的 123 链接交给现有分享页处理。 */
+    /** 收集分享上传、123 分享链接与浏览器跳转的 magnet 磁力链接。 */
     private fun handleSharedUpload(intent: Intent?) {
-        if (intent == null) return
+        if (intent == null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        if (intent.action == Intent.ACTION_VIEW &&
+            intent.data?.scheme.equals("magnet", ignoreCase = true)
+        ) {
+            val raw = intent.dataString ?: intent.data?.toString().orEmpty()
+            if (!OfflineLinkInbox.offer(raw)) {
+                android.widget.Toast.makeText(
+                    this,
+                    "磁力链接无效或缺少参数",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+            return
+        }
         if (intent.action == Intent.ACTION_SEND &&
             intent.type?.substringBefore(';')?.equals("text/plain", ignoreCase = true) == true
         ) {
             val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
-            if (parseSharedLink(sharedText) != null) SharedLinkInbox.offer(sharedText)
+            if (parseSharedLink(sharedText) != null) {
+                SharedLinkInbox.offer(sharedText)
+                return
+            }
+            if (OfflineLinkInbox.offerFromText(sharedText)) {
+                return
+            }
         }
         val candidates = when (intent.action) {
             Intent.ACTION_SEND -> listOfNotNull(intent.streamExtra()) + intent.clipDataUris()

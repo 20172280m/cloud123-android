@@ -34,7 +34,7 @@ internal object OrganizeRestore {
         suspend fun move(id: String, parent: String)
         suspend fun rename(id: String, name: String)
     }
-    fun gateway(api: FileApi): Gateway {
+    fun gateway(api: CloudFileBackend): Gateway {
         val auth = com.cloud123.app.AppGraph.auth
         val token = auth.requireToken()
         fun check() = auth.ensureCurrent(token)
@@ -47,7 +47,7 @@ internal object OrganizeRestore {
             override suspend fun rename(id: String, name: String) { check(); api.rename(id, name); check() }
         }
     }
-    suspend fun restore(row: OrganizeHistoryStore.Row, api: FileApi, checkpoint: (OrganizeHistoryStore.Row) -> Unit = {}): State =
+    suspend fun restore(row: OrganizeHistoryStore.Row, api: CloudFileBackend, checkpoint: (OrganizeHistoryStore.Row) -> Unit = {}): State =
         restore(row, gateway(api), checkpoint)
 
     suspend fun restore(row: OrganizeHistoryStore.Row, api: Gateway, checkpoint: (OrganizeHistoryStore.Row) -> Unit = {}): State {
@@ -116,7 +116,7 @@ internal object OrganizeRestore {
     }
 
     /** 在任何云端写操作之前保存原目录路径；读取失败则停止，不生成不可还原的移动。 */
-    suspend fun sourceChain(parentId: String, api: FileApi): List<String> {
+    suspend fun sourceChain(parentId: String, api: CloudFileBackend): List<String> {
         if (parentId.isBlank() || parentId == "0") return emptyList()
         val seen = mutableSetOf<String>()
         val names = mutableListOf<String>()

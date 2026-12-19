@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.cloud123.app.core.HomeTab
 import com.cloud123.app.ui.theme.DockStyle
 import com.cloud123.app.ui.theme.LocalAppearance
 import top.yukonga.miuix.kmp.basic.NavigationBar
@@ -60,21 +62,31 @@ internal fun Modifier.dockScrim(): Modifier {
     }
 }
 
+internal fun HomeTab.navIcon(): ImageVector = when (this) {
+    HomeTab.FILES -> MiuixSymbols.folder
+    HomeTab.MEDIA_LIBRARY -> MiuixSymbols.movie
+    HomeTab.TRANSFER -> MiuixSymbols.transfer
+    HomeTab.SHARES -> MiuixSymbols.share
+    HomeTab.MINE -> MiuixSymbols.profile
+}
+
 @Composable
 internal fun HomeNavigationBar(
-    selected: Int,
-    onSelect: (Int) -> Unit,
+    tabs: List<HomeTab>,
+    selected: HomeTab,
+    onSelect: (HomeTab) -> Unit,
     onLongPressFiles: () -> Unit,
     backdrop: Backdrop?,
     railWidth: Dp = 0.dp,
 ) {
-    val items = remember {
-        listOf(
-            GlassNavigationItem(MiuixSymbols.folder, "文件", "文件"),
-            GlassNavigationItem(MiuixSymbols.movie, "媒体库", "媒体库"),
-            GlassNavigationItem(MiuixSymbols.transfer, "传输", "传输"),
-            GlassNavigationItem(MiuixSymbols.profile, "我的", "我的"),
-        )
+    if (tabs.isEmpty()) return
+    val items = remember(tabs) {
+        tabs.map { GlassNavigationItem(it.navIcon(), it.label, it.label) }
+    }
+    val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
+    val filesSlot = tabs.indexOf(HomeTab.FILES)
+    val selectByIndex: (Int) -> Unit = { idx ->
+        tabs.getOrNull(idx)?.let(onSelect)
     }
     val toggleFiles by rememberUpdatedState(onLongPressFiles)
     val haptics = LocalHapticFeedback.current
@@ -83,31 +95,38 @@ internal fun HomeNavigationBar(
     val railScroll = rememberScrollState()
     val gestures = Modifier
         .semantics {
-            customActions = listOf(CustomAccessibilityAction("显示或隐藏保险箱入口") {
-                toggleFiles()
-                true
-            })
+            if (filesSlot >= 0) {
+                customActions = listOf(CustomAccessibilityAction("显示或隐藏保险箱入口") {
+                    toggleFiles()
+                    true
+                })
+            }
         }
-        .pointerInput(items.size, rtl, haptics, style, railWidth, railScroll) {
+        .pointerInput(items.size, filesSlot, rtl, haptics, style, railWidth, railScroll) {
+            if (filesSlot < 0) return@pointerInput
             // Let Miuix handle taps, swipes, and animation. Intercept only a stationary
-            // long press in the first slot, before the bar can select it on release.
+            // long press on the 「文件」 slot, before the bar can select it on release.
             val inset = if (style == DockStyle.STANDARD) 0f else GlassNavigationBarDefaults.ContentPaddingHorizontal.toPx()
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val x = if (rtl) size.width - down.position.x else down.position.x
                 if (railWidth > 0.dp) {
-                    // Match the expanded rc06 rail's 64 dp header and the scrolled first row.
+                    // Match the expanded rc06 rail's 64 dp header and the scrolled slot row.
                     val top = GlassNavigationRailDefaults.CollapsedTop.toPx()
                     val y = down.position.y - top
                     val rowY = y + railScroll.value - 64.dp.toPx()
                     val rowHeight = GlassNavigationRailDefaults.CollapsedHeight -
                         GlassNavigationBarDefaults.IndicatorPaddingVertical * 2 + 4.dp
                     val margin = GlassNavigationRailDefaults.Margin.toPx()
+                    val rowTop = filesSlot * rowHeight.toPx()
                     if (x < margin || x > size.width - margin || y < 60.dp.toPx() ||
-                        rowY < 0f || rowY >= rowHeight.toPx()
+                        rowY < rowTop || rowY >= rowTop + rowHeight.toPx()
                     ) return@awaitEachGesture
-                } else if (x >= inset + (size.width - 2 * inset) / items.size) {
-                    return@awaitEachGesture
+                } else {
+                    val slotWidth = (size.width - 2 * inset) / items.size
+                    val slotLeft = inset + filesSlot * slotWidth
+                    val slotRight = slotLeft + slotWidth
+                    if (x < slotLeft || x >= slotRight) return@awaitEachGesture
                 }
                 val cancelled = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                     while (true) {
@@ -132,8 +151,8 @@ internal fun HomeNavigationBar(
     if (railWidth > 0.dp) {
         GlassNavigationRail(
             items = items,
-            selectedIndex = selected,
-            onSelect = onSelect,
+            selectedIndex = selectedIndex,
+            onSelect = selectByIndex,
             backdrop = backdrop,
             modifier = Modifier
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
@@ -150,8 +169,8 @@ internal fun HomeNavigationBar(
         NavigationBar(modifier = gestures) {
             items.forEachIndexed { index, item ->
                 NavigationBarItem(
-                    selected = index == selected,
-                    onClick = { onSelect(index) },
+                    selected = index == selectedIndex,
+                    onClick = { selectByIndex(index) },
                     icon = item.icon,
                     label = item.label.orEmpty(),
                 )
@@ -168,7 +187,7 @@ internal fun HomeNavigationBar(
         Modifier
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             .widthIn(max = 540.dp)
-            .padding(horizontal = 24.dp, vertical = 8.dp),
+            .padding(horizontal = if (tabs.size >= 5) 14.dp else 24.dp, vertical = 8.dp),
     ) {
         // rc06 renders the standard bar with shading disabled. For the liquid variant,
         // record the refracted page in a sibling and let the bar sample that exact layer.
@@ -190,8 +209,8 @@ internal fun HomeNavigationBar(
         } else backdrop
         GlassNavigationBar(
             items = items,
-            selectedIndex = selected,
-            onSelect = onSelect,
+            selectedIndex = selectedIndex,
+            onSelect = selectByIndex,
             backdrop = source,
             modifier = gestures,
             defaultWindowInsetsPadding = false,

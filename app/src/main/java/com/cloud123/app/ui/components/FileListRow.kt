@@ -44,7 +44,7 @@ import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Space
 
-private val FileRowMargin = PaddingValues(start = Space.md, end = Space.xs, top = Space.sm, bottom = Space.sm)
+private val FileRowMargin = PaddingValues(start = Space.md, end = Space.xs, top = Space.xs, bottom = Space.xs)
 
 /**
  * 文件列表行：文件页 / 搜索页 / 回收站共用。

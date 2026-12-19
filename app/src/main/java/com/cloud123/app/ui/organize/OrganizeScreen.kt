@@ -2464,7 +2464,7 @@ internal fun OrganizeSettingsOverview(
                     }
                 }
 
-                SettingsSectionTitle("媒体库")
+                SettingsSectionTitle("媒体库", "按当前网盘独立生效")
                 SettingsCardContent {
                     SettingsEntryRow(
                         icon = MiuixIcons.Symbol.FolderFill,
@@ -2481,7 +2481,7 @@ internal fun OrganizeSettingsOverview(
                     )
                 }
 
-                SettingsSectionTitle("识别与匹配", "改动下次整理生效")
+                SettingsSectionTitle("识别与匹配", "跨网盘共用 · 改动下次整理生效")
                 SettingsCardContent {
                     BasicComponent(
                         title = "TMDB API Key",
@@ -2565,7 +2565,7 @@ internal fun OrganizeSettingsOverview(
                     )
                 }
 
-                SettingsSectionTitle("命名与清理")
+                SettingsSectionTitle("命名与清理", "跨网盘共用")
                 SettingsCardContent {
                     SettingsEntryRow(
                         icon = MiuixIcons.Symbol.Edit,

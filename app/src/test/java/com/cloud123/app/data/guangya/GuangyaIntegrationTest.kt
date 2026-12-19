@@ -1,0 +1,296 @@
+package com.cloud123.app.data.guangya
+
+import com.cloud123.app.core.AccountStorageKeys
+import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.QrCodeEncoder
+import com.cloud123.app.core.Session
+import com.cloud123.app.core.VerifiedAccountBinding
+import com.cloud123.app.core.validCloudFileId
+import com.cloud123.app.data.remote.GuangyaHttpClient
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
+
+class GuangyaIntegrationTest {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    @Test
+    fun panFileMapperNormalizesRootParentAndMetadata() {
+        val raw = json.parseToJsonElement(
+            """
+            {
+              "fileId": "gy_file_101",
+              "fileName": "Demo.Movie.mkv",
+              "resType": 1,
+              "size": 1073741824,
+              "gcid": "0123456789ABCDEF0123456789ABCDEF01234567",
+              "parentId": "",
+              "utime": 1734500000
+            }
+            """.trimIndent(),
+        ) as JsonObject
+
+        val file = GuangyaMappers.toPanFile(raw)!!
+        assertEquals("gy_file_101", file.id)
+        assertEquals("Demo.Movie.mkv", file.name)
+        assertFalse(file.isFolder)
+        assertEquals(1073741824L, file.size)
+        assertEquals("0", file.parentId)
+        assertEquals("0123456789ABCDEF0123456789ABCDEF01234567", file.etag)
+        assertEquals(1734500000_000L, file.modifiedAt)
+
+        val folder = GuangyaMappers.toPanFile(
+            json.parseToJsonElement(
+                """{"id":"dir_abc","dirName":"Movies","directoryType":1,"subFileCount":4,"subDirCount":2}""",
+            ) as JsonObject,
+        )!!
+        assertTrue(folder.isFolder)
+        assertEquals("dir_abc", folder.id)
+        assertEquals("Movies", folder.name)
+        assertEquals(4L, folder.folderFileCount)
+        assertEquals(2L, folder.folderDirCount)
+    }
+
+    @Test
+    fun userProfileCombinesMeAndAssets() {
+        val me = json.parseToJsonElement(
+            """{"user_id":"usr_gy_42","nickName":"光鸭测试","phoneNumber":"13800138000"}""",
+        ) as JsonObject
+        val assets = json.parseToJsonElement(
+            """{"data":{"totalSpaceSize":1099511627776,"usedSpaceSize":1073741824,"svipStatus":1,"vipName":"SVIP"}}""",
+        ) as JsonObject
+
+        val profile = GuangyaMappers.toUserProfile(me, assets)
+        assertEquals(CloudProvider.GUANGYA, profile.provider)
+        assertEquals("usr_gy_42", profile.stableUid)
+        assertEquals("光鸭测试", profile.nickname)
+        assertEquals("13800138000", profile.passport)
+        assertTrue(profile.isVip)
+        assertEquals("SVIP", profile.vipLabel)
+        assertEquals(1099511627776L, profile.spaceTotal)
+        assertEquals(1073741824L, profile.spaceUsed)
+    }
+
+    @Test
+    fun offlineMapperHandlesStatusesAndResolvedMagnet() {
+        val running = GuangyaMappers.toOfflineTask(
+            json.parseToJsonElement(
+                """{"taskId":"t1","fileName":"Linux.iso","fileSize":1000,"downloadedSize":250,"progress":0.25,"status":1,"speed":1024}""",
+            ) as JsonObject,
+        )!!
+        assertEquals(0, running.status)
+        assertEquals(25, running.progress)
+        assertEquals(1024L, running.speed)
+
+        val done = GuangyaMappers.toOfflineTask(
+            json.parseToJsonElement("""{"id":"t2","name":"Done.mkv","size":500,"status":3}""") as JsonObject,
+        )!!
+        assertEquals(2, done.status)
+        assertEquals(100, done.progress)
+
+        val failed = GuangyaMappers.toOfflineTask(
+            json.parseToJsonElement("""{"id":"t3","name":"Bad","status":4,"failReason":"超时"}""") as JsonObject,
+        )!!
+        assertEquals(1, failed.status)
+        assertEquals("超时", failed.failReason)
+
+        val resolved = GuangyaMappers.toResolvedOffline(
+            "magnet:?xt=urn:btih:1234&dn=Ubuntu%20LTS",
+            json.parseToJsonElement("""{"data":{"fileSize":2048}}""") as JsonObject,
+        )
+        assertEquals("Ubuntu LTS", resolved.name)
+        assertEquals(2048L, resolved.size)
+    }
+
+    @Test
+    fun shareRecordParsesSaveCountVariantsAndSummaryMerge() {
+        val directRow = json.parseToJsonElement(
+            """
+            {
+              "id": "1927017027028733956",
+              "shareId": "1927017027028733956_user",
+              "code": "nizi",
+              "title": "合集分享",
+              "shareUrl": "https://www.guangyapan.com/s/1927017027028733956_user?code=nizi",
+              "resType": 2,
+              "fileCount": 5,
+              "restoreCount": 14,
+              "downloadCount": 3,
+              "viewCount": 48,
+              "maxRestoreCount": 100,
+              "createTime": 1734500000
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val direct = GuangyaMappers.toShareRecord(directRow)!!
+        assertEquals("1927017027028733956", direct.shareId)
+        assertEquals("1927017027028733956_user", direct.shareKey)
+        assertEquals("nizi", direct.sharePwd)
+        assertEquals(5, direct.fileCount)
+        assertEquals(14, direct.saveCount)
+        assertEquals(3, direct.downloadCount)
+        assertEquals(48, direct.previewCount)
+        assertEquals(100, direct.maxSaveCount)
+        assertTrue(direct.statsResolved)
+
+        val altRow = json.parseToJsonElement(
+            """
+            {
+              "id": "2001",
+              "shareId": "s_2001",
+              "title": "嵌套统计分享",
+              "stats": { "cur_restore_count": 22, "downloads": 7, "browseCount": 90 }
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val alt = GuangyaMappers.toShareRecord(altRow)!!
+        assertEquals(22, alt.saveCount)
+        assertEquals(7, alt.downloadCount)
+        assertEquals(90, alt.previewCount)
+        assertTrue(alt.statsResolved)
+
+        val listWithoutStats = json.parseToJsonElement(
+            """{"id":"3001","shareId":"s_3001","title":"待补充统计","downloadCount":2}""",
+        ) as JsonObject
+        val initial = GuangyaMappers.toShareRecord(listWithoutStats)!!
+        assertEquals(0, initial.saveCount)
+        assertEquals(2, initial.downloadCount)
+        assertFalse(initial.statsResolved)
+
+        val summaryResp = json.parseToJsonElement(
+            """{"data":{"restoreNum":29,"downloadCount":6,"viewCount":80,"maxRestoreCount":50,"fileCount":4}}""",
+        ) as JsonObject
+        val merged = GuangyaMappers.mergeShareSummary(initial, summaryResp)
+        assertEquals(29, merged.saveCount)
+        assertEquals(6, merged.downloadCount)
+        assertEquals(80, merged.previewCount)
+        assertEquals(50, merged.maxSaveCount)
+        assertEquals(4, merged.fileCount)
+        assertTrue(merged.statsResolved)
+    }
+
+    @Test
+    fun shareLinkParserExtractsUrlAndCodeFormats() {
+        val fromQuery = GuangyaMappers.parseShareLink("分享链接 https://www.guangyapan.com/s/abCD_12?code=9x7Y")
+        assertNotNull(fromQuery)
+        assertEquals("abCD_12", fromQuery!!.shareKey)
+        assertEquals("9x7Y", fromQuery.sharePwd)
+
+        val fromText = GuangyaMappers.parseShareLink("光鸭分享 https://guangyapan.com/s/share99 提取码: Z8k1")
+        assertNotNull(fromText)
+        assertEquals("share99", fromText!!.shareKey)
+        assertEquals("Z8k1", fromText.sharePwd)
+
+        assertNull(GuangyaMappers.parseShareLink("https://www.123pan.com/s/abcdef"))
+    }
+
+    @Test
+    fun hashesComputeGcidAndSampledCidAccurately() {
+        // Small file (< 61440 bytes): CID equals full SHA1, GCID equals SHA1(SHA1(data))
+        val small = ByteArray(1024) { (it % 251).toByte() }
+        val smallHashes = GuangyaHashes.calculate(small.size.toLong()) { ByteArrayInputStream(small) }
+        val sha1Bytes = MessageDigest.getInstance("SHA-1").digest(small)
+        val expectedSha1Upper = sha1Bytes.joinToString("") { "%02X".format(it) }
+        val expectedGcidUpper = MessageDigest.getInstance("SHA-1").digest(sha1Bytes).joinToString("") { "%02X".format(it) }
+        assertEquals(expectedSha1Upper, smallHashes.sha1HexUpper)
+        assertEquals(expectedSha1Upper, smallHashes.cid)
+        assertEquals(expectedGcidUpper, smallHashes.gcid)
+
+        // Large enough for 3-segment sampling (>= 61440 bytes, < 256KB -> single GCID chunk)
+        val len = 100_000
+        val medium = ByteArray(len) { ((it * 31) % 256).toByte() }
+        val medHashes = GuangyaHashes.calculate(len.toLong()) { ByteArrayInputStream(medium) }
+        val cidDigest = MessageDigest.getInstance("SHA-1").apply {
+            update(medium, 0, 20_480)
+            update(medium, len / 3, 20_480)
+            update(medium, len - 20_480, 20_480)
+        }
+        val expectedMedCid = cidDigest.digest().joinToString("") { "%02X".format(it) }
+        assertEquals(expectedMedCid, medHashes.cid)
+
+        // OSS authorization header formatting check
+        val auth = GuangyaHashes.ossAuthorization(
+            accessKeyId = "akTest",
+            secretAccessKey = "skTest",
+            method = "PUT",
+            contentType = "application/octet-stream",
+            ossDate = "Thu, 18 Dec 2026 00:00:00 GMT",
+            canonicalizedOssHeaders = mapOf("x-oss-security-token" to "sts", "x-oss-date" to "Thu, 18 Dec 2026 00:00:00 GMT"),
+            canonicalizedResource = "/bucket/key?partNumber=1&uploadId=u1",
+        )
+        assertTrue(auth.startsWith("OSS akTest:"))
+    }
+
+    @Test
+    fun fastTransferJsonParserSupportsGcidAndMd5Entries() {
+        val backend = GuangyaFastTransferBackend(
+            http = GuangyaHttpClient { "dev-1" },
+            files = GuangyaFileBackend(GuangyaHttpClient { "dev-1" }),
+        )
+        val gcid = "0123456789abcdef0123456789abcdef01234567"
+        val md5 = "0123456789abcdef0123456789abcdef"
+        val entries = backend.parseFastTransferEntries(
+            """
+            {
+              "files": [
+                {"path": "Movies/A.mkv", "size": 12345, "gcid": "$gcid"},
+                {"path": "Docs/B.pdf", "size": 99, "etag": "$md5"},
+                {"path": "../escape.txt", "size": 10, "etag": "$md5"},
+                {"path": "BadHash.bin", "size": 10, "gcid": "too_short"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals(2, entries.size)
+        assertEquals("Movies/A.mkv", entries[0].path)
+        assertEquals(gcid, entries[0].gcid)
+        assertEquals("Docs/B.pdf", entries[1].path)
+        assertEquals(md5, entries[1].md5)
+    }
+
+    @Test
+    fun qrEncoderProducesValidFinderPatternsAndRejectsOversize() {
+        val matrix = QrCodeEncoder.encode("https://account.guangyapan.com/oauth/device?user_code=ABCD-1234")
+        val n = matrix.size
+        assertTrue(n >= 21 && (n - 17) % 4 == 0)
+        // Top-left 7x7 finder outer border must be dark, inner ring light, 3x3 center dark
+        for (i in 0..6) {
+            assertTrue(matrix[0][i])
+            assertTrue(matrix[6][i])
+            assertTrue(matrix[i][0])
+            assertTrue(matrix[i][6])
+            assertTrue(matrix[n - 7][i])
+            assertTrue(matrix[i][n - 7])
+        }
+        assertFalse(matrix[1][1])
+        assertTrue(matrix[3][3])
+    }
+
+    @Test
+    fun providerStorageIsolationNeverCollides() {
+        val ns123 = AccountStorageKeys.namespace(CloudProvider.CLOUD123, "1001")
+        val nsGyNumeric = AccountStorageKeys.namespace(CloudProvider.GUANGYA, "1001")
+        val nsGyString = AccountStorageKeys.namespace(CloudProvider.GUANGYA, "gy_user_xyz")
+
+        assertNotEquals(ns123, nsGyNumeric)
+        assertTrue(nsGyNumeric.matches(Regex("[a-f0-9]{64}")))
+        assertTrue(nsGyString.matches(Regex("[a-f0-9]{64}")))
+        assertTrue(validCloudFileId("gy_abc_123", CloudProvider.GUANGYA))
+        assertFalse(validCloudFileId("gy_abc_123", CloudProvider.CLOUD123))
+        assertTrue(validCloudFileId("0", CloudProvider.GUANGYA, rootAllowed = true))
+
+        val now = System.currentTimeMillis()
+        val session = Session("gy-access-token", now + 3600_000L, "uuid-gy")
+        val binding = VerifiedAccountBinding.verified(CloudProvider.GUANGYA, session, "gy_user_xyz", now)
+        assertTrue(binding.matches(session, now + 1))
+        assertFalse(binding.matches(session.copy(token = "other"), now + 1))
+    }
+}

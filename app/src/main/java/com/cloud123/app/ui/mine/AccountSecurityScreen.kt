@@ -154,15 +154,40 @@ fun AccountSecurityScreen(
         toast = toast,
         onClose = onClose,
         onReload = vm::reload,
-        onAvatar = { if (!avatarBusy && !vm.saving) avatarPicker.launch("image/*") },
-        onNickname = { nicknameOpen = true },
-        onPhone = {
-            if (phone.isEmpty()) toast = "当前账号缺少绑定手机号" else onOpenChangePhone()
+        onAvatar = {
+            if (profile?.provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
+                toast = "光鸭云盘网页协议暂不支持修改头像"
+            } else if (!avatarBusy && !vm.saving) {
+                avatarPicker.launch("image/*")
+            }
         },
-        onEmail = { emailOpen = true },
+        onNickname = {
+            if (profile?.provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
+                toast = "光鸭云盘网页协议暂不支持修改昵称"
+            } else {
+                nicknameOpen = true
+            }
+        },
+        onPhone = {
+            when {
+                profile?.provider == com.cloud123.app.core.CloudProvider.GUANGYA -> toast = "光鸭云盘暂不支持在此更换手机号"
+                phone.isEmpty() -> toast = "当前账号缺少绑定手机号"
+                else -> onOpenChangePhone()
+            }
+        },
+        onEmail = {
+            if (profile?.provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
+                toast = "光鸭云盘暂不支持绑定邮箱"
+            } else {
+                emailOpen = true
+            }
+        },
         onPassword = {
-            if (phone.isEmpty()) toast = "当前账号缺少绑定手机号，无法修改密码"
-            else onOpenPassword()
+            when {
+                profile?.provider == com.cloud123.app.core.CloudProvider.GUANGYA -> toast = "光鸭云盘请通过扫码或短信验证码登录"
+                phone.isEmpty() -> toast = "当前账号缺少绑定手机号，无法修改密码"
+                else -> onOpenPassword()
+            }
         },
         onIdentity = {
             toast = when (profile?.authentication) {
@@ -534,38 +559,55 @@ internal fun PersonalInfoContent(
                         PreferenceEntry(
                             symbol = MiuixIcons.Symbol.IdCard,
                             title = "账号ID",
-                            value = profile.uid.takeIf { it > 0 }?.toString().orEmpty(),
+                            value = profile.stableUid,
                         )
                     }
 
-                    PreferenceGroup("联系方式与密码") {
-                        PreferenceEntry(
-                            symbol = MiuixIcons.Symbol.Phone,
-                            title = "手机号",
-                            value = phone,
-                            onClick = onPhone,
-                        )
-                        PreferenceEntry(
-                            symbol = MiuixIcons.Symbol.Email,
-                            title = "邮箱",
-                            value = mail,
-                            onClick = onEmail,
-                        )
-                        PreferenceEntry(
-                            symbol = MiuixIcons.Symbol.Lock,
-                            title = "设置密码",
-                            value = "",
-                            onClick = onPassword,
-                        )
-                    }
+                    if (profile.provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
+                        PreferenceGroup("光鸭账号") {
+                            PreferenceEntry(
+                                symbol = MiuixIcons.Symbol.SecurityStatus,
+                                title = "会员等级",
+                                value = listOf(profile.vipLabel, profile.membershipExpiryText).filter { it.isNotBlank() }.joinToString(" · "),
+                            )
+                            if (phone.isNotEmpty()) {
+                                PreferenceEntry(
+                                    symbol = MiuixIcons.Symbol.Phone,
+                                    title = "绑定手机号",
+                                    value = phone,
+                                )
+                            }
+                        }
+                    } else {
+                        PreferenceGroup("联系方式与密码") {
+                            PreferenceEntry(
+                                symbol = MiuixIcons.Symbol.Phone,
+                                title = "手机号",
+                                value = phone,
+                                onClick = onPhone,
+                            )
+                            PreferenceEntry(
+                                symbol = MiuixIcons.Symbol.Email,
+                                title = "邮箱",
+                                value = mail,
+                                onClick = onEmail,
+                            )
+                            PreferenceEntry(
+                                symbol = MiuixIcons.Symbol.Lock,
+                                title = "设置密码",
+                                value = "",
+                                onClick = onPassword,
+                            )
+                        }
 
-                    PreferenceGroup("身份信息") {
-                        PreferenceEntry(
-                            symbol = MiuixIcons.Symbol.SecurityStatus,
-                            title = "实名认证",
-                            value = if (profile.authentication) "已认证" else "未认证",
-                            onClick = onIdentity,
-                        )
+                        PreferenceGroup("身份信息") {
+                            PreferenceEntry(
+                                symbol = MiuixIcons.Symbol.SecurityStatus,
+                                title = "实名认证",
+                                value = if (profile.authentication) "已认证" else "未认证",
+                                onClick = onIdentity,
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(Space.md))

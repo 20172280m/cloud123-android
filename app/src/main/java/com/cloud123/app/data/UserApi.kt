@@ -21,22 +21,22 @@ data class IdentifyProfile(
 )
 
 /** 账号接口：资料读取与个人信息页的账号安全写操作。 */
-class UserApi(private val client: OpenApiClient) {
+class UserApi(private val client: OpenApiClient) : CloudUserBackend {
 
-    suspend fun logout() { client.post("/user/logout", buildJsonObject {}) }
+    override suspend fun logout() { client.post("/user/logout", buildJsonObject {}) }
 
-    suspend fun profile(): UserProfile {
+    override suspend fun profile(): UserProfile {
         val data = client.get("/user/info") ?: throw ApiException("用户信息未返回数据")
         return toProfile(data)
     }
 
     /** 修改昵称：POST /user/modify_info（安卓口径只发 nickname）。 */
-    suspend fun modifyNickname(nickname: String) {
+    override suspend fun modifyNickname(nickname: String) {
         client.post("/user/modify_info", buildJsonObject { put("nickname", nickname) })
     }
 
     /** 修改头像：POST /user/upload_user_photo，multipart 字段名 head-pic。 */
-    suspend fun uploadAvatar(data: ByteArray, fileName: String, contentType: String) {
+    override suspend fun uploadAvatar(data: ByteArray, fileName: String, contentType: String) {
         client.postMultipart("/user/upload_user_photo", "head-pic", fileName, contentType, data)
     }
 
@@ -44,7 +44,7 @@ class UserApi(private val client: OpenApiClient) {
      * 重置密码发送短信验证码：operateType=8（ResetPwd）、operation=1、step=1。
      * 官方 Android H5 会先过网易易盾滑块，validate 即滑块回传的令牌；未取得令牌时由服务端返回风控提示。
      */
-    suspend fun sendPasswordCode(passport: String, validate: String) {
+    override suspend fun sendPasswordCode(passport: String, validate: String) {
         val data = client.post(
             "/user/get_vcode",
             buildJsonObject {
@@ -61,7 +61,7 @@ class UserApi(private val client: OpenApiClient) {
     }
 
     /** 重置密码：POST /user/forget_pwd（安卓 forgotPassword 口径）。 */
-    suspend fun resetPassword(passport: String, password: String, vcode: String) {
+    override suspend fun resetPassword(passport: String, password: String, vcode: String) {
         client.post(
             "/user/forget_pwd",
             buildJsonObject {
@@ -75,7 +75,7 @@ class UserApi(private val client: OpenApiClient) {
     }
 
     /** 邮箱验证码（get/mail_code，安卓口径）：type 1=绑定、2=解绑。 */
-    suspend fun sendMailCode(mail: String, type: Int) {
+    override suspend fun sendMailCode(mail: String, type: Int) {
         client.post(
             "/get/mail_code",
             buildJsonObject {
@@ -86,7 +86,7 @@ class UserApi(private val client: OpenApiClient) {
     }
 
     /** 绑定/解绑邮箱（option/mail，安卓口径）。 */
-    suspend fun updateEmail(mail: String, mailCode: String, type: Int) {
+    override suspend fun updateEmail(mail: String, mailCode: String, type: Int) {
         client.post(
             "/option/mail",
             buildJsonObject {
@@ -98,7 +98,7 @@ class UserApi(private val client: OpenApiClient) {
     }
 
     /** 换绑手机号前置校验：GET /user/whether/modify_passport。 */
-    suspend fun modifyPassportGate(): ModifyPassportGate {
+    override suspend fun modifyPassportGate(): ModifyPassportGate {
         val data = client.get("/user/whether/modify_passport")
         return ModifyPassportGate(
             allowed = data?.boolAny("status") == true,
@@ -107,7 +107,7 @@ class UserApi(private val client: OpenApiClient) {
     }
 
     /** 实名信息：GET /identify/info。 */
-    suspend fun identifyProfile(): IdentifyProfile {
+    override suspend fun identifyProfile(): IdentifyProfile {
         val data = client.get("/identify/info")
         return IdentifyProfile(
             identified = data?.intAny("identified") == 1,
@@ -117,7 +117,7 @@ class UserApi(private val client: OpenApiClient) {
     }
 
     /** 换绑手机号：POST /v2/user/modify_passport；已实名时省略证件字段。 */
-    suspend fun changePassport(oldPassport: String, newPassport: String, certName: String, certNo: String) {
+    override suspend fun changePassport(oldPassport: String, newPassport: String, certName: String, certNo: String) {
         client.post(
             "/v2/user/modify_passport",
             buildJsonObject {

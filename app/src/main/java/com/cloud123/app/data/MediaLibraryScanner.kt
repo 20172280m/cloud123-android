@@ -18,7 +18,7 @@ import kotlin.math.max
  * 与整理页共用同一套文件名解析与匹配口径，但不做重命名，只生成海报墙条目。
  */
 class MediaLibraryScanner(
-    private val files: FileApi,
+    private val files: CloudFileBackend,
     private val tmdb: TmdbApi,
 ) {
     data class Progress(val done: Int, val total: Int, val current: String)

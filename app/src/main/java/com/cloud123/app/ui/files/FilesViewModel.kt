@@ -60,7 +60,7 @@ data class FilesUiState(
 )
 
 class FilesViewModel(
-    private val api: FileApi,
+    private val api: com.cloud123.app.data.CloudFileBackend,
     private val isolatedRoot: Crumb? = null,
 ) : ViewModel() {
     var state by mutableStateOf(FilesUiState())

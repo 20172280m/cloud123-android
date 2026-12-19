@@ -11,7 +11,7 @@ internal object RenameOperations {
         suspend fun siblings(parent: String): List<PanFile>
         suspend fun rename(id: String, name: String)
     }
-    fun gateway(api: FileApi): Gateway {
+    fun gateway(api: CloudFileBackend): Gateway {
         val auth = com.cloud123.app.AppGraph.auth
         val token = auth.requireToken()
         return object : Gateway {

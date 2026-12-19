@@ -26,10 +26,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.DialogLayout
@@ -41,6 +43,7 @@ internal fun PageScaffold(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
     showTitle: Boolean = true,
+    compact: Boolean = false,
     scrollState: ScrollState? = null,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
     actions: @Composable RowScope.() -> Unit = {},
@@ -70,6 +73,15 @@ internal fun PageScaffold(
                     scrollBehavior = behavior,
                     backdrop = backdrop,
                     progressiveBlur = backdrop != null,
+                    expandable = !compact,
+                    navigationIcon = navigation,
+                    actions = actions,
+                )
+            } else if (showTitle && compact) {
+                SmallTopAppBar(
+                    title = title,
+                    titlePadding = 16.dp,
+                    scrollBehavior = behavior,
                     navigationIcon = navigation,
                     actions = actions,
                 )

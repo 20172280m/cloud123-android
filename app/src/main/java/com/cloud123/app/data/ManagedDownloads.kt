@@ -294,7 +294,12 @@ internal class ManagedDownloads(context: Context) {
         // 仅有可靠源MD5时允许跨连接续传，否则重下而不拼接未知版本。
         val canResume=!source.liveVideo && source.total==source.file.size && Regex("[0-9a-fA-F]{32}").matches(source.file.etag)
         val offset=if(canResume)file.length().takeIf {it in 1 until source.total} ?: 0 else 0
-        val request=Request.Builder().url(url).header("Referer","https://www.123pan.com/")
+        val referer = if (com.cloud123.app.core.AccountStorage.provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
+            com.cloud123.app.core.GuangyaConfig.SHARE_REFERER
+        } else {
+            "https://www.123pan.com/"
+        }
+        val request=Request.Builder().url(url).header("Referer", referer)
             .header("User-Agent",DeviceIdentity.headers()["user-agent"].orEmpty()).header("Accept-Encoding","identity")
         if(offset>0)request.header("Range","bytes=$offset-")
         val call=client.newCall(request.build());calls[id]=call
@@ -708,7 +713,8 @@ internal class ManagedDownloads(context: Context) {
                 val id=TransferQueueJson.long(t,"id");require(id<0 && id!=Long.MIN_VALUE);restoredSequence=maxOf(restoredSequence,-id)
                 val dirs=t.optJSONArray("dirs") ?: JSONArray();require(dirs.length()<=10_000)
                 val file=pan(t.getJSONObject("file"))
-                require(file.id.toLongOrNull()?.let { it > 0 } == true && file.size>=0 && file.downloadSize>=0 && file.liveSize>=0) { "下载文件信息无效" }
+                val provider = com.cloud123.app.core.AccountStorage.provider
+                require(com.cloud123.app.core.validCloudFileId(file.id, provider) && file.size>=0 && file.downloadSize>=0 && file.liveSize>=0) { "下载文件信息无效" }
                 val status=t.getInt("status");require(status in setOf(DownloadManager.STATUS_PENDING,DownloadManager.STATUS_RUNNING,DownloadManager.STATUS_PAUSED,DownloadManager.STATUS_SUCCESSFUL,DownloadManager.STATUS_FAILED))
                 val bytes=t.optLong("bytes");val total=t.optLong("total");require(bytes>=0 && total>=0) { "下载进度无效" }
                 Task(id,file,path(t.getJSONArray("path")),t.optLong("at"),

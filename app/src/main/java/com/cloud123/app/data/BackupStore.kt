@@ -159,7 +159,7 @@ object BackupStore {
         document.sections.forEach { section -> section.values.forEach { (key,value) -> validateValue(section.name,key,value) } }
         // 先比较已存在设置的实际存储类型，禁止 Float/Boolean 等被错误类型覆盖。
         document.sections.forEach { section ->
-            val current = com.cloud123.app.core.AccountStorage.preferences(context, section.name, account).all
+            val current = snapshot(context, section.name, account)
             section.values.forEach { (key,value) ->
                 val old = current[key]
                 if (old != null && value != null) {
@@ -219,6 +219,8 @@ object BackupStore {
 
     /** library_items 是备份专用虚拟键，真正数据仍在独立 JSON 文件。 */
     private fun snapshot(context: Context, name: String, account: String): Map<String, Any?> {
+        if (name == "cloud123_organize_prefs") return com.cloud123.app.core.OrganizePrefs.snapshot(context, account)
+        if (name == "cloud123_rename_presets") return RenamePresetStore.snapshot(context, account)
         val data = com.cloud123.app.core.AccountStorage.preferences(context, name, account).all.mapValues { (_, value) -> if (value is Set<*>) value.toSet() else value }.toMutableMap()
         if (name == "cloud123_media_library") {
             val file = com.cloud123.app.core.AccountStorage.mediaLibraryFile(context,account)
@@ -231,6 +233,14 @@ object BackupStore {
     }
 
     private fun writeSection(context: Context, name: String, values: Map<String, Any?>, account: String) {
+        if (name == "cloud123_organize_prefs") {
+            com.cloud123.app.core.OrganizePrefs.restoreBackup(context, values, account)
+            return
+        }
+        if (name == "cloud123_rename_presets") {
+            RenamePresetStore.restoreBackup(context, values, account)
+            return
+        }
         if (name == "cloud123_media_library" && values.containsKey("library_items")) {
             val atomic = AtomicFile(com.cloud123.app.core.AccountStorage.mediaLibraryFile(context,account))
             val text = values["library_items"] as? String
@@ -259,5 +269,6 @@ object BackupStore {
         if (com.cloud123.app.core.AccountStorage.namespace != account) return
         AppearanceStore.init(context)
         LocalLibraryStore.init(context)
+        com.cloud123.app.core.DisplayPrefs.notifyHomeNavChanged()
     }
 }

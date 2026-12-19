@@ -30,12 +30,17 @@ data class ShareRecord(
     val downloadCount: Int,
     val saveCount: Int,
     val fileIds: List<String> = emptyList(),
+    val customUrlBase: String = "",
+    val maxSaveCount: Int = 0,
+    val statsResolved: Boolean = true,
 ) {
     /** 不带提取码的规范链接，CSV 第一列同口径。 */
-    val plainUrl: String get() = ShareApi.shareUrl(shareKey, "")
+    val plainUrl: String get() = customUrlBase.ifBlank { ShareApi.shareUrl(shareKey, "") }
 
     /** 带提取码的链接。 */
-    val url: String get() = ShareApi.shareUrl(shareKey, sharePwd)
+    val url: String get() = if (customUrlBase.isNotBlank()) {
+        if (sharePwd.isBlank()) customUrlBase else "$customUrlBase?code=$sharePwd"
+    } else ShareApi.shareUrl(shareKey, sharePwd)
 
     /** 已失效 / 永久有效 / 限时有效。 */
     val typeLabel: String get() = when {
@@ -99,13 +104,13 @@ data class ShareResultItem(
     val fileId: String = "",
 )
 
-class ShareApi(private val client: OpenApiClient) {
+class ShareApi(private val client: OpenApiClient) : CloudShareBackend {
 
     /**
      * GET /share/list：服务端按 share_id 倒序；Next 为不透明游标必须原样透传。
      * 搜索走服务端 SearchData（与网页端一致的 shareListFile）。
      */
-    suspend fun list(cursor: String = "", keyword: String = "", limit: Int = PAGE_LIMIT): SharePage {
+    override suspend fun list(cursor: String, keyword: String, limit: Int): SharePage {
         val query = linkedMapOf(
             "driveId" to "0",
             "limit" to limit.toString(),
@@ -184,7 +189,7 @@ class ShareApi(private val client: OpenApiClient) {
         }
     }
 
-    suspend fun cancel(shareId: String) {
+    override suspend fun cancel(shareId: String) {
         val body = buildJsonObject {
             put("shareInfoList", buildJsonArray { add(buildJsonObject { put("shareId", shareId.toLongOrNull() ?: 0L) }) })
             put("driveId", 0)
@@ -197,7 +202,7 @@ class ShareApi(private val client: OpenApiClient) {
     }
 
     /** 返回 shareKey；链接由 UI 拼成 https://www.123865.com/s/{key}?pwd=。 */
-    suspend fun create(name: String, fileIds: List<String>, password: String): String {
+    override suspend fun create(name: String, fileIds: List<String>, password: String): String {
         if (fileIds.isEmpty()) throw ApiException("没有可分享的文件")
         val body = buildJsonObject {
             put("fileIdList", fileIds.joinToString(","))
@@ -226,10 +231,10 @@ class ShareApi(private val client: OpenApiClient) {
      * 仅复用同名且只含当前文件 ID 的有效分享，避免单项分享带出其他文件。
      * 否则新建永久分享（2099 到期、4 位随机提取码）。每处理完一个立即回调，UI 渐进展示。
      */
-    suspend fun createSharesForFiles(
+    override suspend fun createSharesForFiles(
         files: List<PanFile>,
-        onProgress: ((done: Int, total: Int) -> Unit)? = null,
-        onResult: ((ShareResultItem) -> Unit)? = null,
+        onProgress: ((done: Int, total: Int) -> Unit)?,
+        onResult: ((ShareResultItem) -> Unit)?,
     ): List<ShareResultItem> {
         val results = mutableListOf<ShareResultItem>()
         val byName = mutableMapOf<String, List<ShareRecord>>()
@@ -282,7 +287,7 @@ class ShareApi(private val client: OpenApiClient) {
     }
 
     /** 导出用全量拉取：单页 500、页间停顿防限流；单页失败保留已读内容。 */
-    suspend fun listAll(keyword: String = ""): SharesFetchResult {
+    override suspend fun listAll(keyword: String): SharesFetchResult {
         val all = mutableListOf<ShareRecord>()
         var cursor = ""
         val cursors = mutableSetOf<String>()

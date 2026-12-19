@@ -37,9 +37,9 @@ object MediaSourceRepository {
         }
         if (url.isEmpty()) {
             // 历史项没有临时签名和 s3KeyFlag。优先使用新列表元数据，缺字段时按 ID 刷新。
-            val current = listed?.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
-                ?: source.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
+            val current = listed
                 ?: AppGraph.files.info(source.id)?.takeIf { it.id == source.id && !it.trashed && !it.isFolder }
+                ?: source.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
                 ?: throw ApiException("找不到原文件，请检查文件是否已删除")
             url = current.downloadUrl.takeIf(::isDirectMediaUrl) ?: downloadInfo(current)
         }
@@ -88,9 +88,10 @@ object MediaSourceRepository {
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) { failure = failure ?: error }
         }
-        val meta = current?.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
-            ?: file.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
-        if (meta != null) {
+        val meta = current ?: file
+        if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA ||
+            (meta.etag.isNotBlank() && meta.s3KeyFlag.isNotBlank())
+        ) {
             try { urls += downloadCandidates(meta) }
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) { failure = failure ?: error }
@@ -106,6 +107,14 @@ object MediaSourceRepository {
 
     /** 保留所有合法调度节点供下载失败时切换；不把缩略图当原文件。 */
     suspend fun downloadCandidates(file: PanFile): List<String> {
+        return if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA) {
+            AppGraph.files.directDownloadUrls(file)
+        } else {
+            downloadCandidates123(file)
+        }
+    }
+
+    suspend fun downloadCandidates123(file: PanFile): List<String> {
         if (file.etag.isEmpty() || file.s3KeyFlag.isEmpty()) {
             throw ApiException("缺少直链定位信息")
         }

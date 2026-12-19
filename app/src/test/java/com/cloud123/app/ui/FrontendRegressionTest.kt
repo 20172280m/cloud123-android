@@ -1,6 +1,7 @@
 package com.cloud123.app.ui
 
 import com.cloud123.app.data.FastlinkResultItem
+import com.cloud123.app.data.ShareRecord
 import com.cloud123.app.model.UserProfile
 import com.cloud123.app.ui.files.copyable
 import com.cloud123.app.ui.mine.MineUiState
@@ -9,6 +10,10 @@ import com.cloud123.app.ui.player.subtitleSelectionIndex
 import com.cloud123.app.ui.search.SearchUiState
 import com.cloud123.app.ui.search.forQuery
 import com.cloud123.app.ui.search.withPaginationError
+import com.cloud123.app.ui.share.ShareSortMode
+import com.cloud123.app.ui.share.ShareStatusFilter
+import com.cloud123.app.ui.share.filterAndSortShares
+import com.cloud123.app.ui.share.summarizeShares
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
@@ -82,5 +87,25 @@ class FrontendRegressionTest {
     @Test(expected = CancellationException::class)
     fun cancellationIsNotDisplayedAsAnError() {
         CancellationException().userMessage("失败")
+    }
+
+    @Test fun shareSummaryAndSortingOrderBySavesAndStatus() {
+        val records = listOf(
+            ShareRecord("1", "A", "k1", "", 1, 100L, expired = false, previewCount = 10, downloadCount = 2, saveCount = 5),
+            ShareRecord("2", "B", "k2", "abcd", 2, 200L, expired = true, previewCount = 30, downloadCount = 8, saveCount = 25),
+            ShareRecord("3", "C", "k3", "", 3, 150L, expired = false, previewCount = 5, downloadCount = 1, saveCount = 12),
+        )
+        val metrics = summarizeShares(records)
+        assertEquals(3, metrics.totalCount)
+        assertEquals(2, metrics.activeCount)
+        assertEquals(42, metrics.totalSaves)
+        assertEquals(11, metrics.totalDownloads)
+        assertEquals(45, metrics.totalPreviews)
+
+        val activeMostSaved = filterAndSortShares(records, ShareStatusFilter.ACTIVE, ShareSortMode.MOST_SAVED)
+        assertEquals(listOf("3", "1"), activeMostSaved.map { it.shareId })
+
+        val expiredOnly = filterAndSortShares(records, ShareStatusFilter.EXPIRED, ShareSortMode.NEWEST)
+        assertEquals(listOf("2"), expiredOnly.map { it.shareId })
     }
 }

@@ -588,8 +588,10 @@ internal fun TrashContent(
                         SelectionAction(MiuixSymbols.undo, "还原") {
                             if (state.selectedIds.isNotEmpty()) onRestoreSelected()
                         }
-                        SelectionAction(MiuixSymbols.delete, "彻底删除", danger = true) {
-                            if (state.selectedIds.isNotEmpty()) onDeleteSelected()
+                        if (AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA) {
+                            SelectionAction(MiuixSymbols.delete, "彻底删除", danger = true) {
+                                if (state.selectedIds.isNotEmpty()) onDeleteSelected()
+                            }
                         }
                     }
                 }
@@ -699,17 +701,19 @@ internal fun TrashItemContent(
         enabled = !busy,
         modifier = Modifier.fillMaxWidth(),
     )
-    Spacer(Modifier.height(Space.xs))
-    TextButton(
-        text = "彻底删除",
-        onClick = onDelete,
-        enabled = !busy,
-        modifier = Modifier.fillMaxWidth(),
-        colors = ButtonDefaults.textButtonColors(
-            color = MiuixTheme.colorScheme.error.copy(alpha = 0.1f),
-            textColor = MiuixTheme.colorScheme.error,
-        ),
-    )
+    if (AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA) {
+        Spacer(Modifier.height(Space.xs))
+        TextButton(
+            text = "彻底删除",
+            onClick = onDelete,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.textButtonColors(
+                color = MiuixTheme.colorScheme.error.copy(alpha = 0.1f),
+                textColor = MiuixTheme.colorScheme.error,
+            ),
+        )
+    }
     Spacer(Modifier.height(Space.xs))
     TextButton(
         text = "取消",

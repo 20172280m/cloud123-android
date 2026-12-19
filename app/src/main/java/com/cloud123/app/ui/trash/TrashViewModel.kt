@@ -39,7 +39,7 @@ data class TrashUiState(
 }
 
 /** 回收站：列表 / 还原 / 彻底删除 / 清空，选择集与文件页同口径。 */
-class TrashViewModel(private val api: FileApi) : ViewModel() {
+class TrashViewModel(private val api: com.cloud123.app.data.CloudFileBackend) : ViewModel() {
     var state by mutableStateOf(TrashUiState())
         private set
 

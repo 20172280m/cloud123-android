@@ -1,6 +1,7 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.core.ApiException
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
@@ -55,11 +56,71 @@ class OfflineApiTest {
         reject { OfflineApi.parseListPage(json("""{"total":3}"""), 1, 100) }
         reject { OfflineApi.parseListPage(json("""{"list":[{"task_id":"7"},null]}"""), 1, 100) }
         reject { OfflineApi.parseListPage(json("""{"list":[false]}"""), 1, 100) }
+        reject { OfflineApi.parseListPage(json("""{"list":[],"total":5}"""), 1, 100) }
+        val (tailEmpty, tailMore) = OfflineApi.parseListPage(json("""{"list":[],"total":5}"""), 2, 100)
+        assertTrue(tailEmpty.isEmpty())
+        assertFalse(tailMore)
+    }
+    @Test fun largeTaskListExceedingRequestedPageSizeDoesNotThrow() = runBlocking {
+        val itemsJson = (1..150).joinToString(",") { """{"task_id":"$it","name":"task-$it","status":2}""" }
+        val (allInOne, moreTotal) = OfflineApi.parseListPage(json("""{"list":[$itemsJson],"total":150}"""), 1, 100)
+        assertEquals(150, allInOne.size)
+        assertFalse(moreTotal)
+
+        var unpaginatedCalls = 0
+        val unpaginatedResult = OfflineApi.collectAllPages(pageSize = 100) { page, size ->
+            unpaginatedCalls++
+            OfflineApi.parsePageResult(json("""{"list":[$itemsJson]}"""), page, size)
+        }
+        assertEquals(150, unpaginatedResult.size)
+        assertEquals(2, unpaginatedCalls)
+    }
+    @Test fun collectAllPagesHandlesServerPageCapAndShiftedOverlap() = runBlocking {
+        fun batchJson(ids: IntRange, total: Int): String {
+            val rows = ids.joinToString(",") { """{"task_id":"$it","name":"t-$it","status":1}""" }
+            return """{"list":[$rows],"total":$total}"""
+        }
+        val calls = mutableListOf<Int>()
+        val result = OfflineApi.collectAllPages(pageSize = 100) { page, size ->
+            calls += page
+            when (page) {
+                1 -> OfflineApi.parsePageResult(json(batchJson(1..50, 120)), page, size)
+                2 -> OfflineApi.parsePageResult(json(batchJson(50..99, 120)), page, size)
+                3 -> OfflineApi.parsePageResult(json(batchJson(100..120, 120)), page, size)
+                else -> OfflineApi.parsePageResult(json("""{"list":[],"total":120}"""), page, size)
+            }
+        }
+        assertEquals(listOf(1, 2, 3), calls)
+        assertEquals((1..120).map { it.toString() }, result.map { it.id })
     }
     @Test fun linksFilterUnsupportedSchemesAndDeduplicate() {
-        val links = OfflineBatchRules.links("https://host/file\nftp://host/file\nhttps://host/file\nmagnet:?xt=urn:btih:abc\nhello\nhttps://user:pass@host/file")
-        assertEquals(listOf("https://host/file", "magnet:?xt=urn:btih:abc"), links)
+        val links = OfflineBatchRules.links(
+            "https://host/file\nftp://host/file\nhttps://host/file\nmagnet:?xt=urn:btih:abc\n" +
+                "magnet:?xt=urn:btih:def&dn=[测试] 电影\nmagnet:\nmagnet:?\nhello\nhttps://user:pass@host/file",
+        )
+        assertEquals(
+            listOf("https://host/file", "magnet:?xt=urn:btih:abc", "magnet:?xt=urn:btih:def&dn=[测试] 电影"),
+            links,
+        )
         assertTrue(OfflineBatchRules.limited(ApiException("too many requests", 429)))
         assertFalse(OfflineBatchRules.exists(IllegalStateException("offline")))
+    }
+
+    @Test fun offlineLinkInboxValidatesAndExtractsMagnetLinks() {
+        com.cloud123.app.core.OfflineLinkInbox.consumeAll()
+        assertFalse(com.cloud123.app.core.OfflineLinkInbox.offer("https://host/file"))
+        assertFalse(com.cloud123.app.core.OfflineLinkInbox.offer("magnet:?"))
+        assertTrue(com.cloud123.app.core.OfflineLinkInbox.offer("MAGNET:?xt=urn:btih:123456&dn=[Movie] Name"))
+        assertTrue(
+            com.cloud123.app.core.OfflineLinkInbox.offerFromText(
+                "分享磁力：\nmagnet:?xt=urn:btih:abcdef&dn=Demo，\n以及无效 magnet:",
+            ),
+        )
+        assertTrue(com.cloud123.app.core.OfflineLinkInbox.hasPending())
+        assertEquals(
+            listOf("MAGNET:?xt=urn:btih:123456&dn=[Movie] Name", "magnet:?xt=urn:btih:abcdef&dn=Demo"),
+            com.cloud123.app.core.OfflineLinkInbox.consumeAll(),
+        )
+        assertFalse(com.cloud123.app.core.OfflineLinkInbox.hasPending())
     }
 }

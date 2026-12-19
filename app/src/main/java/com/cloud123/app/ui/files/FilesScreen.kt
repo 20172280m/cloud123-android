@@ -1,5 +1,7 @@
 package com.cloud123.app.ui.files
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.ui.dockScrim
 import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.lazy.LazyListState
@@ -34,7 +36,6 @@ import top.yukonga.miuix.kmp.overlay.OverlayListPopup
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import com.cloud123.app.ui.components.CloudSearch
 import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.FullScreenLayer
@@ -203,6 +204,7 @@ fun FilesScreen(
     organizeDoneSignal: Int = 0,
     showSafeBoxEntry: Boolean = true,
     vm: FilesViewModel = filesViewModel(),
+    onClose: (() -> Unit)? = null,
     active: Boolean = true,
 ) {
     // Keep the ViewModel's loaded data, but do not compose hidden lists, thumbnails,
@@ -339,7 +341,9 @@ fun FilesScreen(
     var directLinkBusy by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     var previewFile by remember { mutableStateOf<PanFile?>(null) }
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
+    var transferTo123Targets by remember { mutableStateOf<List<PanFile>?>(null) }
     var safeBoxTarget by remember { mutableStateOf<PanFile?>(null) }
     var safeBoxTargets by remember { mutableStateOf<List<PanFile>>(emptyList()) }
     var batchRename by remember { mutableStateOf<List<PanFile>>(emptyList()) }
@@ -583,6 +587,7 @@ fun FilesScreen(
             contentState = contentState,
             bottomClearance = bottomClearance,
             showSafeBoxEntry = showSafeBoxEntry,
+            onClose = onClose,
             modifier = modifier,
             listState = listState,
             gridState = gridState,
@@ -731,23 +736,32 @@ fun FilesScreen(
                 onTags = { openSheet(FileSheet.Tags(current.file)) },
                 onNote = { openSheet(FileSheet.Note(current.file)) },
                 onAddToLibrary = { addToMediaLibrary(current.file) },
-                onMoveToSafeBox = {
-                    if (remoteActionBusy()) {
-                        rejectRemoteAction()
-                    } else {
+                onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
+                    {
                         val target = current.file
                         sheet = null
-                        if (SafeBoxSession.unlocked) {
-                            vm.move(target, SafeBoxSession.fileId.toString()) { result ->
-                                result.onSuccess { toast("已移入保险箱") }
-                                    .onFailure { toast(it.message ?: "移入失败") }
-                            }
+                        transferTo123Targets = listOf(target)
+                    }
+                } else null,
+                onMoveToSafeBox = if (showSafeBoxEntry) {
+                    {
+                        if (remoteActionBusy()) {
+                            rejectRemoteAction()
                         } else {
-                            safeBoxError = ""
-                            safeBoxTarget = target
+                            val target = current.file
+                            sheet = null
+                            if (SafeBoxSession.unlocked) {
+                                vm.move(target, SafeBoxSession.fileId.toString()) { result ->
+                                    result.onSuccess { toast("已移入保险箱") }
+                                        .onFailure { toast(it.message ?: "移入失败") }
+                                }
+                            } else {
+                                safeBoxError = ""
+                                safeBoxTarget = target
+                            }
                         }
                     }
-                },
+                } else null,
             )
             is FileSheet.Tags -> TagPickerSheet(listOf(current.file), onDismiss = { sheet = null })
             is FileSheet.Note -> FileNoteSheet(current.file, onDismiss = { sheet = null })
@@ -775,6 +789,13 @@ fun FilesScreen(
                     sheet = null
                     fastlinkTargets = listOf(target)
                 },
+                onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
+                    {
+                        val target = current.file
+                        sheet = null
+                        transferTo123Targets = listOf(target)
+                    }
+                } else null,
                 onOpenLocation = {
                     val target = current.file
                     val index = state.crumbs.indexOfFirst { it.id == target.parentId }
@@ -1114,6 +1135,13 @@ fun FilesScreen(
                     sheet = null
                     fastlinkTargets = targets
                 },
+                onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
+                    {
+                        val targets = current.files
+                        sheet = null
+                        transferTo123Targets = targets
+                    }
+                } else null,
                 onWrapFolder = {
                     val targets = current.files.filter { !it.isFolder }
                     sheet = null
@@ -1164,23 +1192,25 @@ fun FilesScreen(
                 onDelete = {
                     openSheet(FileSheet.BatchDelete)
                 },
-                onMoveToSafeBox = {
-                    if (remoteActionBusy()) {
-                        rejectRemoteAction()
-                    } else {
-                        val targets = current.files
-                        sheet = null
-                        if (SafeBoxSession.unlocked) {
-                            vm.moveMany(targets, SafeBoxSession.fileId.toString()) { result ->
-                                result.onSuccess { toast("已移入保险箱") }
-                                    .onFailure { toast(it.message ?: "移入失败") }
-                            }
+                onMoveToSafeBox = if (showSafeBoxEntry) {
+                    {
+                        if (remoteActionBusy()) {
+                            rejectRemoteAction()
                         } else {
-                            safeBoxError = ""
-                            safeBoxTargets = targets
+                            val targets = current.files
+                            sheet = null
+                            if (SafeBoxSession.unlocked) {
+                                vm.moveMany(targets, SafeBoxSession.fileId.toString()) { result ->
+                                    result.onSuccess { toast("已移入保险箱") }
+                                        .onFailure { toast(it.message ?: "移入失败") }
+                                }
+                            } else {
+                                safeBoxError = ""
+                                safeBoxTargets = targets
+                            }
                         }
                     }
-                },
+                } else null,
             )
             FileSheet.Cleanup -> CleanupSheet(
                 rootId = state.crumbs.lastOrNull()?.id ?: "0",
@@ -1311,6 +1341,14 @@ fun FilesScreen(
             )
         }
 
+        transferTo123Targets?.let { targets ->
+            GuangyaTo123Sheet(
+                files = targets,
+                onDismiss = { transferTo123Targets = null },
+                onToast = { toast(it) },
+            )
+        }
+
         val pendingSafeBoxFiles = remember(safeBoxTarget, safeBoxTargets) {
             when {
                 safeBoxTarget != null -> listOf(safeBoxTarget!!)
@@ -1391,45 +1429,35 @@ fun FilesScreen(
 
 @Composable
 internal fun FileToolbar(
-    displayMode: FileDisplayMode,
     sortKey: SortKey,
     ascending: Boolean,
     filter: FileTypeFilter?,
-    onSearch: () -> Unit,
-    onCreate: () -> Unit,
-    onToggleDisplayMode: () -> Unit,
     onSort: (SortKey, Boolean) -> Unit,
     onFilter: (FileTypeFilter?) -> Unit,
 ) {
     var sortOpen by remember { mutableStateOf(false) }
     var filterOpen by remember { mutableStateOf(false) }
 
-    Column(
+    // 单行紧凑工具栏：搜索/视图/新建已上移至顶栏操作区，尽量把垂直空间留给文件列表。
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = Space.md, end = Space.md, top = Space.xs, bottom = Space.xs),
-        verticalArrangement = Arrangement.spacedBy(Space.xxs),
+            .padding(start = Space.md, end = Space.sm, top = 2.dp, bottom = Space.xxs),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 搜索入口只跳转，避免打开两次输入法。
-        CloudSearch(
-            query = "", onQueryChange = {}, label = "搜索文件",
-            onOpen = onSearch,
-        )
-
-        // 常驻排序和视图切换，主操作放在顶部标题栏。
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.weight(1f)) {
-                // 排序是次级控制：使用较小的 14sp 文字和轻量胶囊，避免抢过搜索框。
+            Box {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(Radius.button))
                         .background(MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f))
                         .clickable(role = Role.Button) { sortOpen = true }
-                        .heightIn(min = Control.touch)
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                        .heightIn(min = 34.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -1464,48 +1492,35 @@ internal fun FileToolbar(
                     }
                 }
             }
-            Box {
-                IconButton(onClick = { filterOpen = true }) {
-                    Icon(
-                        MiuixSymbols.filter,
-                        "筛选类型",
-                        Modifier.size(23.dp),
-                        tint = if (filter != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                    )
+            if (filter != null) {
+                Button(
+                    onClick = { onFilter(null) },
+                    insideMargin = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("类型 · ${filter.label}", color = MiuixTheme.colorScheme.primary, fontSize = FontSize.caption)
+                    Spacer(Modifier.width(Space.xxs))
+                    Icon(MiuixSymbols.close1, "清除类型筛选", Modifier.size(16.dp), tint = MiuixTheme.colorScheme.primary)
                 }
-                if (filterOpen) {
-                    OverlayListPopup(show = true, onDismissRequest = { filterOpen = false }) {
-                        ListPopupColumn {
-                            FilterMenuPanel(filter) { type ->
-                                filterOpen = false
-                                onFilter(type.takeUnless { it == filter })
-                            }
+            }
+        }
+        Box {
+            IconButton(onClick = { filterOpen = true }) {
+                Icon(
+                    MiuixSymbols.filter,
+                    "筛选类型",
+                    Modifier.size(21.dp),
+                    tint = if (filter != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                )
+            }
+            if (filterOpen) {
+                OverlayListPopup(show = true, onDismissRequest = { filterOpen = false }) {
+                    ListPopupColumn {
+                        FilterMenuPanel(filter) { type ->
+                            filterOpen = false
+                            onFilter(type.takeUnless { it == filter })
                         }
                     }
                 }
-            }
-            Spacer(Modifier.width(Space.xxs))
-            IconButton(onClick = onToggleDisplayMode) {
-                Icon(
-                    if (displayMode == FileDisplayMode.LIST) MiuixSymbols.gridView else MiuixSymbols.listView,
-                    if (displayMode == FileDisplayMode.LIST) "切换为平铺视图" else "切换为列表视图",
-                    Modifier.size(23.dp),
-                )
-            }
-            // 新建恢复原版工具栏样式：普通蓝色加号，不再使用突兀的圆形实心按钮。
-            IconButton(onClick = onCreate) {
-                Icon(
-                    MiuixSymbols.add,
-                    "新建",
-                    Modifier.size(23.dp),
-                    tint = MiuixTheme.colorScheme.primary,
-                )
-            }
-        }
-        if (filter != null) {
-            Button(onClick = { onFilter(null) }, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                Text("类型 · ${filter.label}", color = MiuixTheme.colorScheme.primary)
-                Icon(MiuixSymbols.close1, "清除类型筛选", Modifier.size(18.dp))
             }
         }
     }
@@ -2108,6 +2123,7 @@ internal fun BoxScope.FilesContent(
     contentState: FilesUiState = state,
     bottomClearance: Dp,
     showSafeBoxEntry: Boolean,
+    onClose: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
     gridState: LazyGridState = rememberLazyGridState(),
@@ -2143,8 +2159,34 @@ internal fun BoxScope.FilesContent(
 ) {
     PageScaffold(
         title = "文件",
+        onBack = onClose,
         modifier = modifier,
         showTitle = !contentState.selectionMode,
+        compact = true,
+        actions = {
+            if (!contentState.selectionMode) {
+                com.cloud123.app.ui.components.TopBarProviderSwitcher()
+                Spacer(Modifier.width(Space.xs))
+                PageIconButton(onClick = onOpenSearch) {
+                    Icon(MiuixSymbols.search, "搜索文件", Modifier.size(22.dp))
+                }
+                PageIconButton(onClick = onToggleDisplayMode) {
+                    Icon(
+                        if (contentState.displayMode == FileDisplayMode.LIST) MiuixSymbols.gridView else MiuixSymbols.listView,
+                        if (contentState.displayMode == FileDisplayMode.LIST) "切换为平铺视图" else "切换为列表视图",
+                        Modifier.size(22.dp),
+                    )
+                }
+                PageIconButton(onClick = onCreate) {
+                    Icon(
+                        MiuixSymbols.add,
+                        "新建",
+                        Modifier.size(23.dp),
+                        tint = MiuixTheme.colorScheme.primary,
+                    )
+                }
+            }
+        },
     ) {
         if (contentState.selectionMode) {
             SelectionTopBar(
@@ -2155,13 +2197,9 @@ internal fun BoxScope.FilesContent(
             )
         } else {
             FileToolbar(
-                displayMode = contentState.displayMode,
                 sortKey = contentState.sortKey,
                 ascending = contentState.ascending,
                 filter = contentState.filter,
-                onSearch = onOpenSearch,
-                onCreate = onCreate,
-                onToggleDisplayMode = onToggleDisplayMode,
                 onSort = onSetSort,
                 onFilter = onSetFilter,
             )
@@ -2171,7 +2209,7 @@ internal fun BoxScope.FilesContent(
             BreadcrumbBar(
                 items = contentState.crumbs.map { BreadcrumbItem(path = it.id, text = it.name) },
                 onItemClick = onJumpTo,
-                modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = Space.xs),
+                modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = Space.xxs),
             )
         }
 

@@ -1,40 +1,35 @@
 package com.cloud123.app.ui.login
 
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.ui.graphics.lerp
-import top.yukonga.miuix.kmp.basic.TextFieldDefaults
-import com.cloud123.app.ui.theme.MiuixSymbols
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,9 +40,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -58,49 +57,86 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.cloud123.app.AppGraph
 import com.cloud123.app.R
-import com.cloud123.app.ui.theme.Control
-import com.cloud123.app.ui.theme.FontSize
-import com.cloud123.app.ui.theme.Radius
-import com.cloud123.app.ui.theme.Space
-import com.cloud123.app.ui.components.SafetyVerifyConfig
-import com.cloud123.app.ui.components.SafetyVerifySheet
+import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.QrCodeEncoder
 import com.cloud123.app.ui.components.PublicDisclosureDialog
 import com.cloud123.app.ui.components.PublicDisclosureDocument
+import com.cloud123.app.ui.components.SafetyVerifyConfig
+import com.cloud123.app.ui.components.SafetyVerifySheet
+import com.cloud123.app.ui.theme.Control
+import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.MiuixSymbols
+import com.cloud123.app.ui.theme.Radius
+import com.cloud123.app.ui.theme.Space
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
+import top.yukonga.miuix.kmp.basic.TabRowWithContour
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.TextFieldDefaults
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** 登录页：品牌区 + 填充式表单，布局与鸿蒙端 auth/LoginView 对齐。 */
+/** 登录页：支持切换「123云盘 / 光鸭云盘」，分别提供密码登录或扫码/验证码登录。 */
 @Composable
 fun LoginScreen() {
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val vm: LoginViewModel = viewModel(
-        factory = viewModelFactory { initializer { LoginViewModel(AppGraph.auth) } },
+        factory = viewModelFactory { initializer { LoginViewModel(AppGraph.cloud123Auth, AppGraph.guangyaAuth) } },
     )
     var passport by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPrivacy by remember { mutableStateOf(false) }
     val passwordFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    val enabled = passport.isNotBlank() && password.isNotEmpty() && !vm.busy
-    val submit: () -> Unit = {
+    val enabled123 = passport.isNotBlank() && password.isNotEmpty() && !vm.busy
+    val submit123: () -> Unit = {
         if (passport.isNotBlank() && password.isNotEmpty() && !vm.busy) {
             keyboard?.hide()
             vm.submit(passport, password)
         }
     }
 
+    LaunchedEffect(activeProvider, vm.guangyaMode) {
+        if (activeProvider == CloudProvider.GUANGYA && vm.guangyaMode == GuangyaLoginMode.QR) {
+            if (vm.qrSession == null || vm.qrExpired) {
+                vm.startGuangyaQr()
+            }
+        } else {
+            vm.stopGuangyaQr()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { vm.stopGuangyaQr() }
+    }
+
     LoginContent(
+        provider = activeProvider,
+        onSelectProvider = { target ->
+            AppGraph.provider.set(target)
+        },
         passport = passport,
         password = password,
-        enabled = enabled,
-        busy = vm.busy,
-        errorText = vm.errorText,
+        enabled123 = enabled123,
+        busy123 = vm.busy,
+        errorText123 = vm.errorText,
         passwordFocus = passwordFocus,
         onPassportChange = { passport = it; vm.clearError() },
         onPasswordChange = { password = it; vm.clearError() },
-        submit = submit,
+        submit123 = submit123,
+        guangyaVm = vm,
         onOpenPrivacy = { showPrivacy = true },
     )
 
@@ -112,13 +148,55 @@ fun LoginScreen() {
         SafetyVerifySheet(
             SafetyVerifyConfig(
                 passport = verifyPassport,
-                sendSms = { captcha -> AppGraph.auth.sendLoginSmsCode(verifyPassport, captcha) },
-                checkSms = { code -> AppGraph.auth.checkLoginSmsCode(verifyPassport, code) },
+                sendSms = { captcha -> AppGraph.cloud123Auth.sendLoginSmsCode(verifyPassport, captcha) },
+                checkSms = { code -> AppGraph.cloud123Auth.checkLoginSmsCode(verifyPassport, code) },
                 onConfirm = { code -> vm.confirmVerify(code) },
                 onSuccess = {},
                 onDismiss = { vm.dismissVerify() },
             ),
         )
+    }
+
+    vm.smsCaptchaVerifyUrl?.let { url ->
+        val context = LocalContext.current
+        OverlayDialog(
+            show = true,
+            title = "安全滑块验证",
+            onDismissRequest = { vm.dismissCaptchaDialog() },
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    "光鸭云盘要求完成一次人机安全验证后再下发短信。请点击打开验证页面完成验证，完成后返回点击「发送验证码」。",
+                    fontSize = FontSize.sub,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = Space.md),
+                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                ) {
+                    TextButton(
+                        text = "取消",
+                        modifier = Modifier.weight(1f),
+                        onClick = { vm.dismissCaptchaDialog() },
+                        colors = ButtonDefaults.textButtonColors(),
+                    )
+                    TextButton(
+                        text = "去完成验证",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                            vm.dismissCaptchaDialog()
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            color = MiuixTheme.colorScheme.primary,
+                            textColor = MiuixTheme.colorScheme.onPrimary,
+                        ),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -131,6 +209,7 @@ private fun LoginField(
     onValueChange: (String) -> Unit,
     onImeAction: () -> Unit,
     isPassword: Boolean = false,
+    keyboardType: KeyboardType = if (isPassword) KeyboardType.Password else KeyboardType.Email,
     focusRequester: FocusRequester? = null,
 ) {
     var revealed by remember { mutableStateOf(false) }
@@ -161,7 +240,7 @@ private fun LoginField(
         singleLine = true,
         visualTransformation = if (isPassword && !revealed) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(
-            keyboardType = if (isPassword) KeyboardType.Password else KeyboardType.Email,
+            keyboardType = keyboardType,
             imeAction = imeAction,
         ),
         keyboardActions = KeyboardActions(onNext = { onImeAction() }, onDone = { onImeAction() }),
@@ -170,15 +249,18 @@ private fun LoginField(
 
 @Composable
 internal fun LoginContent(
+    provider: CloudProvider = CloudProvider.CLOUD123,
+    onSelectProvider: (CloudProvider) -> Unit = {},
     passport: String,
     password: String,
-    enabled: Boolean,
-    busy: Boolean,
-    errorText: String,
+    enabled123: Boolean,
+    busy123: Boolean,
+    errorText123: String,
     passwordFocus: FocusRequester = remember { FocusRequester() },
     onPassportChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
-    submit: () -> Unit,
+    submit123: () -> Unit,
+    guangyaVm: LoginViewModel? = null,
     onOpenPrivacy: () -> Unit = {},
 ) {
     val colors = MiuixTheme.colorScheme
@@ -204,7 +286,7 @@ internal fun LoginContent(
             }
             Spacer(Modifier.height(if (compact) Space.xs else Space.md))
             Text(
-                text = "123云盘",
+                text = provider.displayName,
                 fontSize = FontSize.display,
                 lineHeight = 32.sp,
                 fontWeight = FontWeight.Bold,
@@ -212,61 +294,67 @@ internal fun LoginContent(
             )
             Spacer(Modifier.height(Space.xxs))
             Text(
-                text = "第三方独立客户端 · 与官方无关联",
+                text = "双网盘独立会话 · 点击下方切换数据源",
                 fontSize = FontSize.caption,
                 color = colors.onSurfaceVariantSummary,
             )
-            Spacer(Modifier.height(if (compact) Space.xl else Space.xxxl))
-            Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(Space.md)) {
-                Column(verticalArrangement = Arrangement.spacedBy(if (compact) Space.sm else Space.md)) {
-                    LoginField(
-                        icon = MiuixSymbols.profile,
-                        value = passport,
-                        placeholder = "手机号或邮箱",
-                        imeAction = ImeAction.Next,
-                        onValueChange = onPassportChange,
-                        onImeAction = { passwordFocus.requestFocus() },
-                    )
-                    LoginField(
-                        icon = MiuixSymbols.lock,
-                        value = password,
-                        placeholder = "密码",
-                        isPassword = true,
-                        imeAction = ImeAction.Done,
-                        focusRequester = passwordFocus,
-                        onValueChange = onPasswordChange,
-                        onImeAction = submit,
-                    )
+            Spacer(Modifier.height(Space.md))
+            TabRowWithContour(
+                tabs = CloudProvider.entries.map { it.displayName },
+                selectedTabIndex = provider.ordinal,
+                maxWidth = 300.dp,
+                onTabSelected = { index -> onSelectProvider(CloudProvider.entries[index]) },
+            )
+            Spacer(Modifier.height(if (compact) Space.md else Space.xl))
 
-                    if (errorText.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MiuixTheme.colorScheme.error.copy(alpha = 0.12f), RoundedCornerShape(Radius.sm))
-                                .padding(horizontal = Space.sm, vertical = Space.xs + 2.dp),
-                        ) {
-                            Text(
-                                text = errorText,
-                                fontSize = FontSize.sub,
-                                color = MiuixTheme.colorScheme.error,
+            when (provider) {
+                CloudProvider.CLOUD123 -> {
+                    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(Space.md)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(if (compact) Space.sm else Space.md)) {
+                            LoginField(
+                                icon = MiuixSymbols.profile,
+                                value = passport,
+                                placeholder = "手机号或邮箱",
+                                imeAction = ImeAction.Next,
+                                onValueChange = onPassportChange,
+                                onImeAction = { passwordFocus.requestFocus() },
+                            )
+                            LoginField(
+                                icon = MiuixSymbols.lock,
+                                value = password,
+                                placeholder = "密码",
+                                isPassword = true,
+                                imeAction = ImeAction.Done,
+                                focusRequester = passwordFocus,
+                                onValueChange = onPasswordChange,
+                                onImeAction = submit123,
+                            )
+
+                            if (errorText123.isNotEmpty()) {
+                                ErrorBanner(errorText123)
+                            }
+
+                            TextButton(
+                                text = if (busy123) "登录中…" else "登录",
+                                modifier = Modifier.fillMaxWidth().height(Control.loginControlHeight),
+                                onClick = submit123,
+                                enabled = enabled123,
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = colors.primary,
+                                    textColor = colors.onPrimary,
+                                    disabledColor = lerp(colors.background, colors.primary, 0.14f),
+                                    disabledTextColor = colors.onSurfaceVariantSummary,
+                                ),
                             )
                         }
                     }
+                }
 
-                    TextButton(
-                        text = if (busy) "登录中…" else "登录",
-                        modifier = Modifier.fillMaxWidth().height(Control.loginControlHeight),
-                        onClick = submit,
-                        enabled = enabled,
-                        colors = ButtonDefaults.textButtonColors(
-                            color = colors.primary,
-                            textColor = colors.onPrimary,
-                            disabledColor = lerp(colors.background, colors.primary, 0.14f),
-                            disabledTextColor = colors.onSurfaceVariantSummary,
-                        ),
-                    )
+                CloudProvider.GUANGYA -> {
+                    GuangyaLoginCard(vm = guangyaVm, compact = compact)
                 }
             }
+
             Spacer(Modifier.height(Space.lg))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -288,7 +376,7 @@ internal fun LoginContent(
                     )
                 }
                 Text(
-                    text = "登录密码用于向云盘服务认证，不保存到本机。登录令牌会保存在应用私有存储。",
+                    text = "两个网盘的登录令牌均保存在本机私有存储，互相隔离，切换时不会退出已登录账号。",
                     fontSize = FontSize.caption,
                     lineHeight = 18.sp,
                     color = colors.onSurfaceVariantSummary,
@@ -297,5 +385,206 @@ internal fun LoginContent(
             }
             Spacer(Modifier.weight(1.5f))
         }
+    }
+}
+
+@Composable
+private fun GuangyaLoginCard(vm: LoginViewModel?, compact: Boolean) {
+    if (vm == null) return
+    val colors = MiuixTheme.colorScheme
+    val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(Space.md)) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Space.sm),
+        ) {
+            TabRowWithContour(
+                tabs = GuangyaLoginMode.entries.map { it.label },
+                selectedTabIndex = vm.guangyaMode.ordinal,
+                onTabSelected = { idx -> vm.selectGuangyaMode(GuangyaLoginMode.entries[idx]) },
+            )
+            when (vm.guangyaMode) {
+                GuangyaLoginMode.QR -> {
+                    val qr = vm.qrSession
+                    val matrix = remember(qr?.qrPayload) {
+                        qr?.qrPayload?.let { payload ->
+                            runCatching { QrCodeEncoder.encode(payload) }.getOrNull()
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(if (compact) 168.dp else 196.dp)
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(Color.White)
+                            .clickable(enabled = vm.qrExpired || vm.qrError.isNotEmpty()) { vm.startGuangyaQr() }
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            vm.qrLoading -> CircularProgressIndicator(
+                                strokeWidth = 2.5.dp,
+                                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = colors.primary),
+                            )
+                            matrix != null -> {
+                                QrMatrixCanvas(matrix = matrix, modifier = Modifier.fillMaxSize())
+                            }
+                            else -> Text(
+                                text = "点击重试加载",
+                                fontSize = FontSize.caption,
+                                color = Color.DarkGray,
+                            )
+                        }
+                    }
+                    Text(
+                        text = vm.qrStatusText,
+                        fontSize = FontSize.sub,
+                        color = if (vm.qrExpired) colors.error else colors.onSurfaceVariantSummary,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (vm.qrError.isNotEmpty()) {
+                        ErrorBanner(vm.qrError)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            text = "刷新二维码",
+                            onClick = { vm.startGuangyaQr() },
+                            colors = ButtonDefaults.textButtonColors(
+                                color = Color.Transparent,
+                                textColor = colors.primary,
+                            ),
+                            insideMargin = PaddingValues(horizontal = Space.sm, vertical = Space.xxs),
+                            minWidth = 0.dp,
+                        )
+                        if (qr != null && !vm.qrExpired) {
+                            Spacer(Modifier.width(Space.sm))
+                            TextButton(
+                                text = "在浏览器打开",
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(qr.qrPayload)))
+                                    }
+                                },
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = Color.Transparent,
+                                    textColor = colors.primary,
+                                ),
+                                insideMargin = PaddingValues(horizontal = Space.sm, vertical = Space.xxs),
+                                minWidth = 0.dp,
+                            )
+                        }
+                    }
+                }
+
+                GuangyaLoginMode.SMS -> {
+                    LoginField(
+                        icon = MiuixSymbols.profile,
+                        value = vm.smsPhone,
+                        placeholder = "手机号",
+                        imeAction = ImeAction.Next,
+                        keyboardType = KeyboardType.Phone,
+                        onValueChange = { vm.smsPhone = it },
+                        onImeAction = { vm.sendGuangyaSms() },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            LoginField(
+                                icon = MiuixSymbols.lock,
+                                value = vm.smsCode,
+                                placeholder = "短信验证码",
+                                imeAction = ImeAction.Done,
+                                keyboardType = KeyboardType.Number,
+                                onValueChange = { vm.smsCode = it },
+                                onImeAction = {
+                                    keyboard?.hide()
+                                    vm.submitGuangyaSms()
+                                },
+                            )
+                        }
+                        TextButton(
+                            text = when {
+                                vm.smsSending -> "发送中…"
+                                vm.smsCountdownSec > 0 -> "${vm.smsCountdownSec}s"
+                                else -> "发送验证码"
+                            },
+                            enabled = !vm.smsSending && vm.smsCountdownSec == 0 && vm.smsPhone.isNotBlank(),
+                            onClick = { vm.sendGuangyaSms() },
+                            colors = ButtonDefaults.textButtonColors(
+                                color = colors.secondaryContainer,
+                                textColor = colors.primary,
+                            ),
+                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                            minWidth = 0.dp,
+                        )
+                    }
+                    if (vm.smsError.isNotEmpty()) {
+                        ErrorBanner(vm.smsError)
+                    }
+                    TextButton(
+                        text = if (vm.smsSigningIn) "登录中…" else "验证码登录",
+                        modifier = Modifier.fillMaxWidth().height(Control.loginControlHeight),
+                        onClick = {
+                            keyboard?.hide()
+                            vm.submitGuangyaSms()
+                        },
+                        enabled = !vm.smsSigningIn && vm.smsVerificationId.isNotBlank() && vm.smsCode.isNotBlank(),
+                        colors = ButtonDefaults.textButtonColors(
+                            color = colors.primary,
+                            textColor = colors.onPrimary,
+                            disabledColor = lerp(colors.background, colors.primary, 0.14f),
+                            disabledTextColor = colors.onSurfaceVariantSummary,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QrMatrixCanvas(matrix: Array<BooleanArray>, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val count = matrix.size
+        if (count == 0) return@Canvas
+        val cell = minOf(size.width, size.height) / count.toFloat()
+        val ox = (size.width - cell * count) / 2f
+        val oy = (size.height - cell * count) / 2f
+        drawRect(Color.White, Offset.Zero, size)
+        for (r in 0 until count) {
+            for (c in 0 until count) {
+                if (matrix[r][c]) {
+                    drawRect(
+                        color = Color.Black,
+                        topLeft = Offset(ox + c * cell, oy + r * cell),
+                        size = Size(cell + 0.4f, cell + 0.4f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorBanner(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MiuixTheme.colorScheme.error.copy(alpha = 0.12f), RoundedCornerShape(Radius.sm))
+            .padding(horizontal = Space.sm, vertical = Space.xs + 2.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = FontSize.sub,
+            color = MiuixTheme.colorScheme.error,
+        )
     }
 }

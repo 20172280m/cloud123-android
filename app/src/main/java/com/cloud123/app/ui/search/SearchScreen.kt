@@ -92,8 +92,11 @@ import com.cloud123.app.ui.files.BatchMoreSheet
 import com.cloud123.app.ui.files.DeleteConfirmSheet
 import com.cloud123.app.ui.files.SelectionBottomBar
 import com.cloud123.app.ui.files.FileActionSheet
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.ui.files.FileDetailSheet
 import com.cloud123.app.ui.files.FastlinkSheet
+import com.cloud123.app.ui.files.GuangyaTo123Sheet
 import com.cloud123.app.ui.files.MovePickerSheet
 import com.cloud123.app.ui.files.NameInputSheet
 import com.cloud123.app.ui.files.SafeBoxMoveSheet
@@ -148,7 +151,9 @@ fun SearchScreen(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
+    var transferTo123Targets by remember { mutableStateOf<List<PanFile>?>(null) }
     var batchBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val attemptedShareLinks = remember { mutableSetOf<Pair<String, String>>() }
@@ -374,12 +379,31 @@ fun SearchScreen(
                 download(file)
             },
             onShare = { sheet = SearchSheet.Share(target.file) },
+            onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
+                {
+                    val file = target.file
+                    closeSheet()
+                    transferTo123Targets = listOf(file)
+                }
+            } else null,
         )
 
         is SearchSheet.Detail -> FileDetailSheet(
             file = target.file,
             location = "搜索结果",
             onDismiss = ::closeSheet,
+            onFastlink = {
+                val file = target.file
+                closeSheet()
+                fastlinkTargets = listOf(file)
+            },
+            onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
+                {
+                    val file = target.file
+                    closeSheet()
+                    transferTo123Targets = listOf(file)
+                }
+            } else null,
         )
 
         is SearchSheet.Share -> ShareSheet(
@@ -543,6 +567,18 @@ fun SearchScreen(
                 toast = "已取消收藏 ${files.size} 项"
             },
             onCopy = { sheet = SearchSheet.BatchCopy(target.files) },
+            onFastlink = {
+                val files = target.files
+                closeSheet()
+                fastlinkTargets = files
+            },
+            onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
+                {
+                    val files = target.files
+                    closeSheet()
+                    transferTo123Targets = files
+                }
+            } else null,
             onTags = { sheet = SearchSheet.BatchTags(target.files) },
             onDelete = { sheet = SearchSheet.BatchDelete },
             onEnableDirectLink = {
@@ -663,6 +699,14 @@ fun SearchScreen(
         FastlinkSheet(
             files = files,
             onDismiss = { fastlinkTargets = null },
+            onToast = { toast = it },
+        )
+    }
+
+    transferTo123Targets?.let { files ->
+        GuangyaTo123Sheet(
+            files = files,
+            onDismiss = { transferTo123Targets = null },
             onToast = { toast = it },
         )
     }

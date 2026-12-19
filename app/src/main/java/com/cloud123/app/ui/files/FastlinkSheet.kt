@@ -43,7 +43,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.data.FastlinkResultItem
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.userMessage
@@ -52,6 +54,9 @@ import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.TextButton
 
 private const val MAX_VISIBLE_FASTLINK_RESULTS = 100
 private const val FASTLINK_RESULT_PUBLISH_BATCH = 50
@@ -69,6 +74,16 @@ fun FastlinkSheet(
     onDismiss: () -> Unit,
     onToast: (String) -> Unit,
 ) {
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
+    var transferTo123Mode by remember(files) { mutableStateOf(false) }
+    if (activeProvider == CloudProvider.GUANGYA && transferTo123Mode) {
+        GuangyaTo123Sheet(
+            files = files,
+            onDismiss = onDismiss,
+            onToast = onToast,
+        )
+        return
+    }
     val clipboard = LocalClipboardManager.current
     var results by remember { mutableStateOf<List<FastlinkResultItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -127,6 +142,7 @@ fun FastlinkSheet(
             onRetry = { attempt += 1 },
             successes = successes,
             copy = ::copy,
+            onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) ({ transferTo123Mode = true }) else null,
         )
     }
 }
@@ -162,6 +178,7 @@ internal fun ColumnScope.FastlinkSheetContent(
     onRetry: () -> Unit,
     successes: List<FastlinkResultItem>,
     copy: (String, String) -> Unit,
+    onTransferTo123: (() -> Unit)? = null,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -173,6 +190,44 @@ internal fun ColumnScope.FastlinkSheetContent(
         )
         IconButton(onClick = onDismiss) {
             Icon(MiuixSymbols.close1, "关闭", Modifier.size(23.dp))
+        }
+    }
+    if (onTransferTo123 != null) {
+        Spacer(Modifier.height(Space.xs))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.defaultColors(color = MiuixTheme.colorScheme.secondaryContainer),
+            cornerRadius = Radius.md,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f).padding(end = Space.xs)) {
+                    Text(
+                        "秒传到 123 云盘",
+                        fontSize = FontSize.sub,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "自动读取 MD5 或流式计算后写入 123",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                TextButton(
+                    text = "直接秒传",
+                    onClick = onTransferTo123,
+                    colors = ButtonDefaults.textButtonColors(
+                        color = MiuixTheme.colorScheme.tertiaryContainer,
+                        textColor = MiuixTheme.colorScheme.onTertiaryContainer,
+                    ),
+                    insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    minWidth = 0.dp,
+                )
+            }
         }
     }
     Spacer(Modifier.height(Space.sm))
@@ -212,7 +267,11 @@ internal fun ColumnScope.FastlinkSheetContent(
             val item = results.first()
             val failed = !item.copyable
             Text(
-                if (failed) "秒传生成失败" else "二级秒传链接已生成",
+                when {
+                    failed -> "秒传生成失败"
+                    onTransferTo123 != null -> "光鸭秒传清单已生成"
+                    else -> "二级秒传链接已生成"
+                },
                 fontSize = FontSize.sub,
                 fontWeight = FontWeight.Medium,
                 color = if (failed) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,

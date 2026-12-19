@@ -11,14 +11,21 @@ class OfflineSubmitPending(cause: Throwable? = null) : Exception("提交结果�
 
 internal object OfflineBatchRules {
     const val MAX_LINKS = 100
-    fun validUrl(value: String): Boolean = runCatching {
-        val uri = URI(value)
-        when (uri.scheme?.lowercase()) {
-            "http", "https" -> !uri.host.isNullOrBlank() && uri.rawUserInfo == null
-            "magnet" -> !uri.rawQuery.isNullOrBlank() || value.contains("?xt=", true)
-            else -> false
+    fun validUrl(value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) return false
+        if (trimmed.startsWith("magnet:", ignoreCase = true)) {
+            val query = trimmed.substringAfter('?', "")
+            return trimmed.contains('?') && query.isNotBlank()
         }
-    }.getOrDefault(false)
+        return runCatching {
+            val uri = URI(trimmed)
+            when (uri.scheme?.lowercase()) {
+                "http", "https" -> !uri.host.isNullOrBlank() && uri.rawUserInfo == null
+                else -> false
+            }
+        }.getOrDefault(false)
+    }
     fun links(text: String): List<String> = text.lineSequence().map(String::trim).filter(::validUrl).distinct().toList()
     fun limited(error: Throwable): Boolean = error is ApiException && error.code == 429 ||
         Regex("频繁|繁忙|限流|排队|too\\s*many|rate\\s*limit|throttl", RegexOption.IGNORE_CASE).containsMatchIn(error.message.orEmpty())
@@ -37,7 +44,7 @@ class OfflineBatchRunner internal constructor(
     private val pause: suspend (Long) -> Unit = { delay(it) },
     private val clearPending: (String) -> Boolean = { false },
 ) {
-    constructor(api: OfflineApi) : this(api::resolve, api::submit, clearPending = api::clearPendingSubmit)
+    constructor(api: CloudOfflineBackend) : this(api::resolve, api::submit, clearPending = api::clearPendingSubmit)
     enum class Phase { WAITING, RUNNING, RETRY_WAIT, OK, EXISTS, FAILED, UNKNOWN }
     data class Item(
         val url: String,
@@ -51,6 +58,23 @@ class OfflineBatchRunner internal constructor(
     val state = mutable.asStateFlow()
     private var job: Job? = null
     fun setText(text: String) { if (!mutable.value.running) mutable.value = mutable.value.copy(text = text.take(512_000)) }
+    fun acceptExternalLinks(links: List<String>): Boolean {
+        val valid = links.map(String::trim).filter(OfflineBatchRules::validUrl).distinct()
+        if (valid.isEmpty()) return false
+        val state = mutable.value
+        if (state.running) return false
+        val merged = if (state.items.isNotEmpty() || state.text.isBlank()) {
+            valid
+        } else {
+            (OfflineBatchRules.links(state.text) + valid).distinct()
+        }
+        mutable.value = state.copy(
+            text = merged.joinToString("\n").take(512_000),
+            items = emptyList(),
+            message = "",
+        )
+        return true
+    }
     fun start(retryFailed: Boolean = false) {
         if (job?.isActive == true) return
         val state = mutable.value

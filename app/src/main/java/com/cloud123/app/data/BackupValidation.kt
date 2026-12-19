@@ -57,7 +57,11 @@ internal object BackupValidation {
             "appearance" -> if (key == "theme_mode" || key == UiStyle.KEY) "string" else null
             "search_history" -> if (key == "terms") "string" else null
             "local_library" -> if (key == "data") "string" else null
-            "cloud123_display_prefs" -> if (key == "safe_box_entry_visible") "boolean" else null
+            "cloud123_display_prefs" -> when (key) {
+                com.cloud123.app.core.DisplayPrefs.KEY_SAFE_BOX_ENTRY -> "boolean"
+                com.cloud123.app.core.DisplayPrefs.KEY_HOME_NAV_TABS -> "string"
+                else -> null
+            }
             "cloud123_player_settings" -> when (key) { in booleanPlayer -> "boolean"; in integerPlayer -> "int"; in stringPlayer -> "string"; "defaultSpeed" -> "float"; else -> null }
             "cloud123_playback", "cloud123_organize_records" -> if (key == "records") "string" else null
             "cloud123_rename_presets" -> if (key in setOf("presets", "history")) "string" else null
@@ -70,6 +74,8 @@ internal object BackupValidation {
         if (value !is String) return
         when (name to key) {
             "appearance" to UiStyle.KEY -> require(UiStyle.entries.any { it.name == value }) { "界面风格无效" }
+            "cloud123_display_prefs" to com.cloud123.app.core.DisplayPrefs.KEY_HOME_NAV_TABS ->
+                com.cloud123.app.core.HomeNavRules.validateSerialized(value)
             "cloud123_organize_prefs" to "recognition_category_rules" -> com.cloud123.app.core.OrganizeCategories.validate(if (value.isBlank()) emptyList() else value.lines())
             "cloud123_organize_prefs" to "recognition_word_mode" -> require(value in setOf(com.cloud123.app.core.RecognitionWords.LITERAL, com.cloud123.app.core.RecognitionWords.HARMONY)) { "未知识别词模式" }
             "cloud123_organize_prefs" to "recognition_word_rules" -> com.cloud123.app.core.RecognitionWords.validate(value.lines(), com.cloud123.app.core.RecognitionWords.LITERAL)

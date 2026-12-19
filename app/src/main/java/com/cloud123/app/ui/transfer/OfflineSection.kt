@@ -82,7 +82,10 @@ fun OfflineList(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (error.isBlank()) "支持磁力链接和直链" else error.displayMessage("加载失败，请稍后重试"),
+                text = if (error.isBlank()) {
+                    if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA) "支持磁力链接、http(s) 及 .torrent 种子"
+                    else "支持磁力链接和直链"
+                } else error.displayMessage("加载失败，请稍后重试"),
                 fontSize = FontSize.caption,
                 color = if (error.isBlank()) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.error,
                 modifier = Modifier.weight(1f),
@@ -143,20 +146,23 @@ fun OfflineList(
                 }
             }
             if (done.isNotEmpty()) {
+                val showClear = AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA
                 item(key = "off_header_done", contentType = "header") {
                     OfflineGroupHeader("已完成 ${done.size}") {
-                        TextButton(
-                            text = "清空记录",
-                            onClick = onClearFinished,
-                            colors = ButtonDefaults.textButtonColors(
-                                color = Color.Transparent,
-                                textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                disabledColor = Color.Transparent,
-                            ),
-                            insideMargin = PaddingValues(horizontal = Space.xs, vertical = 4.dp),
-                            minWidth = 0.dp,
-                            minHeight = 34.dp,
-                        )
+                        if (showClear) {
+                            TextButton(
+                                text = "清空记录",
+                                onClick = onClearFinished,
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = Color.Transparent,
+                                    textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    disabledColor = Color.Transparent,
+                                ),
+                                insideMargin = PaddingValues(horizontal = Space.xs, vertical = 4.dp),
+                                minWidth = 0.dp,
+                                minHeight = 34.dp,
+                            )
+                        }
                     }
                 }
                 items(done, key = { it.id }, contentType = { "offline" }) { task ->
@@ -236,12 +242,14 @@ private fun OfflineRow(
                 }
             }
             Spacer(Modifier.width(Space.sm))
-            when {
-                task.status == 1 -> TextAction("重试") { onRetry(task) }
-                task.active -> IconButton(onClick = { onCancel(task) }, modifier = Modifier.size(Control.touch)) {
-                    Icon(MiuixSymbols.close1, "取消任务", modifier = Modifier.size(18.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantActions)
+            if (AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA) {
+                when {
+                    task.status == 1 -> TextAction("重试") { onRetry(task) }
+                    task.active -> IconButton(onClick = { onCancel(task) }, modifier = Modifier.size(Control.touch)) {
+                        Icon(MiuixSymbols.close1, "取消任务", modifier = Modifier.size(18.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantActions)
+                    }
+                    else -> TextAction("删除") { onRemove(task) }
                 }
-                else -> TextAction("删除") { onRemove(task) }
             }
         }
     }
@@ -274,6 +282,38 @@ fun OfflineAddSheet(onDismiss: () -> Unit, onFinished: () -> Unit) {
     val runner = AppGraph.offlineBatch
     val state by runner.state.collectAsState()
     val links = remember(state.text) { com.cloud123.app.data.OfflineBatchRules.links(state.text) }
+    val isGuangya = AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var torrentStatus by remember { mutableStateOf("") }
+    var torrentBusy by remember { mutableStateOf(false) }
+    val torrentLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null || torrentBusy) return@rememberLauncherForActivityResult
+        torrentBusy = true
+        torrentStatus = "正在解析种子文件…"
+        scope.launch {
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("无法读取种子文件")
+                }
+                val fileName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "task.torrent" } ?: "task.torrent"
+                val resolved = AppGraph.offline.resolveTorrent(fileName, bytes)
+                AppGraph.offline.submit(resolved.resourceId, resolved.fileIds)
+                resolved
+            }.onSuccess { resolved ->
+                torrentBusy = false
+                torrentStatus = "已提交种子离线任务：${resolved.name}"
+                onFinished()
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                torrentBusy = false
+                torrentStatus = err.message ?: "种子解析失败"
+            }
+        }
+    }
     AppSheet(onDismiss = onDismiss) {
         OfflineAddContent(
             state = state,
@@ -284,6 +324,29 @@ fun OfflineAddSheet(onDismiss: () -> Unit, onFinished: () -> Unit) {
             clearUnknown = { runner.clearUnknown(it) },
             stop = runner::stop,
             start = { runner.start() },
+            torrentAction = if (isGuangya) {
+                {
+                    if (torrentStatus.isNotBlank()) {
+                        Text(
+                            torrentStatus,
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.padding(bottom = Space.xs),
+                        )
+                    }
+                    TextButton(
+                        text = if (torrentBusy) "正在上传解析 .torrent…" else "选择 .torrent 种子文件提交",
+                        enabled = !torrentBusy && !state.running,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { torrentLauncher.launch(arrayOf("application/x-bittorrent", "*/*")) },
+                        colors = ButtonDefaults.textButtonColors(
+                            color = MiuixTheme.colorScheme.secondaryContainer,
+                            textColor = MiuixTheme.colorScheme.primary,
+                        ),
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                }
+            } else null,
         )
     }
 }
@@ -298,11 +361,13 @@ internal fun OfflineAddContent(
     clearUnknown: (String) -> Unit,
     stop: () -> Unit,
     start: () -> Unit,
+    torrentAction: (@Composable () -> Unit)? = null,
 ) {
     Text("离线下载", fontSize = FontSize.title, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
     Spacer(Modifier.height(Space.xs))
     Text("每行一条 magnet: 或 http(s) 链接，最多100条。关闭面板后当前批次仍会继续；进程退出不自动重发提交。", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     Spacer(Modifier.height(Space.sm))
+    torrentAction?.invoke()
     TextField(
         value = state.text,
         onValueChange = onText,

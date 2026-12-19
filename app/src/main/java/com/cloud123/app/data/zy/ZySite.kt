@@ -102,10 +102,10 @@ internal object ZySite {
         val target = destination.toLongOrNull()?.takeIf { it >= 0 } ?: error("转存目录无效")
         val token = AppGraph.auth.requireToken()
         val api = AppGraph.sharedLinks
-        val list = api.listAll(ref, 0L)
+        val list = api.listAll(ref, "0")
         check(list.isNotEmpty()) { "分享内没有可转存的内容" }
         AppGraph.auth.ensureCurrent(token)
-        val task = api.save(ref, list, target)
+        val task = api.save(ref, list, target.toString())
         api.awaitSave(task)
         AppGraph.auth.ensureCurrent(token)
         return list.size

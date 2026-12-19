@@ -10,7 +10,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import com.cloud123.app.core.AppearanceStore
+import com.cloud123.app.core.DisplayPrefs
 import com.cloud123.app.core.ThemeMode
 import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.components.PreferenceGroup
@@ -21,6 +23,7 @@ import com.cloud123.app.ui.theme.Space
 import com.cloud123.app.ui.theme.TouchFeedback
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
@@ -28,13 +31,21 @@ import top.yukonga.miuix.kmp.theme.ThemeColorSpec
 import top.yukonga.miuix.kmp.theme.ThemePaletteStyle
 
 @Composable
-internal fun ThemeSettingsScreen(onClose: () -> Unit) {
+internal fun ThemeSettingsScreen(
+    onClose: () -> Unit,
+    onOpenHomeNav: (() -> Unit)? = null,
+) {
     BackHandler(onBack = onClose)
-    ThemeSettingsContent(onClose, AppearanceStore.mode, AppearanceStore::select)
+    ThemeSettingsContent(onClose, AppearanceStore.mode, AppearanceStore::select, onOpenHomeNav)
 }
 
 @Composable
-internal fun ThemeSettingsContent(onClose: () -> Unit, mode: ThemeMode, onMode: (ThemeMode) -> Unit) {
+internal fun ThemeSettingsContent(
+    onClose: () -> Unit,
+    mode: ThemeMode,
+    onMode: (ThemeMode) -> Unit,
+    onOpenHomeNav: (() -> Unit)? = null,
+) {
     val appearance = LocalAppearance.current
     PageScaffold(
         title = "主题设置",
@@ -119,6 +130,16 @@ internal fun ThemeSettingsContent(onClose: () -> Unit, mode: ThemeMode, onMode: 
                     summary = "横屏且宽度足够时，在侧边显示导航栏",
                     checked = appearance.landscapeRail,
                     onCheckedChange = appearance::enableLandscapeRail,
+                )
+            }
+            if (onOpenHomeNav != null) {
+                val context = LocalContext.current
+                val navRevision = DisplayPrefs.homeNavRevision
+                val visibleTabs = remember(navRevision) { DisplayPrefs.visibleTabs(context) }
+                ArrowPreference(
+                    title = "底栏显示标签",
+                    summary = visibleTabs.joinToString(" · ") { it.label },
+                    onClick = onOpenHomeNav,
                 )
             }
         }

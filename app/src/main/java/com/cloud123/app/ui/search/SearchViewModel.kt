@@ -51,7 +51,7 @@ internal fun SearchUiState.withPaginationError(message: String): SearchUiState =
 
 /** 搜索页：去抖查询、历史词本机保存、结果上的重命名/删除/移动。 */
 class SearchViewModel(
-    private val api: FileApi,
+    private val api: com.cloud123.app.data.CloudFileBackend,
     private val historyStore: SearchHistoryStore,
 ) : ViewModel() {
     var state by mutableStateOf(SearchUiState())

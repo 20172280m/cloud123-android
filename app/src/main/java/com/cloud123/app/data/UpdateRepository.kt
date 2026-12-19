@@ -285,7 +285,7 @@ class UpdateRepository(
     private data class ManifestProbe(val mirror: Mirror, val update: AppUpdate, val latencyMs: Long)
 
     companion object {
-        const val OWNER = "ssabv"
+        const val OWNER = "20172280m"
         const val REPOSITORY = "cloud123-android"
         const val MANIFEST_URL = "https://github.com/$OWNER/$REPOSITORY/releases/latest/download/update.json"
         const val RELEASE_URL_PREFIX = "https://github.com/$OWNER/$REPOSITORY/releases/download/"

@@ -83,10 +83,11 @@ internal fun OrganizeFolderPicker(
 internal fun OrganizeFolderPicker(
     title: String = "选择媒体库根目录",
     selectedId: String = "",
+    provider: com.cloud123.app.core.CloudProvider = AppGraph.provider.current,
     onClose: () -> Unit,
     onPick: (String, String) -> Unit,
 ) {
-    var path by remember { mutableStateOf(listOf(Crumb("0", "我的云盘"))) }
+    var path by remember(provider) { mutableStateOf(listOf(Crumb("0", "我的云盘"))) }
     var refresh by remember { mutableIntStateOf(0) }
     val current = path.last()
     val goBack: () -> Unit = {
@@ -95,15 +96,17 @@ internal fun OrganizeFolderPicker(
     BackHandler(onBack = goBack)
 
     // 以当前目录和刷新序号作为 key：进入下一级或刷新时，旧请求会自动取消。
-    val folders = remember(current.id, refresh) { mutableStateListOf<Crumb>() }
-    var loading by remember(current.id, refresh) { mutableStateOf(true) }
-    var loaded by remember(current.id, refresh) { mutableStateOf(false) }
-    var hasMore by remember(current.id, refresh) { mutableStateOf(false) }
-    var skipped by remember(current.id, refresh) { mutableIntStateOf(0) }
-    var error by remember(current.id, refresh) { mutableStateOf("") }
-    val token = remember(current.id, refresh) { AppGraph.auth.currentTokenOrNull() }
+    val folders = remember(current.id, refresh, provider) { mutableStateListOf<Crumb>() }
+    var loading by remember(current.id, refresh, provider) { mutableStateOf(true) }
+    var loaded by remember(current.id, refresh, provider) { mutableStateOf(false) }
+    var hasMore by remember(current.id, refresh, provider) { mutableStateOf(false) }
+    var skipped by remember(current.id, refresh, provider) { mutableIntStateOf(0) }
+    var error by remember(current.id, refresh, provider) { mutableStateOf("") }
+    val authGateway = remember(provider) { AppGraph.authFor(provider) }
+    val fileBackend = remember(provider) { AppGraph.filesFor(provider) }
+    val token = remember(current.id, refresh, provider) { authGateway.currentTokenOrNull() }
 
-    LaunchedEffect(current.id, refresh) {
+    LaunchedEffect(current.id, refresh, provider) {
         loading = true
         loaded = false
         hasMore = false
@@ -118,12 +121,12 @@ internal fun OrganizeFolderPicker(
             while (true) {
                 ensureActive()
                 check(page <= FolderBrowser.MAX_PAGES) { "已到浏览页数上限，请刷新后重试" }
-                AppGraph.auth.ensureCurrent(token)
-                val batch = AppGraph.files.browseFolders(current.id, page)
+                authGateway.ensureCurrent(token)
+                val batch = fileBackend.browseFolders(current.id, page)
                 ensureActive()
                 scannedRows += batch.rowCount
                 check(scannedRows <= FolderBrowser.MAX_ENTRIES) { "目录项目超过浏览上限，请在云盘中整理后重试" }
-                AppGraph.auth.ensureCurrent(token)
+                authGateway.ensureCurrent(token)
                 if (batch.hasMore) {
                     check(pageSignatures.add(batch.firstId to batch.lastId)) {
                         "云盘返回了重复分页，请刷新重试"
@@ -163,7 +166,7 @@ internal fun OrganizeFolderPicker(
         onRefresh = { refresh++ },
         onPath = { path = it },
         pick = {
-            if (loaded && token != null && token == AppGraph.auth.currentTokenOrNull()) onPick(current.id, current.name)
+            if (loaded && token != null && token == authGateway.currentTokenOrNull()) onPick(current.id, current.name)
         },
     )
 }

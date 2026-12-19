@@ -12,7 +12,7 @@ import kotlinx.serialization.json.contentOrNull
  * 普通文件页和整理执行仍使用 FileResponse 的严格校验；选择器只需要可靠地
  * 找到直属文件夹，因此会跳过单条不完整的普通文件，不把整页变成空白。
  */
-internal object FolderBrowser {
+object FolderBrowser {
     const val LIMIT = 100
     const val MAX_PAGES = 1000
     const val MAX_ENTRIES = 20_000

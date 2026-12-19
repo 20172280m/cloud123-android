@@ -1131,6 +1131,8 @@ internal fun MediaLibraryContent(
             title = "媒体库",
             showTitle = !searchMode,
             actions = {
+                com.cloud123.app.ui.components.TopBarProviderSwitcher()
+                Spacer(Modifier.width(Space.xs))
                 PageIconButton(onClick = { onSearchMode(true) }) { Icon(MiuixSymbols.search, "搜索媒体库") }
                 PageIconButton(onClick = onScan, enabled = !scanning) { Icon(MiuixSymbols.refresh, "重新扫描") }
                 PageIconButton(onClick = onSettings) { Icon(MiuixSymbols.settings, "媒体库设置") }

@@ -2,6 +2,8 @@ package com.cloud123.app.data
 
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.data.remote.OpenApiClient
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -84,22 +86,29 @@ data class OfflineTask(
 }
 
 /** 离线下载：列表走 App profile；resolve/submit/abort/delete 默认安卓口径，备份开关开时走网页 profile（与鸿蒙一致）。 */
-class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient) {
+class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient) : CloudOfflineBackend {
     private val client get() = web
 
-    suspend fun listPage(page: Int, pageSize: Int = 15, statuses: List<Int> = emptyList()): Pair<List<OfflineTask>, Boolean> {
+    internal suspend fun listPageResult(
+        page: Int,
+        pageSize: Int = 15,
+        statuses: List<Int> = emptyList(),
+    ): OfflineListPage {
         val body = buildJsonObject {
             put("current_page", page)
             put("page_size", pageSize)
             if (statuses.isNotEmpty()) put("status_arr", JsonArray(statuses.map { kotlinx.serialization.json.JsonPrimitive(it) }))
         }
         val data = app.post("/offline_download/task/list", body)
-        return parseListPage(data, page, pageSize)
+        return parsePageResult(data, page, pageSize)
     }
 
-    suspend fun abort(ids: List<String>) = setAbort(ids, true)
+    suspend fun listPage(page: Int, pageSize: Int = 15, statuses: List<Int> = emptyList()): Pair<List<OfflineTask>, Boolean> =
+        listPageResult(page, pageSize, statuses).let { it.tasks to it.hasMore }
 
-    suspend fun retry(ids: List<String>) = setAbort(ids, false)
+    override suspend fun abort(ids: List<String>) = setAbort(ids, true)
+
+    override suspend fun retry(ids: List<String>) = setAbort(ids, false)
 
     private suspend fun setAbort(ids: List<String>, abort: Boolean) {
         if (ids.isEmpty()) return
@@ -111,13 +120,13 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
         client.post("/offline_download/task/abort", body)
     }
 
-    suspend fun remove(ids: List<String>) {
+    override suspend fun remove(ids: List<String>) {
         if (ids.isEmpty()) return
         val body = buildJsonObject { put("task_ids", buildJsonArray { ids.forEach { add(it) } }) }
         client.post("/offline_download/task/delete", body)
     }
 
-    suspend fun removeByStatus(statuses: List<Int>) {
+    override suspend fun removeByStatus(statuses: List<Int>) {
         if (statuses.isEmpty()) return
         val body = buildJsonObject {
             put("status_arr", JsonArray(statuses.map { kotlinx.serialization.json.JsonPrimitive(it) }))
@@ -127,21 +136,10 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
 
     data class Resolved(val resourceId: String, val name: String, val size: Long, val fileIds: List<String>)
 
-    suspend fun listAll(): List<OfflineTask> {
-        val output = mutableListOf<OfflineTask>()
-        val seen = mutableSetOf<String>()
-        for (page in 1..1000) {
-            val (batch, more) = listPage(page, 100)
-            require(batch.all { it.id.isNotBlank() && seen.add(it.id) }) { "离线任务分页重复或无效，请刷新" }
-            output += batch
-            require(output.size <= 10_000) { "离线任务超过10000项，请先清理记录" }
-            if (!more) return output
-            require(batch.isNotEmpty()) { "离线任务分页为空但仍有后续页" }
-        }
-        throw ApiException("离线任务分页超过上限")
-    }
+    override suspend fun listAll(): List<OfflineTask> =
+        collectAllPages { page, pageSize -> listPageResult(page, pageSize) }
 
-    suspend fun resolve(url: String): Resolved {
+    override suspend fun resolve(url: String): Resolved {
         require(OfflineBatchRules.validUrl(url)) { "仅支持 magnet: 或 http(s) 链接" }
         val data = client.post("/v2/offline_download/task/resolve", buildJsonObject { put("urls", url) })
             ?: throw ApiException("链接解析未返回结果")
@@ -149,10 +147,13 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
         return parseResolved(item)
     }
 
-    fun clearPendingSubmit(resourceId: String): Boolean =
+    override suspend fun resolveTorrent(fileName: String, bytes: ByteArray): Resolved =
+        throw ApiException("123云盘离线下载暂不支持直接上传 .torrent 种子文件，请改用磁力链接")
+
+    override fun clearPendingSubmit(resourceId: String): Boolean =
         OfflineSubmissionFence.clear(resourceId, com.cloud123.app.core.AccountStorage.namespace)
 
-    suspend fun submit(resourceId: String, fileIds: List<String>) {
+    override suspend fun submit(resourceId: String, fileIds: List<String>) {
         require(resourceId.isNotBlank() && fileIds.isNotEmpty() && fileIds.size <= 20_000 && fileIds.all { it.toLongOrNull()?.let { id -> id > 0 } == true }) { "离线资源或文件 ID 无效" }
         val body = buildJsonObject {
             put("resource_list", buildJsonArray {
@@ -194,9 +195,45 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
          * 旧解析直接报「离线任务列表格式无效」，刷新每轮都失败、旧任务一直留在界面。
          * 空结果按空列表处理；total 兼容数字字符串；list 兼容 task_list/tasks 别名。
          */
-        internal fun parseListPage(data: JsonObject?, page: Int, pageSize: Int): Pair<List<OfflineTask>, Boolean> {
-            require(page >= 1 && pageSize in 1..100) { "离线任务分页参数或长度异常" }
-            if (data == null) return emptyList<OfflineTask>() to false
+        private const val MAX_TASKS = 20_000
+
+        internal data class OfflineListPage(
+            val tasks: List<OfflineTask>,
+            val hasMore: Boolean,
+            val total: Long? = null,
+        )
+
+        internal suspend fun collectAllPages(
+            pageSize: Int = 100,
+            fetch: suspend (page: Int, pageSize: Int) -> OfflineListPage,
+        ): List<OfflineTask> {
+            val output = mutableListOf<OfflineTask>()
+            val seen = mutableSetOf<String>()
+            var knownTotal: Long? = null
+            for (page in 1..1000) {
+                currentCoroutineContext().ensureActive()
+                val batch = fetch(page, pageSize)
+                require(batch.tasks.all { it.id.isNotBlank() }) { "离线任务缺少有效 ID，请刷新" }
+                if (batch.total != null) knownTotal = batch.total
+                var added = 0
+                for (task in batch.tasks) {
+                    if (seen.add(task.id)) {
+                        output += task
+                        added++
+                        require(output.size <= MAX_TASKS) { "离线任务超过${MAX_TASKS}项，请先清理记录" }
+                    }
+                }
+                if (knownTotal != null && output.size.toLong() >= knownTotal) return output
+                if (batch.tasks.isEmpty() || (page > 1 && added == 0)) return output
+                val needsMore = batch.hasMore || (knownTotal != null && output.size.toLong() < knownTotal)
+                if (!needsMore) return output
+            }
+            throw ApiException("离线任务分页超过上限")
+        }
+
+        internal fun parsePageResult(data: JsonObject?, page: Int, pageSize: Int): OfflineListPage {
+            require(page >= 1 && pageSize in 1..1000) { "离线任务分页参数或长度异常" }
+            if (data == null) return OfflineListPage(emptyList(), hasMore = false, total = null)
             val totalRaw = data["total"] ?: data["Total"]
             val total = when (totalRaw) {
                 null, kotlinx.serialization.json.JsonNull -> null
@@ -213,18 +250,34 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
                     if (total != null && total > 0) throw ApiException("离线任务列表格式无效")
                     emptyList()
                 }
-                is JsonArray -> listRaw.map {
-                    it as? JsonObject ?: throw ApiException("离线任务项目格式无效")
+                is JsonArray -> {
+                    require(listRaw.size <= MAX_TASKS) { "离线任务超过${MAX_TASKS}项，请先清理记录" }
+                    listRaw.map { it as? JsonObject ?: throw ApiException("离线任务项目格式无效") }
                 }
                 is JsonObject -> listOf(listRaw)
                 else -> throw ApiException("离线任务列表格式无效")
             }
             val tasks = rows.map { it.toTask() }
-            require(tasks.size <= pageSize) { "离线任务分页参数或长度异常" }
-            val hasMore = if (total != null && total > 0) page.toLong() * pageSize < total else tasks.size >= pageSize
-            require(!hasMore || tasks.size == pageSize) { "离线任务分页未完整返回，请刷新" }
-            return tasks to hasMore
+            // 服务端在任务较多时可能忽略 page_size 一次返回超过请求长度的列表，或按自身更小页长返回，不能用 tasks.size <= pageSize / == pageSize 直接判错。
+            val hasMore = when {
+                tasks.isEmpty() -> {
+                    if (page == 1 && total != null && total > 0) {
+                        throw ApiException("离线任务分页未完整返回，请刷新")
+                    }
+                    false
+                }
+                total != null -> when {
+                    total == 0L -> false
+                    tasks.size.toLong() >= total -> false
+                    else -> page.toLong() * maxOf(pageSize, tasks.size) < total
+                }
+                else -> tasks.size >= pageSize
+            }
+            return OfflineListPage(tasks = tasks, hasMore = hasMore, total = total)
         }
+
+        internal fun parseListPage(data: JsonObject?, page: Int, pageSize: Int): Pair<List<OfflineTask>, Boolean> =
+            parsePageResult(data, page, pageSize).let { it.tasks to it.hasMore }
 
         private fun JsonPrimitive.contentOrNullCompat(): String? =
             if (isString) content else null

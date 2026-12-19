@@ -49,7 +49,7 @@ object CleanupClassifier {
     }
 }
 
-class CleanupScanner(private val files: FileApi) {
+class CleanupScanner(private val files: CloudFileBackend) {
     suspend fun scan(rootId: String, onProgress: (Int) -> Unit = {}): CleanupReport {
         val entries = mutableListOf<Pair<PanFile, String>>()
         var truncated = false

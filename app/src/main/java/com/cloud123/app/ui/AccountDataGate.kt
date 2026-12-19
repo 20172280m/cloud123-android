@@ -44,20 +44,27 @@ import kotlinx.coroutines.withContext
 
 /** 首次/换号必须在线核验；同一有效会话可恢复已核验分区，再后台校验身份。 */
 @Composable
-internal fun AccountDataGate(token: String, content: @Composable () -> Unit) {
+internal fun AccountDataGate(
+    provider: com.cloud123.app.core.CloudProvider,
+    token: String,
+    content: @Composable () -> Unit,
+) {
     val session = (AppGraph.auth.state.value as? AuthState.LoggedIn)?.session
-    key(token, session) {
+    key(provider, token, session) {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
         var ready by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
-        var uid by remember { mutableStateOf<Long?>(null) }
+        var uid by remember { mutableStateOf<String?>(null) }
         var attempt by remember { mutableIntStateOf(0) }
         var busy by remember { mutableStateOf(true) }
-        var verifiedUid by remember { mutableStateOf<Long?>(null) }
+        var verifiedUid by remember { mutableStateOf<String?>(null) }
         var showConfirmation by remember { mutableStateOf(false) }
 
-        LaunchedEffect(Unit) { AccountVerificationCache.observe(context, AppGraph.auth.state) }
+        LaunchedEffect(Unit) {
+            AccountVerificationCache.observe(context, com.cloud123.app.core.CloudProvider.CLOUD123, AppGraph.cloud123Auth.state)
+            AccountVerificationCache.observe(context, com.cloud123.app.core.CloudProvider.GUANGYA, AppGraph.guangyaAuth.state)
+        }
         LaunchedEffect(busy, ready) {
             showConfirmation = false
             if (busy && !ready) {
@@ -67,6 +74,7 @@ internal fun AccountDataGate(token: String, content: @Composable () -> Unit) {
         }
 
         fun checkSession() {
+            if (AppGraph.provider.current != provider) throw CancellationException("当前网盘已切换")
             AppGraph.auth.ensureCurrent(token)
             if (session == null || session.token != token ||
                 (AppGraph.auth.state.value as? AuthState.LoggedIn)?.session != session
@@ -74,11 +82,11 @@ internal fun AccountDataGate(token: String, content: @Composable () -> Unit) {
             if (!session.isValid()) throw AuthExpiredException()
         }
 
-        suspend fun rememberVerification(id: Long) {
+        suspend fun rememberVerification(id: String) {
             checkSession()
             withContext(Dispatchers.IO) {
                 try {
-                    if (session != null) AccountStorage.rememberVerifiedSession(context, session, id, ::checkSession)
+                    if (session != null) AccountStorage.rememberVerifiedSession(context, provider, session, id, ::checkSession)
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (expired: AuthExpiredException) { throw expired }
                 catch (_: Exception) { /* Cache failures never block an online-verified account. */ }
@@ -89,18 +97,18 @@ internal fun AccountDataGate(token: String, content: @Composable () -> Unit) {
         suspend fun expireVerification() {
             ready = false
             withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                try { if (session != null) AccountStorage.invalidateVerifiedSession(context, session) }
+                try { if (session != null) AccountStorage.invalidateVerifiedSession(context, provider, session) }
                 catch (_: Exception) { /* The cache cannot match a future session regardless. */ }
                 AppGraph.auth.invalidate(token)
             }
         }
 
-        suspend fun activate(id: Long, importLegacy: Boolean) {
+        suspend fun activate(id: String, importLegacy: Boolean) {
             busy = true; error = ""
             try {
                 checkSession()
                 withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                    AccountStorage.activate(context, id, importLegacy, ::checkSession)
+                    AccountStorage.activate(context, provider, id, importLegacy, ::checkSession)
                 }
                 checkSession()
                 LocalLibraryStore.init(context)
@@ -119,10 +127,10 @@ internal fun AccountDataGate(token: String, content: @Composable () -> Unit) {
                 checkSession()
                 if (!ready && session != null) {
                     try {
-                        val cachedUid = withContext(Dispatchers.IO) { AccountStorage.cachedVerifiedUid(context, session) }
+                        val cachedUid = withContext(Dispatchers.IO) { AccountStorage.cachedVerifiedUid(context, provider, session) }
                         if (cachedUid != null) {
                             val activated = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-                                AccountStorage.activateCached(context, session, cachedUid, ::checkSession)
+                                AccountStorage.activateCached(context, provider, session, cachedUid, ::checkSession)
                             }
                             checkSession()
                             if (activated) {
@@ -144,11 +152,14 @@ internal fun AccountDataGate(token: String, content: @Composable () -> Unit) {
                 checkSession()
                 val profile = AppGraph.users.profile()
                 checkSession()
-                require(profile.uid > 0) { "服务端未返回有效UID，未打开本地库" }
+                val stableUid = profile.stableUid
+                require(stableUid.isNotBlank() && (provider != com.cloud123.app.core.CloudProvider.CLOUD123 || profile.uid > 0)) {
+                    "服务端未返回有效UID，未打开本地库"
+                }
 
-                if (ready && verifiedUid == profile.uid) {
+                if (ready && verifiedUid == stableUid) {
                     // Same account: keep the already-rendered UI and refresh the verification.
-                    rememberVerification(profile.uid)
+                    rememberVerification(stableUid)
                     return@LaunchedEffect
                 }
 
@@ -158,9 +169,9 @@ internal fun AccountDataGate(token: String, content: @Composable () -> Unit) {
                     expireVerification()
                     return@LaunchedEffect
                 }
-                val needsDecision = withContext(Dispatchers.IO) { AccountStorage.needsLegacyDecision(context, profile.uid) }
-                if (needsDecision) { uid = profile.uid; busy = false }
-                else activate(profile.uid, false)
+                val needsDecision = withContext(Dispatchers.IO) { AccountStorage.needsLegacyDecision(context, provider, stableUid) }
+                if (needsDecision) { uid = stableUid; busy = false }
+                else activate(stableUid, false)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: AuthExpiredException) { expireVerification() }
             catch (failure: Exception) {

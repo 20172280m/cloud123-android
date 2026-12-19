@@ -82,10 +82,13 @@ data class UploadTask(
 }
 
 /** 有界并发 + 流式分片；会话与已确认分片落盘，恢复时重新申请预签名，不保存临时 URL。 */
-class UploadRepository(context: Context) {
+class UploadRepository(
+    context: Context,
+    private val provider: com.cloud123.app.core.CloudProvider = com.cloud123.app.core.CloudProvider.CLOUD123,
+) {
     private val context = context.applicationContext
     private val prefs = com.cloud123.app.core.AccountStorage.preferences(this.context, "cloud123_uploads")
-    private val api = UploadApi(com.cloud123.app.AppGraph.api)
+    private val api by lazy { UploadApi(com.cloud123.app.AppGraph.api) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val slots = Semaphore(2)
     private val jobs = mutableMapOf<Long, Job>()
@@ -144,7 +147,8 @@ class UploadRepository(context: Context) {
         )
         val (name, size) = queryMeta(uri)
         val id = ++sequence
-        sources[id] = Source(uri, detectMotion = detectMotion, durablePermission = durablePermission)
+        val initialPolicy = com.cloud123.app.core.ProviderPrefs.uploadConflictPolicy(context, provider)
+        sources[id] = Source(uri, policy = initialPolicy, detectMotion = detectMotion, durablePermission = durablePermission)
         tasks = tasks + UploadTask(id, name.ifBlank { "upload_$id" }, size, parentId)
         try { persist(required = true) } catch (error: Exception) {
             update(id) { it.copy(phase = UploadPhase.ERROR, error = error.message.orEmpty()) }; throw error
@@ -168,7 +172,8 @@ class UploadRepository(context: Context) {
             release = { context.contentResolver.releasePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) },
         )
         val id = ++sequence
-        sources[id] = Source(image, videoUri = video, videoName = videoName)
+        val initialPolicy = com.cloud123.app.core.ProviderPrefs.uploadConflictPolicy(context, provider)
+        sources[id] = Source(image, policy = initialPolicy, videoUri = video, videoName = videoName)
         tasks = tasks + UploadTask(id, name, (size + videoSize).coerceAtLeast(0), parentId)
         try { persist(required = true) } catch (error: Exception) {
             update(id) { it.copy(phase = UploadPhase.ERROR, error = error.message.orEmpty()) }; throw error
@@ -264,6 +269,21 @@ class UploadRepository(context: Context) {
         val source = sources[id] ?: return
         var task = tasks.firstOrNull { it.id == id } ?: return
         try {
+            if (provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
+                update(id) { it.copy(phase = UploadPhase.HASHING, bytes = 0) }
+                val fileId = com.cloud123.app.AppGraph.guangyaUploads.upload(
+                    context = context,
+                    uri = source.uri,
+                    name = task.name,
+                    size = task.size,
+                    parentId = task.parentId,
+                ) { uploaded, total ->
+                    val phase = if (uploaded >= total && total > 0) UploadPhase.MERGING else UploadPhase.UPLOADING
+                    update(id) { it.copy(phase = phase, bytes = uploaded) }
+                }
+                done(id, fileId, task.size)
+                return
+            }
             val pending = source.session?.takeIf { UploadResumePlan.queryOnly(it.uploadFileStatus) }
             if (pending != null) {
                 // 已发送合并的旧来源即使已变动或权限失效，也必须先核对云端原会话，不能重建上传。
@@ -334,6 +354,11 @@ class UploadRepository(context: Context) {
                 return
             }
             val conflict = error is ApiException && error.code == 5060
+            if (conflict && source.policy == UploadConflictPolicy.SKIP) {
+                update(id) { it.copy(phase = UploadPhase.ERROR, speed = 0, error = "已跳过同名文件") }
+                persist()
+                return
+            }
             // 网络/合并暂时失败保留会话；7天TTL过期或文件改变才新建，重试先向服务器对账。
             update(id) { it.copy(phase = if (conflict) UploadPhase.CONFLICT else UploadPhase.ERROR, speed = 0, error = if (error is ApiException && error.code == 5061) "当前账号需要完成实名认证后才能上传" else error.message?.takeIf(String::isNotBlank) ?: "上传失败") }
             persist()
@@ -598,7 +623,7 @@ class UploadRepository(context: Context) {
                 restoredSequence = maxOf(restoredSequence, id)
                 val size = TransferQueueJson.long(row, "size")
                 val parent = row.getString("parentId")
-                require(size >= 0 && parent.toLongOrNull()?.let { it >= 0 && parent == it.toString() } == true) { "上传任务大小或目录无效" }
+                require(size >= 0 && com.cloud123.app.core.validCloudFileId(parent, provider, rootAllowed = true)) { "上传任务大小或目录无效" }
                 val phase = UploadPhase.valueOf(row.getString("phase"))
                 if (row.has("uri")) {
                     val uri = row.getString("uri").also { require(it.isNotBlank()) { "上传来源为空" } }

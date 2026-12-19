@@ -309,6 +309,8 @@ internal fun MineContent(
 ) {
     val profile = state.profile
     val panel = Modifier.fillMaxWidth().padding(horizontal = Space.md)
+    val isGuangya = profile?.provider == com.cloud123.app.core.CloudProvider.GUANGYA ||
+        com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA
 
     Box(modifier.fillMaxSize()) {
         PageScaffold(
@@ -316,6 +318,8 @@ internal fun MineContent(
             scrollState = scrollState,
             modifier = Modifier.padding(bottom = bottomClearance),
             actions = {
+                com.cloud123.app.ui.components.TopBarProviderSwitcher()
+                Spacer(Modifier.width(Space.xs))
                 val themeIcon = when (themeMode) {
                     ThemeMode.LIGHT -> MiuixSymbols.displayBrightness
                     ThemeMode.DARK -> MiuixSymbols.sleep
@@ -410,7 +414,8 @@ internal fun MineContent(
                         Spacer(Modifier.width(Space.sm))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                text = profile?.nickname?.takeIf { it.isNotBlank() } ?: "123 账号",
+                                text = profile?.nickname?.takeIf { it.isNotBlank() }
+                                    ?: if (isGuangya) "光鸭账号" else "123 账号",
                                 fontSize = FontSize.headline,
                                 fontWeight = FontWeight.Bold,
                                 color = MiuixTheme.colorScheme.onSurface,
@@ -502,7 +507,9 @@ internal fun MineContent(
 
             PreferenceGroup("媒体与播放") {
                 PreferenceEntry(MiuixIcons.Symbol.Music2, "音乐库", onClick = onOpenMusic)
-                PreferenceEntry(MiuixIcons.Symbol.CinematicEffect, "臻影站点", onClick = onOpenZy)
+                if (!isGuangya) {
+                    PreferenceEntry(MiuixIcons.Symbol.CinematicEffect, "臻影站点", onClick = onOpenZy)
+                }
                 PreferenceEntry(MiuixIcons.Symbol.Play, "播放记录", onClick = onOpenPlaybackHistory)
                 PreferenceEntry(MiuixIcons.Symbol.Settings, "播放设置", onClick = onOpenPlaybackSettings)
             }
@@ -513,8 +520,10 @@ internal fun MineContent(
                 PreferenceEntry(MiuixIcons.Symbol.Backup, "备份与还原", onClick = onOpenBackup)
             }
             PreferenceGroup("设备与连接") {
-                PreferenceEntry(MiuixIcons.Symbol.Computer, "设备管理", onClick = onOpenDevices)
-                PreferenceEntry(MiuixIcons.Symbol.MoreConnections, "第三方挂载", onClick = onOpenMount)
+                if (!isGuangya) {
+                    PreferenceEntry(MiuixIcons.Symbol.Computer, "设备管理", onClick = onOpenDevices)
+                    PreferenceEntry(MiuixIcons.Symbol.MoreConnections, "第三方挂载", onClick = onOpenMount)
+                }
             }
         }
 

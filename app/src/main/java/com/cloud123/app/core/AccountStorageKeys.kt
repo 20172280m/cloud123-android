@@ -4,9 +4,21 @@ import java.security.MessageDigest
 
 /** 不把手机号、token或UID明文放进本地分区文件名。 */
 internal object AccountStorageKeys {
-    fun namespace(uid: Long): String {
-        require(uid > 0) { "账号缺少有效UID，不能关联本机数据" }
-        return MessageDigest.getInstance("SHA-256").digest("cloud123-account:$uid".toByteArray(Charsets.UTF_8))
+    fun namespace(uid: Long): String = namespace(CloudProvider.CLOUD123, uid.toString())
+
+    fun namespace(provider: CloudProvider, uid: String): String {
+        val raw = when (provider) {
+            CloudProvider.CLOUD123 -> {
+                val parsed = uid.toLongOrNull()
+                require(parsed != null && parsed > 0 && uid == parsed.toString()) { "账号缺少有效UID，不能关联本机数据" }
+                "cloud123-account:$parsed"
+            }
+            CloudProvider.GUANGYA -> {
+                require(uid.isNotBlank()) { "光鸭账号缺少有效UID，不能关联本机数据" }
+                "guangya-account:$uid"
+            }
+        }
+        return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }
 
@@ -22,6 +34,15 @@ internal object AccountStorageKeys {
         session.token.length.toString() + ":" + session.token + ":" +
             session.loginUuid.length.toString() + ":" + session.loginUuid + ":" + session.expiresAt,
     )
+
+    fun sessionFingerprint(provider: CloudProvider, session: Session): String = when (provider) {
+        CloudProvider.CLOUD123 -> sessionFingerprint(session)
+        CloudProvider.GUANGYA -> sessionFingerprint(
+            "guangya:" + session.token.length.toString() + ":" + session.token + ":" +
+                session.loginUuid.length.toString() + ":" + session.loginUuid + ":" + session.expiresAt,
+        )
+    }
+
     fun preference(base: String, namespace: String): String {
         require(namespace == "guest" || namespace.matches(Regex("[a-f0-9]{64}")))
         require(base.matches(Regex("[a-z0-9_]+")))

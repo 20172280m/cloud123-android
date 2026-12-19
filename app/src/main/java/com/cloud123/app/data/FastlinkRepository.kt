@@ -69,8 +69,10 @@ private data class SeedUpload(val id: String, val etag: String, val size: Long)
  * 种子写入根目录「秒传」中转夹，上传后立即移入回收站；口令仍可被服务端复用。
  */
 class FastlinkRepository(
-    private val files: FileApi,
+    private val files: CloudFileBackend,
     private val uploads: UploadApi,
+    private val providerStore: com.cloud123.app.core.CloudProviderStore? = null,
+    private val guangyaFastTransfer: com.cloud123.app.data.guangya.GuangyaFastTransferBackend? = null,
 ) {
     private var seedFolderId: String = ""
     private val seedFolderLock = Mutex()
@@ -83,6 +85,9 @@ class FastlinkRepository(
     ): List<FastlinkResultItem> {
         require(fastlinkGenerationTargetCountAllowed(targets.size)) {
             "单批最多生成 $MAX_FASTLINK_GENERATION_TARGETS 条秒传，请分批选择"
+        }
+        if (providerStore?.current == com.cloud123.app.core.CloudProvider.GUANGYA && guangyaFastTransfer != null) {
+            return guangyaFastTransfer.generate(targets, onProgress, onResult)
         }
         // Refresh selected files in batches rather than doing per-file detail calls. Folder children already
         // arrive with etag/size from the paged list response.

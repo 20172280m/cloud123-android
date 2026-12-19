@@ -119,4 +119,25 @@ class OfflineBatchRunnerTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun acceptExternalLinksMergesPendingAndReplacesFinishedBatch() = runBlocking {
+        val scope = scope()
+        val runner = OfflineBatchRunner(::resolved, { _, _ -> }, scope, { yield() })
+        try {
+            assertTrue(runner.acceptExternalLinks(listOf("magnet:?xt=urn:btih:aaa")))
+            assertEquals("magnet:?xt=urn:btih:aaa", runner.state.value.text)
+
+            assertTrue(runner.acceptExternalLinks(listOf("magnet:?xt=urn:btih:aaa", "magnet:?xt=urn:btih:bbb")))
+            assertEquals("magnet:?xt=urn:btih:aaa\nmagnet:?xt=urn:btih:bbb", runner.state.value.text)
+
+            runner.start()
+            withTimeout(2000) { while (runner.state.value.running) yield() }
+            assertEquals(2, runner.state.value.items.size)
+
+            assertTrue(runner.acceptExternalLinks(listOf("magnet:?xt=urn:btih:ccc")))
+            assertEquals("magnet:?xt=urn:btih:ccc", runner.state.value.text)
+            assertTrue(runner.state.value.items.isEmpty())
+            assertFalse(runner.acceptExternalLinks(listOf("https://user:pass@host/bad", "magnet:?")))
+        } finally { scope.cancel() }
+    }
+
 }

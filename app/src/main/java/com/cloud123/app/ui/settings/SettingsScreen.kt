@@ -7,14 +7,19 @@ import com.cloud123.app.ui.components.PreferenceIcon
 import com.cloud123.app.ui.components.PublicDisclosureDialog
 import com.cloud123.app.ui.components.PublicDisclosureDocument
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Ai
 import top.yukonga.miuix.kmp.icon.symbol.AppData
 import top.yukonga.miuix.kmp.icon.symbol.Backup
 import top.yukonga.miuix.kmp.icon.symbol.Clear
-import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.icon.symbol.CloudFill
 import top.yukonga.miuix.kmp.icon.symbol.Download
+import top.yukonga.miuix.kmp.icon.symbol.Edit
+import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Lock
+import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Theme
+import top.yukonga.miuix.kmp.icon.symbol.Tune
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
@@ -71,14 +76,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.imageLoader
+import com.cloud123.app.AppGraph
 import com.cloud123.app.BuildConfig
+import com.cloud123.app.auth.AuthState
+import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.AppearanceStore
+import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.DisplayPrefs
+import com.cloud123.app.core.HomeTab
 import com.cloud123.app.core.ThemeMode
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import com.cloud123.app.data.PublicDownloads
+import com.cloud123.app.data.RenamePresetStore
 import com.cloud123.app.data.UpdateRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -91,13 +103,22 @@ import java.io.File
 @Composable
 fun SettingsScreen(
     onClose: () -> Unit,
-    onLogout: () -> Unit,
-    onOpenAccount: () -> Unit,
     onOpenTheme: () -> Unit,
+    onOpenHomeNav: () -> Unit = {},
+    onOpenPlayback: () -> Unit = {},
+    onOpenOrganize: () -> Unit = {},
+    onOpenRenamePresets: () -> Unit = {},
+    onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenBackup: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
+    val auth123 by AppGraph.cloud123Auth.state.collectAsStateWithLifecycle()
+    val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
+    val presetCount = remember(activeProvider, auth123, authGuangya) {
+        RenamePresetStore.presets(context, AccountStorage.namespace).size
+    }
     var clearing by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf("") }
     var disclosure by remember { mutableStateOf<PublicDisclosureDocument?>(null) }
@@ -111,11 +132,6 @@ fun SettingsScreen(
     val downloadProgress = remember { MutableStateFlow(DownloadProgress()) }
     val progress by downloadProgress.collectAsStateWithLifecycle()
 
-    var confirmLogout by remember { mutableStateOf(false) }
-    if (confirmLogout) LogoutDialog(
-        onDismiss = { confirmLogout = false },
-        onLogout = onLogout,
-    )
     BackHandler { onClose() }
 
     LaunchedEffect(toast) {
@@ -227,17 +243,34 @@ fun SettingsScreen(
             }
         }
     }
+    val providerStatus: (CloudProvider) -> String = { target ->
+        val loggedIn = when (target) {
+            CloudProvider.CLOUD123 -> auth123 is AuthState.LoggedIn
+            CloudProvider.GUANGYA -> authGuangya is AuthState.LoggedIn
+        }
+        when {
+            target == activeProvider && loggedIn -> "当前使用"
+            loggedIn -> "已登录"
+            else -> "未登录"
+        }
+    }
     SettingsContent(
         clearing = clearing,
         toast = toast,
+        presetCount = presetCount,
+        cloud123Status = providerStatus(CloudProvider.CLOUD123),
+        guangyaStatus = providerStatus(CloudProvider.GUANGYA),
         onClose = onClose,
-        onOpenAccount = onOpenAccount,
         onOpenTheme = onOpenTheme,
+        onOpenHomeNav = onOpenHomeNav,
+        onOpenPlayback = onOpenPlayback,
+        onOpenOrganize = onOpenOrganize,
+        onOpenRenamePresets = onOpenRenamePresets,
+        onOpenProvider = onOpenProvider,
         onOpenBackup = onOpenBackup,
         clearCache = clearCache,
         checkingUpdate = checkingUpdate,
         onCheckUpdate = checkForUpdate,
-        onConfirmLogout = { confirmLogout = true },
         onOpenPrivacy = { disclosure = PublicDisclosureDocument.PRIVACY },
         onOpenLicenses = { disclosure = PublicDisclosureDocument.LICENSES },
     )
@@ -274,12 +307,18 @@ private fun ClearingProgress() {
 internal fun SettingsContent(
     clearing: Boolean,
     toast: String,
+    presetCount: Int = 0,
+    cloud123Status: String = "未登录",
+    guangyaStatus: String = "未登录",
     onClose: () -> Unit,
-    onOpenAccount: () -> Unit,
     onOpenTheme: () -> Unit,
+    onOpenHomeNav: () -> Unit = {},
+    onOpenPlayback: () -> Unit = {},
+    onOpenOrganize: () -> Unit = {},
+    onOpenRenamePresets: () -> Unit = {},
+    onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenBackup: () -> Unit,
     clearCache: () -> Unit,
-    onConfirmLogout: () -> Unit,
     checkingUpdate: Boolean = false,
     onCheckUpdate: () -> Unit = {},
     onOpenPrivacy: () -> Unit = {},
@@ -292,9 +331,48 @@ internal fun SettingsContent(
             scrollState = rememberScrollState(),
             modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
         ) {
-            PreferenceGroup("通用") {
-                PreferenceEntry(MiuixIcons.Symbol.Theme, "主题设置", onClick = onOpenTheme)
-                PreferenceEntry(MiuixIcons.Symbol.Backup, "备份与还原", onClick = onOpenBackup)
+            PreferenceGroup("通用设置") {
+                val context = LocalContext.current
+                val navRevision = DisplayPrefs.homeNavRevision
+                val visibleTabs = remember(navRevision) { DisplayPrefs.visibleTabs(context) }
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Theme,
+                    title = "主题设置",
+                    summary = "深浅色、缩放、取色与导航栏样式",
+                    onClick = onOpenTheme,
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Tune,
+                    title = "底栏显示",
+                    value = "${visibleTabs.size}/${HomeTab.entries.size}",
+                    summary = visibleTabs.joinToString(" · ") { it.label },
+                    onClick = onOpenHomeNav,
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Play,
+                    title = "播放设置",
+                    summary = "硬解、倍速、缓存、音轨字幕与跳过片头片尾",
+                    onClick = onOpenPlayback,
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Ai,
+                    title = "整理与命名规则",
+                    summary = "TMDB Key、命名模板、识别词与分类跨网盘共用",
+                    onClick = onOpenOrganize,
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Edit,
+                    title = "重命名常用组合",
+                    value = if (presetCount > 0) "$presetCount 组" else "默认",
+                    summary = "批量重命名预设在 123云盘 与 光鸭云盘 间共用",
+                    onClick = onOpenRenamePresets,
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Backup,
+                    title = "备份与还原",
+                    summary = "导出或导入通用配置与当前账号数据",
+                    onClick = onOpenBackup,
+                )
                 BasicComponent(
                     title = "清理图片缓存",
                     enabled = !clearing,
@@ -303,17 +381,24 @@ internal fun SettingsContent(
                     endActions = { if (clearing) ClearingProgress() },
                 )
             }
-            PreferenceGroup("账号") {
-                PreferenceEntry(MiuixIcons.Symbol.Lock, "账号与安全", onClick = onOpenAccount)
-                BasicComponent(
-                    title = "退出登录",
-                    onClick = onConfirmLogout,
-                    titleColor = BasicComponentDefaults.titleColor(MiuixTheme.colorScheme.error),
-                    startAction = { PreferenceIcon(MiuixIcons.Symbol.Power, MiuixTheme.colorScheme.error) },
+            PreferenceGroup("各云盘单独设置") {
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.CloudFill,
+                    title = "123云盘设置",
+                    value = cloud123Status,
+                    summary = "账号安全、保险箱入口、上传冲突策略、媒体库目录与挂载",
+                    onClick = { onOpenProvider(CloudProvider.CLOUD123) },
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.CloudFill,
+                    title = "光鸭云盘设置",
+                    value = guangyaStatus,
+                    summary = "登录管理、GCID 秒传开关、媒体库目录与协议能力",
+                    onClick = { onOpenProvider(CloudProvider.GUANGYA) },
                 )
             }
             PreferenceGroup("关于") {
-                PreferenceEntry(MiuixIcons.Symbol.AppData, "应用", "123云盘 · 第三方客户端")
+                PreferenceEntry(MiuixIcons.Symbol.AppData, "应用", "123 & 光鸭云盘 · 第三方客户端")
                 PreferenceEntry(MiuixIcons.Symbol.Info, "身份", "非官方，与官方无关联")
                 PreferenceEntry(MiuixIcons.Symbol.Info, "隐私说明", onClick = onOpenPrivacy)
                 PreferenceEntry(MiuixIcons.Symbol.Info, "第三方许可", onClick = onOpenLicenses)
@@ -327,7 +412,7 @@ internal fun SettingsContent(
                             context.startActivity(
                                 android.content.Intent(
                                     android.content.Intent.ACTION_VIEW,
-                                    android.net.Uri.parse("https://github.com/ssabv/cloud123-android"),
+                                    android.net.Uri.parse("https://github.com/20172280m/cloud123-android"),
                                 ),
                             )
                         }
@@ -348,55 +433,6 @@ internal fun SettingsContent(
 
         if (toast.isNotEmpty()) {
             PageMessage(toast, Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp))
-        }
-    }
-}
-
-@Composable
-internal fun LogoutDialog(
-    onDismiss: () -> Unit,
-    onLogout: () -> Unit,
-) {
-    OverlayDialog(
-        show = true,
-        title = "退出登录",
-        onDismissRequest = onDismiss,
-    ) {
-        LogoutContent(
-            onDismiss = onDismiss,
-            onLogout = onLogout,
-        )
-    }
-}
-
-@Composable
-internal fun LogoutContent(
-    onDismiss: () -> Unit,
-    onLogout: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-            Text("退出将清除当前账号的上传和下载记录及未完成的断点。已保存的文件会保留。")
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(1f)) {
-                TextButton(modifier = Modifier.fillMaxWidth(), 
-                    text = "取消",
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.textButtonColors(),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    minWidth = 0.dp,
-                )
-            }
-            Box(Modifier.weight(1f)) {
-                TextButton(modifier = Modifier.fillMaxWidth(), 
-                    text = "退出登录",
-                    onClick = { onDismiss(); onLogout() },
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    minWidth = 0.dp,
-                )
-            }
         }
     }
 }

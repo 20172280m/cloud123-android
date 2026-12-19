@@ -128,7 +128,8 @@ object MediaMetaRepository {
                         if (width == 0) {
                             width = runCatching { format.getInteger(MediaFormat.KEY_WIDTH) }.getOrDefault(0)
                             height = runCatching { format.getInteger(MediaFormat.KEY_HEIGHT) }.getOrDefault(0)
-                            frameRate = runCatching { format.getFloat(MediaFormat.KEY_FRAME_RATE) }.getOrDefault(0f)
+                            frameRate = runCatching { format.getFloat(MediaFormat.KEY_FRAME_RATE) }
+                                .getOrElse { runCatching { format.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() }.getOrDefault(0f) }
                             videoCodec = videoCodecLabel(mime)
                             if (hdr.isEmpty()) hdr = hdrTypeText(mime, format)
                             if (colorInfo.isEmpty()) colorInfo = colorInfoText(format)

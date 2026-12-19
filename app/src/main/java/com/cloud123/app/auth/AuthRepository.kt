@@ -48,19 +48,19 @@ sealed interface AuthState {
  * 登录态门面：默认官方 Android 原生登录（api.123278.com/api + Android 签名与设备头），token 直接作 Bearer。
  * 网页登录口径（user.123pan.cn 登录中心）保留作备份，AppConfig.USE_WEB_API_BACKUP=true 时启用。
  */
-class AuthRepository(private val store: SessionPersistence) {
+class AuthRepository(private val store: SessionPersistence) : AuthGateway {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val _state = MutableStateFlow<AuthState>(AuthState.Loading)
-    val state: StateFlow<AuthState> = _state.asStateFlow()
+    override val state: StateFlow<AuthState> = _state.asStateFlow()
 
     @Volatile
     private var session: Session = Session("", 0)
     private val sessionLock = Mutex()
 
     private val storageWarning = java.util.concurrent.atomic.AtomicReference<String?>(null)
-    fun takeStorageWarning(): String? = storageWarning.getAndSet(null)
+    override fun takeStorageWarning(): String? = storageWarning.getAndSet(null)
 
-    suspend fun restore() = sessionLock.withLock {
+    override suspend fun restore() = sessionLock.withLock {
         // Activity 重建不重复从磁盘读取已被撤销的会话。
         if (_state.value != AuthState.Loading) return@withLock
         val loaded = try {
@@ -196,15 +196,15 @@ class AuthRepository(private val store: SessionPersistence) {
         }
     }
 
-    suspend fun logout() = sessionLock.withLock { endSession() }
+    override suspend fun logout() = sessionLock.withLock { endSession() }
 
     /** 界面第一次组合时，也可能正赶上本地会话到期。 */
-    fun currentTokenOrNull(): String? = session.takeIf { it.isValid() }?.token
+    override fun currentTokenOrNull(): String? = session.takeIf { it.isValid() }?.token
 
-    fun requireToken(): String = currentTokenOrNull() ?: throw AuthExpiredException()
+    override fun requireToken(): String = currentTokenOrNull() ?: throw AuthExpiredException()
 
     /** 用同一会话对象核对，防止旧计时器影响重登。允许设备休眠或系统时间改变。 */
-    internal suspend fun watchExpiry(expected: Session) {
+    override suspend fun watchExpiry(expected: Session) {
         while (session === expected) {
             val now = System.currentTimeMillis()
             if (!expected.isValid(now)) {
@@ -218,16 +218,16 @@ class AuthRepository(private val store: SessionPersistence) {
     }
 
     /** 旧请求的401只撤销它使用的会话，不能把后来登录的新账号踢下线。 */
-    suspend fun invalidate(expectedToken: String) = sessionLock.withLock {
+    override suspend fun invalidate(expectedToken: String) = sessionLock.withLock {
         if (session.token == expectedToken) endSession()
     }
 
-    fun ensureCurrent(expectedToken: String) {
+    override fun ensureCurrent(expectedToken: String) {
         if (session.token != expectedToken) throw kotlinx.coroutines.CancellationException("请求所属登录会话已变化")
     }
 
     /** 业务请求带 loginuuid 头（鸿蒙口径）；旧会话无此字段时返回空串不带头。 */
-    fun loginUuid(): String = session.loginUuid
+    override fun loginUuid(): String = session.loginUuid
 
     /**
      * 登录响应统一解析：成功码兼容 0/200（原作者版只认 200，0 会被误判失败），

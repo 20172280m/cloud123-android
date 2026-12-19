@@ -439,20 +439,42 @@ private class ImportStageException(
 
 /** 秒传导入；写请求不自动重发，失败重试只接收明确失败且标记可重试的普通文件项。 */
 class FastlinkImporter(
-    private val files: FileApi,
+    private val files: CloudFileBackend,
     private val uploads: UploadApi,
+    private val providerStore: com.cloud123.app.core.CloudProviderStore? = null,
+    private val guangyaFastTransfer: com.cloud123.app.data.guangya.GuangyaFastTransferBackend? = null,
 ) {
     suspend fun importText(
         input: String,
         targetFolderId: String,
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
-    ): FastlinkImportResult = importParsed(parseFastlinkInput(input), targetFolderId, onProgress)
+    ): FastlinkImportResult {
+        if (providerStore?.current == com.cloud123.app.core.CloudProvider.GUANGYA && guangyaFastTransfer != null) {
+            return guangyaFastTransfer.importText(input, targetFolderId, onProgress)
+        }
+        return importParsed(parseFastlinkInput(input), targetFolderId, onProgress)
+    }
 
     suspend fun importParsed(
         parsed: ParsedFastlink,
         targetFolderId: String,
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
     ): FastlinkImportResult {
+        if (providerStore?.current == com.cloud123.app.core.CloudProvider.GUANGYA && guangyaFastTransfer != null) {
+            val entries = kotlinx.serialization.json.JsonArray(
+                parsed.files.map { e ->
+                    JsonObject(
+                        mapOf(
+                            "path" to kotlinx.serialization.json.JsonPrimitive(e.path),
+                            "size" to kotlinx.serialization.json.JsonPrimitive(e.size),
+                            "etag" to kotlinx.serialization.json.JsonPrimitive(e.etag),
+                        ),
+                    )
+                },
+            )
+            val jsonInput = JsonObject(mapOf("files" to entries)).toString()
+            return guangyaFastTransfer.importText(jsonInput, targetFolderId, onProgress)
+        }
         require(targetFolderId.toLongOrNull()?.let { it >= 0 } == true) { "目标目录 ID 无效" }
         require(parsed.files.isNotEmpty()) { "秒传内容没有可导入的有效文件" }
         require(parsed.files.size <= MAX_FASTLINK_FILES) { "秒传文件数超过 $MAX_FASTLINK_FILES 项限制" }
@@ -729,7 +751,7 @@ class FastlinkImporter(
 
     /** 递归收集分享元数据，不转存；缺少可靠 etag 的文件计入 missingEtag。 */
     suspend fun collectShareRecords(
-        sharedLinks: SharedLinkApi,
+        sharedLinks: CloudSharedLinkBackend,
         ref: SharedLinkRef,
         selected: List<FastlinkShareSelection>,
         onProgress: (scanned: Int, name: String) -> Unit = { _, _ -> },
@@ -748,7 +770,7 @@ class FastlinkImporter(
             val safePath = cleanImportPath(path) ?: throw IllegalArgumentException("分享内路径无效：$path")
             if (item.isFolder) {
                 require(visitedFolders.add(item.id)) { "分享目录出现循环或重复文件夹：${item.name}" }
-                val children = sharedLinks.listAll(ref, item.id.toLongOrNull() ?: error("分享文件夹 ID 无效"))
+                val children = sharedLinks.listAll(ref, item.id)
                 for (child in children) walk(child, "$safePath/${child.name}", depth + 1)
             } else {
                 scanned++

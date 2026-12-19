@@ -91,7 +91,7 @@ internal fun parseSharedLinkPage(data: JsonObject, page: Int, limit: Int = 100):
  * 他人分享域：目录浏览 GET /share/get、转存 POST copy/save 与任务轮询。
  * 参数大小写与鸿蒙 SharedLinkRepository / ShareApi 完全一致。
  */
-class SharedLinkApi(private val client: OpenApiClient) {
+class SharedLinkApi(private val client: OpenApiClient) : CloudSharedLinkBackend {
     private fun pendingSavePrefs(account: String = com.cloud123.app.core.AccountStorage.namespace) =
         com.cloud123.app.core.AccountStorage.preferences(
             com.cloud123.app.AppGraph.appContext, "cloud123_shared_save_pending", account,
@@ -112,8 +112,8 @@ class SharedLinkApi(private val client: OpenApiClient) {
         check(editor.commit()) { "转存核对状态保存失败；为避免重复操作，当前分享仍受保护" }
     }
 
-    fun isSavePending(
-        shareKey: String, account: String = com.cloud123.app.core.AccountStorage.namespace,
+    override fun isSavePending(
+        shareKey: String, account: String,
     ): Boolean {
         val key = sharedSavePendingKey(shareKey)
         return synchronized(SAVE_PENDING_LOCK) {
@@ -126,8 +126,8 @@ class SharedLinkApi(private val client: OpenApiClient) {
     }
 
     /** Only call after the user has checked the destination for an uncertain previous save. */
-    fun clearSavePending(
-        shareKey: String, account: String = com.cloud123.app.core.AccountStorage.namespace,
+    override fun clearSavePending(
+        shareKey: String, account: String,
     ): Boolean {
         val key = sharedSavePendingKey(shareKey)
         return synchronized(SAVE_PENDING_LOCK) {
@@ -163,7 +163,7 @@ class SharedLinkApi(private val client: OpenApiClient) {
         catch (error: Exception) { throw SaveResultPending("未知", error) }
     }
 
-    suspend fun info(ref: SharedLinkRef): SharedLinkInfo {
+    override suspend fun info(ref: SharedLinkRef): SharedLinkInfo {
         val data = client.get("/share/info", mapOf("shareKey" to ref.shareKey))
             ?: throw ApiException("分享不存在或已失效")
         return SharedLinkInfo(
@@ -192,6 +192,16 @@ class SharedLinkApi(private val client: OpenApiClient) {
         val data = client.get("/share/get", query) ?: throw ApiException("分享内容未返回数据")
         return parseSharedLinkPage(data, page, limit = 100)
     }
+
+    override suspend fun list(
+        ref: SharedLinkRef,
+        parentFileId: String,
+        page: Int,
+        limit: Int,
+    ): SharedLinkPage = listPage(ref, parentFileId.toLongOrNull() ?: 0L, page)
+
+    override suspend fun listAll(ref: SharedLinkRef, parentFileId: String): List<SharedLinkFile> =
+        listAll(ref, parentFileId.toLongOrNull() ?: 0L)
 
     /** 目录完整读取后再显示，分页循环/重复 ID 不伪装成完整目录。 */
     suspend fun listAll(ref: SharedLinkRef, parentFileId: Long): List<SharedLinkFile> =
@@ -294,7 +304,7 @@ class SharedLinkApi(private val client: OpenApiClient) {
             files to data.stringAny("Next", "next").ifEmpty { "-1" }
         }
 
-    suspend fun searchAll(ref: SharedLinkRef, keyword: String): List<SharedLinkFile> {
+    override suspend fun searchAll(ref: SharedLinkRef, keyword: String): List<SharedLinkFile> {
         val all = mutableListOf<SharedLinkFile>()
         val cursors = mutableSetOf<String>()
         val ids = mutableSetOf<String>()
@@ -318,11 +328,22 @@ class SharedLinkApi(private val client: OpenApiClient) {
      * 规整用户跨目录/搜索勾选：父目录被选中时，递归发现并剔除其已选子项，
      * 避免父目录和子文件在一次保存请求中重复提交。目录读取不完整时整个操作停止。
      */
-    suspend fun normalizeSelection(ref: SharedLinkRef, items: List<SharedLinkFile>): List<SharedLinkFile> =
+    override suspend fun normalizeSelection(ref: SharedLinkRef, items: List<SharedLinkFile>): List<SharedLinkFile> =
         normalizeSharedSelection(items) { folderId ->
             val id = folderId.toLongOrNull() ?: throw ApiException("分享文件夹 ID 无效")
             listAll(ref, id)
         }
+
+    override suspend fun save(
+        ref: SharedLinkRef,
+        items: List<SharedLinkFile>,
+        targetParentId: String,
+        account: String,
+    ): String {
+        val targetId = targetParentId.toLongOrNull()
+            ?: throw ApiException("目标目录 ID 无效")
+        return save(ref, items, targetId, account)
+    }
 
     /** 转存到我的云盘目录：返回 taskID，mode=4 表示同步完成无需轮询。 */
     suspend fun save(
@@ -382,7 +403,7 @@ class SharedLinkApi(private val client: OpenApiClient) {
     }
 
     /** 只在明确完成时返回；已受理但网络失败/超时不能伪报转存成功。 */
-    suspend fun awaitSave(taskId: String) {
+    override suspend fun awaitSave(taskId: String) {
         if (taskId.isEmpty()) return
         repeat(30) {
             delay(500)
@@ -450,6 +471,7 @@ private val SHARE_HOST = Regex(
  * 无有效 123 域名或 key 时返回 null。
  */
 fun parseSharedLink(text: String): SharedLinkRef? {
+    com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(text)?.let { return it }
     val match = SHARE_HOST.find(text) ?: return null
     val key = match.groupValues[1]
     val tail = match.groupValues[2]

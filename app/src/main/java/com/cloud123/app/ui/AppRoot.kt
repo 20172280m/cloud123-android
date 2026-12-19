@@ -83,6 +83,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.cloud123.app.core.DisplayPrefs
 import com.cloud123.app.core.FileCategory
+import com.cloud123.app.core.HomeNavRules
+import com.cloud123.app.core.HomeTab
 import com.cloud123.app.core.fileCategoryOf
 import com.cloud123.app.auth.AuthState
 import com.cloud123.app.ui.files.FilesScreen
@@ -103,6 +105,9 @@ import com.cloud123.app.ui.player.PlaybackSettingsScreen
 import com.cloud123.app.ui.player.PlayerScreen
 import com.cloud123.app.ui.safebox.SafeBoxScreen
 import com.cloud123.app.ui.search.SearchScreen
+import com.cloud123.app.ui.settings.HomeNavSettingsScreen
+import com.cloud123.app.ui.settings.ProviderSettingsScreen
+import com.cloud123.app.ui.settings.RenamePresetsSettingsScreen
 import com.cloud123.app.ui.settings.SettingsScreen
 import com.cloud123.app.ui.settings.ThemeSettingsScreen
 import com.cloud123.app.ui.settings.ChangePhoneScreen
@@ -122,6 +127,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun AppRoot() {
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val auth = AppGraph.auth
     val state by auth.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -139,6 +145,12 @@ fun AppRoot() {
     }
 
     LaunchedEffect(Unit) { auth.restore() }
+    val pendingOfflineVersion = com.cloud123.app.core.OfflineLinkInbox.version
+    LaunchedEffect(state is AuthState.LoggedOut, pendingOfflineVersion) {
+        if (state is AuthState.LoggedOut && com.cloud123.app.core.OfflineLinkInbox.hasPending()) {
+            android.widget.Toast.makeText(context, "请先登录，登录后将自动打开磁力离线下载", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     LaunchedEffect(state) {
         val loggedIn = state as? AuthState.LoggedIn ?: return@LaunchedEffect
         auth.watchExpiry(loggedIn.session)
@@ -195,7 +207,7 @@ fun AppRoot() {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else AccountDataGate((state as AuthState.LoggedIn).session.token) {
+        } else AccountDataGate(activeProvider, (state as AuthState.LoggedIn).session.token) {
             MainScreen(
                 onLogout = {
                     if (!loggingOut) {
@@ -215,15 +227,30 @@ fun AppRoot() {
 
 @Composable
 private fun MainScreen(onLogout: () -> Unit) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val mainContext = androidx.compose.ui.platform.LocalContext.current
+    val navRevision = DisplayPrefs.homeNavRevision
+    val visibleTabs = remember(navRevision) { DisplayPrefs.visibleTabs(mainContext) }
+    var tabId by rememberSaveable { mutableStateOf(HomeTab.FILES.id) }
+    val tab = remember(tabId, visibleTabs) {
+        HomeNavRules.fallbackTab(HomeTab.fromId(tabId) ?: HomeTab.FILES, visibleTabs)
+    }
+    LaunchedEffect(visibleTabs) {
+        val resolved = HomeNavRules.fallbackTab(HomeTab.fromId(tabId) ?: HomeTab.FILES, visibleTabs)
+        if (resolved.id != tabId) tabId = resolved.id
+    }
     var lastExitPressAt by remember { mutableLongStateOf(0L) }
     // 切标签后重新计二次退出，避免跨标签的两次返回误退出。
     LaunchedEffect(tab) { lastExitPressAt = 0L }
     var overlay by rememberSaveable { mutableStateOf("") }
     var pendingSharedLink by remember { mutableStateOf<String?>(null) }
     var sharedLinkReturnOverlay by rememberSaveable { mutableStateOf("") }
+    var homeNavReturn by rememberSaveable { mutableStateOf("settings") }
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var devicesReturn by rememberSaveable { mutableStateOf("") }
+    var mountReturn by rememberSaveable { mutableStateOf("") }
+    var zyReturn by rememberSaveable { mutableStateOf("") }
+    var playbackReturn by rememberSaveable { mutableStateOf("") }
+    var organizeSettingsReturn by rememberSaveable { mutableStateOf("") }
     var organizeFromSettings by rememberSaveable { mutableStateOf(false) }
     var organizeEntries by remember { mutableStateOf<List<PanFile>>(emptyList()) }
     var organizeDoneSignal by remember { mutableIntStateOf(0) }
@@ -235,6 +262,7 @@ private fun MainScreen(onLogout: () -> Unit) {
     var handledLibraryScan by rememberSaveable(com.cloud123.app.core.AccountStorage.namespace) { mutableLongStateOf(0L) }
     var filesTopRequest by remember { mutableIntStateOf(0) }
     var offlineRequest by remember { mutableIntStateOf(0) }
+    var offlineAddRequest by remember { mutableIntStateOf(0) }
     var downloadRequest by remember { mutableIntStateOf(0) }
     var uploadRequest by remember { mutableIntStateOf(0) }
     var sharedUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
@@ -242,8 +270,16 @@ private fun MainScreen(onLogout: () -> Unit) {
     var sharedUploadBusy by remember { mutableStateOf(false) }
     val sharedVersion = com.cloud123.app.core.SharedUploadInbox.version
     val sharedLinkVersion = com.cloud123.app.core.SharedLinkInbox.version
-    val mainContext = androidx.compose.ui.platform.LocalContext.current
+    val offlineLinkVersion = com.cloud123.app.core.OfflineLinkInbox.version
     val mainScope = rememberCoroutineScope()
+    fun navigateTo(target: HomeTab, fallbackOverlay: String) {
+        if (target in visibleTabs) {
+            overlay = ""
+            tabId = target.id
+        } else {
+            overlay = fallbackOverlay
+        }
+    }
     LaunchedEffect(sharedVersion) {
         if (sharedVersion == 0) return@LaunchedEffect
         val incoming = com.cloud123.app.core.SharedUploadInbox.snapshot()
@@ -300,8 +336,8 @@ private fun MainScreen(onLogout: () -> Unit) {
                 }
                 com.cloud123.app.core.SharedUploadInbox.acknowledge(accepted)
                 if (accepted.isNotEmpty()) {
-                    tab = 2
                     uploadRequest++
+                    navigateTo(HomeTab.TRANSFER, "transfer")
                 }
                 sharedUploadUris = com.cloud123.app.core.SharedUploadInbox.snapshot()
                 sharedUploadMessage = when {
@@ -329,6 +365,26 @@ private fun MainScreen(onLogout: () -> Unit) {
     var playerAudio by remember { mutableStateOf(false) }
     var mediaImmersive by remember { mutableStateOf(false) }
 
+    LaunchedEffect(offlineLinkVersion) {
+        val incoming = com.cloud123.app.core.OfflineLinkInbox.consumeAll()
+        if (incoming.isEmpty()) return@LaunchedEffect
+        val accepted = AppGraph.offlineBatch.acceptExternalLinks(incoming)
+        playerFile = null
+        archiveFile = null
+        sharedLinkReturnOverlay = ""
+        pendingSharedLink = null
+        offlineRequest++
+        offlineAddRequest++
+        navigateTo(HomeTab.TRANSFER, "transfer")
+        if (!accepted && AppGraph.offlineBatch.state.value.running) {
+            android.widget.Toast.makeText(
+                mainContext,
+                "当前离线批次正在提交，请在完成后再添加新链接",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
     // 主页根部总返回：只在 overlay 空、不在播放器/压缩包时启用。
     // 必须注册在所有子内容之前（包括音乐全屏层）——BackHandler 后注册先执行，
     // 子目录/多选/媒体详情/搜索/弹窗/音乐层先处理各自的返回，
@@ -337,8 +393,9 @@ private fun MainScreen(onLogout: () -> Unit) {
     androidx.activity.compose.BackHandler(
         enabled = overlay.isEmpty() && playerFile == null && archiveFile == null,
     ) {
-        if (tab != 0) {
-            tab = 0
+        val rootTab = visibleTabs.first()
+        if (tab != rootTab) {
+            tabId = rootTab.id
         } else {
             val now = android.os.SystemClock.uptimeMillis()
             if (now - lastExitPressAt <= 2000L) {
@@ -372,6 +429,10 @@ private fun MainScreen(onLogout: () -> Unit) {
         return
     }
 
+    // 保险箱入口默认开启，长按底部「文件」页签切换显隐（鸿蒙版 同款交互）。
+    val context = LocalContext.current
+    var safeBoxEntryVisible by remember { mutableStateOf(DisplayPrefs.safeBoxEntryVisible(context)) }
+
     androidx.activity.compose.BackHandler(enabled = overlay.isNotEmpty()) {
         if (overlay == "sharedLink") {
             overlay = sharedLinkReturnOverlay
@@ -380,9 +441,17 @@ private fun MainScreen(onLogout: () -> Unit) {
         } else {
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
-                "themeSettings", "settingsBackup" -> "settings"
+                "homeNavSettings" -> homeNavReturn
+                "themeSettings", "settingsBackup", "renamePresets", "provider123Settings", "providerGuangyaSettings" -> "settings"
+                "playbackSettings" -> playbackReturn
+                "organizeSettings" -> {
+                    mediaLibraryRefresh++
+                    organizeSettingsReturn
+                }
                 "account" -> accountReturn
                 "devices" -> devicesReturn
+                "mount" -> mountReturn
+                "zy" -> zyReturn
                 else -> ""
             }
         }
@@ -395,7 +464,7 @@ private fun MainScreen(onLogout: () -> Unit) {
                 .background(MiuixTheme.colorScheme.background),
         ) {
             when (overlay) {
-                "zy" -> com.cloud123.app.ui.zy.ZySettings { overlay = "" }
+                "zy" -> com.cloud123.app.ui.zy.ZySettings { overlay = zyReturn }
                 "music" -> com.cloud123.app.ui.music.MusicLibraryScreen { overlay = "" }
                 "trash" -> TrashScreen(onClose = {
                     overlay = ""
@@ -404,9 +473,8 @@ private fun MainScreen(onLogout: () -> Unit) {
                 "search" -> SearchScreen(
                     onClose = { overlay = "" },
                     onOpenFolder = { folder ->
-                        overlay = ""
                         pendingFolder = folder
-                        tab = 0
+                        navigateTo(HomeTab.FILES, "files")
                     },
                     onOrganize = { entries ->
                         organizeFromSettings = false
@@ -419,17 +487,72 @@ private fun MainScreen(onLogout: () -> Unit) {
                         overlay = "sharedLink"
                     },
                 )
-                "themeSettings" -> ThemeSettingsScreen(onClose = { overlay = "settings" })
+                "homeNavSettings" -> HomeNavSettingsScreen(onClose = { overlay = homeNavReturn })
+                "themeSettings" -> ThemeSettingsScreen(
+                    onClose = { overlay = "settings" },
+                    onOpenHomeNav = {
+                        homeNavReturn = "themeSettings"
+                        overlay = "homeNavSettings"
+                    },
+                )
                 "settingsBackup" -> BackupScreen(onClose = { overlay = "settings" })
-                "settings" -> SettingsScreen(
-                    onOpenTheme = { overlay = "themeSettings" },
-                    onOpenBackup = { overlay = "settingsBackup" },
-                    onClose = { overlay = "" },
-                    onLogout = onLogout,
+                "renamePresets" -> RenamePresetsSettingsScreen(onClose = { overlay = "settings" })
+                "provider123Settings" -> ProviderSettingsScreen(
+                    provider = com.cloud123.app.core.CloudProvider.CLOUD123,
+                    onClose = { overlay = "settings" },
                     onOpenAccount = {
-                        accountReturn = "settings"
+                        accountReturn = "provider123Settings"
                         overlay = "account"
                     },
+                    onOpenDevices = {
+                        devicesReturn = "provider123Settings"
+                        overlay = "devices"
+                    },
+                    onOpenMount = {
+                        mountReturn = "provider123Settings"
+                        overlay = "mount"
+                    },
+                    onOpenZy = {
+                        zyReturn = "provider123Settings"
+                        overlay = "zy"
+                    },
+                    onSafeBoxEntryChanged = { safeBoxEntryVisible = it },
+                    onLogoutActive = onLogout,
+                )
+                "providerGuangyaSettings" -> ProviderSettingsScreen(
+                    provider = com.cloud123.app.core.CloudProvider.GUANGYA,
+                    onClose = { overlay = "settings" },
+                    onOpenAccount = {},
+                    onOpenDevices = {},
+                    onOpenMount = {},
+                    onOpenZy = {},
+                    onSafeBoxEntryChanged = {},
+                    onLogoutActive = onLogout,
+                )
+                "settings" -> SettingsScreen(
+                    onOpenTheme = { overlay = "themeSettings" },
+                    onOpenHomeNav = {
+                        homeNavReturn = "settings"
+                        overlay = "homeNavSettings"
+                    },
+                    onOpenPlayback = {
+                        playbackReturn = "settings"
+                        overlay = "playbackSettings"
+                    },
+                    onOpenOrganize = {
+                        organizeSettingsReturn = "settings"
+                        overlay = "organizeSettings"
+                    },
+                    onOpenRenamePresets = { overlay = "renamePresets" },
+                    onOpenProvider = { provider ->
+                        overlay = if (provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
+                            "providerGuangyaSettings"
+                        } else {
+                            "provider123Settings"
+                        }
+                    },
+                    onOpenBackup = { overlay = "settingsBackup" },
+                    onClose = { overlay = "" },
                 )
                 "account" -> AccountSecurityScreen(
                     onClose = { overlay = accountReturn },
@@ -439,7 +562,23 @@ private fun MainScreen(onLogout: () -> Unit) {
                 )
                 "password" -> PasswordSettingsScreen(onClose = { overlay = "account" })
                 "changePhone" -> ChangePhoneScreen(onClose = { overlay = "account" })
-                "shares" -> ShareListScreen(onClose = { overlay = "" })
+                "shares" -> ShareListScreen(
+                    onClose = { overlay = "" },
+                    onOpenSharedLink = {
+                        pendingSharedLink = null
+                        sharedLinkReturnOverlay = "shares"
+                        overlay = "sharedLink"
+                    },
+                )
+                "transfer" -> TransferScreen(
+                    bottomClearance = 0.dp,
+                    offlineRequest = offlineRequest,
+                    offlineAddRequest = offlineAddRequest,
+                    downloadRequest = downloadRequest,
+                    uploadRequest = uploadRequest,
+                    active = true,
+                    onClose = { overlay = "" },
+                )
                 "sharedLink" -> SharedLinkScreen(
                     initialLink = pendingSharedLink,
                     onClose = {
@@ -449,7 +588,7 @@ private fun MainScreen(onLogout: () -> Unit) {
                     },
                 )
                 "organizeSettings" -> OrganizeScreen(
-                    onClose = { overlay = ""; mediaLibraryRefresh++ },
+                    onClose = { overlay = organizeSettingsReturn; mediaLibraryRefresh++ },
                     settingsMode = true,
                 )
                 "organize" -> OrganizeScreen(
@@ -474,17 +613,16 @@ private fun MainScreen(onLogout: () -> Unit) {
                 "safebox" -> SafeBoxScreen(onClose = { overlay = "" })
                 "backup" -> BackupScreen(onClose = { overlay = "" })
                 "devices" -> DevicesScreen(onClose = { overlay = devicesReturn })
-                "mount" -> MountScreen(onClose = { overlay = "" })
+                "mount" -> MountScreen(onClose = { overlay = mountReturn })
                 "favorites" -> FavoritesScreen(
                     onClose = { overlay = "" },
                     onOpen = { file ->
-                        overlay = ""
                         if (file.isFolder) pendingFolder = file else pendingOpenFile = file
-                        tab = 0
+                        navigateTo(HomeTab.FILES, "files")
                     },
                 )
                 "tags" -> TagsScreen(onClose = { overlay = "" })
-                "playbackSettings" -> PlaybackSettingsScreen(onClose = { overlay = "" })
+                "playbackSettings" -> PlaybackSettingsScreen(onClose = { overlay = playbackReturn })
                 "playbackHistory" -> PlaybackHistoryScreen(
                     onClose = { overlay = "" },
                     onPlay = { file, parent ->
@@ -498,16 +636,56 @@ private fun MainScreen(onLogout: () -> Unit) {
         }
         return
     }
-    // 保险箱入口默认开启，长按底部「文件」页签切换显隐（鸿蒙版 同款交互）。
-    val context = LocalContext.current
-    var safeBoxEntryVisible by remember { mutableStateOf(DisplayPrefs.safeBoxEntryVisible(context)) }
     // 只采样页面内容。底栏、迷你播放器及弹窗不参与背景采样。
     val appearance = LocalAppearance.current
     val filesVm = filesViewModel()
+    if (overlay == "files") {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MiuixTheme.colorScheme.background),
+        ) {
+            FilesScreen(
+                vm = checkNotNull(filesVm),
+                bottomClearance = 0.dp,
+                onOpenSearch = { overlay = "search" },
+                onOpenSafeBox = { overlay = "safebox" },
+                onOpenArchive = { archiveFile = it },
+                onOpenOrganize = { entries ->
+                    organizeFromSettings = false
+                    organizeEntries = entries
+                    overlay = "organize"
+                },
+                onOpenOffline = {
+                    offlineRequest++
+                    navigateTo(HomeTab.TRANSFER, "transfer")
+                },
+                onOpenDownloads = {
+                    downloadRequest++
+                    navigateTo(HomeTab.TRANSFER, "transfer")
+                },
+                pendingFolder = pendingFolder,
+                onPendingFolderConsumed = { pendingFolder = null },
+                pendingOpenFile = pendingOpenFile,
+                onPendingOpenFileConsumed = { pendingOpenFile = null },
+                topRequest = filesTopRequest,
+                organizeDoneSignal = organizeDoneSignal,
+                onPlayMedia = { file, parent ->
+                    playerParent = parent
+                    playerAudio = fileCategoryOf(file.name) == FileCategory.AUDIO
+                    playerFile = file
+                },
+                showSafeBoxEntry = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
+                onClose = { overlay = "" },
+                active = true,
+            )
+        }
+        return
+    }
     LaunchedEffect(filesRefresh) { if (filesRefresh > 0) filesVm.refreshSilently() }
-    LaunchedEffect(tab) { if (tab != 0) filesVm.exitSelection() }
-    val selecting by remember(filesVm, tab) { derivedStateOf { tab == 0 && filesVm.state.selectionMode } }
-    val showDock = !(tab == 1 && mediaImmersive) && !selecting
+    LaunchedEffect(tab) { if (tab != HomeTab.FILES) filesVm.exitSelection() }
+    val selecting by remember(filesVm, tab) { derivedStateOf { tab == HomeTab.FILES && filesVm.state.selectionMode } }
+    val showDock = !(tab == HomeTab.MEDIA_LIBRARY && mediaImmersive) && !selecting
     val backdrop = if (showDock && appearance.dock != DockStyle.STANDARD && appearance.blur && isRuntimeShaderSupported()) {
         rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
     } else null
@@ -536,12 +714,13 @@ private fun MainScreen(onLogout: () -> Unit) {
         ) {
             RetainedHomePages(
                 activePage = tab,
+                visibleTabs = visibleTabs,
                 accountKey = com.cloud123.app.core.AccountStorage.namespace,
                 modifier = Modifier.fillMaxSize(),
             ) { page, active ->
                 HomePageScope(active = page == tab) {
             when (page) {
-                0 -> FilesScreen(
+                HomeTab.FILES -> FilesScreen(
                     vm = checkNotNull(filesVm),
                     bottomClearance = bottomClearance,
                     onOpenSearch = { overlay = "search" },
@@ -553,12 +732,12 @@ private fun MainScreen(onLogout: () -> Unit) {
                         overlay = "organize"
                     },
                     onOpenOffline = {
-                        tab = 2
                         offlineRequest++
+                        navigateTo(HomeTab.TRANSFER, "transfer")
                     },
                     onOpenDownloads = {
-                        tab = 2
                         downloadRequest++
+                        navigateTo(HomeTab.TRANSFER, "transfer")
                     },
                     pendingFolder = pendingFolder,
                     onPendingFolderConsumed = { pendingFolder = null },
@@ -571,10 +750,10 @@ private fun MainScreen(onLogout: () -> Unit) {
                         playerAudio = fileCategoryOf(file.name) == FileCategory.AUDIO
                         playerFile = file
                     },
-                    showSafeBoxEntry = safeBoxEntryVisible,
+                    showSafeBoxEntry = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
                     active = active,
                 )
-                1 -> MediaLibraryScreen(
+                HomeTab.MEDIA_LIBRARY -> MediaLibraryScreen(
                     bottomClearance = bottomClearance,
                     refreshKey = mediaLibraryRefresh,
                     active = page == tab,
@@ -588,16 +767,34 @@ private fun MainScreen(onLogout: () -> Unit) {
                     onOpenFolder = { folder ->
                         mediaImmersive = false
                         pendingFolder = folder
-                        tab = 0
+                        navigateTo(HomeTab.FILES, "files")
                     },
                     onOpenOrganize = {
+                        organizeSettingsReturn = ""
                         overlay = "organizeSettings"
                         mediaLibraryRefresh++
                     },
                     onImmersiveChange = { if (page == tab) mediaImmersive = it },
                 )
-                2 -> TransferScreen(offlineRequest = offlineRequest, downloadRequest = downloadRequest, uploadRequest = uploadRequest, bottomClearance = bottomClearance, active = page == tab)
-                else -> MineScreen(
+                HomeTab.TRANSFER -> TransferScreen(
+                    offlineRequest = offlineRequest,
+                    offlineAddRequest = offlineAddRequest,
+                    downloadRequest = downloadRequest,
+                    uploadRequest = uploadRequest,
+                    bottomClearance = bottomClearance,
+                    active = page == tab,
+                )
+                HomeTab.SHARES -> ShareListScreen(
+                    onClose = null,
+                    bottomClearance = bottomClearance,
+                    onOpenSharedLink = {
+                        pendingSharedLink = null
+                        sharedLinkReturnOverlay = ""
+                        overlay = "sharedLink"
+                    },
+                    active = page == tab,
+                )
+                HomeTab.MINE -> MineScreen(
                     bottomClearance = bottomClearance,
                     onLogout = onLogout,
                     onOpenTrash = { overlay = "trash" },
@@ -606,22 +803,34 @@ private fun MainScreen(onLogout: () -> Unit) {
                         accountReturn = ""
                         overlay = "account"
                     },
-                    onOpenShares = { overlay = "shares" },
+                    onOpenShares = { navigateTo(HomeTab.SHARES, "shares") },
                     onOpenSharedLink = { overlay = "sharedLink" },
-                    onOpenOrganize = { overlay = "organizeSettings" },
+                    onOpenOrganize = {
+                        organizeSettingsReturn = ""
+                        overlay = "organizeSettings"
+                    },
                     onOpenOrganizeRestore = { overlay = "organizeRestore" },
                     onOpenBackup = { overlay = "backup" },
                     onOpenDevices = {
                         devicesReturn = ""
                         overlay = "devices"
                     },
-                    onOpenMount = { overlay = "mount" },
+                    onOpenMount = {
+                        mountReturn = ""
+                        overlay = "mount"
+                    },
                     onOpenFavorites = { overlay = "favorites" },
                     onOpenTags = { overlay = "tags" },
-                    onOpenPlaybackSettings = { overlay = "playbackSettings" },
+                    onOpenPlaybackSettings = {
+                        playbackReturn = ""
+                        overlay = "playbackSettings"
+                    },
                     onOpenPlaybackHistory = { overlay = "playbackHistory" },
                     onOpenMusic = { overlay = "music" },
-                    onOpenZy = { overlay = "zy" },
+                    onOpenZy = {
+                        zyReturn = ""
+                        overlay = "zy"
+                    },
                     active = active,
                 )
             }
@@ -630,18 +839,18 @@ private fun MainScreen(onLogout: () -> Unit) {
         }
 
         if (showDock) {
-            val selectTab: (Int) -> Unit = { next ->
+            val selectTab: (HomeTab) -> Unit = { next ->
                 if (next == tab) {
-                    if (next == 0) filesTopRequest += 1
+                    if (next == HomeTab.FILES) filesTopRequest += 1
                 } else {
-                    tab = next
+                    tabId = next.id
                 }
             }
             val toggleFiles: () -> Unit = {
                 safeBoxEntryVisible = DisplayPrefs.setSafeBoxEntryVisible(context, !safeBoxEntryVisible)
             }
             if (side) {
-                HomeNavigationBar(tab, selectTab, toggleFiles, backdrop, railWidth = railWidth)
+                HomeNavigationBar(visibleTabs, tab, selectTab, toggleFiles, backdrop, railWidth = railWidth)
             }
             Column(
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -654,7 +863,7 @@ private fun MainScreen(onLogout: () -> Unit) {
                 com.cloud123.app.ui.music.MusicBar(
                     Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                 )
-                if (!side) HomeNavigationBar(tab, selectTab, toggleFiles, backdrop)
+                if (!side) HomeNavigationBar(visibleTabs, tab, selectTab, toggleFiles, backdrop)
             }
         }
     }

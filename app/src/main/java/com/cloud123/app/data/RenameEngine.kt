@@ -6,19 +6,23 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 14 类批量重命名规则，顺序与鸿蒙 RenameRuleType 一致。 */
+/** 批量重命名规则类型：前 14 项对齐常见规则列表顺序，后 3 项为扩展整理规则。 */
 enum class RenameRuleType(val label: String, val hint: String) {
+    SETNAME("修改名称/添加序号", "统一改名，或追加递增序号"),
     REPLACE("查找替换", "常规/正则查找，支持作用范围与大小写"),
-    FOLDER("添加文件夹名", "把当前或上级目录名加到名称前后"),
-    SETNAME("修改名称/序号", "统一改名，或追加递增序号"),
     SEPARATOR("添加分隔符", "在指定位置插入分隔符"),
     ADD("添加字符", "在指定位置插入文本"),
     DELETE("删除字符", "按八类字符或区间删除"),
     MOVE("移动字符", "把第 N 位字符移到第 M 位"),
     CASE("大小写转换", "小写 / 大写 / 词首大写 / 首字母大写"),
     CHSC("繁简体转换", "简转繁、繁转简"),
-    WIDTH("全角半角", "全角转半角、半角转全角"),
-    DATETIME("添加日期时间", "按创建/修改/当前时间拼接"),
+    IMAGE_META("添加图像参数", "按分辨率、拍摄日期、相机或 ISO 等命名"),
+    AUDIO_META("添加音频参数", "按歌手、歌名、专辑、音轨号等标签命名"),
+    MEDIA_META("提取媒体信息", "读取视频/音频/图像分辨率、编码、HDR、帧率、声道等实际参数命名"),
+    WIDTH("全角半角转换", "全角转半角、半角转全角"),
+    FOLDER("添加文件夹名", "把当前或上级目录名加到名称前后"),
+    DATETIME("添加日期&时间", "按创建/修改/当前时间拼接"),
+    CSV("基于 CSV 文件重命名", "导入 CSV 映射表批量匹配改名"),
     STRIP_AFFIX("去除共同前后缀", "按整批公共前后缀裁剪"),
     SPACE("空格整理", "去首尾 / 压缩 / 删除全部空格"),
     STRIP_RELEASE_GROUP("去除发布组", "去掉末尾 [组名] 或 -组名"),
@@ -39,10 +43,15 @@ data class RenameRule(
     var textCase: String = "",
     var newName: String = "",
     var seqTarget: String = "new",
-    var position: String = if (type == RenameRuleType.SETNAME) "suffix" else "prefix",
+    var position: String = if (type in setOf(RenameRuleType.SETNAME, RenameRuleType.IMAGE_META, RenameRuleType.AUDIO_META, RenameRuleType.MEDIA_META)) "suffix" else "prefix",
     var start: Int = 1,
     var digits: Int = 2,
-    var separator: String = "",
+    var separator: String = when (type) {
+        RenameRuleType.IMAGE_META -> "_"
+        RenameRuleType.AUDIO_META -> " - "
+        RenameRuleType.MEDIA_META -> "."
+        else -> ""
+    },
     var at: Int = 1,
     var text: String = "",
     var delLetters: Boolean = false,
@@ -70,6 +79,30 @@ data class RenameRule(
     var stripPrefix: Boolean = true,
     var stripSuffix: Boolean = true,
     var syncCompanions: Boolean = false,
+    var metaParts: MutableList<String> = when (type) {
+        RenameRuleType.AUDIO_META -> mutableListOf("artist", "title")
+        RenameRuleType.MEDIA_META -> mutableListOf("resolutionTag", "videoCodec", "hdr")
+        else -> mutableListOf("resolution")
+    },
+    var metaMode: String = if (type == RenameRuleType.AUDIO_META) "replace" else "append",
+    var csvRawText: String = "",
+    var csvLabel: String = "",
+    var csvMatchBy: String = "stem",
+    var csvSkipHeader: Boolean = true,
+    var csvOldCol: Int = 0,
+    var csvNewCol: Int = 1,
+)
+
+fun RenameRule.deepCopy(): RenameRule = copy(
+    dateParts = dateParts.toMutableList(),
+    metaParts = metaParts.toMutableList(),
+)
+
+data class RenameFileMeta(
+    val image: MediaMeta? = null,
+    val audio: AudioTags? = null,
+    val audioMeta: MediaMeta? = null,
+    val media: MediaMeta? = null,
 )
 
 data class RenameItem(
@@ -101,6 +134,7 @@ object RenameEngine {
         keepExtension: Boolean,
         folderName: String,
         parentFolderName: String,
+        metadata: Map<String, RenameFileMeta> = emptyMap(),
         checkActive: () -> Unit = {},
     ): List<RenamePreview> {
         if (items.isEmpty()) return emptyList()
@@ -112,7 +146,7 @@ object RenameEngine {
         for (rule in rules) {
             checkActive()
             if (!rule.enabled) continue
-            require(listOf(rule.find, rule.replaceWith, rule.newName, rule.separator, rule.text).all { it.length <= 4096 }) { "重命名规则文本过长" }
+            require(listOf(rule.find, rule.replaceWith, rule.newName, rule.separator, rule.text, rule.csvLabel).all { it.length <= 4096 }) { "重命名规则文本过长" }
             if (rule.type == RenameRuleType.STRIP_AFFIX) {
                 val current = items.mapIndexed { i, item -> item.copy(name = if (extensions[i].isEmpty()) stems[i] else "${stems[i]}.${extensions[i]}") }
                 val outputs = RenameAffixes.apply(items, current.map { it.name }, rule, checkActive)
@@ -122,6 +156,7 @@ object RenameEngine {
                 }
                 continue
             }
+            val csvLookup = if (rule.type == RenameRuleType.CSV) CsvRenameParser.buildLookup(rule.csvRawText, rule) else null
             for (index in items.indices) {
                 checkActive()
                 if (rule.type == RenameRuleType.REPLACE) {
@@ -135,7 +170,20 @@ object RenameEngine {
                     if (items[index].isFolder) { stems[index] = updated.first + if (updated.second.isEmpty()) "" else ".${updated.second}" }
                     else if (keepExtension) { stems[index] = updated.first; extensions[index] = updated.second }
                     else stems[index] = updated.first + if (updated.second.isEmpty()) "" else ".${updated.second}"
-                } else stems[index] = applyRule(stems[index], extensions[index], index, rule, items[index], folderName, parentFolderName)
+                } else {
+                    stems[index] = applyRule(
+                        stems[index],
+                        extensions[index],
+                        index,
+                        rule,
+                        items[index],
+                        folderName,
+                        parentFolderName,
+                        metadata[items[index].id],
+                        csvLookup,
+                        keepExtension,
+                    )
+                }
                 require(stems[index].length <= 4096 && extensions[index].length <= 4096) { "规则生成的名称超过预览上限" }
             }
         }
@@ -165,6 +213,9 @@ object RenameEngine {
         item: RenameItem,
         folderName: String,
         parentFolderName: String,
+        meta: RenameFileMeta?,
+        csvLookup: CsvRenameParser.Lookup?,
+        keepExtension: Boolean,
     ): String {
         return when (rule.type) {
             RenameRuleType.REPLACE -> applyReplace(stem, extension, rule).first
@@ -186,6 +237,10 @@ object RenameEngine {
             RenameRuleType.CHSC -> applyChsc(stem, rule.chscMode)
             RenameRuleType.WIDTH -> applyWidth(stem, rule.widthMode)
             RenameRuleType.DATETIME -> buildDate(stem, rule, item)
+            RenameRuleType.IMAGE_META -> applyImageMeta(stem, rule, meta?.image)
+            RenameRuleType.AUDIO_META -> applyAudioMeta(stem, rule, meta?.audio, meta?.audioMeta)
+            RenameRuleType.MEDIA_META -> applyMediaMeta(stem, rule, meta?.media ?: meta?.image ?: meta?.audioMeta)
+            RenameRuleType.CSV -> if (csvLookup == null) stem else CsvRenameParser.applyLookup(csvLookup, rule, item, stem, extension, index, keepExtension)
             RenameRuleType.SPACE -> when (rule.spaceMode) {
                 "all" -> stem.replace(Regex("\\s"), "")
                 "collapse" -> stem.replace(Regex("\\s+"), " ")
@@ -195,6 +250,164 @@ object RenameEngine {
             else -> stem
         }
     }
+
+    private fun joinMetaTokens(stem: String, tokens: List<String>, rule: RenameRule): String {
+        val cleaned = tokens.map(::sanitizeMetaToken).filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return stem
+        val payload = cleaned.joinToString(rule.separator)
+        if (rule.metaMode == "replace") return payload
+        return if (rule.position == "prefix") "$payload${rule.separator}$stem" else "$stem${rule.separator}$payload"
+    }
+
+    private fun applyImageMeta(stem: String, rule: RenameRule, image: MediaMeta?): String {
+        if (image == null || image.kind != MediaMeta.Kind.IMAGE) return stem
+        val dateCompact = image.capturedAt.take(10).replace("-", "")
+        val timeCompact = image.capturedAt.drop(11).take(8).replace(":", "")
+        val tokens = rule.metaParts.map { part ->
+            when (part) {
+                "resolution" -> if (image.width > 0 && image.height > 0) "${image.width}x${image.height}" else ""
+                "width" -> if (image.width > 0) image.width.toString() else ""
+                "height" -> if (image.height > 0) image.height.toString() else ""
+                "capturedDate" -> dateCompact
+                "capturedDateTime" -> if (dateCompact.isNotEmpty() && timeCompact.isNotEmpty()) "${dateCompact}_${timeCompact}" else dateCompact
+                "camera" -> image.camera
+                "lens" -> image.lens
+                "focal" -> image.focalLength
+                "aperture" -> image.aperture
+                "exposure" -> image.exposure
+                "iso" -> if (image.iso > 0) "ISO${image.iso}" else ""
+                "format" -> image.container.uppercase(Locale.US)
+                else -> ""
+            }
+        }
+        return joinMetaTokens(stem, tokens, rule)
+    }
+
+    private fun applyAudioMeta(stem: String, rule: RenameRule, audio: AudioTags?, audioMeta: MediaMeta?): String {
+        if (audio == null && audioMeta == null) return stem
+        val tokens = rule.metaParts.map { part ->
+            when (part) {
+                "artist" -> audio?.artist.orEmpty()
+                "title" -> audio?.title.orEmpty()
+                "album" -> audio?.album.orEmpty()
+                "albumArtist" -> audio?.albumArtist.orEmpty()
+                "track" -> formatTrackNumber(audio?.track.orEmpty())
+                "disc" -> formatTrackNumber(audio?.disc.orEmpty())
+                "year" -> audio?.year.orEmpty()
+                "genre" -> audio?.genre.orEmpty()
+                "sampleRate" -> formatSampleRate(audioMeta?.sampleRate ?: 0)
+                "codec" -> audioMeta?.audioCodec.orEmpty().uppercase(Locale.US)
+                else -> ""
+            }
+        }
+        return joinMetaTokens(stem, tokens, rule)
+    }
+
+    private fun applyMediaMeta(stem: String, rule: RenameRule, media: MediaMeta?): String {
+        if (media == null) return stem
+        val tokens = rule.metaParts.map { part ->
+            when (part) {
+                "resolutionTag" -> if (media.kind == MediaMeta.Kind.VIDEO) formatResolutionTag(media.width, media.height) else ""
+                "resolution" -> if (media.width > 0 && media.height > 0) "${media.width}x${media.height}" else ""
+                "videoCodec" -> media.videoCodec
+                "hdr" -> media.hdr.takeUnless { it.equals("SDR", ignoreCase = true) }.orEmpty()
+                "fps" -> formatFrameRate(media.frameRate)
+                "audioCodec" -> formatAudioCodecOnly(media.audioCodec)
+                "channels" -> formatChannels(media.channels, media.audioCodec)
+                "sampleRate" -> formatSampleRate(media.sampleRate)
+                "duration" -> formatMediaDuration(media.durationMs)
+                "audioTracks" -> if (media.audioTracks > 0) "${media.audioTracks}音轨" else ""
+                "subtitleTracks" -> if (media.subtitleTracks > 0) "${media.subtitleTracks}字幕" else ""
+                "audioLang" -> formatTrackLanguages(media.tracks, subtitle = false)
+                "subtitleLang" -> formatTrackLanguages(media.tracks, subtitle = true)
+                "container" -> media.container.uppercase(Locale.US)
+                "colorInfo" -> media.colorInfo.replace(Regex("\\s*·\\s*"), " ").trim()
+                "capturedDate" -> media.capturedAt.take(10).replace("-", "")
+                else -> ""
+            }
+        }
+        return joinMetaTokens(stem, tokens, rule)
+    }
+
+    private fun formatResolutionTag(width: Int, height: Int): String {
+        val longest = maxOf(width, height)
+        if (longest <= 0) return ""
+        return when {
+            longest >= 7000 -> "4320p"
+            longest >= 3000 -> "2160p"
+            longest >= 2400 -> "1440p"
+            longest >= 1800 -> "1080p"
+            longest >= 1200 -> "720p"
+            longest >= 900 -> "576p"
+            longest >= 600 -> "480p"
+            height > 0 -> "${height}p"
+            else -> ""
+        }
+    }
+
+    private fun formatFrameRate(fps: Float): String {
+        if (fps <= 0f) return ""
+        val text = String.format(Locale.US, "%.3f", fps).trimEnd('0').trimEnd('.')
+        return if (text.isEmpty()) "" else "${text}fps"
+    }
+
+    private fun formatAudioCodecOnly(raw: String): String =
+        raw.trim().replace(Regex("\\s+(1\\.0|2\\.0|4\\.0|5\\.1|7\\.1)$"), "")
+
+    private fun formatChannels(channels: Int, audioCodec: String): String {
+        val fromCount = when (channels) {
+            1 -> "1.0"
+            2 -> "2.0"
+            4 -> "4.0"
+            6 -> "5.1"
+            8 -> "7.1"
+            in 1..Int.MAX_VALUE -> "${channels}ch"
+            else -> ""
+        }
+        if (fromCount.isNotEmpty()) return fromCount
+        return Regex("\\s(1\\.0|2\\.0|4\\.0|5\\.1|7\\.1)$").find(audioCodec.trim())?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    private fun formatMediaDuration(durationMs: Long): String {
+        val totalSeconds = durationMs / 1000L
+        if (totalSeconds <= 0L) return ""
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return when {
+            hours > 0L -> String.format(Locale.US, "%dh%02dm", hours, minutes)
+            minutes > 0L -> String.format(Locale.US, "%dm%02ds", minutes, seconds)
+            else -> "${seconds}s"
+        }
+    }
+
+    private fun formatTrackLanguages(tracks: List<MediaTrack>, subtitle: Boolean): String =
+        tracks.asSequence()
+            .filter { it.subtitle == subtitle && it.language.isNotBlank() && it.language != "未标注" }
+            .map { it.language.trim() }
+            .distinct()
+            .joinToString("+")
+
+    private fun formatTrackNumber(raw: String): String {
+        val head = raw.substringBefore('/').trim()
+        if (head.isEmpty()) return ""
+        return if (head.all { it.isDigit() } && head.length == 1) "0$head" else head
+    }
+
+    private fun formatSampleRate(hz: Int): String {
+        if (hz <= 0) return ""
+        return if (hz % 1000 == 0) "${hz / 1000}kHz" else String.format(Locale.US, "%.1fkHz", hz / 1000.0)
+    }
+
+    internal fun sanitizeMetaToken(raw: String): String =
+        raw.trim()
+            .replace("f/", "f", ignoreCase = true)
+            .replace('/', '-')
+            .replace('\\', '-')
+            .replace(':', '-')
+            .replace(Regex("[*?\"<>|\\p{Cntrl}]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
     private fun applyReplace(stem: String, extension: String, rule: RenameRule, fullAsStem: Boolean = false): Pair<String, String> {
         fun transform(text: String, hasFind: Boolean): String {
@@ -349,6 +562,12 @@ object RenameEngine {
         if (rule.type == RenameRuleType.MOVE && (rule.moveStart < 1 || rule.moveTo < 1)) return "移动位置必须从 1 开始"
         if ((rule.type == RenameRuleType.ADD || rule.type == RenameRuleType.SEPARATOR) && rule.at < 1) return "插入位置必须从 1 开始"
         if (rule.type == RenameRuleType.STRIP_AFFIX && !rule.stripPrefix && !rule.stripSuffix) return "至少选择去前缀或去后缀"
+        if (rule.type in setOf(RenameRuleType.IMAGE_META, RenameRuleType.AUDIO_META, RenameRuleType.MEDIA_META) && rule.metaParts.isEmpty()) return "至少选择一项参数"
+        if (rule.type == RenameRuleType.CSV) {
+            if (rule.csvRawText.isBlank()) return "请先选择 CSV 文件"
+            if (rule.csvRawText.length > CsvRenameParser.MAX_CSV_CHARS) return "CSV 文件过大，请控制在 512 KB 以内"
+            runCatching { CsvRenameParser.parseRows(rule.csvRawText) }.onFailure { return it.message ?: "CSV 文件格式无效" }
+        }
         return ""
     }
 }

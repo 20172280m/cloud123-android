@@ -35,6 +35,7 @@ internal fun PreferenceEntry(
     symbol: VariableSymbol,
     title: String,
     value: String = "",
+    summary: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val label: @Composable () -> Unit = {
@@ -47,12 +48,23 @@ internal fun PreferenceEntry(
         )
     }
     if (onClick == null) {
-        BasicComponent(title = title, startAction = { PreferenceIcon(symbol) }, endActions = { label() })
+        BasicComponent(
+            title = title,
+            summary = summary,
+            startAction = { PreferenceIcon(symbol) },
+            endActions = { if (value.isNotEmpty()) label() },
+        )
     } else if (value.isEmpty()) {
-        ArrowPreference(title = title, startAction = { PreferenceIcon(symbol) }, onClick = onClick)
+        ArrowPreference(
+            title = title,
+            summary = summary,
+            startAction = { PreferenceIcon(symbol) },
+            onClick = onClick,
+        )
     } else {
         ArrowPreference(
             title = title,
+            summary = summary,
             startAction = { PreferenceIcon(symbol) },
             endActions = { label() },
             onClick = onClick,

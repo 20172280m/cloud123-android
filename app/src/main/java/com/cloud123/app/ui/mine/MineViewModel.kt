@@ -7,9 +7,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.data.CloudUserBackend
 import com.cloud123.app.data.IdentifyProfile
 import com.cloud123.app.data.ModifyPassportGate
-import com.cloud123.app.data.UserApi
 import com.cloud123.app.model.UserProfile
 import kotlinx.coroutines.launch
 
@@ -22,7 +22,7 @@ data class MineUiState(
         get() = profile?.vipLabel ?: if (loading) "正在获取账号信息…" else "账号信息暂不可用"
 }
 
-class MineViewModel(private val users: UserApi) : ViewModel() {
+class MineViewModel(private val users: CloudUserBackend) : ViewModel() {
     var state by mutableStateOf(MineUiState())
         private set
 

@@ -3,9 +3,11 @@ package com.cloud123.app.core
 import android.content.Context
 import com.cloud123.app.BuildConfig
 
-/** 媒体整理配置：TMDB Key 与媒体库根目录，持久化在本地。 */
+/** 媒体整理配置：TMDB、命名与识别规则跨云盘共用；媒体库根目录按各云盘账号独立存储。 */
 object OrganizePrefs {
     private const val PREFS = "cloud123_organize_prefs"
+    private const val SHARED_PREFS = "cloud123_shared_organize_prefs"
+    private const val KEY_SHARED_MIGRATED = "__shared_migrated"
     private const val KEY_API = "tmdb_api_key"
     private const val KEY_API_EXPLICIT = "tmdb_api_key_explicit"
     private const val KEY_TMDB_BASE = "tmdb_base_url"
@@ -25,6 +27,7 @@ object OrganizePrefs {
     private const val KEY_NAMING_RULES = "naming_rules"
     private const val KEY_CUSTOMIZATION = "naming_customization"
     private const val KEY_CATEGORY_RULES = "recognition_category_rules"
+    private val ACCOUNT_KEYS = setOf(KEY_ROOT_ID, KEY_ROOT_NAME)
 
     data class Config(
         val apiKey: String,
@@ -68,47 +71,81 @@ object OrganizePrefs {
         }
     }
 
-    fun load(context: Context): Config {
-        val p = com.cloud123.app.core.AccountStorage.preferences(context, PREFS)
-        val stored = p.getString(KEY_API, "").orEmpty()
+    private fun sharedPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE)
+
+    private fun accountPrefs(context: Context, account: String) =
+        AccountStorage.preferences(context, PREFS, account)
+
+    private fun ensureSharedMigrated(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences) {
+        if (shared.getBoolean(KEY_SHARED_MIGRATED, false)) return
+        val legacy = scoped.all.filterKeys { it !in ACCOUNT_KEYS }
+        if (legacy.isEmpty()) return
+        val editor = shared.edit()
+        for ((key, value) in legacy) {
+            when (value) {
+                is String -> editor.putString(key, value)
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Float -> editor.putFloat(key, value)
+                is Set<*> -> editor.putStringSet(key, value.mapNotNull { it as? String }.toSet())
+            }
+        }
+        editor.putBoolean(KEY_SHARED_MIGRATED, true).commit()
+    }
+
+    fun load(context: Context, account: String = AccountStorage.namespace): Config =
+        load(sharedPrefs(context), accountPrefs(context, account))
+
+    internal fun load(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences): Config {
+        ensureSharedMigrated(shared, scoped)
+        val stored = shared.getString(KEY_API, "").orEmpty()
         // 老安装没有 explicit 标记：空值视为未配置，直接落到内置 Key；用户主动清空并保存后不再回填。
-        val explicit = p.getBoolean(KEY_API_EXPLICIT, false)
+        val explicit = shared.getBoolean(KEY_API_EXPLICIT, false)
         val apiKey = if (!explicit && stored.isBlank()) BuildConfig.TMDB_API_KEY else stored
         val config = Config(
             apiKey = apiKey,
-            rootId = p.getString(KEY_ROOT_ID, "").orEmpty(),
-            rootName = p.getString(KEY_ROOT_NAME, "").orEmpty(),
-            archiveMode = p.getBoolean(KEY_ARCHIVE, false),
-            collectionFolder = p.getBoolean(KEY_COLLECTION, false),
-            seasonFolder = p.getBoolean(KEY_SEASON, true),
-            excludeWords = splitList(p.getString(KEY_EXCLUDE_WORDS, "")),
-            dropSuffixes = p.getString(KEY_DROP_SUFFIXES, null)?.let(::splitList) ?: DEFAULT_DROP_SUFFIXES,
-            cleanupSourceFolders = p.getBoolean(KEY_CLEANUP_SOURCE, true),
-            wordRules = p.getString(KEY_WORD_RULES, null)?.let(::splitList) ?: DEFAULT_WORD_RULES,
-            wordRuleMode = p.getString(KEY_WORD_MODE, null) ?: if (p.contains(KEY_WORD_RULES)) RecognitionWords.LITERAL else RecognitionWords.HARMONY,
-            specialGroups = p.getString(KEY_SPECIAL_GROUPS, null)?.let(::splitList) ?: DEFAULT_SPECIAL_GROUPS,
-            specialKinds = p.getString(KEY_SPECIAL_KINDS, null)?.let(::splitList) ?: DEFAULT_SPECIAL_KINDS,
-            fixedMappings = p.getString(KEY_FIXED_MAPPINGS, null)?.let(::splitList) ?: DEFAULT_FIXED_MAPPINGS,
-            namingRules = p.getString(KEY_NAMING_RULES, null)?.let(::splitList) ?: DEFAULT_NAMING_RULES,
-            customizationText = p.getString(KEY_CUSTOMIZATION, "").orEmpty(),
-            categoryRules = p.getString(KEY_CATEGORY_RULES, null)?.let(::splitList) ?: DEFAULT_CATEGORY_RULES,
-            tmdbBaseUrl = p.getString(KEY_TMDB_BASE, "").orEmpty(),
+            rootId = scoped.getString(KEY_ROOT_ID, "").orEmpty(),
+            rootName = scoped.getString(KEY_ROOT_NAME, "").orEmpty(),
+            archiveMode = shared.getBoolean(KEY_ARCHIVE, false),
+            collectionFolder = shared.getBoolean(KEY_COLLECTION, false),
+            seasonFolder = shared.getBoolean(KEY_SEASON, true),
+            excludeWords = splitList(shared.getString(KEY_EXCLUDE_WORDS, "")),
+            dropSuffixes = shared.getString(KEY_DROP_SUFFIXES, null)?.let(::splitList) ?: DEFAULT_DROP_SUFFIXES,
+            cleanupSourceFolders = shared.getBoolean(KEY_CLEANUP_SOURCE, true),
+            wordRules = shared.getString(KEY_WORD_RULES, null)?.let(::splitList) ?: DEFAULT_WORD_RULES,
+            wordRuleMode = shared.getString(KEY_WORD_MODE, null) ?: if (shared.contains(KEY_WORD_RULES)) RecognitionWords.LITERAL else RecognitionWords.HARMONY,
+            specialGroups = shared.getString(KEY_SPECIAL_GROUPS, null)?.let(::splitList) ?: DEFAULT_SPECIAL_GROUPS,
+            specialKinds = shared.getString(KEY_SPECIAL_KINDS, null)?.let(::splitList) ?: DEFAULT_SPECIAL_KINDS,
+            fixedMappings = shared.getString(KEY_FIXED_MAPPINGS, null)?.let(::splitList) ?: DEFAULT_FIXED_MAPPINGS,
+            namingRules = shared.getString(KEY_NAMING_RULES, null)?.let(::splitList) ?: DEFAULT_NAMING_RULES,
+            customizationText = shared.getString(KEY_CUSTOMIZATION, "").orEmpty(),
+            categoryRules = shared.getString(KEY_CATEGORY_RULES, null)?.let(::splitList) ?: DEFAULT_CATEGORY_RULES,
+            tmdbBaseUrl = shared.getString(KEY_TMDB_BASE, "").orEmpty(),
         )
         com.cloud123.app.data.TmdbApi.customBase = config.tmdbBaseUrl
         return config
     }
 
-    fun save(context: Context, config: Config) {
+    fun save(context: Context, config: Config, account: String = AccountStorage.namespace) =
+        save(sharedPrefs(context), accountPrefs(context, account), config)
+
+    internal fun save(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences, config: Config) {
         com.cloud123.app.data.TmdbApi.customBase = config.tmdbBaseUrl
         OrganizeNaming.validate(config.namingRules, config.customizationText)
         RecognitionWords.validate(config.wordRules, config.wordRuleMode)
         OrganizeCategories.validate(config.categoryRules)
-        val saved = com.cloud123.app.core.AccountStorage.preferences(context, PREFS).edit()
+        val savedRoot = scoped.edit()
+            .putString(KEY_ROOT_ID, config.rootId)
+            .putString(KEY_ROOT_NAME, config.rootName)
+            .commit()
+        check(savedRoot) { "媒体库目录设置保存失败，请检查设备存储" }
+        val savedShared = shared.edit()
+            .putBoolean(KEY_SHARED_MIGRATED, true)
             .putString(KEY_API, config.apiKey.trim())
             .putString(KEY_TMDB_BASE, config.tmdbBaseUrl.trim())
             .putBoolean(KEY_API_EXPLICIT, true)
-            .putString(KEY_ROOT_ID, config.rootId)
-            .putString(KEY_ROOT_NAME, config.rootName)
             .putBoolean(KEY_ARCHIVE, config.archiveMode)
             .putBoolean(KEY_COLLECTION, config.collectionFolder)
             .putBoolean(KEY_SEASON, config.seasonFolder)
@@ -124,7 +161,49 @@ object OrganizePrefs {
             .putString(KEY_CUSTOMIZATION, config.customizationText)
             .putString(KEY_CATEGORY_RULES, config.categoryRules.joinToString("\n"))
             .commit()
-        check(saved) { "整理设置保存失败，请检查设备存储" }
+        check(savedShared) { "整理设置保存失败，请检查设备存储" }
+    }
+
+    internal fun snapshot(context: Context, account: String): Map<String, Any?> =
+        snapshot(sharedPrefs(context), accountPrefs(context, account))
+
+    internal fun snapshot(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences): Map<String, Any?> {
+        ensureSharedMigrated(shared, scoped)
+        val merged = linkedMapOf<String, Any?>()
+        shared.all.forEach { (key, value) ->
+            if (key != KEY_SHARED_MIGRATED) merged[key] = if (value is Set<*>) value.toSet() else value
+        }
+        scoped.all.forEach { (key, value) ->
+            if (key in ACCOUNT_KEYS) merged[key] = if (value is Set<*>) value.toSet() else value
+        }
+        return merged
+    }
+
+    internal fun restoreBackup(context: Context, values: Map<String, Any?>, account: String) =
+        restoreBackup(sharedPrefs(context), accountPrefs(context, account), values)
+
+    internal fun restoreBackup(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences, values: Map<String, Any?>) {
+        val scopedEditor = scoped.edit().clear()
+        val sharedEditor = shared.edit().clear()
+        for ((key, value) in values) {
+            val target = if (key in ACCOUNT_KEYS) scopedEditor else sharedEditor
+            when (value) {
+                null -> target.remove(key)
+                is String -> target.putString(key, value)
+                is Boolean -> target.putBoolean(key, value)
+                is Int -> target.putInt(key, value)
+                is Long -> target.putLong(key, value)
+                is Float -> target.putFloat(key, value)
+                is Double -> target.putFloat(key, value.toFloat())
+                is Set<*> -> target.putStringSet(key, value.map { it as String }.toSet())
+                else -> error("不允许的备份数据类型")
+            }
+        }
+        val hasShared = values.keys.any { it !in ACCOUNT_KEYS }
+        if (hasShared) sharedEditor.putBoolean(KEY_SHARED_MIGRATED, true)
+        check(scopedEditor.commit()) { "写入 $PREFS 失败，请检查可用空间" }
+        check(sharedEditor.commit()) { "写入共享整理设置失败，请检查可用空间" }
+        com.cloud123.app.data.TmdbApi.customBase = (values[KEY_TMDB_BASE] as? String).orEmpty()
     }
 
     private fun splitList(raw: String?): List<String> =

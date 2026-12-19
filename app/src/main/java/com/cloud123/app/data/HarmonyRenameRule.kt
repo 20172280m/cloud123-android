@@ -8,11 +8,20 @@ import org.json.JSONObject
 internal object HarmonyRenameRule {
     private val json = Json { encodeDefaults = true }
     private val types = mapOf("replace" to "REPLACE", "folder" to "FOLDER", "setname" to "SETNAME", "separator" to "SEPARATOR", "add" to "ADD", "delete" to "DELETE", "move" to "MOVE", "case" to "CASE", "chsc" to "CHSC", "width" to "WIDTH", "datetime" to "DATETIME", "stripAffix" to "STRIP_AFFIX", "space" to "SPACE", "stripReleaseGroup" to "STRIP_RELEASE_GROUP")
-    private val keys = JSONObject(json.encodeToString(RenameRule(RenameRuleType.REPLACE))).keys().asSequence().toSet()
+    private val allKeys = JSONObject(json.encodeToString(RenameRule(RenameRuleType.REPLACE))).keys().asSequence().toSet()
+    private val requiredLegacyKeys = setOf(
+        "type", "findMode", "find", "replaceWith", "caseSensitive", "firstOnly",
+        "replaceScope", "replaceIncludeFiles", "replaceIncludeFolders", "textCase", "newName",
+        "seqTarget", "position", "start", "digits", "separator", "at", "text", "delLetters",
+        "delDigits", "delSpecial", "delNumbering", "delPunct", "delUnits", "delArrows",
+        "delDrawing", "delRange", "delFrom", "delFromDir", "delTo", "delToDir", "caseMode",
+        "chscMode", "widthMode", "spaceMode", "dateSource", "dateParts", "folderLevel",
+        "moveStart", "moveTo", "stripPrefix", "stripSuffix", "syncCompanions",
+    )
     fun convert(source: JSONObject): RenameRule? {
         val rawType = source.opt("type") as? String ?: return null
         val type = types[rawType] ?: return null
-        if (source.keys().asSequence().any { it !in keys } || (keys - "enabled").any { !source.has(it) }) return null
+        if (source.keys().asSequence().any { it !in allKeys } || requiredLegacyKeys.any { !source.has(it) }) return null
         val row = JSONObject(source.toString()).put("type", type)
         val rule = json.decodeFromString<RenameRule>(row.toString())
         if (RenameEngine.validate(rule).isNotEmpty()) return null

@@ -110,7 +110,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
     var pwdRequired by remember { mutableStateOf(false) }
     var pwdInput by remember { mutableStateOf("") }
     var files by remember { mutableStateOf<List<SharedLinkFile>>(emptyList()) }
-    val crumbs = remember { mutableStateListOf<Pair<Long, String>>(0L to "分享根目录") }
+    val crumbs = remember { mutableStateListOf<Pair<String, String>>("0" to "分享根目录") }
     var loading by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -123,8 +123,8 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
     var pickerLoading by remember { mutableStateOf(false) }
     var pickerError by remember { mutableStateOf("") }
     var pickerFolders by remember { mutableStateOf<List<PanFile>>(emptyList()) }
-    var saveTarget by remember { mutableStateOf(0L) }
-    val pickerCrumbs = remember { mutableStateListOf<Pair<Long, String>>(Pair(0L, "全部文件")) }
+    var saveTarget by remember { mutableStateOf("0") }
+    val pickerCrumbs = remember { mutableStateListOf<Pair<String, String>>(Pair("0", "全部文件")) }
     // id 作为稳定键，目录切换和搜索结果变化都不清除已勾选项。
     val selected = remember { mutableStateMapOf<String, SelectedSharedFile>() }
     var saveOutcomeUnknown by remember { mutableStateOf(false) }
@@ -145,7 +145,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
 
     var requestVersion by remember { mutableStateOf(0) }
     var pickerVersion by remember { mutableStateOf(0) }
-    fun load(target: SharedLinkRef, parentId: Long) {
+    fun load(target: SharedLinkRef, parentId: String) {
         val version = ++requestVersion
         files = emptyList()
         loading = true
@@ -172,7 +172,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
     fun openLink(text: String) {
         val parsed = parseSharedLink(text)
         if (parsed == null) {
-            error = "未识别到 123 云盘分享链接"
+            error = "未识别到 123 / 光鸭云盘分享链接"
             return
         }
         val version = ++requestVersion
@@ -186,7 +186,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
         saveOutcomeUnknown = AppGraph.sharedLinks.isSavePending(parsed.shareKey)
         confirmClearSavePending = false
         crumbs.clear()
-        crumbs.add(Pair(0L, "分享根目录"))
+        crumbs.add(Pair("0", "分享根目录"))
         loading = true
         scope.launch {
             runCatching { AppGraph.sharedLinks.info(parsed) }
@@ -202,7 +202,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                             pwdRequired = true
                             loading = false
                         }
-                        else -> load(parsed, 0)
+                        else -> load(parsed, "0")
                     }
                 }
                 .onFailure {
@@ -252,19 +252,19 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
         val target = ref
         if (target != null) {
             // 取消搜索后按当前面包屑重新拉目录，避免沿用搜索前的旧快照（含返回时的并发响应）。
-            load(target, crumbs.lastOrNull()?.first ?: 0L)
+            load(target, crumbs.lastOrNull()?.first ?: "0")
         } else {
             files = browseSnapshot
         }
     }
 
-    fun loadPicker(parentId: Long) {
+    fun loadPicker(parentId: String) {
         val version = ++pickerVersion
         pickerFolders = emptyList()
         pickerError = ""
         pickerLoading = true
         scope.launch {
-            runCatching { AppGraph.files.listAll(parentId.toString()).filter { it.isFolder } }
+            runCatching { AppGraph.files.listAll(parentId).filter { it.isFolder } }
                 .onSuccess { if (version == pickerVersion) pickerFolders = it }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
@@ -381,8 +381,22 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
             toast = "本次内容已有操作结果；请只重试明确失败项，或核对云端后清空重开"
             return
         }
+        val isGuangya = AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA
         val parsed = try {
-            parseFastlinkInput(importInput)
+            if (isGuangya) {
+                val gy = AppGraph.guangyaFastTransfer.parseFastTransferEntries(importInput)
+                if (gy.isNotEmpty()) {
+                    com.cloud123.app.data.ParsedFastlink(
+                        files = gy.map {
+                            com.cloud123.app.data.FastlinkEntry(
+                                path = it.path,
+                                etag = it.md5.ifBlank { it.gcid },
+                                size = it.size,
+                            )
+                        },
+                    )
+                } else parseFastlinkInput(importInput)
+            } else parseFastlinkInput(importInput)
         } catch (error: Exception) {
             toast = error.message ?: "秒传内容解析失败"
             return
@@ -395,8 +409,8 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
         importProgress = "解析成功：${parsed.files.size} 个有效条目，${parsed.invalid} 个无效条目已跳过；重名不覆盖。"
         pickerForImport = true
         pickerOpen = true
-        pickerCrumbs.clear(); pickerCrumbs.add(0L to "全部文件")
-        loadPicker(0)
+        pickerCrumbs.clear(); pickerCrumbs.add("0" to "全部文件")
+        loadPicker("0")
     }
 
     fun runImport(targetFolderId: String, retry: Boolean = false) {
@@ -505,7 +519,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                 val next = base.copy(sharePwd = pwdInput.trim())
                 ref = next
                 pwdRequired = false
-                load(next, 0)
+                load(next, "0")
             },
             onCheck = { file ->
                 if (selected.containsKey(file.id)) {
@@ -521,10 +535,10 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                 if (searchMode) {
                     searchMode = false; searchNext = "-1"; searchQuery = ""
                     // 搜索结果的父路径未知时从分享根目录开始，避免伪造当前位置。
-                    crumbs.clear(); crumbs.add(0L to "分享根目录")
+                    crumbs.clear(); crumbs.add("0" to "分享根目录")
                 }
-                crumbs.add(Pair(file.id.toLongOrNull() ?: 0L, file.name))
-                ref?.let { load(it, file.id.toLongOrNull() ?: 0L) }
+                crumbs.add(Pair(file.id, file.name))
+                ref?.let { load(it, file.id) }
             },
             onSelectAll = {
                 val allVisibleSelected = files.isNotEmpty() && files.all { selected.containsKey(it.id) }
@@ -550,8 +564,8 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                 } else {
                     pickerForImport = false
                     pickerOpen = true
-                    pickerCrumbs.clear(); pickerCrumbs.add(0L to "全部文件")
-                    loadPicker(0)
+                    pickerCrumbs.clear(); pickerCrumbs.add("0" to "全部文件")
+                    loadPicker("0")
                 }
             },
             onClearSavePending = { confirmClearSavePending = true },
@@ -672,9 +686,8 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                                 title = folder.name,
                                 startAction = { Icon(MiuixSymbols.folder, null, Modifier.padding(end = 12.dp), tint = MiuixTheme.colorScheme.primary) },
                                 onClick = {
-                                    val id = folder.id.toLongOrNull() ?: 0L
-                                    pickerCrumbs.add(Pair(id, folder.name))
-                                    loadPicker(id)
+                                    pickerCrumbs.add(Pair(folder.id, folder.name))
+                                    loadPicker(folder.id)
                                 },
                             )
                             HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
@@ -804,7 +817,7 @@ private fun formatSharedSize(size: Long): String {
 internal fun SharedLinkContent(
     input: String,
     hasLink: Boolean,
-    crumbs: List<Pair<Long, String>>,
+    crumbs: List<Pair<String, String>>,
     files: List<SharedLinkFile>,
     selected: List<String>,
     info: SharedLinkInfo?,

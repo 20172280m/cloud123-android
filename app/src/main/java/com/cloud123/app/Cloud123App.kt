@@ -3,11 +3,22 @@ package com.cloud123.app
 import android.app.Application
 import android.content.Context
 import kotlinx.coroutines.sync.withLock
+import com.cloud123.app.auth.AuthGateway
 import com.cloud123.app.auth.AuthRepository
+import com.cloud123.app.auth.GuangyaAuthRepository
+import com.cloud123.app.auth.GuangyaSessionStore
+import com.cloud123.app.auth.MultiProviderAuthGateway
 import com.cloud123.app.core.AppConfig
+import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.CloudProviderStore
 import com.cloud123.app.core.Http
 import com.cloud123.app.core.SessionStore
 import com.cloud123.app.data.ArchiveApi
+import com.cloud123.app.data.CloudFileBackend
+import com.cloud123.app.data.CloudOfflineBackend
+import com.cloud123.app.data.CloudShareBackend
+import com.cloud123.app.data.CloudSharedLinkBackend
+import com.cloud123.app.data.CloudUserBackend
 import com.cloud123.app.data.DeviceApi
 import com.cloud123.app.data.MountApi
 import com.cloud123.app.data.PlaybackStore
@@ -15,12 +26,25 @@ import com.cloud123.app.data.DownloadRepository
 import com.cloud123.app.data.FileApi
 import com.cloud123.app.data.FastlinkRepository
 import com.cloud123.app.data.FastlinkImporter
+import com.cloud123.app.data.RoutingFileBackend
+import com.cloud123.app.data.RoutingOfflineBackend
+import com.cloud123.app.data.RoutingShareBackend
+import com.cloud123.app.data.RoutingSharedLinkBackend
+import com.cloud123.app.data.RoutingUserBackend
 import com.cloud123.app.data.UploadApi
 import com.cloud123.app.data.ShareApi
 import com.cloud123.app.data.SharedLinkApi
 import com.cloud123.app.data.UploadRepository
 import com.cloud123.app.data.UserApi
 import com.cloud123.app.data.VerifyApi
+import com.cloud123.app.data.guangya.GuangyaFastTransferBackend
+import com.cloud123.app.data.guangya.GuangyaFileBackend
+import com.cloud123.app.data.guangya.GuangyaOfflineBackend
+import com.cloud123.app.data.guangya.GuangyaShareBackend
+import com.cloud123.app.data.guangya.GuangyaSharedLinkBackend
+import com.cloud123.app.data.guangya.GuangyaUploadBackend
+import com.cloud123.app.data.guangya.GuangyaUserBackend
+import com.cloud123.app.data.remote.GuangyaHttpClient
 import com.cloud123.app.data.remote.OpenApiClient
 
 /** 只有用户明确退出已确认的账号时，才允许丢弃该账号的断点。 */
@@ -91,14 +115,85 @@ object AppGraph {
         errors
     }
 
+    /** 切换当前激活网盘（保留两个网盘各自的已登录凭据与断点队列）。 */
+    suspend fun switchProvider(target: CloudProvider): List<String> {
+        if (target == provider.current) return emptyList()
+        val errors = clearSessionWork(discardCurrentTransfers = false)
+        provider.set(target)
+        return errors
+    }
+
+    fun authFor(target: CloudProvider): AuthGateway = when (target) {
+        CloudProvider.CLOUD123 -> cloud123Auth
+        CloudProvider.GUANGYA -> guangyaAuth
+    }
+
+    fun filesFor(target: CloudProvider): CloudFileBackend = when (target) {
+        CloudProvider.CLOUD123 -> cloud123Files
+        CloudProvider.GUANGYA -> guangyaFiles
+    }
+
+    fun verifiedNamespace(target: CloudProvider): String? {
+        if (target == provider.current) {
+            return com.cloud123.app.core.AccountStorage.namespace.takeIf { it.isNotBlank() && it != "guest" }
+        }
+        val session = (authFor(target).state.value as? com.cloud123.app.auth.AuthState.LoggedIn)?.session ?: return null
+        val uid = com.cloud123.app.core.AccountStorage.cachedVerifiedUid(appContext, target, session) ?: return null
+        return com.cloud123.app.core.AccountStorageKeys.namespace(target, uid)
+    }
+
+    /** 单独退出指定网盘，不影响另一网盘的登录会话与本地分区。 */
+    suspend fun logoutProvider(target: CloudProvider): List<String> = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+        if (target == provider.current) return@withContext logout()
+        val errors = mutableListOf<String>()
+        val targetAuth = authFor(target)
+        val session = (targetAuth.state.value as? com.cloud123.app.auth.AuthState.LoggedIn)?.session
+        val targetAccount = session?.let {
+            com.cloud123.app.core.AccountStorage.cachedVerifiedUid(appContext, target, it)?.let { uid ->
+                com.cloud123.app.core.AccountStorageKeys.namespace(target, uid)
+            }
+        }
+        if (targetAccount != null) {
+            val uploadRepo = synchronized(uploadStores) { uploadStores[targetAccount] }
+            val downloadRepo = synchronized(downloadStores) { downloadStores[targetAccount] }
+            if (uploadRepo != null) {
+                try { uploadRepo.resetSession() }
+                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (error: Exception) { errors += "上传会话：${error.message}" }
+            }
+            if (downloadRepo != null) {
+                try { downloadRepo.resetSession() }
+                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (error: Exception) { errors += "下载任务：${error.message}" }
+            }
+        }
+        if (target == CloudProvider.CLOUD123 && targetAuth.currentTokenOrNull() != null) {
+            try { cloud123Users.logout() }
+            catch (_: com.cloud123.app.core.AuthExpiredException) { }
+            catch (error: Exception) { errors += "服务端退出：${error.message}" }
+        }
+        try { targetAuth.logout() }
+        catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (error: Exception) { errors += "退出凭证：${error.message}" }
+        if (session != null) {
+            runCatching { com.cloud123.app.core.AccountStorage.invalidateVerifiedSession(appContext, target, session) }
+        }
+        errors
+    }
+
+    val provider: CloudProviderStore by lazy { CloudProviderStore(appContext) }
     val sessionStore: SessionStore by lazy { SessionStore(appContext) }
-    val auth: AuthRepository by lazy { AuthRepository(sessionStore) }
-    val api: OpenApiClient by lazy { OpenApiClient(auth) }
+    val cloud123Auth: AuthRepository by lazy { AuthRepository(sessionStore) }
+    val guangyaSessionStore: GuangyaSessionStore by lazy { GuangyaSessionStore(appContext) }
+    val guangyaHttp: GuangyaHttpClient by lazy { GuangyaHttpClient { guangyaSessionStore.ensureDeviceId() } }
+    val guangyaAuth: GuangyaAuthRepository by lazy { GuangyaAuthRepository(guangyaSessionStore, guangyaHttp) }
+    val auth: AuthGateway by lazy { MultiProviderAuthGateway(provider, cloud123Auth, guangyaAuth) }
+    val api: OpenApiClient by lazy { OpenApiClient(cloud123Auth) }
 
     /** 网页口径备份客户端：默认不启用（AppConfig.USE_WEB_API_BACKUP=false 时不会被实例化使用）。 */
     val webApi: OpenApiClient by lazy {
         OpenApiClient(
-            auth = auth,
+            auth = cloud123Auth,
             apiBase = "https://yun.123pan.com/b/api",
             apiPath = "/b/api",
             platform = "web",
@@ -111,7 +206,7 @@ object AppGraph {
     /** 网页 detail profile 备份：v2/download_info 等详情接口走 api.123278.com/b/api。 */
     val webDetail: OpenApiClient by lazy {
         OpenApiClient(
-            auth = auth,
+            auth = cloud123Auth,
             apiBase = "https://api.123278.com/b/api",
             apiPath = "/b/api",
             platform = "web",
@@ -120,14 +215,33 @@ object AppGraph {
             referer = "https://www.123pan.com/",
         )
     }
-    val files: FileApi by lazy { FileApi(api) }
-    val fastlink: FastlinkRepository by lazy { FastlinkRepository(files, UploadApi(api)) }
-    val fastlinkImporter: FastlinkImporter by lazy { FastlinkImporter(files, UploadApi(api)) }
-    val users: UserApi by lazy { UserApi(api) }
+    val cloud123Files: FileApi by lazy { FileApi(api) }
+    val guangyaFiles: GuangyaFileBackend by lazy { GuangyaFileBackend(guangyaHttp) }
+    val files: CloudFileBackend by lazy { RoutingFileBackend(provider, cloud123Files, guangyaFiles) }
+    val guangyaFastTransfer: GuangyaFastTransferBackend by lazy { GuangyaFastTransferBackend(guangyaHttp, guangyaFiles) }
+    val fastlink: FastlinkRepository by lazy { FastlinkRepository(files, UploadApi(api), provider, guangyaFastTransfer) }
+    val fastlinkImporter: FastlinkImporter by lazy { FastlinkImporter(files, UploadApi(api), provider, guangyaFastTransfer) }
+    val guangyaTo123: com.cloud123.app.data.GuangyaTo123Transfer by lazy {
+        com.cloud123.app.data.GuangyaTo123Transfer(
+            guangyaFiles = guangyaFiles,
+            guangyaHttp = guangyaHttp,
+            cloud123Files = cloud123Files,
+            upload123Api = UploadApi(api),
+            ensure123SessionValid = { cloud123Auth.ensureCurrent(cloud123Auth.requireToken()) },
+            tempDirProvider = { appContext.cacheDir },
+        )
+    }
+    val cloud123Users: UserApi by lazy { UserApi(api) }
+    val guangyaUsers: GuangyaUserBackend by lazy { GuangyaUserBackend(guangyaHttp) }
+    val users: CloudUserBackend by lazy { RoutingUserBackend(provider, cloud123Users, guangyaUsers) }
     private val downloadStores = mutableMapOf<String, DownloadRepository>()
     val downloads: DownloadRepository get() = synchronized(downloadStores) { downloadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { DownloadRepository(appContext) } }
-    val shares: ShareApi by lazy { ShareApi(api) }
-    val sharedLinks: SharedLinkApi by lazy { SharedLinkApi(api) }
+    val cloud123Shares: ShareApi by lazy { ShareApi(api) }
+    val guangyaShares: GuangyaShareBackend by lazy { GuangyaShareBackend(guangyaHttp) }
+    val shares: CloudShareBackend by lazy { RoutingShareBackend(provider, cloud123Shares, guangyaShares) }
+    val cloud123SharedLinks: SharedLinkApi by lazy { SharedLinkApi(api) }
+    val guangyaSharedLinks: GuangyaSharedLinkBackend by lazy { GuangyaSharedLinkBackend(guangyaHttp) }
+    val sharedLinks: CloudSharedLinkBackend by lazy { RoutingSharedLinkBackend(provider, cloud123SharedLinks, guangyaSharedLinks) }
     val tmdb: com.cloud123.app.data.TmdbApi by lazy { com.cloud123.app.data.TmdbApi() }
     val strategySources: com.cloud123.app.data.remote.StrategySourceApi by lazy {
         com.cloud123.app.data.remote.StrategySourceApi()
@@ -138,9 +252,16 @@ object AppGraph {
     val devices: DeviceApi by lazy { DeviceApi(api) }
     val verify: VerifyApi by lazy { VerifyApi(api) }
     val mounts: MountApi by lazy { MountApi(if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
+    val guangyaUploads: GuangyaUploadBackend by lazy { GuangyaUploadBackend(guangyaHttp) }
     private val uploadStores = mutableMapOf<String, UploadRepository>()
-    val uploads: UploadRepository get() = synchronized(uploadStores) { uploadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { UploadRepository(appContext) } }
-    val offline: com.cloud123.app.data.OfflineApi by lazy { com.cloud123.app.data.OfflineApi(api, if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
+    val uploads: UploadRepository get() = synchronized(uploadStores) {
+        uploadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) {
+            UploadRepository(appContext, com.cloud123.app.core.AccountStorage.provider)
+        }
+    }
+    val cloud123Offline: com.cloud123.app.data.OfflineApi by lazy { com.cloud123.app.data.OfflineApi(api, if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
+    val guangyaOffline: GuangyaOfflineBackend by lazy { GuangyaOfflineBackend(guangyaHttp) }
+    val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline) }
     val offlineBatch: com.cloud123.app.data.OfflineBatchRunner by lazy { com.cloud123.app.data.OfflineBatchRunner(offline) }
     private val playbackStores = mutableMapOf<String, PlaybackStore>()
     val playback: PlaybackStore get() = synchronized(playbackStores) { playbackStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { PlaybackStore(appContext) } }

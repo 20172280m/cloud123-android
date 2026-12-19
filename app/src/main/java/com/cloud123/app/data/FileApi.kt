@@ -24,8 +24,8 @@ import kotlinx.coroutines.ensureActive
 /** 文件接口：沿用鸿蒙参考请求字段，附加ID、分页和写前状态校验；真实服务端行为待验收。 */
 data class FolderStats(val size: Long, val files: Long, val dirs: Long)
 
-class FileApi(private val client: OpenApiClient) {
-    suspend fun livePhotoLink(fileId: String): String {
+class FileApi(private val client: OpenApiClient) : CloudFileBackend {
+    override suspend fun livePhotoLink(fileId: String): String {
         numericId(fileId)
         val data = client.get("/restful/goapi/v1/file/preview", mapOf("fileID" to fileId))
             ?: throw ApiException("动态照片预览未返回数据")
@@ -34,13 +34,13 @@ class FileApi(private val client: OpenApiClient) {
     }
 
 
-    suspend fun list(
+    override suspend fun list(
         parentId: String,
         page: Int,
-        sortKey: SortKey = SortKey.MODIFIED,
-        ascending: Boolean = false,
-        filter: FileTypeFilter? = null,
-        keyword: String = "",
+        sortKey: SortKey,
+        ascending: Boolean,
+        filter: FileTypeFilter?,
+        keyword: String,
     ): FilePage {
         val limit = if (keyword.isEmpty()) FolderBrowser.LIMIT else 200
         val data = requestList(parentId, page, sortKey, ascending, filter, keyword, limit)
@@ -51,7 +51,7 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /** 全量分页读取目录；不把达到上限当成空目录。 */
-    suspend fun listAll(parentId: String, maxPages: Int = 1000, maxEntries: Int = 20_000): List<PanFile> {
+    override suspend fun listAll(parentId: String, maxPages: Int, maxEntries: Int): List<PanFile> {
         require(maxPages in 1..1000 && maxEntries in 1..20_000)
         val output = mutableListOf<PanFile>()
         val ids = mutableSetOf<String>()
@@ -72,7 +72,7 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /** fileTypes[] 有跨层结果，按普通目录列表翻页，在本地只取直属子文件夹。 */
-    internal suspend fun browseFolders(parentId: String, page: Int): FolderBrowser.Page {
+    override suspend fun browseFolders(parentId: String, page: Int): FolderBrowser.Page {
         val data = requestList(parentId, page, SortKey.NAME, true, null, "", FolderBrowser.LIMIT)
         return FolderBrowser.parse(parentId, data)
     }
@@ -108,7 +108,7 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /** 创建文件夹，返回新目录 id。body 与鸿蒙 mkdir 逐字一致（etag 空串必带）。 */
-    suspend fun mkdir(parentId: String, name: String): String {
+    override suspend fun mkdir(parentId: String, name: String): String {
         val data = client.post("/file/upload_request", mkdirBody(parentId, name))
             ?: throw ApiException("创建文件夹失败：接口未返回数据")
         val info = data["Info"] as? JsonObject ?: data["info"] as? JsonObject
@@ -123,7 +123,7 @@ class FileApi(private val client: OpenApiClient) {
      * 批量复制（异步）：POST /restful/goapi/v1/file/copy/async。
      * 必须带 etag；mode=2 为同步完成，否则轮询 copy/task 到终态。
      */
-    suspend fun copyBatch(files: List<PanFile>, targetParentId: String) {
+    override suspend fun copyBatch(files: List<PanFile>, targetParentId: String) {
         if (files.isEmpty()) return
         requireIds(files.map { it.id })
         require(targetParentId.toLongOrNull()?.let { it >= 0 } == true && files.all {
@@ -162,14 +162,14 @@ class FileApi(private val client: OpenApiClient) {
         })
     }
 
-    suspend fun rename(fileId: String, name: String) {
+    override suspend fun rename(fileId: String, name: String) {
         client.post("/file/rename", renameBody(fileId, name))
     }
 
     /** 移入回收站；服务端把 0/1/200 都视为成功。 */
-    suspend fun trash(fileId: String) = trash(listOf(fileId))
+    override suspend fun trash(fileId: String) = trash(listOf(fileId))
 
-    suspend fun trash(fileIds: List<String>) {
+    override suspend fun trash(fileIds: List<String>) {
         if (fileIds.isEmpty()) return
         val envelope = client.postEnvelope("/file/trash", trashBody(fileIds))
         if (envelope.code !in SUCCESS_CODES) {
@@ -178,7 +178,7 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /** 批量移动到目标目录：POST /file/mod_pid。 */
-    suspend fun move(fileIds: List<String>, targetParentId: String) {
+    override suspend fun move(fileIds: List<String>, targetParentId: String) {
         if (fileIds.isEmpty()) return
         require(fileIds.size <= 2000 && fileIds.distinct().size == fileIds.size &&
             fileIds.all { it.toLongOrNull()?.let { id -> id > 0 } == true } && targetParentId.toLongOrNull()?.let { it >= 0 } == true) { "移动文件或目录ID无效、重复或超过2000项" }
@@ -199,7 +199,7 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /** 回收站列表：trashed=true + event=recycleListFile，单页 100。 */
-    suspend fun trashList(page: Int): FilePage {
+    override suspend fun trashList(page: Int): FilePage {
         require(page in 1..1000) { "回收站分页参数无效" }
         val query = linkedMapOf(
             "driveId" to "0",
@@ -219,7 +219,7 @@ class FileApi(private val client: OpenApiClient) {
         return FilePage(files, hasMore, if (hasMore) page + 1 else 1)
     }
 
-    suspend fun restore(fileIds: List<String>) {
+    override suspend fun restore(fileIds: List<String>) {
         if (fileIds.isEmpty()) return
         val envelope = client.postEnvelope("/file/trash", restoreBody(fileIds))
         if (envelope.code !in SUCCESS_CODES) {
@@ -227,7 +227,7 @@ class FileApi(private val client: OpenApiClient) {
         }
     }
 
-    suspend fun deleteForever(fileIds: List<String>, vCode: String = "") {
+    override suspend fun deleteForever(fileIds: List<String>, vCode: String) {
         if (fileIds.isEmpty()) return
         val envelope = client.postEnvelope("/file/delete", deleteForeverBody(fileIds, vCode))
         if (envelope.code !in SUCCESS_CODES) {
@@ -235,7 +235,7 @@ class FileApi(private val client: OpenApiClient) {
         }
     }
 
-    suspend fun clearTrash(vCode: String = "") {
+    override suspend fun clearTrash(vCode: String) {
         val body = buildJsonObject { if (vCode.isNotEmpty()) put("vCode", vCode) }
         val envelope = client.postEnvelope("/file/trash_delete_all", body)
         if (envelope.code !in CLEAR_SUCCESS_CODES) {
@@ -244,7 +244,7 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /** 批量详情：/file/info（33 个以上会静默截断，调用方需自行分批）。 */
-    suspend fun info(fileId: String): PanFile? {
+    override suspend fun info(fileId: String): PanFile? {
         val data = client.post("/file/info", infoBody(listOf(fileId)))
             ?: throw ApiException("文件详情未返回数据，不能确认文件是否已删除")
         val files = FileResponse.rows(data).map(::toPanFile)
@@ -253,7 +253,7 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /** 按 fileId 批量取元数据，每批 33 个，跳过回收站条目；返回顺序与入参一致。 */
-    suspend fun filesByIds(fileIds: List<String>): List<PanFile> {
+    override suspend fun filesByIds(fileIds: List<String>): List<PanFile> {
         if (fileIds.isEmpty()) return emptyList()
         require(fileIds.size <= 20_000 && fileIds.all { it.toLongOrNull()?.let { id -> id > 0 } == true }) { "批量详情文件ID无效或超过20000项" }
         val auth = com.cloud123.app.AppGraph.auth
@@ -275,16 +275,16 @@ class FileApi(private val client: OpenApiClient) {
     }
 
     /** 直链空间：文件夹启用 / 关闭。 */
-    suspend fun enableDirectLink(fileId: String) {
+    override suspend fun enableDirectLink(fileId: String) {
         client.post("/cdn-link/enable", directLinkBody(fileId))
     }
 
-    suspend fun disableDirectLink(fileId: String) {
+    override suspend fun disableDirectLink(fileId: String) {
         client.post("/cdn-link/disable", directLinkBody(fileId))
     }
 
     /** 文件短链：cdnLink/links 返回 url，未启用时带 reason。 */
-    suspend fun shortDirectLink(fileId: String): String {
+    override suspend fun shortDirectLink(fileId: String): String {
         numericId(fileId)
         val data = client.post(
             "/restful/goapi/v1/cdnLink/links",
@@ -308,10 +308,13 @@ class FileApi(private val client: OpenApiClient) {
      * 文件夹递归大小：默认 Android 原生 `/file/details` 建任务（备份开关开时走网页 profile），大目录按 taskId 订阅 SSE，
      * 收到 completed 的 totalSize 即返回；与鸿蒙 folderTotalSize 同一条链路。
      */
-    suspend fun folderStats(fileId: String): FolderStats {
+    override suspend fun folderStats(fileId: String): FolderStats {
         numericId(fileId)
         return folderStatsFromNative(fileId)
     }
+
+    override suspend fun directDownloadUrls(file: PanFile): List<String> =
+        MediaSourceRepository.downloadCandidates123(file)
 
     private suspend fun folderStatsFromNative(fileId: String): FolderStats {
         val numericId = numericId(fileId)

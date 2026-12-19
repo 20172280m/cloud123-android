@@ -86,7 +86,15 @@ internal enum class TransferTab(val label: String) {
 
 /** 传输中心：保留历史系统下载，新下载支持暂停继续与目录保存。 */
 @Composable
-fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest: Int = 0, uploadRequest: Int = 0, active: Boolean = true) {
+fun TransferScreen(
+    bottomClearance: Dp,
+    offlineRequest: Int = 0,
+    offlineAddRequest: Int = 0,
+    downloadRequest: Int = 0,
+    uploadRequest: Int = 0,
+    active: Boolean = true,
+    onClose: (() -> Unit)? = null,
+) {
     val repository = AppGraph.downloads
     val context = androidx.compose.ui.platform.LocalContext.current
     var tab by remember { mutableStateOf(TransferTab.UPLOAD) }
@@ -95,6 +103,7 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
     var offlineError by remember { mutableStateOf("") }
     var offlineRefresh by remember { mutableStateOf(0) }
     var showOfflineAdd by remember { mutableStateOf(false) }
+    var handledOfflineAdd by remember { mutableStateOf(0) }
     var showAddMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var downloadMessage by remember { mutableStateOf("") }
@@ -148,6 +157,13 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
 
     LaunchedEffect(offlineRequest) {
         if (offlineRequest > 0) tab = TransferTab.OFFLINE
+    }
+    LaunchedEffect(offlineAddRequest) {
+        if (offlineAddRequest > handledOfflineAdd) {
+            handledOfflineAdd = offlineAddRequest
+            tab = TransferTab.OFFLINE
+            showOfflineAdd = true
+        }
     }
     LaunchedEffect(downloadRequest) {
         if (downloadRequest > 0) tab = TransferTab.DOWNLOAD
@@ -224,6 +240,7 @@ fun TransferScreen(bottomClearance: Dp, offlineRequest: Int = 0, downloadRequest
     TransferContent(
         tab = tab,
         showAddMenu = showAddMenu,
+        onClose = onClose,
         onTab = { tab = it },
         onShowAddMenu = { showAddMenu = it },
         onAddOffline = { showOfflineAdd = true },
@@ -656,6 +673,7 @@ private fun EmptyTransfer(title: String, subtitle: String, icon: androidx.compos
 internal fun TransferContent(
     tab: TransferTab,
     showAddMenu: Boolean,
+    onClose: (() -> Unit)? = null,
     onTab: (TransferTab) -> Unit,
     onShowAddMenu: (Boolean) -> Unit,
     onAddOffline: () -> Unit,
@@ -664,7 +682,12 @@ internal fun TransferContent(
 ) {
     PageScaffold(
         title = "传输",
+        onBack = onClose,
         actions = {
+            if (onClose == null) {
+                com.cloud123.app.ui.components.TopBarProviderSwitcher()
+                Spacer(Modifier.width(Space.xs))
+            }
             Box {
                 val addTask: () -> Unit = {
                     if (tab == TransferTab.OFFLINE) onAddOffline() else onShowAddMenu(true)
