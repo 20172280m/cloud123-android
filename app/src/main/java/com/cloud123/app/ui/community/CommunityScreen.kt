@@ -256,19 +256,20 @@ fun CommunityScreen(
 
     val post = selected
     val deadLinkStatusByTid = deadLinkStatuses.groupBy { it.tid }
-    BackHandler(enabled = transferBusy) { /* Keep the in-flight reservation visible until it resolves. */ }
+    val handleBack = {
+        if (transferBusy) {
+            // Returning mid-transfer would orphan the reply/transfer flow.
+            error = "转存处理中，请等待完成后再返回"
+        } else if (post != null) {
+            selected = null
+            thread = null
+            error = ""
+        } else onClose()
+    }
+    BackHandler(enabled = post != null || transferBusy, onBack = handleBack)
     PageScaffold(
         title = if (post == null) "社区搜索" else "帖子详情",
-        onBack = {
-            if (transferBusy) {
-                // Returning mid-transfer would orphan the reply/transfer flow.
-                error = "转存处理中，请等待完成后再返回"
-            } else if (post != null) {
-                selected = null
-                thread = null
-                error = ""
-            } else onClose()
-        },
+        onBack = handleBack,
         actions = {
             if (loggedIn) {
                 top.yukonga.miuix.kmp.basic.TextButton(
