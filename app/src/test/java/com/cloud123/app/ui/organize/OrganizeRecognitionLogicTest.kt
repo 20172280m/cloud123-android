@@ -40,6 +40,23 @@ class OrganizeRecognitionLogicTest {
     }
 
     @Test
+    fun fansubSeasonBracketEpisodeAndChineseSeasonFolderAreRecognized() {
+        // 真机案例：致不灭的你 / 第三季，字幕组命名一个都整理不出来。
+        assertEquals(3 to 5, parseEpisode("[TUDO&Ygm] Fumetsu no Anata S3 [05][Ma10p_2160p][x265_aac_srt].mkv", 1))
+        assertEquals(3 to 10, parseEpisode("[Ygm] Fumetsu no Anata e S3 [10][Ma10p_2160p][x265_aac_ass]_enhance.mkv", 1))
+        assertEquals(1 to 5, parseEpisode("Title [05][1080p][x265].mkv", 1))
+        assertEquals("Fumetsu no Anata", parseMediaName("[TUDO&Ygm] Fumetsu no Anata S3 [05][Ma10p_2160p][x265_aac_srt].mkv").first)
+        assertEquals(3, seasonOfFolder("第三季"))
+        assertEquals(1, seasonOfFolder("第一季"))
+        assertEquals(12, seasonOfFolder("第十二季"))
+        assertTrue(isWeakMediaDirectory("第三季"))
+        assertTrue(looksLikeTv("Fumetsu no Anata S3 [05].mkv"))
+        assertTrue(looksLikeTv("第三季"))
+        assertTrue(hasExactOrganizeTitleMatch("Fumetsu no Anata", listOf("Fumetsu no Anata e")))
+        assertFalse(hasExactOrganizeTitleMatch("进击的巨人2", listOf("进击的巨人")))
+    }
+
+    @Test
     fun queryVariantsRemoveTechnicalSuffixesAndSeparateLanguages() {
         val queries = buildSearchQueries("葬送的芙莉莲 Sousou no Frieren 1080p WEB-DL")
         assertTrue(queries.contains("葬送的芙莉莲 Sousou no Frieren"))

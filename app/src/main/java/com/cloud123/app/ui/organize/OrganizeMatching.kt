@@ -40,7 +40,16 @@ internal fun organizeMatchConfirmationReason(
 
 internal fun hasExactOrganizeTitleMatch(query: String, titles: List<String>): Boolean {
     val normalizedQuery = normalize(query)
-    return normalizedQuery.isNotEmpty() && titles.any { normalize(it) == normalizedQuery }
+    if (normalizedQuery.isEmpty()) return false
+    return titles.any { title ->
+        val normalizedTitle = normalize(title)
+        normalizedTitle == normalizedQuery ||
+            // 罗马字标题常带助词尾巴：文件名 Fumetsu no Anata，TMDB 别名
+            // Fumetsu no Anata e。只容忍标题多一个字母；查询多出数字/续集
+            // 后缀（如「进击的巨人2」对「进击的巨人」）仍不算精确，不自动勾选。
+            normalizedTitle.length == normalizedQuery.length + 1 &&
+            normalizedTitle.startsWith(normalizedQuery) && normalizedTitle.last().isLetter()
+    }
 }
 
 internal fun isBulkOrganizeSelectionEligible(tmdbId: Int, needsConfirmation: Boolean, score: Double): Boolean =

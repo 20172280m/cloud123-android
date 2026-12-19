@@ -385,7 +385,7 @@ fun OrganizeScreen(
                             hasTrustedTitleFolder = !isWeakOrganizeTitle(parentTitle),
                             forceMovie = forceMovie,
                         )
-                        val groupTv = !forceMovie && (anime || episodeMajority || group.any { it.episode?.season == 0 } || bareEpisodesInTrustedParent)
+                        val groupTv = !forceMovie && (anime || episodeMajority || group.any { looksLikeTv(it.file.name) } || group.any { it.episode?.season == 0 } || bareEpisodesInTrustedParent)
                         val typeKnown = groupTv || forceMovie
                         val groupEpisodes = group.mapNotNull { it.episode }
                         val expectedType = when {
@@ -6217,8 +6217,8 @@ internal data class ScoredMatch(
     val confirmationReason: String = "",
 )
 
-private fun looksLikeTv(name: String): Boolean =
-    Regex("(?i)(s\\d{1,2}\\s*e\\d{1,2}|s\\d{1,2}(?:[ ._-]|$)|season\\s*\\d|第\\s*\\d+\\s*季)")
+internal fun looksLikeTv(name: String): Boolean =
+    Regex("(?i)(s\\d{1,2}\\s*e\\d{1,2}|s\\d{1,2}(?:[ ._-\\[]|$)|season\\s*\\d|第\\s*(?:\\d+|[一二三四五六七八九十]+)\\s*季)")
         .containsMatchIn(name)
 
 internal fun looksLikeAnime(name: String): Boolean =
@@ -6232,7 +6232,7 @@ internal fun isWeakMediaDirectory(name: String): Boolean {
     return value in setOf(
         "动漫", "動畫", "动画", "anime", "电影", "movie", "movies", "剧集", "电视剧", "tv",
         "series", "season", "season 1", "season 2", "待整理", "未整理", "其他", "媒体库",
-    ) || Regex("(?i)^season\\s*\\d{1,2}$").matches(value) || Regex("^第\\s*\\d+\\s*季$").matches(value)
+    ) || Regex("(?i)^season\\s*\\d{1,2}$").matches(value) || Regex("^第\\s*(?:\\d+|[一二三四五六七八九十]+)\\s*季$").matches(value)
 }
 
 /** 按季批量取 TMDB 分集标题，失败整段降级为空标题，不阻塞扫描。 */
@@ -6324,10 +6324,26 @@ private suspend fun loadEpisodes(
     return output.sortedWith(compareBy({ it.season }, { it.episode }))
 }
 
-private fun seasonOfFolder(name: String): Int? =
+internal fun seasonOfFolder(name: String): Int? =
     Regex("(?i)(?:^|[ ._-])(?:s|season[ ._-]*)(\\d{1,2})(?:$|[ ._-])").find(name)
         ?.groupValues?.getOrNull(1)?.toIntOrNull()
         ?: Regex("第\\s*(\\d+)\\s*季").find(name)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        ?: Regex("第\\s*([一二三四五六七八九十]+)\\s*季").find(name)?.groupValues?.getOrNull(1)
+            ?.let(::chineseSeasonNumber)
+
+private fun chineseSeasonNumber(value: String): Int? {
+    val digits = mapOf('一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5,
+        '六' to 6, '七' to 7, '八' to 8, '九' to 9)
+    return when {
+        value.length == 1 && value[0] == '十' -> 10
+        value.length == 1 -> digits[value[0]]
+        value.length == 2 && value[0] == '十' -> digits[value[1]]?.plus(10)
+        value.length == 2 && value[1] == '十' -> digits[value[0]]?.times(10)
+        value.length == 3 && value[1] == '十' ->
+            digits[value[0]]?.times(10)?.plus(digits[value[2]] ?: return null)
+        else -> null
+    }
+}
 
 private fun parseSpecialNumber(fileName: String): Int? =
     Regex("(?i)(?:^|[ ._-])(?:sp|special|特别篇|特典)[ ._-]*(\\d{1,3})(?![0-9])")
@@ -6357,6 +6373,14 @@ internal fun parseEpisode(fileName: String, defaultSeason: Int): Pair<Int, Int>?
     }
     Regex("(?i)(\\d{1,2})x(\\d{1,3})").find(fileName)?.let {
         return it.groupValues[1].toInt() to it.groupValues[2].toInt()
+    }
+    // 字幕组命名：Title S3 [05][Ma10p_2160p][x265_aac_ass]_enhance.mkv
+    Regex("(?i)(?:^|[\\s._-])s(\\d{1,2})[\\s._-]*\\[(\\d{1,3})\\]").find(fileName)?.let {
+        return it.groupValues[1].toInt() to it.groupValues[2].toInt()
+    }
+    // Title [05][1080p]...：方括号集号后面紧跟技术标记括号
+    Regex("\\[(\\d{1,3})\\](?=\\[)").find(fileName)?.let {
+        return defaultSeason to it.groupValues[1].toInt()
     }
     Regex("(?i)(?:^|[ ._-])(?:ep|episode)[ ._-]*(\\d{1,3})(?:[ ._-]|$)").find(fileName)?.let {
         return defaultSeason to it.groupValues[1].toInt()
