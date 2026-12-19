@@ -82,6 +82,31 @@ class CommunityApiTest {
         assertTrue(thread.shareLink.orEmpty().contains("123456"))
     }
 
+    @Test fun mshareLinksAreNormalizedAndRecognizePasswordParameters() {
+        for (parameter in listOf("pwd", "password", "passcode", "code", "secret")) {
+            val thread = parseCommunityThreadHtml("""
+                <div class="message" isfirst="1"><a href="https://1849243207.mshare.123pan.cn/123pan/Ir4Evd-akyQA?notoken=1&amp;$parameter=abcd">分享</a></div>
+            """.trimIndent(), "11")
+            assertEquals("https://www.123pan.com/s/Ir4Evd-akyQA?pwd=abcd", thread.shareLink)
+        }
+    }
+
+    @Test fun mshareLinksUsePasswordOrCodeFromNearbyThreadText() {
+        for (label in listOf("密码", "password", "passcode", "code", "secret")) {
+            val thread = parseCommunityThreadHtml("""
+                <div class="message" isfirst="1"><a href="https://1849243207.mshare.123pan.cn/123pan/Ir4Evd-akyQA">分享</a> $label: abcd</div>
+            """.trimIndent(), "12")
+            assertEquals("https://www.123pan.com/s/Ir4Evd-akyQA?pwd=abcd", thread.shareLink)
+        }
+    }
+
+    @Test fun mshareWithoutNearbyPasswordReturnsOnlyCanonicalKey() {
+        val thread = parseCommunityThreadHtml("""
+            <div class="message" isfirst="1"><a href="https://1849243207.mshare.123pan.cn/123pan/Ir4Evd-akyQA">分享</a></div>
+        """.trimIndent(), "13")
+        assertEquals("https://www.123pan.com/s/Ir4Evd-akyQA", thread.shareLink)
+    }
+
     @Test fun duplicateThreadIdsAreRemovedFromSearchResults() {
         val html = """
             <ul>

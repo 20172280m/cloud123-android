@@ -445,24 +445,39 @@ private val SHARE_HOST = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-/**
- * 从任意文本解析 123 分享链接；提取码优先级：?pwd/p= > ?提取码= > 文案「提取码：」。
- * 无有效 123 域名或 key 时返回 null。
- */
+/** 从任意文本解析 123 分享链接；无有效 123 域名或 key 时返回 null。 */
 fun parseSharedLink(text: String): SharedLinkRef? {
-    val match = SHARE_HOST.find(text) ?: return null
+    val match = SHARE_HOST.find(text) ?: run {
+        // 裸分享码只认整段就是码、或码加提取码标注，避免长文本里误抓。
+        val bare = Regex(
+            "^\\s*([A-Za-z0-9]{4,10}-[A-Za-z0-9]{3,10})" +
+                "(?:\\s*(?:提取密码|提取码|访问码|密码|pwd|password)\\s*[:：=]\\s*([A-Za-z0-9]{1,16}))?\\s*$",
+            RegexOption.IGNORE_CASE,
+        ).find(text) ?: return null
+        return SharedLinkRef(bare.groupValues[1], bare.groupValues[2])
+    }
     val key = match.groupValues[1]
     val tail = match.groupValues[2]
-    val decodedTail = runCatching { URLDecoder.decode(tail, Charsets.UTF_8.name()) }.getOrDefault(tail)
-    val pwdPatterns = listOf(
-        Regex("[?&](?:pwd|p)=([0-9a-zA-Z]{1,16})", RegexOption.IGNORE_CASE),
-        Regex("提取码\\s*[:：=]\\s*([0-9a-zA-Z]{1,16})"),
-        Regex("提取码\\s*[:：=]?\\s*([0-9a-zA-Z]{4,8})"),
-    )
-    val pwd = pwdPatterns.firstNotNullOfOrNull { pattern ->
-        pattern.find(tail)?.groupValues?.get(1)
-            ?: pattern.find(decodedTail)?.groupValues?.get(1)
-            ?: pattern.find(text)?.groupValues?.get(1)
-    }.orEmpty()
+    val query = tail.substringAfter('?', "").substringBefore('#')
+    val passwords = query.split('&').mapNotNull { parameter ->
+        val pair = parameter.split('=', limit = 2)
+        if (pair.size != 2) return@mapNotNull null
+        val name = runCatching { URLDecoder.decode(pair[0], Charsets.UTF_8.name()) }
+            .getOrDefault(pair[0])
+        val value = runCatching { URLDecoder.decode(pair[1], Charsets.UTF_8.name()) }
+            .getOrDefault(pair[1])
+        name.lowercase() to value
+    }
+    val passwordKeys = listOf("pwd", "p", "password", "passcode", "code", "secret", "提取码")
+    val queryPassword = passwordKeys.firstNotNullOfOrNull { key ->
+        passwords.firstOrNull { (name, value) ->
+            name == key && value.matches(Regex("[A-Za-z0-9]{1,16}"))
+        }?.second
+    }
+    val textPassword = Regex(
+        "(?:提取密码|提取码|访问码|密码|pwd|password|passcode|code|secret|p)\\s*[:：=]\\s*([A-Za-z0-9]{1,16})(?![A-Za-z0-9])",
+        RegexOption.IGNORE_CASE,
+    ).find(text)?.groupValues?.get(1)
+    val pwd = queryPassword ?: textPassword.orEmpty()
     return SharedLinkRef(key, pwd)
 }

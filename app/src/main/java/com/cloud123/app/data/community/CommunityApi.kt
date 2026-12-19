@@ -179,15 +179,17 @@ internal fun parseCommunityThreadHtml(html: String, tid: String): CommunityThrea
 }
 
 private fun extractCommunityShare(text: String): String? {
-    val urlPattern = Regex("https?://(?:www\\.)?(?:123pan\\.(?:com|cn)|123912\\.com|123635\\.com|123865\\.com|123684\\.com)/(?:s|ps|123pan)/[A-Za-z0-9-]+(?:\\.html)?(?:\\?[^\\s<>]*)?", RegexOption.IGNORE_CASE)
-    val url = urlPattern.find(text)?.value ?: return null
-    val parsed = parseSharedLink(url) ?: return null
-    if (parsed.sharePwd.isNotEmpty()) return url
-    val start = text.indexOf(url).coerceAtLeast(0)
-    val context = text.substring((start - 100).coerceAtLeast(0), (start + url.length + 100).coerceAtMost(text.length))
-    val password = Regex("(?:提取码|密码|访问码)\\s*[:：=]?\\s*([A-Za-z0-9]{4,8})(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
-        .find(context)?.groupValues?.get(1)
-    return if (password == null) url else "$url\n提取码：$password"
+    val url = Regex("https?://[^\\s<>\"']+", RegexOption.IGNORE_CASE)
+        .findAll(text)
+        .firstOrNull { parseSharedLink(it.value) != null }
+        ?: return null
+    val context = text.substring(
+        (url.range.first - 100).coerceAtLeast(0),
+        (url.range.last + 1 + 100).coerceAtMost(text.length),
+    )
+    val parsed = parseSharedLink(context) ?: return null
+    val canonicalUrl = "https://www.123pan.com/s/${parsed.shareKey}"
+    return if (parsed.sharePwd.isEmpty()) canonicalUrl else "$canonicalUrl?pwd=${parsed.sharePwd}"
 }
 
 /** Exact forum reply fields; kept separate so the form contract has a unit test. */
