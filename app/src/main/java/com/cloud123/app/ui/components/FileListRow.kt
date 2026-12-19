@@ -92,7 +92,7 @@ fun FileListRow(
             endActions = {
                 if (file.isSystem) BadgeChip("系统")
                 if (showCheckbox && selected != null) {
-                    SelectionCheck(selected, onClick)
+                    SelectionCheck(selected, onClick = onClick)
                 } else if (onMore != null) {
                     // A long press on the overflow control also enters selection mode.
                     Card(

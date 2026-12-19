@@ -814,7 +814,7 @@ private fun SharedFileRow(
                 tint = if (file.isFolder) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         },
-        endActions = { SelectionCheck(checked, onCheck) },
+        endActions = { SelectionCheck(checked, onClick = onCheck) },
         onClick = { onOpen?.invoke() ?: onCheck() },
     )
 }
