@@ -183,14 +183,38 @@ internal fun parseCommunityThreadHtml(html: String, tid: String): CommunityThrea
     val message = document.selectFirst("div.message[isfirst=1]")
         ?: throw ApiException("帖子正文未找到")
     val body = message.text().trim()
-    val visible = message.select("a[href]").firstNotNullOfOrNull { anchor ->
-        val label = anchor.text().ifBlank { anchor.parent()?.text().orEmpty() }
-        val position = label.takeIf(String::isNotBlank)?.let { body.indexOf(it) }?.takeIf { it >= 0 }
-        val nearby = if (position != null) {
-            body.substring((position - 100).coerceAtLeast(0), (position + label.length + 100).coerceAtMost(body.length))
-        } else anchor.parent()?.text().orEmpty()
-        extractCommunityShare("${anchor.attr("abs:href")}\n${anchor.attr("href")}\n$nearby")
-    } ?: extractCommunityShare(body)
+    val shareAnchors = message.select("a[href]").filter { anchor ->
+        parseSharedLink(anchor.attr("abs:href")) != null || parseSharedLink(anchor.attr("href")) != null
+    }
+    val visible = if (shareAnchors.isNotEmpty()) {
+        val anchorPositions = mutableListOf<Pair<Int, Int>>()
+        var searchFrom = 0
+        shareAnchors.forEach { anchor ->
+            val label = anchor.text().ifBlank { anchor.parent()?.text().orEmpty() }
+            val position = body.indexOf(label, searchFrom).takeIf { label.isNotBlank() && it >= 0 }
+            if (position != null) {
+                anchorPositions += position to label.length
+                searchFrom = position + label.length
+            } else {
+                anchorPositions += -1 to 0
+            }
+        }
+        shareAnchors.withIndex().firstNotNullOfOrNull { (index, anchor) ->
+            val (position, labelLength) = anchorPositions[index]
+            val previousEnd = anchorPositions.take(index).lastOrNull { it.first >= 0 }
+                ?.let { it.first + it.second }
+            val nextStart = anchorPositions.drop(index + 1).firstOrNull { it.first >= 0 }?.first
+            val nearby = if (position >= 0) {
+                body.substring(
+                    maxOf((position - 100).coerceAtLeast(0), previousEnd ?: 0),
+                    minOf(nextStart ?: (position + labelLength + 100), body.length),
+                )
+            } else ""
+            extractCommunityShare("${anchor.attr("abs:href")}\n${anchor.attr("href")}\n$nearby")
+        }
+    } else {
+        extractCommunityShare(body)
+    }
     val locked = visible == null && body.contains("您好，本帖含有特定内容，请回复后再查看")
     return CommunityThread(tid, title, body, locked, visible)
 }
@@ -199,11 +223,12 @@ private fun extractCommunityShare(text: String): String? {
     val url = Regex("https?://[^\\s<>\"']+", RegexOption.IGNORE_CASE)
         .findAll(text)
         .firstOrNull { parseSharedLink(it.value) != null }
-        ?: return null
-    val context = text.substring(
-        (url.range.first - 100).coerceAtLeast(0),
-        (url.range.last + 1 + 100).coerceAtMost(text.length),
-    )
+    val context = url?.let {
+        text.substring(
+            (it.range.first - 100).coerceAtLeast(0),
+            (it.range.last + 1 + 100).coerceAtMost(text.length),
+        )
+    } ?: text
     val parsed = parseSharedLink(context) ?: return null
     val canonicalUrl = "https://www.123pan.com/s/${parsed.shareKey}"
     return if (parsed.sharePwd.isEmpty()) canonicalUrl else "$canonicalUrl?pwd=${parsed.sharePwd}"

@@ -14,6 +14,48 @@ internal const val ORGANIZE_DIRECTORY_TITLE_THRESHOLD = 0.98
 internal fun isOrganizeScanGenerationCurrent(currentGeneration: Int, expectedGeneration: Int): Boolean =
     currentGeneration == expectedGeneration
 
+internal fun isOrganizeManualReloadCurrent(
+    currentScanGeneration: Int,
+    expectedScanGeneration: Int,
+    currentRequestId: Int?,
+    expectedRequestId: Int,
+): Boolean = currentScanGeneration == expectedScanGeneration && currentRequestId == expectedRequestId
+
+private val ORGANIZE_NATURAL_NAME_PARTS = Regex("\\d+|\\D+")
+
+internal fun compareOrganizeFileNamesNaturally(left: String, right: String): Int {
+    val leftParts = ORGANIZE_NATURAL_NAME_PARTS.findAll(left).map { it.value }.toList()
+    val rightParts = ORGANIZE_NATURAL_NAME_PARTS.findAll(right).map { it.value }.toList()
+    for (index in 0 until minOf(leftParts.size, rightParts.size)) {
+        val leftPart = leftParts[index]
+        val rightPart = rightParts[index]
+        val bothNumeric = leftPart.firstOrNull()?.isDigit() == true && rightPart.firstOrNull()?.isDigit() == true
+        val compared = if (bothNumeric) {
+            val normalizedLeft = leftPart.trimStart('0').ifEmpty { "0" }
+            val normalizedRight = rightPart.trimStart('0').ifEmpty { "0" }
+            normalizedLeft.length.compareTo(normalizedRight.length).takeIf { it != 0 }
+                ?: normalizedLeft.compareTo(normalizedRight).takeIf { it != 0 }
+                ?: leftPart.length.compareTo(rightPart.length)
+        } else {
+            leftPart.compareTo(rightPart, ignoreCase = true)
+        }
+        if (compared != 0) return compared
+    }
+    return leftParts.size.compareTo(rightParts.size)
+}
+
+internal fun mergeOrganizeRecognizedOrder(naturalOrder: List<String>, recognizedOrder: List<String>): List<String> {
+    val recognizedIds = recognizedOrder.toSet()
+    var nextRecognizedIndex = 0
+    return naturalOrder.map { id ->
+        if (id in recognizedIds && nextRecognizedIndex < recognizedOrder.size) {
+            recognizedOrder[nextRecognizedIndex++]
+        } else {
+            id
+        }
+    }
+}
+
 internal fun shouldReloadManualFolderEpisodes(
     isFolder: Boolean,
     hasEpisodes: Boolean,

@@ -143,6 +143,32 @@ class OrganizeMatchingTest {
     }
 
     @Test
+    fun exactTitleMatchOnlyAllowsTheKnownRomanizedTrailingEAlias() {
+        assertTrue(hasExactOrganizeTitleMatch("Fumetsu no Anata", listOf("Fumetsu no Anata e")))
+        assertFalse(hasExactOrganizeTitleMatch("Alien", listOf("Aliens")))
+        assertFalse(hasExactOrganizeTitleMatch("Title", listOf("Titles")))
+    }
+
+    @Test
+    fun staleManualReloadRequestsCannotApplyAndNumericNamesSortNaturally() {
+        assertTrue(isOrganizeManualReloadCurrent(3, 3, 8, 8))
+        assertFalse(isOrganizeManualReloadCurrent(3, 3, 9, 8))
+        assertFalse(isOrganizeManualReloadCurrent(4, 3, 8, 8))
+        val names = listOf("Episode 10.mkv", "Episode 2.mkv", "Episode 1.mkv")
+        assertEquals(
+            listOf("Episode 1.mkv", "Episode 2.mkv", "Episode 10.mkv"),
+            names.sortedWith { left, right -> compareOrganizeFileNamesNaturally(left, right) },
+        )
+        assertEquals(
+            listOf("season-1-episode-1", "unrecognized", "season-2-episode-1"),
+            mergeOrganizeRecognizedOrder(
+                naturalOrder = listOf("season-2-episode-1", "unrecognized", "season-1-episode-1"),
+                recognizedOrder = listOf("season-1-episode-1", "season-2-episode-1"),
+            ),
+        )
+    }
+
+    @Test
     fun emptyFolderEpisodeFieldsDoNotImplyManualTvSelectionUntilEdited() {
         assertFalse(shouldReloadManualFolderEpisodes(true, false, "", ""))
         assertTrue(shouldReloadManualFolderEpisodes(true, false, "1", "1"))

@@ -76,6 +76,36 @@ class SharedLinkParseTest {
     }
 
     @Test
+    fun passwordParsingStopsBeforeTrailingUrlPunctuation() {
+        for (punctuation in listOf(")", "]", ",", "，", "。", ";", "!", ".")) {
+            val ref = parseSharedLink("https://www.123pan.com/s/abcd?pwd=QP0S$punctuation 后续文字")
+            assertEquals("QP0S", ref?.sharePwd)
+        }
+        val valuePunctuation = parseSharedLink("https://www.123pan.com/s/abcd?code=QP0S,extra")
+        assertEquals("", valuePunctuation?.sharePwd)
+    }
+
+    @Test
+    fun passwordParametersFromAdjacentUnrelatedUrlsAreIgnored() {
+        val ref = parseSharedLink("https://www.123pan.com/s/abcd)https://other.example/?code=BAD1")
+        assertEquals("abcd", ref?.shareKey)
+        assertEquals("", ref?.sharePwd)
+
+        val adjacentShares = parseSharedLink(
+            "https://www.123pan.com/s/AAAA https://www.123pan.com/s/BBBB 提取码: BAD1",
+        )
+        assertEquals("AAAA", adjacentShares?.shareKey)
+        assertEquals("", adjacentShares?.sharePwd)
+    }
+
+    @Test
+    fun fragmentParametersAreNotTreatedAsSharePasswords() {
+        val ref = parseSharedLink("https://www.123pan.com/s/abcd#code=BAD1")
+        assertEquals("abcd", ref?.shareKey)
+        assertEquals("", ref?.sharePwd)
+    }
+
+    @Test
     fun parsesShareSubdomainAndBareCode() {
         val ref = parseSharedLink("https://1843368299.share.123pan.cn/123pan/7aOITd-wB5xA?pwd=7777#")
         assertEquals("7aOITd-wB5xA", ref?.shareKey)
@@ -123,8 +153,35 @@ class SharedLinkParseTest {
         // 不限域名：任意域名的 /s/<code> 都解析；无分享路径/裸码才返回 null。
         assertEquals("abcd", parseSharedLink("https://evil123pan.com/s/abcd")?.shareKey)
         assertNull(parseSharedLink("https://www.123pan.com/login"))
+        assertNull(parseSharedLink("https://video-download.com"))
+        assertNull(parseSharedLink("video-download.com"))
+        assertNull(parseSharedLink("prefixabcd-efgSuffix"))
+        assertNull(parseSharedLink("Star-Wars"))
+        assertNull(parseSharedLink("分享了 Node-RED 教程"))
+        assertEquals(
+            "RWJUVv-CaWdv",
+            parseSharedLink("Star-Wars 分享链接：RWJUVv-CaWdv 提取码：QP0S")?.shareKey,
+        )
+        assertNull(parseSharedLink("Office-365 部署教程"))
+        assertNull(parseSharedLink("Office-365"))
+        assertNull(parseSharedLink("2024-Update"))
         assertNull(parseSharedLink("2024-2025"))
         assertNull(parseSharedLink("ab"))
         assertNull(parseSharedLink(""))
+    }
+
+    @Test
+    fun bareCodePasswordContextStopsAtTheNextBareShareCode() {
+        val ref = parseSharedLink("分享链接：AAAA-bbb；分享链接：CCCC-ddd 提取码：BAD1")
+        assertEquals("AAAA-bbb", ref?.shareKey)
+        assertEquals("", ref?.sharePwd)
+    }
+
+    @Test
+    fun passwordTextAfterLongShareUrlStillParses() {
+        val longUrl = "https://files.example/s/abcd?unused=${"x".repeat(120)}"
+        val ref = parseSharedLink("$longUrl 提取码：QP0S")
+        assertEquals("abcd", ref?.shareKey)
+        assertEquals("QP0S", ref?.sharePwd)
     }
 }

@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +78,7 @@ fun CommunityScreen(
     onClose: () -> Unit,
     onOpenTransfer: (String) -> Unit,
     initialQuery: String = "",
+    onQueryChanged: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -84,7 +86,7 @@ fun CommunityScreen(
     var credentials by remember(domain) { mutableStateOf(CommunitySessionStore.credentials(domain)) }
     var loggedIn by remember(domain, credentials) { mutableStateOf(false) }
     var loginOpen by remember { mutableStateOf(false) }
-    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
     var posts by remember { mutableStateOf<List<CommunityPost>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var deadLinkStatuses by remember { mutableStateOf<List<CommunityDeadLinkStatus>>(emptyList()) }
@@ -149,9 +151,9 @@ fun CommunityScreen(
         }
     }
 
-    LaunchedEffect(initialQuery) {
-        if (initialQuery.isNotBlank()) {
-            query = initialQuery
+    LaunchedEffect(Unit) {
+        if (query.isNotBlank()) {
+            onQueryChanged(query)
             search()
         }
     }
@@ -353,7 +355,10 @@ fun CommunityScreen(
                     if (query.isEmpty()) Text("搜索社区帖子", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     BasicTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = {
+                            query = it
+                            onQueryChanged(it)
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp),

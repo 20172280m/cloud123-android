@@ -55,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -131,6 +132,9 @@ fun SearchScreen(
     onOpenFolder: (PanFile) -> Unit = {},
     onOrganize: (List<PanFile>) -> Unit = {},
     onOpenSharedLink: (String) -> Unit = {},
+    initialCommunityQuery: String? = null,
+    onOpenCommunityShare: ((String, String) -> Unit)? = null,
+    onCommunityQueryRestored: () -> Unit = {},
 ) {
     val vm: SearchViewModel = viewModel(
         factory = viewModelFactory {
@@ -139,7 +143,15 @@ fun SearchScreen(
     )
     val state = vm.state
     var zyQuery by remember { mutableStateOf<String?>(null) }
-    var communityQuery by remember { mutableStateOf<String?>(null) }
+    var communityQuery by rememberSaveable { mutableStateOf(initialCommunityQuery) }
+    var communitySearchQuery by rememberSaveable { mutableStateOf(initialCommunityQuery.orEmpty()) }
+    LaunchedEffect(initialCommunityQuery) {
+        if (initialCommunityQuery != null) {
+            communityQuery = initialCommunityQuery
+            communitySearchQuery = initialCommunityQuery
+            onCommunityQueryRestored()
+        }
+    }
     zyQuery?.let { keyword -> com.cloud123.app.ui.zy.ZySearch(keyword) { zyQuery = null } }
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -287,7 +299,10 @@ fun SearchScreen(
             onSelection = { selectedIds = it },
             onActions = { sheet = SearchSheet.Actions(it) },
             onZy = { zyQuery = it },
-            onCommunity = { communityQuery = it },
+            onCommunity = {
+                communityQuery = it
+                communitySearchQuery = it
+            },
             onRemember = { vm.rememberTerm() },
             onSearch = { searchOrOpenShare(state.query) },
             onSearchTerm = { searchOrOpenShare(it) },
@@ -359,10 +374,16 @@ fun SearchScreen(
             CommunityScreen(
                 onClose = { communityQuery = null },
                 onOpenTransfer = { link ->
-                    communityQuery = null
-                    onOpenSharedLink(link)
+                    val openCommunityShare = onOpenCommunityShare
+                    if (openCommunityShare != null) {
+                        openCommunityShare(link, communitySearchQuery)
+                    } else {
+                        communityQuery = null
+                        onOpenSharedLink(link)
+                    }
                 },
                 initialQuery = keyword,
+                onQueryChanged = { communitySearchQuery = it },
             )
         }
     }

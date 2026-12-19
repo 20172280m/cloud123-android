@@ -10,9 +10,12 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,7 +56,11 @@ import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.io.ByteArrayInputStream
 import kotlin.math.roundToInt
+
+internal fun shouldInterceptCommunityMainFrameRequest(isMainFrame: Boolean, url: String?): Boolean =
+    isMainFrame && !isAllowedCommunityWebViewUrl(url)
 
 /** User completes the forum's own captcha flow; no password field or password persistence exists here. */
 @SuppressLint("SetJavaScriptEnabled")
@@ -268,6 +275,24 @@ fun CommunityLoginDialog(
                                     )
                                 }
 
+                                override fun shouldInterceptRequest(
+                                    view: WebView,
+                                    request: WebResourceRequest,
+                                ): WebResourceResponse? {
+                                    if (!shouldInterceptCommunityMainFrameRequest(request.isForMainFrame, request.url.toString())) {
+                                        return null
+                                    }
+                                    handler.post {
+                                        if (webView === view) {
+                                            loading = false
+                                            loadProgress = 0
+                                            pageLoadFailed = true
+                                            hint = "已拦截非社区域名跳转"
+                                        }
+                                    }
+                                    return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
+                                }
+
                                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                     super.onPageStarted(view, url, favicon)
                                     if (webView !== view) return
@@ -302,6 +327,7 @@ fun CommunityLoginDialog(
                                         return
                                     }
                                     if (!pageLoadFailed) {
+                                        view.evaluateJavascript(COMMUNITY_FORM_NAVIGATION_GUARD_SCRIPT, null)
                                         if (url.orEmpty().contains("user-login", ignoreCase = true)) {
                                             // 登录页左侧是装饰图、右侧才是表单，手机上把装饰图藏掉并铺满表单。
                                             view.evaluateJavascript(LOGIN_PAGE_FIX_SCRIPT, null)
@@ -344,6 +370,13 @@ fun CommunityLoginDialog(
                                     loading = newProgress < 100
                                 }
                             }
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                                WebViewCompat.addDocumentStartJavaScript(
+                                    this,
+                                    COMMUNITY_FORM_NAVIGATION_GUARD_SCRIPT,
+                                    CommunitySite.domains.flatMap { listOf("https://$it/*", "https://www.$it/*") }.toSet(),
+                                )
+                            }
                             loadUrl("${CommunitySite.baseUrl(domain)}/?user-login.htm")
                         }
                     },
@@ -373,6 +406,37 @@ fun CommunityLoginDialog(
             webView = null
         }
     }
+}
+
+private val COMMUNITY_FORM_NAVIGATION_GUARD_SCRIPT = run {
+    val allowedHosts = CommunitySite.domains
+        .flatMap { listOf(it, "www.$it") }
+        .joinToString(",") { "\"$it\"" }
+    """
+        (function(){
+            if(window.__cloud123CommunityFormGuard)return true;
+            window.__cloud123CommunityFormGuard=true;
+            var allowedHosts=[$allowedHosts];
+            function isAllowedFormAction(form,submitter){
+                try{
+                    var target=new URL((submitter&&submitter.formAction)||form.action||window.location.href,window.location.href);
+                    return target.protocol==='https:'&&(!target.port||target.port==='443')&&allowedHosts.indexOf(target.hostname.toLowerCase())>=0&&!target.username&&!target.password;
+                }catch(error){return false;}
+            }
+            document.addEventListener('submit',function(event){
+                if(!isAllowedFormAction(event.target,event.submitter)){
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                }
+            },true);
+            var originalSubmit=HTMLFormElement.prototype.submit;
+            HTMLFormElement.prototype.submit=function(){
+                if(!isAllowedFormAction(this,null))return;
+                return originalSubmit.apply(this,arguments);
+            };
+            return true;
+        })();
+    """.trimIndent()
 }
 
 private const val LOGIN_PAGE_FIX_SCRIPT =

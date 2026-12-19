@@ -82,6 +82,40 @@ class CommunityApiTest {
         assertTrue(thread.shareLink.orEmpty().contains("123456"))
     }
 
+    @Test fun bareShareCodeAndExtractionCodeAreNormalized() {
+        val thread = parseCommunityThreadHtml("""
+            <div class="message" isfirst="1">RWJUVv-CaWdv 提取码：QP0S</div>
+        """.trimIndent(), "14")
+        assertEquals("https://www.123pan.com/s/RWJUVv-CaWdv?pwd=QP0S", thread.shareLink)
+    }
+
+    @Test fun ordinaryHyphenatedThreadTitleIsNotTreatedAsBareShareCode() {
+        val thread = parseCommunityThreadHtml("""
+            <div class="message" isfirst="1">Office-365 部署教程</div>
+        """.trimIndent(), "15")
+        assertNull(thread.shareLink)
+    }
+
+    @Test fun extractionCodeAfterAnotherShareLinkIsNotAttachedToTheFirstLink() {
+        val thread = parseCommunityThreadHtml("""
+            <div class="message" isfirst="1">
+                <a href="https://www.123pan.com/s/AAAA">第一个</a>
+                <a href="https://www.123pan.com/s/BBBB">第二个</a> 提取码：BAD1
+            </div>
+        """.trimIndent(), "16")
+        assertEquals("https://www.123pan.com/s/AAAA", thread.shareLink)
+    }
+
+    @Test fun extractionCodeNextToTheFirstShareLinkIsKeptBeforeTheNextLink() {
+        val thread = parseCommunityThreadHtml("""
+            <div class="message" isfirst="1">
+                <a href="https://www.123pan.com/s/AAAA">第一个</a> 提取码：A1B2
+                <a href="https://www.123pan.com/s/BBBB">第二个</a> 提取码：C3D4
+            </div>
+        """.trimIndent(), "17")
+        assertEquals("https://www.123pan.com/s/AAAA?pwd=A1B2", thread.shareLink)
+    }
+
     @Test fun mshareLinksAreNormalizedAndRecognizePasswordParameters() {
         for (parameter in listOf("pwd", "password", "passcode", "code", "secret")) {
             val thread = parseCommunityThreadHtml("""

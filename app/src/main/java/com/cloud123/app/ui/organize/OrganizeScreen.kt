@@ -175,6 +175,8 @@ fun OrganizeScreen(
     var scanning by remember { mutableStateOf(false) }
     var scanJob by remember { mutableStateOf<Job?>(null) }
     var scanGeneration by remember { mutableStateOf(0) }
+    var manualEpisodeReloadSequence by remember { mutableStateOf(0) }
+    var manualEpisodeReloadRequests by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var confidenceFilter by remember { mutableStateOf("全部") }
     var scanned by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
@@ -317,6 +319,7 @@ fun OrganizeScreen(
         scannedPolicy = null
         cleanDiscarded = false
         items.clear()
+        manualEpisodeReloadRequests = emptyMap()
         scanJob = scope.launch {
             suspend fun ensureCurrentScan() {
                 if (!isOrganizeScanGenerationCurrent(scanGeneration, generation)) {
@@ -1404,44 +1407,66 @@ fun OrganizeScreen(
         // 重新递归读这个文件夹里的视频，按识别集号排序后从起始集依次编号。
         if (shouldReloadManualFolderEpisodes(item.file.isFolder, item.episodes.isNotEmpty(), seasonText, startText)) {
             val generation = scanGeneration
+            val candidateSnapshot = item
+            manualEpisodeReloadSequence += 1
+            val requestId = manualEpisodeReloadSequence
+            manualEpisodeReloadRequests = manualEpisodeReloadRequests + (targetFile.id to requestId)
             scope.launch {
-                val loadedResult = organizeAttempt { loadEpisodes(targetFile.id, targetFile.name, sourceConfig) }
-                val loaded = loadedResult.getOrDefault(emptyList())
-                val fallbackResult = if (loaded.isEmpty()) {
-                    organizeAttempt { loadFolderVideos(targetFile.id, targetFile.name, sourceConfig) }
-                } else null
-                val videos = loaded.takeIf { it.isNotEmpty() }?.map { it.file }
-                    ?: fallbackResult?.getOrDefault(emptyList()).orEmpty()
-                if (!isOrganizeScanGenerationCurrent(scanGeneration, generation)) return@launch
+                val videos = mutableListOf<PanFile>()
+                val loadedResult = organizeAttempt { loadEpisodes(targetFile.id, targetFile.name, sourceConfig, videos) }
+                if (!isOrganizeManualReloadCurrent(
+                        scanGeneration,
+                        generation,
+                        manualEpisodeReloadRequests[targetFile.id],
+                        requestId,
+                    )
+                ) return@launch
                 val currentIndex = items.indexOfFirst { it.file.id == targetFile.id }
                 if (currentIndex < 0) return@launch
-                if (videos.isEmpty()) {
-                    toast = fallbackResult?.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
-                        ?: "这个文件夹里没找到视频文件"
+                if (items[currentIndex] != candidateSnapshot) return@launch
+                val loaded = loadedResult.getOrNull()
+                if (loaded == null) {
+                    toast = loadedResult.exceptionOrNull()?.message ?: "读取剧集文件失败"
                     return@launch
                 }
-                val eps = if (loaded.isNotEmpty()) {
-                    val ordered = loaded.sortedWith(compareBy({ it.season }, { it.episode }, { it.file.name }))
-                    val plan = com.cloud123.app.core.manualEpisodePlan(
-                        ordered.map { StrategyEpisode(it.file.id, it.season, it.episode, span = it.span) },
-                        seasonNo,
-                        startNo,
-                    )
-                    if (plan.assignments.size != ordered.size) {
-                        toast = plan.warnings.firstOrNull() ?: "手工季集输入无效"
-                        return@launch
-                    }
-                    ordered.map { episode ->
-                        val assignment = plan.assignments.getValue(episode.file.id)
-                        episode.copy(season = assignment.season, episode = assignment.episode)
-                    }
-                } else {
-                    videos.sortedBy { it.name }.mapIndexed { offset, file ->
-                        OrganizeEpisode(file, seasonNo, startNo + offset)
-                    }
+                if (videos.isEmpty()) {
+                    toast = "这个文件夹里没找到视频文件"
+                    return@launch
+                }
+                val recognizedById = loaded.associateBy { it.file.id }
+                val fullyRecognized = videos.size == recognizedById.size && videos.all { it.id in recognizedById }
+                val naturalOrder = videos.sortedWith { left, right -> compareOrganizeFileNamesNaturally(left.name, right.name) }
+                val recognizedOrder = loaded.sortedWith(compareBy({ it.season }, { it.episode }, { it.file.name }))
+                    .map { it.file.id }
+                val orderedIds = mergeOrganizeRecognizedOrder(naturalOrder.map { it.id }, recognizedOrder)
+                val videosById = videos.associateBy { it.id }
+                val ordered = orderedIds.map { videosById.getValue(it) }
+                val plan = com.cloud123.app.core.manualEpisodePlan(
+                    ordered.map { file ->
+                        val recognized = recognizedById[file.id]
+                        StrategyEpisode(
+                            file.id,
+                            recognized?.season ?: seasonNo,
+                            recognized?.episode ?: startNo,
+                            span = recognized?.span ?: 1,
+                        )
+                    },
+                    seasonNo,
+                    startNo,
+                )
+                if (plan.assignments.size != ordered.size) {
+                    toast = plan.warnings.firstOrNull() ?: "手工季集输入无效"
+                    return@launch
+                }
+                val eps = ordered.map { file ->
+                    val assignment = plan.assignments.getValue(file.id)
+                    recognizedById[file.id]?.copy(
+                        season = assignment.season,
+                        episode = assignment.episode,
+                    ) ?: OrganizeEpisode(file, assignment.season, assignment.episode)
                 }
                 val current = items[currentIndex]
-                val ordered = eps.map { it.file }
+                val orderedInnerVideos = eps.map { it.file }
                 items[currentIndex] = applyOutputNames(
                     current.copy(
                         title = title.trim(),
@@ -1453,11 +1478,12 @@ fun OrganizeScreen(
                         selected = cleanId > 0,
                         needsConfirmation = false,
                         episodes = eps,
-                        innerVideos = ordered,
+                        innerVideos = orderedInnerVideos,
                     ),
                     sourceConfig,
                 )
-                val orderSource = if (loaded.isNotEmpty()) "识别集号顺序" else "文件名顺序"
+                manualEpisodeReloadRequests = manualEpisodeReloadRequests - targetFile.id
+                val orderSource = if (fullyRecognized) "识别集号顺序" else "文件名顺序（含未识别文件）"
                 toast = "已读到 ${eps.size} 个视频，按${orderSource}从第 $seasonNo 季第 $startNo 集起编号"
             }
             return
@@ -6338,12 +6364,14 @@ private suspend fun loadEpisodes(
     folderId: String,
     folderName: String,
     config: OrganizePrefs.Config,
+    collectedVideos: MutableList<PanFile>? = null,
 ): List<OrganizeEpisode> {
     val token = AppGraph.auth.requireToken()
     val specialKinds = config.specialKinds
     val defaultSeason = seasonOfFolder(recognizedFileName(folderName, config)) ?: 1
     val output = mutableListOf<OrganizeEpisode>()
     val seen = mutableSetOf<String>()
+    val seenVideos = mutableSetOf<String>()
     val directories = mutableSetOf<String>()
 
     suspend fun walk(id: String, inheritedSeason: Int, depth: Int, names: List<String>) {
@@ -6357,6 +6385,10 @@ private suspend fun loadEpisodes(
                 com.cloud123.app.data.OrganizeScanPolicy.excluded(file.name, names, config) ||
                 com.cloud123.app.data.OrganizeScanPolicy.sample(file.name, names)) return@forEach
             if (!file.isFolder && isVideoFile(file.name)) {
+                if (collectedVideos != null && seenVideos.add(file.id)) {
+                    collectedVideos += file
+                    require(collectedVideos.size <= 20_000) { "剧集视频文件数量超过上限" }
+                }
                 val recognized = recognizedFileName(file.name, config)
                 val marker = parseOrganizeEpisodeMarker(recognized, inheritedSeason, specialKinds)
                 if (marker != null && seen.add(file.id)) {

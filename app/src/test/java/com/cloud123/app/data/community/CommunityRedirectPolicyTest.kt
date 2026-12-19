@@ -60,4 +60,11 @@ class CommunityRedirectPolicyTest {
         assertTrue(shouldBlockCommunityWebViewNavigation(true, "https://outside.example/"))
         assertFalse(shouldBlockCommunityWebViewNavigation(false, "https://outside.example/"))
     }
+
+    @Test fun requestInterceptionOnlyBlocksDisallowedMainFrameRequests() {
+        assertTrue(shouldInterceptCommunityMainFrameRequest(true, "https://outside.example/"))
+        assertTrue(shouldInterceptCommunityMainFrameRequest(true, null))
+        assertFalse(shouldInterceptCommunityMainFrameRequest(true, "https://pan1.me/?user-login.htm"))
+        assertFalse(shouldInterceptCommunityMainFrameRequest(false, "https://outside.example/image.png"))
+    }
 }

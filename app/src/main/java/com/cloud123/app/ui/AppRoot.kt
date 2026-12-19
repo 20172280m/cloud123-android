@@ -221,8 +221,10 @@ private fun MainScreen(onLogout: () -> Unit) {
     // 切标签后重新计二次退出，避免跨标签的两次返回误退出。
     LaunchedEffect(tab) { lastExitPressAt = 0L }
     var overlay by rememberSaveable { mutableStateOf("") }
-    var pendingSharedLink by remember { mutableStateOf<String?>(null) }
+    var pendingSharedLink by rememberSaveable { mutableStateOf<String?>(null) }
     var sharedLinkReturnOverlay by rememberSaveable { mutableStateOf("") }
+    var pendingSearchCommunityQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCommunityQuery by rememberSaveable { mutableStateOf("") }
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var devicesReturn by rememberSaveable { mutableStateOf("") }
     var organizeFromSettings by rememberSaveable { mutableStateOf(false) }
@@ -257,6 +259,7 @@ private fun MainScreen(onLogout: () -> Unit) {
         val incoming = com.cloud123.app.core.SharedLinkInbox.consume() ?: return@LaunchedEffect
         pendingSharedLink = incoming
         sharedLinkReturnOverlay = ""
+        pendingSearchCommunityQuery = null
         overlay = "sharedLink"
     }
 
@@ -379,6 +382,7 @@ private fun MainScreen(onLogout: () -> Unit) {
             sharedLinkReturnOverlay = ""
             pendingSharedLink = null
         } else {
+            if (overlay == "community") pendingCommunityQuery = ""
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
                 "themeSettings", "settingsBackup" -> "settings"
@@ -398,12 +402,17 @@ private fun MainScreen(onLogout: () -> Unit) {
             when (overlay) {
                 "zy" -> com.cloud123.app.ui.zy.ZySettings { overlay = "" }
                 "community" -> CommunityScreen(
-                    onClose = { overlay = "" },
+                    onClose = {
+                        pendingCommunityQuery = ""
+                        overlay = ""
+                    },
                     onOpenTransfer = { link ->
                         pendingSharedLink = link
                         sharedLinkReturnOverlay = "community"
                         overlay = "sharedLink"
                     },
+                    initialQuery = pendingCommunityQuery,
+                    onQueryChanged = { pendingCommunityQuery = it },
                 )
                 "music" -> com.cloud123.app.ui.music.MusicLibraryScreen { overlay = "" }
                 "trash" -> TrashScreen(onClose = {
@@ -411,6 +420,8 @@ private fun MainScreen(onLogout: () -> Unit) {
                     filesRefresh++
                 })
                 "search" -> SearchScreen(
+                    initialCommunityQuery = pendingSearchCommunityQuery,
+                    onCommunityQueryRestored = { pendingSearchCommunityQuery = null },
                     onClose = { overlay = "" },
                     onOpenFolder = { folder ->
                         overlay = ""
@@ -423,6 +434,13 @@ private fun MainScreen(onLogout: () -> Unit) {
                         overlay = "organize"
                     },
                     onOpenSharedLink = { link ->
+                        pendingSearchCommunityQuery = null
+                        pendingSharedLink = link
+                        sharedLinkReturnOverlay = overlay
+                        overlay = "sharedLink"
+                    },
+                    onOpenCommunityShare = { link, query ->
+                        pendingSearchCommunityQuery = query
                         pendingSharedLink = link
                         sharedLinkReturnOverlay = overlay
                         overlay = "sharedLink"
