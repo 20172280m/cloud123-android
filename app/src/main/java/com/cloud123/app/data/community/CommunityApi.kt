@@ -308,11 +308,6 @@ object CommunityApi {
         require(subject.isNotBlank()) { "请输入帖子标题" }
         require(messageHtml.isNotBlank()) { "请输入帖子正文" }
         require(tagIds.all { it > 0 }) { "标签 ID 无效" }
-        val cooldown = CommunitySessionStore.reserveThreadCreate()
-            ?: throw CommunityThreadCreateException("发帖节流记录保存失败，已取消请求")
-        if (cooldown > 0L) {
-            throw CommunityThreadCreateException("发帖间隔限制，请在 ${(cooldown + 999L) / 1000L} 秒后重试", CommunityThreadCreateOutcome.REJECTED)
-        }
         val form = FormBody.Builder(Charsets.UTF_8).apply {
             communityThreadCreateForm(fid, subject, messageHtml, tagIds).forEach { (key, value) -> add(key, value) }
         }.build()
@@ -326,6 +321,14 @@ object CommunityApi {
         try {
             return withContext(Dispatchers.IO) {
                 delay(Random.nextLong(1_500L, 3_501L))
+                val cooldown = CommunitySessionStore.reserveThreadCreate()
+                    ?: throw CommunityThreadCreateException("发帖节流记录保存失败，已取消请求")
+                if (cooldown > 0L) {
+                    throw CommunityThreadCreateException(
+                        "发帖间隔限制，请在 ${(cooldown + 999L) / 1000L} 秒后重试",
+                        CommunityThreadCreateOutcome.REJECTED,
+                    )
+                }
                 CancellableHttp.use(writeClient.newCall(builder.build())) { res, job ->
                     val location = res.header("Location")
                     val body = res.body?.byteStream()?.use { input ->
@@ -335,7 +338,7 @@ object CommunityApi {
                     val obj = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull()
                     val code = obj?.get("code")?.jsonPrimitive?.content?.toIntOrNull()
                     val message = obj?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
-                    when (classifyCommunityThreadCreateResponse(res.code, location, code, message, body)) {
+                    when (classifyCommunityThreadCreateResponse(res.code, location, code, message, body, domain)) {
                         CommunityThreadCreateOutcome.SUCCESS -> message.ifBlank { "发帖成功" }
                         CommunityThreadCreateOutcome.AUTH_REQUIRED -> throw CommunityAuthException(
                             message.ifBlank { "社区登录已失效，请重新登录" },

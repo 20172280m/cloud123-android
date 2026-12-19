@@ -34,9 +34,12 @@ import com.cloud123.app.data.community.CommunityLoginRequiredException
 import com.cloud123.app.data.community.CommunityMediaType
 import com.cloud123.app.data.community.CommunityPostMetadata
 import com.cloud123.app.data.community.CommunitySessionStore
+import com.cloud123.app.data.community.CommunityThreadCreateException
+import com.cloud123.app.data.community.CommunityThreadCreateOutcome
 import com.cloud123.app.data.community.CommunityVideoInfo
 import com.cloud123.app.data.community.communityBuildThreadDraft
 import com.cloud123.app.data.community.communityMediaType
+import com.cloud123.app.data.community.communitySourceLabel
 import com.cloud123.app.data.zy.ZyDraft
 import com.cloud123.app.data.zy.ZyPreferences
 import com.cloud123.app.model.PanFile
@@ -80,17 +83,31 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
     var metadata by remember { mutableStateOf<CommunityPostMetadata?>(null) }
     var videoInfo by remember { mutableStateOf<CommunityVideoInfo?>(null) }
     var mediaType by remember { mutableStateOf<CommunityMediaType?>(null) }
+    var requestedMediaType by remember { mutableStateOf<String?>(null) }
+    var mediaTypeChoices by remember { mutableStateOf<List<String>>(emptyList()) }
     var progress by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
     var confirm by remember { mutableStateOf(false) }
     var completed by remember { mutableStateOf(false) }
+    var unconfirmed by remember { mutableStateOf(false) }
+    var posting by remember { mutableStateOf(false) }
     val busy = progress.isNotBlank()
 
     LaunchedEffect(domain, credentials) {
-        loggedIn = credentials?.takeIf { it.isValid }
-            ?.let { runCatching { CommunityApi.isLoggedIn(domain, it) }.getOrDefault(false) }
-            ?: false
+        val session = credentials?.takeIf { it.isValid }
+        if (session == null) {
+            loggedIn = false
+        } else {
+            try {
+                loggedIn = CommunityApi.isLoggedIn(domain, session)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                loggedIn = true
+                message = "暂时无法确认登录状态；可尝试发布，若会话失效会提示重新登录"
+            }
+        }
     }
 
     LaunchedEffect(retry) {
@@ -106,10 +123,47 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
             folder = target
             val tmdbId = ZyDraft.tmdb(target.name).toIntOrNull() ?: error("TMDB 编号无效")
             val seed = ZyDraft.seed(target.name, null)
-            val tmdbMediaType = if (seed.kind == "tv") "tv" else "movie"
-            val tmdb = AppGraph.tmdb.details(OrganizePrefs.load(context).apiKey, tmdbId, tmdbMediaType)
             val prepared = ZyDraft.prepare(target, ZyPreferences(context))
-            val type = communityMediaType(seed.kind.ifBlank { tmdbMediaType }, tmdb.genreIds)
+            val inferredKind = prepared.kind.ifBlank { seed.kind }
+            val apiKey = OrganizePrefs.load(context).apiKey
+            val tmdb = when {
+                requestedMediaType != null -> AppGraph.tmdb.details(apiKey, tmdbId, requestedMediaType!!, includeCredits = true)
+                inferredKind == "tv" || inferredKind == "movie" -> try {
+                    AppGraph.tmdb.details(apiKey, tmdbId, inferredKind, includeCredits = true)
+                } catch (failure: com.cloud123.app.core.ApiException) {
+                    if (failure.code != 404) throw failure
+                    AppGraph.tmdb.details(
+                        apiKey,
+                        tmdbId,
+                        if (inferredKind == "tv") "movie" else "tv",
+                        includeCredits = true,
+                    )
+                }
+                else -> {
+                    val candidates = listOf("movie", "tv").mapNotNull { candidate ->
+                        val detail = try {
+                            AppGraph.tmdb.details(apiKey, tmdbId, candidate, includeCredits = true)
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (failure: com.cloud123.app.core.ApiException) {
+                            if (failure.code == 404) null else throw failure
+                        }
+                        detail?.let { candidate to it }
+                    }
+                    when (candidates.size) {
+                        0 -> error("无法读取 TMDB 电影或剧集详情，请核对编号")
+                        1 -> candidates.single().second
+                        else -> {
+                            mediaTypeChoices = candidates.map { it.first }
+                            message = "此编号同时匹配电影和剧集，请选择类型"
+                            return@LaunchedEffect
+                        }
+                    }
+                }
+            }
+            requestedMediaType = null
+            mediaTypeChoices = emptyList()
+            val type = communityMediaType(tmdb.mediaType, tmdb.genreIds)
             metadata = CommunityPostMetadata(
                 title = tmdb.title,
                 year = tmdb.year,
@@ -118,7 +172,10 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
                 }.orEmpty(),
                 rating = tmdb.rating.takeIf { it > 0.0 }?.let { "%.1f".format(Locale.US, it) }.orEmpty(),
                 genres = tmdb.genres.split("/").map(String::trim).filter(String::isNotBlank),
+                director = tmdb.director,
+                cast = tmdb.cast,
                 plot = tmdb.overview,
+                status = tmdb.status,
                 countries = listOf(tmdb.originCountries, tmdb.productionCountries)
                     .filter(String::isNotBlank).joinToString(",")
                     .split(',').map(String::trim).filter(String::isNotBlank),
@@ -126,7 +183,19 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
             )
             videoInfo = CommunityVideoInfo(
                 resolution = prepared.resolutions.firstOrNull().orEmpty(),
-                source = communitySourceLabel(prepared.channels.firstOrNull().orEmpty()),
+                source = communitySourceLabel(prepared.sampleName, prepared.channels.firstOrNull().orEmpty()),
+                videoProfile = prepared.videoProfile,
+                videoCodec = prepared.videoCodec,
+                audioCodec = prepared.audioCodec.replace(Regex("\\s+(?:[1-8]\\.[0-8])$"), ""),
+                audioProfile = if (Regex("(?i)(?<![a-z0-9])atmos(?![a-z0-9])").containsMatchIn(target.name)) "Atmos" else "",
+                audioChannels = when (prepared.audioChannels) {
+                    1 -> "1.0"
+                    2 -> "2.0"
+                    4 -> "4.0"
+                    6 -> "5.1"
+                    8 -> "7.1"
+                    else -> Regex("(?<!\\d)([1-8]\\.[0-8])(?!\\d)").find(target.name)?.value.orEmpty()
+                },
                 filename = target.name,
             )
             mediaType = type
@@ -150,6 +219,9 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
+                if (failure is CommunityThreadCreateException && failure.outcome == CommunityThreadCreateOutcome.UNCONFIRMED) {
+                    unconfirmed = true
+                }
                 if (failure is CommunityLoginRequiredException) {
                     runCatching { CommunitySessionStore.clear(domain) }
                     credentials = null
@@ -170,23 +242,36 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
         communityBuildThreadDraft(currentMetadata, currentVideoInfo, currentType)
     } else null
 
-    ZyWindow("投稿到社区", { if (!busy) close() }) {
+    ZyWindow("投稿到社区", { if (!posting) close() }) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(folder?.name ?: "读取文件夹…", fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
-            if (completed) {
-                Text(message, color = MiuixTheme.colorScheme.primary)
+            if (completed || unconfirmed) {
+                Text(message, color = if (completed) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 Button(
                     onClick = close,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColorsPrimary(),
-                ) { Text("完成", color = MiuixTheme.colorScheme.onPrimary) }
+                ) { Text(if (completed) "完成" else "关闭", color = MiuixTheme.colorScheme.onPrimary) }
                 return@Column
             }
             if (currentMetadata == null || currentVideoInfo == null || currentType == null) {
                 Text(progress.ifBlank { message }, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                if (mediaTypeChoices.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        mediaTypeChoices.forEach { choice ->
+                            Button(
+                                onClick = {
+                                    requestedMediaType = choice
+                                    retry += 1
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text(if (choice == "tv") "电视剧" else "电影") }
+                        }
+                    }
+                }
                 if (!busy) TextButton(
                     text = "重试",
                     onClick = { retry++ },
@@ -306,14 +391,19 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
                                             return@TextButton
                                         }
                                         runStep("正在发布帖子…") {
-                                            message = CommunityApi.createThreadFromMetadata(
-                                                domain = domain,
-                                                credentials = session,
-                                                metadata = currentMetadata,
-                                                videoInfo = currentVideoInfo,
-                                                mediaType = currentType,
-                                            )
-                                            completed = true
+                                            posting = true
+                                            try {
+                                                message = CommunityApi.createThreadFromMetadata(
+                                                    domain = domain,
+                                                    credentials = session,
+                                                    metadata = currentMetadata,
+                                                    videoInfo = currentVideoInfo,
+                                                    mediaType = currentType,
+                                                )
+                                                completed = true
+                                            } finally {
+                                                posting = false
+                                            }
                                         }
                                     },
                                     colors = ButtonDefaults.textButtonColorsPrimary(),
@@ -338,13 +428,4 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
             },
         )
     }
-}
-
-private fun communitySourceLabel(value: String): String = when {
-    "REMUX" in value.uppercase(Locale.ROOT) -> "REMUX"
-    "WEB" in value.uppercase(Locale.ROOT) -> "WEB-DL"
-    "HDTV" in value.uppercase(Locale.ROOT) -> "HDTV"
-    "BDRIP" in value.uppercase(Locale.ROOT) || "BLURAYENCODE" in value.uppercase(Locale.ROOT) -> "BDRip"
-    "蓝光原盘" in value || ".ISO" in value.uppercase(Locale.ROOT) -> "BluRay"
-    else -> value
 }

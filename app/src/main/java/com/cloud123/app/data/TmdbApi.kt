@@ -87,6 +87,9 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
         val seasons: List<Season> = emptyList(),
         /** TMDB alternative titles returned only when a caller requests them. */
         val alternativeTitles: List<String> = emptyList(),
+        val status: String = "",
+        val director: String = "",
+        val cast: String = "",
     )
 
     suspend fun search(
@@ -143,9 +146,14 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
         id: Int,
         mediaType: String,
         includeAlternativeTitles: Boolean = false,
+        includeCredits: Boolean = false,
     ): Details = withContext(Dispatchers.IO) {
         if (apiKey.isBlank() || id <= 0) throw ApiException("缺少 TMDB Key 或编号")
-        val appendToResponse = if (includeAlternativeTitles) "translations,alternative_titles" else "translations"
+        val appendToResponse = buildList {
+            add("translations")
+            if (includeAlternativeTitles) add("alternative_titles")
+            if (includeCredits) add("credits")
+        }.joinToString(",")
         val root = request(apiKey, "/$mediaType/$id") { builder ->
             builder.addQueryParameter("language", "zh-CN")
                 .addQueryParameter("append_to_response", appendToResponse)
@@ -182,6 +190,15 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
         val productionCountries = (root["production_countries"] as? JsonArray).orEmpty()
             .mapNotNull { (it as? JsonObject)?.get("iso_3166_1")?.jsonPrimitive?.contentOrNull }
             .joinToString(",")
+        val credits = root["credits"] as? JsonObject
+        val director = (credits?.get("crew") as? JsonArray).orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .firstOrNull { it["job"]?.jsonPrimitive?.contentOrNull?.equals("Director", ignoreCase = true) == true }
+            ?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val cast = (credits?.get("cast") as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }
+            .take(5)
+            .joinToString("、")
         val runtime = root["runtime"]?.jsonPrimitive?.intOrNull
             ?: (root["episode_run_time"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.intOrNull
             ?: 0
@@ -217,6 +234,9 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
                 ?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty(),
             seasons = seasons,
             alternativeTitles = if (includeAlternativeTitles) parseAlternativeTitles(root) else emptyList(),
+            status = root["status"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            director = director,
+            cast = cast,
         )
     }
 
@@ -278,7 +298,7 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
                         val message = runCatching {
                             json.parseToJsonElement(body).jsonObject["status_message"]?.jsonPrimitive?.contentOrNull
                         }.getOrNull()
-                        throw ApiException(message ?: "TMDB 请求失败（${response.code}）")
+                        throw ApiException(message ?: "TMDB 请求失败（${response.code}）", response.code)
                     }
                     runCatching { json.parseToJsonElement(body).jsonObject }.getOrElse {
                         throw ApiException("TMDB 返回内容无法解析")

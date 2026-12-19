@@ -1,6 +1,7 @@
 package com.cloud123.app.data.community
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,6 +53,29 @@ class CommunityPostTest {
             CommunityThreadCreateOutcome.UNCONFIRMED,
             classifyCommunityThreadCreateResponse(200, null, null, ""),
         )
+        assertEquals(
+            CommunityThreadCreateOutcome.REJECTED,
+            classifyCommunityThreadCreateResponse(200, null, -1, "发帖不成功"),
+        )
+        assertEquals(
+            CommunityThreadCreateOutcome.REJECTED,
+            classifyCommunityThreadCreateResponse(200, null, null, "帖子尚未发布成功"),
+        )
+        assertEquals(
+            CommunityThreadCreateOutcome.UNCONFIRMED,
+            classifyCommunityThreadCreateResponse(
+                302,
+                "https://123panfx.com/?user-login.htm",
+                null,
+                "",
+                body = "<form action='?user-login.htm'></form>",
+                domain = "pan1.me",
+            ),
+        )
+        assertEquals(
+            CommunityThreadCreateOutcome.AUTH_REQUIRED,
+            classifyCommunityThreadCreateResponse(302, "?user-login.htm", null, "", domain = "pan1.me"),
+        )
     }
 
     @Test fun threadCreateCooldownUsesSixtyFiveSeconds() {
@@ -74,6 +98,8 @@ class CommunityPostTest {
         assertEquals(emptyList<Int>(), parseCommunityTagIds(""))
         assertEquals(null, parseCommunityTagIds("49,nope"))
         assertEquals(null, parseCommunityTagIds("0"))
+        assertEquals(null, parseCommunityTagIds("49,,1"))
+        assertEquals(null, parseCommunityTagIds(",49"))
     }
 
     @Test fun generatedTitleIncludesRegionQualitySourceHdrAndAudio() {
@@ -92,6 +118,28 @@ class CommunityPostTest {
                 CommunityMediaType.MOVIE,
             ),
         )
+    }
+
+    @Test fun generatedTitleDistinguishesWebRipAndSupports1440pAnd8k() {
+        val metadata = CommunityPostMetadata(title = "示例", year = "2024")
+        assertEquals(
+            "其他 电影 示例 (2024) 1440P WEBRip",
+            communityGenerateTitle(metadata, CommunityVideoInfo("1440p", "webrip"), CommunityMediaType.MOVIE),
+        )
+        assertEquals(
+            "其他 电影 示例 (2024) 8K WEB-DL",
+            communityGenerateTitle(metadata, CommunityVideoInfo("8K", "web-dl"), CommunityMediaType.MOVIE),
+        )
+        assertEquals(2, communityQualityTag("1440p", CommunityMediaType.MOVIE))
+        assertEquals(3, communityQualityTag("8K", CommunityMediaType.MOVIE))
+    }
+
+    @Test fun sourceLabelRecognizesIsoAndChineseBlurayCategory() {
+        assertEquals("BluRay", communitySourceLabel("Movie.1080p.iso", ""))
+        assertEquals("BluRay", communitySourceLabel("", "蓝光原盘/ISO"))
+        assertEquals("WEBRip", communitySourceLabel("Sample.WEBRip.mkv", "WEB-DL/WEBRip"))
+        assertEquals(257, communitySourceTag("BluRay", CommunityMediaType.MOVIE))
+        assertEquals(257, communitySourceTag("蓝光原盘/ISO", CommunityMediaType.MOVIE))
     }
 
     @Test fun generatedTagsUseDocumentedMappingsAndOmitUnmappedHdrText() {
@@ -120,6 +168,11 @@ class CommunityPostTest {
                 CommunityMediaType.ANIME,
             ),
         )
+        assertFalse(communityGenerateTags(
+            CommunityPostMetadata(countries = listOf("JP")),
+            CommunityVideoInfo("1080p", "web-dl"),
+            CommunityMediaType.TV,
+        ).contains(109))
     }
 
     @Test fun regionAndQualityMappingsHaveSafeFallbacks() {

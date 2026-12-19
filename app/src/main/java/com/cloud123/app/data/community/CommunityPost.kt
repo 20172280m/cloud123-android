@@ -131,8 +131,8 @@ internal fun communityQualityTag(resolution: String, mediaType: CommunityMediaTy
     val mapping = communityQualityTags.getValue(mediaType)
     mapping.entries.firstOrNull { (key, _) -> key != "default" && normalized.contains(key) }?.let { return it.value }
     val key = when {
-        "4k" in normalized || "2160" in normalized -> "4k"
-        "2k" in normalized -> "2k"
+        "8k" in normalized || "4320" in normalized || "4k" in normalized || "2160" in normalized -> "4k"
+        "2k" in normalized || "1440" in normalized || "2560x1440" in normalized || "2560×1440" in normalized -> "2k"
         "1080" in normalized -> "1080p"
         "720" in normalized -> "720p"
         "480" in normalized -> "480p"
@@ -145,8 +145,9 @@ internal fun communitySourceTag(source: String, mediaType: CommunityMediaType): 
     val normalized = source.lowercase(java.util.Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
     val mapping = communitySourceTags.getValue(mediaType)
     mapping.entries.firstOrNull { (key, _) -> key != "default" && normalized.contains(key) }?.let { return it.value }
+    val hasIso = Regex("(?i)(?:^|[^A-Z0-9])ISO(?:$|[^A-Z0-9])").containsMatchIn(source)
     val key = when {
-        "blu" in normalized || "bd" in normalized -> "bluray"
+        "blu" in normalized || "bd" in normalized || hasIso || "蓝光原盘" in source -> "bluray"
         "remux" in normalized -> "remux"
         "web" in normalized -> "webdl"
         "tv" in normalized -> "hdtv"
@@ -154,6 +155,25 @@ internal fun communitySourceTag(source: String, mediaType: CommunityMediaType): 
         else -> "default"
     }
     return mapping.getValue(key)
+}
+
+internal fun communitySourceLabel(filename: String, category: String): String {
+    val rawName = filename.uppercase(java.util.Locale.ROOT)
+    val rawCategory = category.uppercase(java.util.Locale.ROOT)
+    val name = rawName.replace(Regex("[^A-Z0-9]"), "")
+    val source = rawCategory.replace(Regex("[^A-Z0-9]"), "")
+    val hasIso = Regex("(?:^|[^A-Z0-9])ISO(?:$|[^A-Z0-9])").containsMatchIn(rawName) ||
+        Regex("(?:^|[^A-Z0-9])ISO(?:$|[^A-Z0-9])").containsMatchIn(rawCategory)
+    return when {
+        "WEBRIP" in name -> "WEBRip"
+        "WEBDL" in name -> "WEB-DL"
+        "REMUX" in name || "REMUX" in source -> "REMUX"
+        "HDTV" in name || "HDTV" in source -> "HDTV"
+        "BDRIP" in name || "BLURAYENCODE" in name || "BDRIP" in source -> "BDRip"
+        "蓝光原盘" in rawName || "蓝光原盘" in rawCategory || hasIso -> "BluRay"
+        "WEB" in name || "WEBDL" in source || "WEBRIP" in source -> "WEB-DL"
+        else -> category
+    }
 }
 
 private fun communityGenreTag(genres: List<String>, mediaType: CommunityMediaType): Int {
@@ -166,22 +186,21 @@ private fun communityGenreTag(genres: List<String>, mediaType: CommunityMediaTyp
     }
 }
 
-private fun communityStatusTag(status: String, mediaType: CommunityMediaType): Int {
+private fun communityStatusTag(status: String, mediaType: CommunityMediaType): Int? {
     val normalized = status.lowercase(java.util.Locale.ROOT)
     val statuses = when (mediaType) {
-        CommunityMediaType.TV -> listOf("ended" to 109, "returning series" to 110, "planned" to 110, "in production" to 110)
+        CommunityMediaType.TV -> listOf("ended" to 109, "canceled" to 109, "returning series" to 110, "planned" to 110, "in production" to 110)
         CommunityMediaType.MOVIE -> listOf("released" to 109, "post production" to 110, "in production" to 110)
-        CommunityMediaType.ANIME -> listOf("ended" to 111, "returning series" to 112, "planned" to 112, "in production" to 112)
+        CommunityMediaType.ANIME -> listOf("ended" to 111, "canceled" to 111, "returning series" to 112, "planned" to 112, "in production" to 112)
     }
     return statuses.firstOrNull { (key, _) -> normalized == key || key in normalized }?.second
-        ?: if (mediaType == CommunityMediaType.ANIME) 111 else 109
 }
 
 internal fun communityHdrLabel(videoInfo: CommunityVideoInfo): String {
     val values = listOf(videoInfo.filename, videoInfo.videoProfile, videoInfo.videoCodec)
         .joinToString(" ").lowercase(java.util.Locale.ROOT)
     return when {
-        "dolby vision" in values || "dolbyvision" in values ||
+        "dolby vision" in values || "dolbyvision" in values || "杜比视界" in values ||
             Regex("(?<![a-z0-9])(?:dovi|dov|dv)(?![a-z0-9])").containsMatchIn(values) -> "DOLBY VISION"
         "hdr10+" in values -> "HDR10+"
         "hdr10" in values -> "HDR10"
@@ -201,15 +220,19 @@ internal fun communityGenerateTitle(
     add("(${metadata.year.ifBlank { "未知年份" }})")
     val resolution = videoInfo.resolution.lowercase(java.util.Locale.ROOT)
     when {
+        "8k" in resolution || "4320" in resolution -> add("8K")
         "1080" in resolution -> add("1080P")
         "720" in resolution -> add("720P")
         "480" in resolution -> add("480P")
         "2160" in resolution || "4k" in resolution -> add("4K")
+        "1440" in resolution || "2560x1440" in resolution || "2560×1440" in resolution -> add("1440P")
         "2k" in resolution -> add("2K")
     }
     val source = videoInfo.source.lowercase(java.util.Locale.ROOT)
+    val normalizedSource = source.replace(Regex("[^a-z0-9]"), "")
     when {
-        "web" in source -> add("WEB-DL")
+        "webrip" in normalizedSource -> add("WEBRip")
+        "webdl" in normalizedSource || "web" in source -> add("WEB-DL")
         "remux" in source -> add("REMUX")
         "blu" in source || "bd" in source -> add("BluRay")
         "hdtv" in source -> add("HDTV")
@@ -255,7 +278,7 @@ internal fun communityGenerateTags(
         add(communitySourceTag(videoInfo.source, mediaType))
         addAll(fixedTagIds)
         add(communityGenreTag(metadata.genres, mediaType))
-        if (mediaType != CommunityMediaType.MOVIE) add(communityStatusTag(metadata.status, mediaType))
+        if (mediaType != CommunityMediaType.MOVIE) communityStatusTag(metadata.status, mediaType)?.let(::add)
     }
 }
 
@@ -323,12 +346,22 @@ internal fun classifyCommunityThreadCreateResponse(
     businessCode: Int?,
     message: String,
     body: String = "",
+    domain: String = CommunitySite.DEFAULT_DOMAIN,
 ): CommunityThreadCreateOutcome {
-    if (businessCode == 0 || message.contains("成功")) return CommunityThreadCreateOutcome.SUCCESS
     val normalized = message.lowercase(java.util.Locale.ROOT)
-    if (isCommunityLoginRedirect(httpStatus, redirectLocation) || httpStatus == 401 || httpStatus == 403 ||
-        isCommunityLoginHtml(body) ||
-        listOf("请先登录", "未登录", "登录后", "登陆后", "login required", "sign in").any(normalized::contains)
+    val target = redirectLocation?.let { location ->
+        runCatching { java.net.URI(CommunitySite.baseUrl(domain)).resolve(location) }.getOrNull()
+    }
+    val isMirrorRedirect = target?.host?.let { host ->
+        CommunitySite.domains.any { it.equals(host, ignoreCase = true) } && !host.equals(domain, ignoreCase = true)
+    } == true
+    val isSameHostLoginRedirect = target != null && isCommunityLoginRedirect(httpStatus, redirectLocation) &&
+        target.scheme.equals("https", ignoreCase = true) && target.host.equals(domain, ignoreCase = true) &&
+        (target.port == -1 || target.port == 443)
+    val authMessage = listOf("请先登录", "未登录", "登录后", "登陆后", "login required", "sign in")
+        .any(normalized::contains)
+    if (httpStatus == 401 || httpStatus == 403 || isSameHostLoginRedirect ||
+        (!isMirrorRedirect && (isCommunityLoginHtml(body) || authMessage))
     ) return CommunityThreadCreateOutcome.AUTH_REQUIRED
     if (httpStatus !in 200..299) {
         return if (httpStatus in 400..499 && httpStatus != 408) {
@@ -337,6 +370,12 @@ internal fun classifyCommunityThreadCreateResponse(
             CommunityThreadCreateOutcome.UNCONFIRMED
         }
     }
+    val unsuccessfulMessage = Regex("(?:不成功|失败|(?:未|尚未|没有|未能|无法).{0,8}(?:成功|发布)|\\b(?:not successful|unsuccessful|failed|error)\\b)")
+        .containsMatchIn(normalized)
+    if (unsuccessfulMessage) return CommunityThreadCreateOutcome.REJECTED
+    if (businessCode == 0 || listOf("发帖成功", "发布成功", "主题发布成功", "post successful", "post created")
+            .any(normalized::contains)
+    ) return CommunityThreadCreateOutcome.SUCCESS
     if (businessCode != null || message.isNotBlank()) return CommunityThreadCreateOutcome.REJECTED
     return CommunityThreadCreateOutcome.UNCONFIRMED
 }
@@ -347,8 +386,9 @@ internal fun communityThreadCreateCooldownRemaining(lastPostMillis: Long, nowMil
 }
 
 internal fun parseCommunityTagIds(value: String): List<Int>? {
-    val parts = value.replace('，', ',').split(',').map { it.trim() }.filter { it.isNotEmpty() }
-    if (parts.isEmpty()) return emptyList()
+    if (value.isBlank()) return emptyList()
+    val parts = value.replace('，', ',').split(',').map { it.trim() }
+    if (parts.any { it.isEmpty() }) return null
     val tagIds = mutableListOf<Int>()
     for (part in parts) {
         val tagId = part.toIntOrNull()?.takeIf { it > 0 } ?: return null

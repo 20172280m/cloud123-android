@@ -157,7 +157,11 @@ class SharedLinkParseTest {
         assertNull(parseSharedLink("video-download.com"))
         assertNull(parseSharedLink("prefixabcd-efgSuffix"))
         assertNull(parseSharedLink("Star-Wars"))
+        assertNull(parseSharedLink("macBook-pro"))
+        assertNull(parseSharedLink("NASA-Official"))
         assertNull(parseSharedLink("分享了 Node-RED 教程"))
+        assertEquals("abcd-EFGH", parseSharedLink("abcd-EFGH")?.shareKey)
+        assertEquals("ABCDEF-abcd", parseSharedLink("ABCDEF-abcd")?.shareKey)
         assertEquals(
             "RWJUVv-CaWdv",
             parseSharedLink("Star-Wars 分享链接：RWJUVv-CaWdv 提取码：QP0S")?.shareKey,

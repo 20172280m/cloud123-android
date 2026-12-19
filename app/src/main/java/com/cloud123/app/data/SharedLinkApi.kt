@@ -450,7 +450,7 @@ private val SHARE_QUERY_PARAM = Regex("[?&]([^=&#]+)=([^&#\\s]*)")
 private val SHARE_PASSWORD_PARAM_NAMES = setOf("pwd", "password", "passcode", "code", "secret", "p", "提取码")
 private val SHARE_BARE_PREFIX_CONTEXT = Regex("(?i)(?:分享链接|网盘链接|云盘链接|分享码|分享代码|网盘码|云盘码|share\\s+(?:link|code))\\s*[:：]?\\s*$")
 private val SHARE_BARE_SUFFIX_CONTEXT = Regex("(?i)^\\s*[,，:：]?\\s*(?:提取码|提取密码|访问码|密码|pwd|password)\\s*[:：=]")
-private val SHARE_NATURAL_TITLE_CODE = Regex("(?:[A-Z][a-z]+-(?:[A-Z][a-z]+|[A-Z]{2,}|\\d{2,4})|(?:19|20)\\d{2}-[A-Z][a-z]+)")
+private val SHARE_NATURAL_TITLE_CODE = Regex("(?:[A-Z][a-z]+-(?:[A-Z][a-z]+|[A-Z]{2,}|\\d{2,4})|(?:19|20)\\d{2}-[A-Z][a-z]+|[a-z]+[A-Z][A-Za-z]*-[a-z]+|[A-Z]{2,}-[A-Z][a-z]+)")
 private val SHARE_PWD_TEXT = Regex(
     "(?i)(?:提取码|提取密码|访问码|密码|pwd|password)\\s*[:：=]\\s*([A-Za-z0-9]{1,8})",
 )
@@ -465,10 +465,7 @@ private fun shareKeyInUrl(url: MatchResult): String? = SHARE_PATH.find(url.value
 private fun isPlausibleBareShareCode(match: MatchResult, text: String): Boolean {
     val code = match.groupValues[1]
     val hasNumber = code.any(Char::isDigit)
-    val sides = code.split('-', limit = 2)
-    val hasMixedCase = sides.size == 2 && sides.all { side ->
-        side.any(Char::isUpperCase) && side.any(Char::isLowerCase)
-    }
+    val hasMixedCase = code.any(Char::isUpperCase) && code.any(Char::isLowerCase)
     val before = text.substring((match.range.first - 40).coerceAtLeast(0), match.range.first)
     val after = text.substring(match.range.last + 1, (match.range.last + 1 + 40).coerceAtMost(text.length))
     if (SHARE_BARE_PREFIX_CONTEXT.containsMatchIn(before)) return true
