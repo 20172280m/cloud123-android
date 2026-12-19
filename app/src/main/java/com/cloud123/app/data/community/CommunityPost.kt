@@ -222,7 +222,11 @@ internal fun communityGenerateTitle(
         "pcm" -> "PCM"
         else -> videoInfo.audioCodec.uppercase(java.util.Locale.ROOT)
     }
-    listOf(audioCodec, videoInfo.audioProfile.uppercase(java.util.Locale.ROOT), videoInfo.audioChannels)
+    val audioProfile = when (videoInfo.audioProfile.trim().lowercase(java.util.Locale.ROOT)) {
+        "atmos" -> "Atmos"
+        else -> videoInfo.audioProfile.uppercase(java.util.Locale.ROOT)
+    }
+    listOf(audioCodec, audioProfile, videoInfo.audioChannels)
         .filter { it.isNotBlank() }
         .joinToString(".")
         .takeIf { it.isNotBlank() }
