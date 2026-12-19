@@ -59,9 +59,11 @@ import com.cloud123.app.data.community.communityLinkHashPrefix
 import com.cloud123.app.data.community.replacedDeadLinkHashPrefixes
 import com.cloud123.app.data.community.shareKeyHash
 import com.cloud123.app.data.community.shouldClearDeadLink
+import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.launch
@@ -69,6 +71,7 @@ import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -86,6 +89,7 @@ fun CommunityScreen(
     var credentials by remember(domain) { mutableStateOf(CommunitySessionStore.credentials(domain)) }
     var loggedIn by remember(domain, credentials) { mutableStateOf(false) }
     var loginOpen by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf(initialQuery) }
     var posts by remember { mutableStateOf<List<CommunityPost>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
@@ -257,8 +261,22 @@ fun CommunityScreen(
 
     val post = selected
     val deadLinkStatusByTid = deadLinkStatuses.groupBy { it.tid }
+    fun selectDomain(option: String) {
+        if (domain == option) return
+        domain = option
+        CommunitySessionStore.selectDomain(option)
+        credentials = CommunitySessionStore.credentials(option)
+        posts = emptyList()
+        deadLinkStatuses = emptyList()
+        deadLinkStatus = null
+        error = ""
+        progress = ""
+        deadLinkRequestId += 1
+    }
     val handleBack = {
-        if (transferBusy) {
+        if (showSettings) {
+            showSettings = false
+        } else if (transferBusy) {
             // Returning mid-transfer would orphan the reply/transfer flow.
             error = "转存处理中，请等待完成后再返回"
         } else if (post != null) {
@@ -267,11 +285,20 @@ fun CommunityScreen(
             error = ""
         } else onClose()
     }
-    BackHandler(enabled = post != null || transferBusy, onBack = handleBack)
+    BackHandler(enabled = showSettings || post != null || transferBusy, onBack = handleBack)
     PageScaffold(
-        title = if (post == null) "社区搜索" else "帖子详情",
+        title = when {
+            showSettings -> "社区设置"
+            post == null -> "社区搜索"
+            else -> "帖子详情"
+        },
         onBack = handleBack,
         actions = {
+            if (post == null && !showSettings) {
+                PageIconButton(onClick = { showSettings = true }) {
+                    Icon(MiuixSymbols.settings, "社区设置", Modifier.size(23.dp))
+                }
+            }
             if (loggedIn) {
                 top.yukonga.miuix.kmp.basic.TextButton(
                     text = "退出社区",
@@ -297,93 +324,109 @@ fun CommunityScreen(
         },
     ) {
         if (post == null) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CommunitySite.domains.forEach { option ->
-                    Button(
-                        onClick = {
-                            if (domain != option) {
-                                domain = option
-                                CommunitySessionStore.selectDomain(option)
-                                credentials = CommunitySessionStore.credentials(option)
-                                posts = emptyList()
-                                deadLinkStatuses = emptyList()
-                                deadLinkStatus = null
-                                error = ""
-                                progress = ""
-                                deadLinkRequestId += 1
+            if (showSettings) {
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "社区站点",
+                        Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    Card(Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                        Column {
+                            CommunitySite.domains.forEach { option ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { selectDomain(option) }
+                                        .padding(horizontal = Space.sm, vertical = Space.xs),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SelectionCheck(selected = domain == option, onClick = { selectDomain(option) })
+                                    Text(option, Modifier.padding(start = Space.xs), color = MiuixTheme.colorScheme.onSurface)
+                                }
                             }
-                        },
-                        colors = if (domain == option) ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.tertiaryContainer) else ButtonDefaults.buttonColors(),
-                        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) { Text(option) }
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SelectionCheck(
-                    selected = deadLinkSharingEnabled,
-                    onClick = {
-                        val enabled = !deadLinkSharingEnabled
-                        CommunitySessionStore.setDeadLinkSharingEnabled(enabled)
-                        deadLinkSharingEnabled = enabled
-                        if (enabled) {
-                            refreshDeadLinkStatuses(posts)
-                        } else {
-                            deadLinkRequestId += 1
-                            deadLinkStatuses = emptyList()
-                            deadLinkStatus = null
                         }
-                    },
-                )
-                Text("分享匿名失效状态", Modifier.padding(start = Space.xs), color = MiuixTheme.colorScheme.onSurface)
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(Radius.sm))
-                        .background(MiuixTheme.colorScheme.surface).padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (query.isEmpty()) Text("搜索社区帖子", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    BasicTextField(
-                        value = query,
-                        onValueChange = {
-                            query = it
-                            onQueryChanged(it)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp),
-                        cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { search() }),
+                    }
+                    Text(
+                        "失效链接提醒",
+                        Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
                     )
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SelectionCheck(
+                            selected = deadLinkSharingEnabled,
+                            onClick = {
+                                val enabled = !deadLinkSharingEnabled
+                                CommunitySessionStore.setDeadLinkSharingEnabled(enabled)
+                                deadLinkSharingEnabled = enabled
+                                if (enabled) {
+                                    refreshDeadLinkStatuses(posts)
+                                } else {
+                                    deadLinkRequestId += 1
+                                    deadLinkStatuses = emptyList()
+                                    deadLinkStatus = null
+                                }
+                            },
+                        )
+                        Column(Modifier.padding(start = Space.xs)) {
+                            Text("分享匿名失效状态", color = MiuixTheme.colorScheme.onSurface)
+                            Text(
+                                "允许匿名查询和反馈分享链接的失效状态，不会发送分享码、密码或登录信息。",
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                fontSize = FontSize.caption,
+                            )
+                        }
+                    }
                 }
-                Button(onClick = ::search, enabled = !searching) { Text("搜索") }
-            }
-            when {
-                searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                error.isNotBlank() -> Text(error, Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm), color = MiuixTheme.colorScheme.error)
-                query.isNotBlank() && posts.isEmpty() -> Text("没有找到相关帖子", Modifier.fillMaxWidth().padding(24.dp), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(posts, key = { it.id }) { row ->
-                    val rowStatuses = deadLinkStatusByTid[row.id].orEmpty()
-                    val uniqueLinkHashes = rowStatuses.map { it.linkHashPrefix }.distinct()
-                    CommunityPostRow(
-                        row,
-                        rowStatuses.maxByOrNull { it.lastReportedAt }
-                            .takeIf { deadLinkSharingEnabled && uniqueLinkHashes.size == 1 },
-                        onClick = { openPost(row) },
-                    )
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(Radius.sm))
+                            .background(MiuixTheme.colorScheme.surface).padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (query.isEmpty()) Text("搜索社区帖子", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        BasicTextField(
+                            value = query,
+                            onValueChange = {
+                                query = it
+                                onQueryChanged(it)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp),
+                            cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { search() }),
+                        )
+                    }
+                    Button(onClick = ::search, enabled = !searching) { Text("搜索") }
+                }
+                when {
+                    searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    error.isNotBlank() -> Text(error, Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm), color = MiuixTheme.colorScheme.error)
+                    query.isNotBlank() && posts.isEmpty() -> Text("没有找到相关帖子", Modifier.fillMaxWidth().padding(24.dp), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+                LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(posts, key = { it.id }) { row ->
+                        val rowStatuses = deadLinkStatusByTid[row.id].orEmpty()
+                        val uniqueLinkHashes = rowStatuses.map { it.linkHashPrefix }.distinct()
+                        CommunityPostRow(
+                            row,
+                            rowStatuses.maxByOrNull { it.lastReportedAt }
+                                .takeIf { deadLinkSharingEnabled && uniqueLinkHashes.size == 1 },
+                            onClick = { openPost(row) },
+                        )
+                    }
                 }
             }
         } else {
