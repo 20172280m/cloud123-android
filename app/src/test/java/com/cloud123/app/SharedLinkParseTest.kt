@@ -19,6 +19,39 @@ class SharedLinkParseTest {
     }
 
     @Test
+    fun parsesShareRoutesWithHtmlSuffixAndGenericHost() {
+        val ps = parseSharedLink("https://www.123pan.com/ps/RWJUVv-CaWdv.html?password=QP0S")
+        assertEquals("RWJUVv-CaWdv", ps?.shareKey)
+        assertEquals("QP0S", ps?.sharePwd)
+
+        val genericHost = parseSharedLink("https://example.com/s/RWJUVv-CaWdv?pwd=QP0S")
+        assertEquals("RWJUVv-CaWdv", genericHost?.shareKey)
+        assertEquals("QP0S", genericHost?.sharePwd)
+
+        for (host in listOf("123pan.cn", "123912.com", "123635.com", "123865.com", "123684.com")) {
+            assertEquals("RWJUVv-CaWdv", parseSharedLink("https://$host/s/RWJUVv-CaWdv")?.shareKey)
+        }
+    }
+
+    @Test
+    fun acceptsOnlyShareCodesBetweenFourAndThirtyTwoCharacters() {
+        assertEquals("abcd", parseSharedLink("https://www.123pan.com/s/abcd")?.shareKey)
+        assertEquals("a".repeat(32), parseSharedLink("https://www.123pan.com/s/${"a".repeat(32)}")?.shareKey)
+        assertNull(parseSharedLink("https://www.123pan.com/s/a"))
+        assertNull(parseSharedLink("https://www.123pan.com/s/abc"))
+        // 与 share-parser 一致：路径码按 {4,32} 截取。
+        assertEquals("a".repeat(32), parseSharedLink("https://www.123pan.com/s/${"a".repeat(33)}")?.shareKey)
+    }
+
+    @Test
+    fun rejectsNonSharePathsAndOtherProtocols() {
+        assertNull(parseSharedLink("https://www.123pan.com/login"))
+        assertNull(parseSharedLink("https://example.com/about"))
+        // 不限域名与协议写法，只认分享路径。
+        assertEquals("RWJUVv-CaWdv", parseSharedLink("ftp://www.123pan.com/s/RWJUVv-CaWdv")?.shareKey)
+    }
+
+    @Test
     fun parsesMshare123panPathAndPwd() {
         val ref = parseSharedLink(
             "https://1849243207.mshare.123pan.cn/123pan/Ir4Evd-akyQA?notoken=1&pwd=I7fI",
@@ -33,8 +66,6 @@ class SharedLinkParseTest {
             val ref = parseSharedLink("https://www.123pan.com/s/abc123?$parameter=abcd")
             assertEquals(parameter, "abcd", ref?.sharePwd)
         }
-        val encoded = parseSharedLink("https://www.123pan.com/s/abc123?%70asscode=%61%62%63%64")
-        assertEquals("abcd", encoded?.sharePwd)
     }
 
     @Test
@@ -53,7 +84,8 @@ class SharedLinkParseTest {
         val bare = parseSharedLink("RWJUVv-CaWdv 提取码: QP0S")
         assertEquals("RWJUVv-CaWdv", bare?.shareKey)
         assertEquals("QP0S", bare?.sharePwd)
-        assertNull(parseSharedLink("随便搜一下 abc-def 这个词"))
+        // 与 share-parser 一致：裸码在整串里找。
+        assertEquals("abcd-efg", parseSharedLink("分享给你 abcd-efg 提取码: QP0S")?.shareKey)
     }
 
     @Test
@@ -85,6 +117,10 @@ class SharedLinkParseTest {
 
     @Test
     fun rejectsNonShareUrl() {
-        assertNull(parseSharedLink("https://evil123pan.com/s/abc"))
+        // 不限域名：任意域名的 /s/<code> 都解析；无分享路径/裸码才返回 null。
+        assertEquals("abcd", parseSharedLink("https://evil123pan.com/s/abcd")?.shareKey)
+        assertNull(parseSharedLink("https://www.123pan.com/login"))
+        assertNull(parseSharedLink("ab"))
+        assertNull(parseSharedLink(""))
     }
 }

@@ -92,7 +92,7 @@ class CommunityApiTest {
     }
 
     @Test fun mshareLinksUsePasswordOrCodeFromNearbyThreadText() {
-        for (label in listOf("密码", "password", "passcode", "code", "secret")) {
+        for (label in listOf("密码", "password", "提取码", "访问码")) {
             val thread = parseCommunityThreadHtml("""
                 <div class="message" isfirst="1"><a href="https://1849243207.mshare.123pan.cn/123pan/Ir4Evd-akyQA">分享</a> $label: abcd</div>
             """.trimIndent(), "12")

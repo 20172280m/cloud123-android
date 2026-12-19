@@ -440,44 +440,29 @@ internal fun isDefinitiveShareLinkFailure(error: Throwable): Boolean =
         error.code != 0 && error.code !in 500..599 || error.message == "分享不存在或已失效"
     )
 
-private val SHARE_HOST = Regex(
-    "https?://(?:[A-Za-z0-9-]+\\.)*(?:123pan\\.(?:com|cn)|123912\\.com|123635\\.com|123865\\.com|123684\\.com)/(?:s|ps|123pan)/([0-9a-zA-Z]+(?:-[0-9a-zA-Z]+)*)(?:\\.html)?([^\\s]*)",
-    RegexOption.IGNORE_CASE,
+// 与 share-parser 仓库一致的分享码/提取码解析：不限域名，只认路径与裸码形态。
+private val SHARE_PATH = Regex("(?i)/(?:s|ps|123pan)/([A-Za-z0-9_-]{4,32})")
+private val SHARE_BARE = Regex("([A-Za-z0-9]{4,10}-[A-Za-z0-9]{3,10})")
+private val SHARE_PWD_QUERY = Regex(
+    "(?i)[?&#](?:pwd|password|passcode|code|secret|p)=([A-Za-z0-9]{1,8})",
+)
+private val SHARE_PWD_TEXT = Regex(
+    "(?i)(?:提取码|提取密码|访问码|密码|pwd|password)\\s*[:：=]\\s*([A-Za-z0-9]{1,8})",
 )
 
-/** 从任意文本解析 123 分享链接；无有效 123 域名或 key 时返回 null。 */
+/**
+ * 从任意文本解析分享码与提取码，逻辑与 share-parser 一致：
+ * 分享码优先认 /s/<code>、/123pan/<code> 路径（不限域名），其次裸分享码；
+ * 提取码优先查询参数，其次正文标注。无分享码时返回 null。
+ */
 fun parseSharedLink(text: String): SharedLinkRef? {
-    val match = SHARE_HOST.find(text) ?: run {
-        // 裸分享码只认整段就是码、或码加提取码标注，避免长文本里误抓。
-        val bare = Regex(
-            "^\\s*([A-Za-z0-9]{4,10}-[A-Za-z0-9]{3,10})" +
-                "(?:\\s*(?:提取密码|提取码|访问码|密码|pwd|password)\\s*[:：=]\\s*([A-Za-z0-9]{1,16}))?\\s*$",
-            RegexOption.IGNORE_CASE,
-        ).find(text) ?: return null
-        return SharedLinkRef(bare.groupValues[1], bare.groupValues[2])
-    }
-    val key = match.groupValues[1]
-    val tail = match.groupValues[2]
-    val query = tail.substringAfter('?', "").substringBefore('#')
-    val passwords = query.split('&').mapNotNull { parameter ->
-        val pair = parameter.split('=', limit = 2)
-        if (pair.size != 2) return@mapNotNull null
-        val name = runCatching { URLDecoder.decode(pair[0], Charsets.UTF_8.name()) }
-            .getOrDefault(pair[0])
-        val value = runCatching { URLDecoder.decode(pair[1], Charsets.UTF_8.name()) }
-            .getOrDefault(pair[1])
-        name.lowercase() to value
-    }
-    val passwordKeys = listOf("pwd", "p", "password", "passcode", "code", "secret", "提取码")
-    val queryPassword = passwordKeys.firstNotNullOfOrNull { key ->
-        passwords.firstOrNull { (name, value) ->
-            name == key && value.matches(Regex("[A-Za-z0-9]{1,16}"))
-        }?.second
-    }
-    val textPassword = Regex(
-        "(?:提取密码|提取码|访问码|密码|pwd|password|passcode|code|secret|p)\\s*[:：=]\\s*([A-Za-z0-9]{1,16})(?![A-Za-z0-9])",
-        RegexOption.IGNORE_CASE,
-    ).find(text)?.groupValues?.get(1)
-    val pwd = queryPassword ?: textPassword.orEmpty()
+    val key = SHARE_PATH.find(text)?.groupValues?.get(1)?.trim('/')
+        ?: SHARE_BARE.find(text)?.groupValues?.get(1)
+        ?: return null
+    val decoded = runCatching { URLDecoder.decode(text, Charsets.UTF_8.name()) }.getOrDefault(text)
+    val pwd = SHARE_PWD_QUERY.find(text)?.groupValues?.get(1)
+        ?: Regex("[?&#]提取码=([A-Za-z0-9]{1,8})").find(decoded)?.groupValues?.get(1)
+        ?: SHARE_PWD_TEXT.find(text)?.groupValues?.get(1)
+        ?: ""
     return SharedLinkRef(key, pwd)
 }
