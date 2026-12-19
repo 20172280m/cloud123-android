@@ -142,14 +142,15 @@ fun CommunityLoginDialog(
                 }
                 IconButton(
                     onClick = {
-                        val target = (zoomPercent - 10).coerceAtLeast(50)
                         webView?.let { view ->
+                            view.zoomOut()
                             val scale = view.scale
-                            if (scale.isFinite() && scale > 0f) view.zoomBy(target / (scale * 100f))
+                            if (scale.isFinite() && scale > 0f) {
+                                zoomPercent = (scale * 100f).roundToInt().coerceIn(25, 500)
+                            }
                         }
-                        zoomPercent = target
                     },
-                    enabled = zoomPercent > 50,
+                    enabled = zoomPercent > 25,
                     modifier = Modifier.size(40.dp),
                 ) {
                     Icon(MiuixSymbols.remove1, "缩小网页", tint = colors.onSurfaceVariantSummary)
@@ -158,6 +159,7 @@ fun CommunityLoginDialog(
                     text = "$zoomPercent%",
                     onClick = {
                         webView?.let { view ->
+                            view.settings.textZoom = 100
                             val scale = view.scale
                             if (scale.isFinite() && scale > 0f) view.zoomBy(1f / scale)
                         }
@@ -172,14 +174,15 @@ fun CommunityLoginDialog(
                 )
                 IconButton(
                     onClick = {
-                        val target = (zoomPercent + 10).coerceAtMost(300)
                         webView?.let { view ->
+                            view.zoomIn()
                             val scale = view.scale
-                            if (scale.isFinite() && scale > 0f) view.zoomBy(target / (scale * 100f))
+                            if (scale.isFinite() && scale > 0f) {
+                                zoomPercent = (scale * 100f).roundToInt().coerceIn(25, 500)
+                            }
                         }
-                        zoomPercent = target
                     },
-                    enabled = zoomPercent < 300,
+                    enabled = zoomPercent < 500,
                     modifier = Modifier.size(40.dp),
                 ) {
                     Icon(MiuixSymbols.add, "放大网页", tint = colors.onSurfaceVariantSummary)
@@ -257,7 +260,6 @@ fun CommunityLoginDialog(
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                            setInitialScale(100)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -304,7 +306,7 @@ fun CommunityLoginDialog(
 
                                 override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
                                     if (webView === view && newScale.isFinite() && newScale > 0f) {
-                                        zoomPercent = (newScale * 100f).roundToInt().coerceIn(50, 300)
+                                        zoomPercent = (newScale * 100f).roundToInt().coerceIn(25, 500)
                                     }
                                 }
 
@@ -368,8 +370,21 @@ private fun isAllowedCommunityWebViewUrl(url: String?): Boolean {
 
 private const val LOGIN_PAGE_FIX_SCRIPT =
     "(function(){var f=document.getElementById('form');if(!f)return false;" +
-        "var card=f.closest('.card');if(card){card.style.width='100%';card.style.margin='0';}" +
-        "document.querySelectorAll('.background,.login-card-right-bg').forEach(function(e){e.style.display='none';});" +
-        "var right=document.querySelector('.login-card-right');" +
-        "if(right){right.style.flex='0 0 100%';right.style.maxWidth='100%';right.style.width='100%';}" +
-        "setTimeout(function(){f.scrollIntoView({block:'start'});},300);return true;})()"
+        "var viewports=document.querySelectorAll('meta[name=\"viewport\"]');" +
+        "if(!viewports.length){var created=document.createElement('meta');created.name='viewport';document.head.appendChild(created);viewports=[created];}" +
+        "viewports.forEach(function(viewport){viewport.content='width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes';});" +
+        "var styleId='community-login-mobile-fix';" +
+        "if(!document.getElementById(styleId)){" +
+        "var style=document.createElement('style');style.id=styleId;" +
+        "style.textContent='html,body{height:auto!important;overflow-y:auto!important;padding:0!important;margin:0!important}' + " +
+        "'header,.navbar,#footer,.bottom-nav,.background,.login-card-right-bg{display:none!important}' + " +
+        "'.container,.col-lg-8{max-width:100%!important;width:100%!important;padding:0!important;margin:0!important}' + " +
+        "'.row{margin:0!important}' + " +
+        "'.card{overflow:visible!important;border:0!important;box-shadow:none!important}' + " +
+        "'.login-card-right{height:auto!important;min-height:0!important;flex:0 0 100%!important;max-width:100%!important;width:100%!important;padding:1rem!important}' + " +
+        "'.login-card-right .mt-5{margin-top:0!important}' + " +
+        "'.login-card-right .my-5{margin-top:1rem!important;margin-bottom:1rem!important}' + " +
+        "'#form .form-group{margin-bottom:.75rem!important}' + " +
+        "'#captcha{min-height:44px}';" +
+        "(document.head||document.documentElement).appendChild(style);}" +
+        "setTimeout(function(){window.scrollTo(0,0);},300);return true;})()"
