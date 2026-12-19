@@ -3,7 +3,9 @@ package com.cloud123.app.data.community
 import com.cloud123.app.core.ApiException
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -46,5 +48,16 @@ class CommunityRedirectPolicyTest {
         } catch (_: ApiException) {
             // Invalid redirects must not be mistaken for session expiry.
         }
+    }
+
+    @Test fun webViewUrlAllowListRejectsUserInfoAndNonDefaultPorts() {
+        assertTrue(isAllowedCommunityWebViewUrl("https://pan1.me/?user-login.htm"))
+        assertTrue(isAllowedCommunityWebViewUrl("https://www.123panfx.com:443/?user-login.htm"))
+        assertFalse(isAllowedCommunityWebViewUrl("http://pan1.me/?user-login.htm"))
+        assertFalse(isAllowedCommunityWebViewUrl("https://user@pan1.me/?user-login.htm"))
+        assertFalse(isAllowedCommunityWebViewUrl("https://pan1.me:444/?user-login.htm"))
+        assertFalse(isAllowedCommunityWebViewUrl("https://pan1.me.evil.org/?user-login.htm"))
+        assertTrue(shouldBlockCommunityWebViewNavigation(true, "https://outside.example/"))
+        assertFalse(shouldBlockCommunityWebViewNavigation(false, "https://outside.example/"))
     }
 }

@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.jsoup.Jsoup
 import java.net.URLEncoder
@@ -50,6 +51,17 @@ data class CommunityCredentials(val sid: String, val token: String) {
 internal fun shouldAttachCommunityCredentials(domain: String, host: String): Boolean =
     host.equals(domain, ignoreCase = true)
 
+internal fun isAllowedCommunityWebViewUrl(url: String?): Boolean {
+    val parsed = url?.toHttpUrlOrNull() ?: return false
+    val host = parsed.host.lowercase(Locale.ROOT)
+    return parsed.scheme == "https" && parsed.port == 443 &&
+        (host in CommunitySite.domains || CommunitySite.domains.any { host == "www.$it" }) &&
+        parsed.username.isEmpty() && parsed.password.isEmpty()
+}
+
+internal fun shouldBlockCommunityWebViewNavigation(isMainFrame: Boolean, url: String?): Boolean =
+    isMainFrame && !isAllowedCommunityWebViewUrl(url)
+
 /**
  * Only a login page/redirect on the selected domain itself proves the stored
  * session expired. A mirror host asking for login must not clear it.
@@ -58,9 +70,14 @@ internal fun isCommunitySessionExpiredTarget(domain: String, host: String, url: 
     shouldAttachCommunityCredentials(domain, host) &&
         url.contains("user-login.htm", ignoreCase = true)
 
-internal fun isCommunityLoginPage(html: String): Boolean =
-    html.contains("name=\"user-login\"", ignoreCase = true) ||
-        html.contains("?user-login.htm", ignoreCase = true)
+internal fun isCommunityLoginPage(html: String): Boolean {
+    val document = Jsoup.parse(html)
+    return document.select("form#form, form[name=user-login]").isNotEmpty() ||
+        document.select("a[href], form[action]").any { element ->
+            element.attr("href").contains("user-login.htm", ignoreCase = true) ||
+                element.attr("action").contains("user-login.htm", ignoreCase = true)
+        }
+}
 
 data class CommunityPost(
     val id: String,

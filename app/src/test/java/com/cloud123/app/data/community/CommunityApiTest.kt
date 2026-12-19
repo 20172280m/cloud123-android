@@ -142,6 +142,7 @@ class CommunityApiTest {
 
     @Test fun loginPageBodyIsRecognizedForReplyResponses() {
         assertTrue(isCommunityLoginPage("<form name=\"user-login\"></form>"))
+        assertTrue(isCommunityLoginPage("<form id='form' action='?user-login.htm'></form>"))
         assertTrue(isCommunityLoginPage("<a href=\"?user-login.htm\">登录</a>"))
         assertFalse(isCommunityLoginPage("{\"code\":0}"))
     }

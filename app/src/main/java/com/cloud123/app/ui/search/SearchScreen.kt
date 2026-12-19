@@ -268,7 +268,8 @@ fun SearchScreen(
     }
 
     BackHandler {
-        if (confirmClearCorruptHistory) confirmClearCorruptHistory = false
+        if (communityQuery != null) communityQuery = null
+        else if (confirmClearCorruptHistory) confirmClearCorruptHistory = false
         else if (selectedIds.isNotEmpty()) selectedIds = emptySet() else onClose()
     }
 

@@ -53,7 +53,6 @@ import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /** User completes the forum's own captcha flow; no password field or password persistence exists here. */
@@ -263,13 +262,26 @@ fun CommunityLoginDialog(
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                    if (!request.isForMainFrame) return false
-                                    return !isAllowedCommunityWebViewUrl(request.url.toString())
+                                    return shouldBlockCommunityWebViewNavigation(
+                                        request.isForMainFrame,
+                                        request.url.toString(),
+                                    )
                                 }
 
                                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                     super.onPageStarted(view, url, favicon)
                                     if (webView !== view) return
+                                    if (shouldBlockCommunityWebViewNavigation(isMainFrame = true, url = url)) {
+                                        loading = false
+                                        loadProgress = 0
+                                        pageLoadFailed = true
+                                        hint = "已拦截非社区域名跳转"
+                                        view.stopLoading()
+                                        if (!url.equals("about:blank", ignoreCase = true)) {
+                                            view.loadUrl("about:blank")
+                                        }
+                                        return
+                                    }
                                     loading = true
                                     loadProgress = 0
                                     pageLoadFailed = false
@@ -290,8 +302,10 @@ fun CommunityLoginDialog(
                                         return
                                     }
                                     if (!pageLoadFailed) {
-                                        // 登录页左侧是装饰图、右侧才是表单，手机上把装饰图藏掉并铺满表单。
-                                        view.evaluateJavascript(LOGIN_PAGE_FIX_SCRIPT, null)
+                                        if (url.orEmpty().contains("user-login", ignoreCase = true)) {
+                                            // 登录页左侧是装饰图、右侧才是表单，手机上把装饰图藏掉并铺满表单。
+                                            view.evaluateJavascript(LOGIN_PAGE_FIX_SCRIPT, null)
+                                        }
                                         hint = "请在网页中自行完成验证码和登录"
                                     }
                                     CookieManager.getInstance().flush()
@@ -361,15 +375,9 @@ fun CommunityLoginDialog(
     }
 }
 
-private fun isAllowedCommunityWebViewUrl(url: String?): Boolean {
-    val uri = runCatching { android.net.Uri.parse(url.orEmpty()) }.getOrNull() ?: return false
-    val host = uri.host.orEmpty().lowercase(Locale.ROOT)
-    return uri.scheme.equals("https", ignoreCase = true) &&
-        (host in CommunitySite.domains || CommunitySite.domains.any { host == "www.$it" })
-}
-
 private const val LOGIN_PAGE_FIX_SCRIPT =
-    "(function(){var f=document.getElementById('form');if(!f)return false;" +
+    "(function(){var f=document.getElementById('form')||document.querySelector('form[name=\"user-login\"]')||document.querySelector('form[action*=\"user-login.htm\"]');if(!f)return false;" +
+        "if(!f.id)f.id='form';" +
         "var viewports=document.querySelectorAll('meta[name=\"viewport\"]');" +
         "if(!viewports.length){var created=document.createElement('meta');created.name='viewport';document.head.appendChild(created);viewports=[created];}" +
         "viewports.forEach(function(viewport){viewport.content='width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes';});" +

@@ -1395,34 +1395,54 @@ fun OrganizeScreen(
         startText: String,
     ) {
         val item = items.getOrNull(index) ?: return
+        val targetFile = item.file
+        val sourceConfig = config
         val cleanId = tmdbId.toIntOrNull() ?: 0
         val seasonNo = seasonText.toIntOrNull()?.coerceIn(1, 99) ?: 1
         val startNo = startText.toIntOrNull()?.coerceIn(1, 999) ?: 1
         // 识别时没取到分集（例如季目录没认出来）时，手动填季号/起始集要能救回来：
         // 重新递归读这个文件夹里的视频，按识别集号排序后从起始集依次编号。
-        if (item.episodes.isEmpty() && item.file.isFolder &&
-            (seasonText.isNotBlank() || startText.isNotBlank())
-        ) {
+        if (shouldReloadManualFolderEpisodes(item.file.isFolder, item.episodes.isNotEmpty(), seasonText, startText)) {
+            val generation = scanGeneration
             scope.launch {
-                val loaded = organizeAttempt { loadEpisodes(item.file.id, item.file.name, config) }
-                    .getOrDefault(emptyList())
-                val videos = if (loaded.isNotEmpty()) loaded.map { it.file }
-                    else organizeAttempt { loadFolderVideos(item.file.id, item.file.name, config) }
-                        .getOrDefault(emptyList())
+                val loadedResult = organizeAttempt { loadEpisodes(targetFile.id, targetFile.name, sourceConfig) }
+                val loaded = loadedResult.getOrDefault(emptyList())
+                val fallbackResult = if (loaded.isEmpty()) {
+                    organizeAttempt { loadFolderVideos(targetFile.id, targetFile.name, sourceConfig) }
+                } else null
+                val videos = loaded.takeIf { it.isNotEmpty() }?.map { it.file }
+                    ?: fallbackResult?.getOrDefault(emptyList()).orEmpty()
+                if (!isOrganizeScanGenerationCurrent(scanGeneration, generation)) return@launch
+                val currentIndex = items.indexOfFirst { it.file.id == targetFile.id }
+                if (currentIndex < 0) return@launch
                 if (videos.isEmpty()) {
-                    toast = "这个文件夹里没找到视频文件"
+                    toast = fallbackResult?.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: "这个文件夹里没找到视频文件"
                     return@launch
                 }
-                val ordered = if (loaded.isNotEmpty()) {
-                    loaded.sortedWith(compareBy({ it.season }, { it.episode }, { it.file.name }))
-                        .map { it.file }
-                } else videos.sortedBy { it.name }
-                val eps = ordered.mapIndexed { offset, file ->
-                    OrganizeEpisode(file, seasonNo, startNo + offset)
+                val eps = if (loaded.isNotEmpty()) {
+                    val ordered = loaded.sortedWith(compareBy({ it.season }, { it.episode }, { it.file.name }))
+                    val plan = com.cloud123.app.core.manualEpisodePlan(
+                        ordered.map { StrategyEpisode(it.file.id, it.season, it.episode, span = it.span) },
+                        seasonNo,
+                        startNo,
+                    )
+                    if (plan.assignments.size != ordered.size) {
+                        toast = plan.warnings.firstOrNull() ?: "手工季集输入无效"
+                        return@launch
+                    }
+                    ordered.map { episode ->
+                        val assignment = plan.assignments.getValue(episode.file.id)
+                        episode.copy(season = assignment.season, episode = assignment.episode)
+                    }
+                } else {
+                    videos.sortedBy { it.name }.mapIndexed { offset, file ->
+                        OrganizeEpisode(file, seasonNo, startNo + offset)
+                    }
                 }
-                val current = items.getOrNull(index) ?: return@launch
-                if (current.file.id != item.file.id) return@launch
-                items[index] = applyOutputNames(
+                val current = items[currentIndex]
+                val ordered = eps.map { it.file }
+                items[currentIndex] = applyOutputNames(
                     current.copy(
                         title = title.trim(),
                         year = year.trim(),
@@ -1435,9 +1455,10 @@ fun OrganizeScreen(
                         episodes = eps,
                         innerVideos = ordered,
                     ),
-                    config,
+                    sourceConfig,
                 )
-                toast = "已读到 ${eps.size} 集，按第 $seasonNo 季第 $startNo 集起编号"
+                val orderSource = if (loaded.isNotEmpty()) "识别集号顺序" else "文件名顺序"
+                toast = "已读到 ${eps.size} 个视频，按$orderSource从第 $seasonNo 季第 $startNo 集起编号"
             }
             return
         }
@@ -4324,9 +4345,10 @@ private fun OrganizeEditSheet(
     var title by remember(item.file.id) { mutableStateOf(item.title.ifBlank { parsed.first }) }
     var year by remember(item.file.id) { mutableStateOf(item.year.ifBlank { parsed.second }) }
     var tmdbId by remember(item.file.id) { mutableStateOf(item.tmdbId.takeIf { it > 0 }?.toString().orEmpty()) }
-    var season by remember(item.file.id) { mutableStateOf(item.episodes.firstOrNull()?.season?.toString() ?: "1") }
-    var startEpisode by remember(item.file.id) { mutableStateOf(item.episodes.firstOrNull()?.episode?.toString() ?: "1") }
+    var season by remember(item.file.id) { mutableStateOf(item.episodes.firstOrNull()?.season?.toString().orEmpty()) }
+    var startEpisode by remember(item.file.id) { mutableStateOf(item.episodes.firstOrNull()?.episode?.toString().orEmpty()) }
     val hasEpisodes = item.episodes.isNotEmpty()
+    val canEditEpisodes = hasEpisodes || item.file.isFolder
     val canSave = title.isNotBlank() &&
         (tmdbId.isBlank() || tmdbId.toIntOrNull() != null) &&
         (!hasEpisodes || ((season.toIntOrNull() ?: 0) > 0 && (startEpisode.toIntOrNull() ?: 0) > 0))
@@ -4369,7 +4391,7 @@ private fun OrganizeEditSheet(
         Text("TMDB 编号", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         Spacer(Modifier.height(6.dp))
         OrganizeTextField(tmdbId, { tmdbId = it.filter(Char::isDigit) }, "留空则不按 TMDB 命名", KeyboardType.Number)
-        if (hasEpisodes) {
+        if (canEditEpisodes) {
             Spacer(Modifier.height(Space.md))
             Text("季号 / 起始集", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             Spacer(Modifier.height(6.dp))
@@ -4379,7 +4401,11 @@ private fun OrganizeEditSheet(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "保存后按当前顺序重排 ${item.episodes.size} 集：S${season.padStart(2, '0')}E${startEpisode.padStart(2, '0')} 起",
+                if (hasEpisodes) {
+                    "保存后按当前顺序重排 ${item.episodes.size} 集：S${season.padStart(2, '0')}E${startEpisode.padStart(2, '0')} 起"
+                } else {
+                    "文件夹尚未识别集数；填写季号或起始集后，保存时会尝试读取视频。留空则只修改标题信息。"
+                },
                 fontSize = FontSize.caption,
                 color = MiuixTheme.colorScheme.onSurfaceVariantActions,
             )

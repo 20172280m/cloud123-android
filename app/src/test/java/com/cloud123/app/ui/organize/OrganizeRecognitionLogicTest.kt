@@ -53,6 +53,7 @@ class OrganizeRecognitionLogicTest {
         assertTrue(looksLikeTv("Fumetsu no Anata S3 [05].mkv"))
         assertTrue(looksLikeTv("第三季"))
         assertTrue(hasExactOrganizeTitleMatch("Fumetsu no Anata", listOf("Fumetsu no Anata e")))
+        assertFalse(hasExactOrganizeTitleMatch("Alien", listOf("Aliens")))
         assertFalse(hasExactOrganizeTitleMatch("进击的巨人2", listOf("进击的巨人")))
     }
 

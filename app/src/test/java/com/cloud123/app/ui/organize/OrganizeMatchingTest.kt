@@ -143,6 +143,14 @@ class OrganizeMatchingTest {
     }
 
     @Test
+    fun emptyFolderEpisodeFieldsDoNotImplyManualTvSelectionUntilEdited() {
+        assertFalse(shouldReloadManualFolderEpisodes(true, false, "", ""))
+        assertTrue(shouldReloadManualFolderEpisodes(true, false, "1", "1"))
+        assertFalse(shouldReloadManualFolderEpisodes(false, false, "1", "1"))
+        assertFalse(shouldReloadManualFolderEpisodes(true, true, "1", "1"))
+    }
+
+    @Test
     fun weakFileTitlesInheritParentTitleAndYear() {
         assertEquals("Show" to "2020", inheritOrganizeTitle("", "", "Show", "2020"))
         assertEquals("Show" to "2021", inheritOrganizeTitle("01", "2021", "Show", "2020"))

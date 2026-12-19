@@ -14,6 +14,13 @@ internal const val ORGANIZE_DIRECTORY_TITLE_THRESHOLD = 0.98
 internal fun isOrganizeScanGenerationCurrent(currentGeneration: Int, expectedGeneration: Int): Boolean =
     currentGeneration == expectedGeneration
 
+internal fun shouldReloadManualFolderEpisodes(
+    isFolder: Boolean,
+    hasEpisodes: Boolean,
+    seasonText: String,
+    startText: String,
+): Boolean = isFolder && !hasEpisodes && (seasonText.isNotBlank() || startText.isNotBlank())
+
 internal fun organizeSearchTypes(expectedType: String?, preferredType: String? = null): List<String> =
     when (expectedType) {
         "movie", "tv" -> listOfNotNull(expectedType)
@@ -45,10 +52,9 @@ internal fun hasExactOrganizeTitleMatch(query: String, titles: List<String>): Bo
         val normalizedTitle = normalize(title)
         normalizedTitle == normalizedQuery ||
             // 罗马字标题常带助词尾巴：文件名 Fumetsu no Anata，TMDB 别名
-            // Fumetsu no Anata e。只容忍标题多一个字母；查询多出数字/续集
-            // 后缀（如「进击的巨人2」对「进击的巨人」）仍不算精确，不自动勾选。
+            // Fumetsu no Anata e。仅容忍末尾补 e，不把 Alien 与 Aliens 当作同名。
             normalizedTitle.length == normalizedQuery.length + 1 &&
-            normalizedTitle.startsWith(normalizedQuery) && normalizedTitle.last().isLetter()
+            normalizedTitle.startsWith(normalizedQuery) && normalizedTitle.last() == 'e'
     }
 }
 

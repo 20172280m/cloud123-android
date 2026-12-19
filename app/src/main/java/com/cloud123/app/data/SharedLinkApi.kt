@@ -19,6 +19,7 @@ import kotlinx.serialization.json.put
 import okhttp3.Request
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.Locale
 
 /** 他人分享引用：shareKey 原样透传，提取码可空。 */
 data class SharedLinkRef(val shareKey: String, val sharePwd: String)
@@ -443,9 +444,8 @@ internal fun isDefinitiveShareLinkFailure(error: Throwable): Boolean =
 // 与 share-parser 仓库一致的分享码/提取码解析：不限域名，只认路径与裸码形态。
 private val SHARE_PATH = Regex("(?i)/(?:s|ps|123pan)/([A-Za-z0-9_-]{4,32})")
 private val SHARE_BARE = Regex("([A-Za-z0-9]{4,10}-[A-Za-z0-9]{3,10})")
-private val SHARE_PWD_QUERY = Regex(
-    "(?i)[?&#](?:pwd|password|passcode|code|secret|p)=([A-Za-z0-9]{1,8})",
-)
+private val SHARE_QUERY_PARAM = Regex("[?&#]([^=&#]+)=([^&#]*)")
+private val SHARE_PASSWORD_PARAM_NAMES = setOf("pwd", "password", "passcode", "code", "secret", "p", "提取码")
 private val SHARE_PWD_TEXT = Regex(
     "(?i)(?:提取码|提取密码|访问码|密码|pwd|password)\\s*[:：=]\\s*([A-Za-z0-9]{1,8})",
 )
@@ -456,12 +456,25 @@ private val SHARE_PWD_TEXT = Regex(
  * 提取码优先查询参数，其次正文标注。无分享码时返回 null。
  */
 fun parseSharedLink(text: String): SharedLinkRef? {
-    val key = SHARE_PATH.find(text)?.groupValues?.get(1)?.trim('/')
-        ?: SHARE_BARE.find(text)?.groupValues?.get(1)
+    val keyMatch = SHARE_PATH.find(text)
+        ?: SHARE_BARE.findAll(text).firstOrNull { match ->
+            val parts = match.groupValues[1].split('-', limit = 2)
+            parts.size == 2 && !(parts.all { part -> part.all(Char::isDigit) })
+        }
         ?: return null
-    val decoded = runCatching { URLDecoder.decode(text, Charsets.UTF_8.name()) }.getOrDefault(text)
-    val pwd = SHARE_PWD_QUERY.find(text)?.groupValues?.get(1)
-        ?: Regex("[?&#]提取码=([A-Za-z0-9]{1,8})").find(decoded)?.groupValues?.get(1)
+    val key = keyMatch.groupValues[1].trim('/')
+    // 提取码只认命中分享链接这一段里的参数，避免串到正文里其他链接的 code。
+    val segment = text.substring(keyMatch.range.first)
+        .takeWhile { !it.isWhitespace() && it !in "，。；、）】」』" }
+    val pwd = SHARE_QUERY_PARAM.findAll(segment).firstNotNullOfOrNull { match ->
+        val name = runCatching { URLDecoder.decode(match.groupValues[1], Charsets.UTF_8.name()) }
+            .getOrDefault(match.groupValues[1])
+            .lowercase(Locale.ROOT)
+        if (name !in SHARE_PASSWORD_PARAM_NAMES) return@firstNotNullOfOrNull null
+        val value = runCatching { URLDecoder.decode(match.groupValues[2], Charsets.UTF_8.name()) }
+            .getOrDefault(match.groupValues[2])
+        value.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) }
+    }
         ?: SHARE_PWD_TEXT.find(text)?.groupValues?.get(1)
         ?: ""
     return SharedLinkRef(key, pwd)

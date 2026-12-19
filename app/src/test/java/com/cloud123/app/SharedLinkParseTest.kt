@@ -101,6 +101,9 @@ class SharedLinkParseTest {
             "https://www.123pan.com/s/abc123?%E6%8F%90%E5%8F%96%E7%A0%81=%61%62%63%64&other=ignored",
         )
         assertEquals("abcd", ref?.sharePwd)
+
+        val encodedPwd = parseSharedLink("https://www.123pan.com/s/abc123?pwd=%61%62%63%64")
+        assertEquals("abcd", encodedPwd?.sharePwd)
     }
 
     @Test
@@ -120,6 +123,7 @@ class SharedLinkParseTest {
         // 不限域名：任意域名的 /s/<code> 都解析；无分享路径/裸码才返回 null。
         assertEquals("abcd", parseSharedLink("https://evil123pan.com/s/abcd")?.shareKey)
         assertNull(parseSharedLink("https://www.123pan.com/login"))
+        assertNull(parseSharedLink("2024-2025"))
         assertNull(parseSharedLink("ab"))
         assertNull(parseSharedLink(""))
     }
