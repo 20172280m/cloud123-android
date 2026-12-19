@@ -19,7 +19,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Undo
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.CardDefaults
-import androidx.compose.ui.state.ToggleableState
 import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.preference.CheckboxPreference
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
@@ -33,7 +32,6 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -44,6 +42,7 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.PageScaffold
 import androidx.activity.compose.BackHandler
@@ -2202,8 +2201,8 @@ fun OrganizeScreen(
                                             Text("后缀清理预览 · ${extras.discarded.size} 个文件", color = MiuixTheme.colorScheme.onSurface, fontSize = FontSize.body)
                                             Text("默认不清理。仅确认后移入回收站，保留还原记录；此清单独立于媒体勾选。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = FontSize.caption)
                                         }
-                                        Checkbox(
-                                            state = ToggleableState(cleanDiscarded),
+                                        SelectionCheck(
+                                            selected = cleanDiscarded,
                                             enabled = !scanning && !executing,
                                             onClick = { cleanDiscarded = !cleanDiscarded },
                                         )
@@ -4881,8 +4880,8 @@ private fun OrganizeChip(text: String, color: Color, background: Color) {
 
 @Composable
 private fun OrganizeSelectDot(checked: Boolean, enabled: Boolean, onToggle: () -> Unit) {
-    Checkbox(
-        state = ToggleableState(checked),
+    SelectionCheck(
+        selected = checked,
         onClick = { onToggle() },
         enabled = enabled,
         modifier = Modifier.size(44.dp),
@@ -4977,8 +4976,8 @@ private fun PosterCard(item: OrganizeCandidate, onToggle: () -> Unit) {
                 )
             }
             if (item.selected && matched) {
-                Checkbox(
-                    state = ToggleableState(item.selected),
+                SelectionCheck(
+                    selected = item.selected,
                     onClick = { onToggle() },
                     modifier = Modifier.align(Alignment.TopStart).padding(Space.xs),
                 )
@@ -5636,8 +5635,8 @@ private fun RestorePosterCell(
                 )
             }
             if (selecting) {
-                Checkbox(
-                    state = ToggleableState(selected),
+                SelectionCheck(
+                    selected = selected,
                     onClick = { onClick() },
                     modifier = Modifier.align(Alignment.TopStart).padding(Space.xs),
                 )

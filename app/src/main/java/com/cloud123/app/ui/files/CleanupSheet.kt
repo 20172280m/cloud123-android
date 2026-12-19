@@ -27,11 +27,10 @@ import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
-import androidx.compose.ui.state.ToggleableState
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.cloud123.app.ui.components.SelectionCheck
 
 /** 文件清理：扫描当前目录（含子目录），勾选分类后移入回收站。 */
 @Composable
@@ -142,7 +141,7 @@ private fun CleanupRow(title: String, count: Int, size: Long, checked: Boolean, 
         modifier = Modifier.fillMaxWidth().padding(vertical = Space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(state = ToggleableState(checked && count > 0), onClick = { if (count > 0) onChange(!checked) })
+        SelectionCheck(checked && count > 0, onClick = { if (count > 0) onChange(!checked) })
         Column(modifier = Modifier.padding(start = Space.sm)) {
             Text(title, fontSize = FontSize.body, color = MiuixTheme.colorScheme.onSurface)
             Text(

@@ -6,10 +6,10 @@ import com.cloud123.app.data.FastlinkShareSelection
 import com.cloud123.app.data.ParsedFastlink
 import com.cloud123.app.data.SharedLinkInfo
 import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
 import top.yukonga.miuix.kmp.basic.BreadcrumbItem
-import androidx.compose.ui.state.ToggleableState
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.basic.TextField
@@ -25,7 +25,6 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.PaddingValues
@@ -808,7 +807,6 @@ private fun SharedFileRow(
         title = file.name,
         summary = if (file.isFolder) null else formatSharedSize(file.size),
         startAction = {
-            Checkbox(state = ToggleableState(checked), onClick = { onCheck() })
             Icon(
                 imageVector = if (file.isFolder) MiuixSymbols.folder else MiuixSymbols.file,
                 contentDescription = null,
@@ -816,6 +814,7 @@ private fun SharedFileRow(
                 tint = if (file.isFolder) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         },
+        endActions = { SelectionCheck(checked, onCheck) },
         onClick = { onOpen?.invoke() ?: onCheck() },
     )
 }

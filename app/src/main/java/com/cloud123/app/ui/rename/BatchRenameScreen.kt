@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import com.cloud123.app.ui.theme.MiuixSymbols
-import androidx.compose.ui.state.ToggleableState
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -17,7 +16,6 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Switch
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.graphics.Color
@@ -77,6 +75,7 @@ import com.cloud123.app.data.RenamePreview
 import com.cloud123.app.data.RenameRule
 import com.cloud123.app.data.RenameRuleType
 import com.cloud123.app.model.PanFile
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
@@ -458,7 +457,7 @@ private fun PreviewRow(
         modifier = Modifier.fillMaxWidth().padding(start = Space.xs, end = Space.md, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(state = ToggleableState(!skipped), onClick = { onToggleSkip() })
+        SelectionCheck(!skipped, onClick = { onToggleSkip() })
         Column(Modifier.weight(1f)) {
             Text(
                 preview.oldName,

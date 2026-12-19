@@ -37,7 +37,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.core.ApiException
@@ -60,6 +59,7 @@ import com.cloud123.app.data.community.replacedDeadLinkHashPrefixes
 import com.cloud123.app.data.community.shareKeyHash
 import com.cloud123.app.data.community.shouldClearDeadLink
 import com.cloud123.app.ui.components.PageScaffold
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
@@ -67,7 +67,6 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
@@ -324,8 +323,8 @@ fun CommunityScreen(
                 Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Checkbox(
-                    state = ToggleableState(deadLinkSharingEnabled),
+                SelectionCheck(
+                    selected = deadLinkSharingEnabled,
                     onClick = {
                         val enabled = !deadLinkSharingEnabled
                         CommunitySessionStore.setDeadLinkSharingEnabled(enabled)

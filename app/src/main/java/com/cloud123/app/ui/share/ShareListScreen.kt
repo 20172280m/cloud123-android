@@ -3,11 +3,9 @@ package com.cloud123.app.ui.share
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.activity.compose.BackHandler
 import com.cloud123.app.ui.theme.MiuixSymbols
-import androidx.compose.ui.state.ToggleableState
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Button
@@ -79,6 +77,7 @@ import com.cloud123.app.data.ShareExport
 import com.cloud123.app.data.ShareRecord
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.components.FileTypeIcon
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
@@ -515,10 +514,6 @@ private fun ShareListRow(
             modifier = Modifier.fillMaxWidth().padding(vertical = Space.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selecting) {
-                Checkbox(state = ToggleableState(selected), onClick = { onClick() })
-                Spacer(Modifier.width(Space.sm))
-            }
             FileTypeIcon(file = shareFile(record), size = 44.dp)
             Spacer(Modifier.width(Space.sm))
             Column(Modifier.weight(1f)) {
@@ -547,7 +542,9 @@ private fun ShareListRow(
                     )
                 }
             }
-            if (!selecting) {
+            if (selecting) {
+                SelectionCheck(selected, onClick = { onClick() })
+            } else {
                 Icon(
                     MiuixSymbols.chevronForward,
                     contentDescription = null,

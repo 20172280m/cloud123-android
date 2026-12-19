@@ -12,9 +12,7 @@ import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
 import top.yukonga.miuix.kmp.basic.BreadcrumbItem
 import top.yukonga.miuix.kmp.basic.CardDefaults
-import androidx.compose.ui.state.ToggleableState
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.FloatingToolbar
@@ -1640,8 +1638,8 @@ private fun FileTile(
                     FileCoverVisual(file = file, iconSize = iconSize, folderWidth = folderWidth)
                 }
                 if (selectionMode) {
-                    Checkbox(
-                        state = ToggleableState(selected),
+                    SelectionCheck(
+                        selected = selected,
                         onClick = { onClick() },
                         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
                     )

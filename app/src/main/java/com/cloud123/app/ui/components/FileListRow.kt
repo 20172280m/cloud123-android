@@ -116,8 +116,13 @@ fun FileListRow(
 /** 圆形多选框：选中主色实心 + 对勾，未选中描边空心。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SelectionCheck(selected: Boolean, onClick: () -> Unit) {
-    Box(Modifier.size(Control.touch), contentAlignment = Alignment.Center) {
-        Checkbox(state = ToggleableState(selected), onClick = onClick)
+fun SelectionCheck(
+    selected: Boolean,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier.size(Control.touch), contentAlignment = Alignment.Center) {
+        Checkbox(state = ToggleableState(selected), onClick = onClick, enabled = enabled)
     }
 }

@@ -3,12 +3,10 @@ package com.cloud123.app.ui.library
 import androidx.activity.compose.BackHandler
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
-import androidx.compose.ui.state.ToggleableState
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.Checkbox
 import com.cloud123.app.ui.components.CloudSearch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
@@ -99,6 +97,7 @@ import com.cloud123.app.data.recentFavorites
 import com.cloud123.app.data.sortFavorites
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.components.FileTypeIcon
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
@@ -604,10 +603,6 @@ private fun FavoriteRow(
             modifier = Modifier.fillMaxWidth().padding(start = Space.md, end = 2.dp, top = Space.xs, bottom = Space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selectionMode) {
-                Checkbox(state = ToggleableState(selected), onClick = { onOpen() })
-                Spacer(Modifier.width(Space.sm))
-            }
             FileTypeIcon(file = file, size = 44.dp)
             Spacer(Modifier.width(Space.sm))
             Column(Modifier.weight(1f)) {
@@ -633,7 +628,9 @@ private fun FavoriteRow(
                     Text(item.note, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (!selectionMode) {
+            if (selectionMode) {
+                SelectionCheck(selected, onClick = { onOpen() })
+            } else {
                 Box {
                     IconButton(onClick = onMenu) {
                         Icon(MiuixSymbols.more, "更多操作", tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.size(20.dp))
