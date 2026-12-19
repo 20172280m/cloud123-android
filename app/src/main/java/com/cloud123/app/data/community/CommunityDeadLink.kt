@@ -135,10 +135,10 @@ object CommunityDeadLinkApi {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val client by lazy {
         Http.client.newBuilder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .writeTimeout(3, TimeUnit.SECONDS)
-            .callTimeout(3, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
             .build()
     }
 
@@ -149,7 +149,7 @@ object CommunityDeadLinkApi {
         catch (_: Exception) { return emptyList() }
         if (validated.isEmpty()) return emptyList()
         val payload = buildJsonObject { put("tids", JsonArray(validated.map { kotlinx.serialization.json.JsonPrimitive(it) })) }
-        val response = post("/v1/status", payload) ?: return emptyList()
+        val response = post("/v1/status", payload) ?: post("/v1/status", payload) ?: return emptyList()
         return parseCommunityDeadLinkStatuses(response.toString(), validated.toSet())
     }
 
