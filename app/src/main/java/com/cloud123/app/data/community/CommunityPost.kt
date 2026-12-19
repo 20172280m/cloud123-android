@@ -8,6 +8,15 @@ internal enum class CommunityMediaType(val fid: Int, val forumLabel: String) {
     ANIME(37, "动漫"),
 }
 
+internal fun communityMediaType(kind: String, genreIds: String): CommunityMediaType {
+    val ids = genreIds.split(',').mapNotNull { it.trim().toIntOrNull() }
+    return when {
+        16 in ids -> CommunityMediaType.ANIME
+        kind.equals("tv", ignoreCase = true) -> CommunityMediaType.TV
+        else -> CommunityMediaType.MOVIE
+    }
+}
+
 internal data class CommunityPostMetadata(
     val title: String = "",
     val year: String = "",

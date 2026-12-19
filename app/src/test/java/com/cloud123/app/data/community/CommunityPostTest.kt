@@ -5,6 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CommunityPostTest {
+    @Test fun mediaTypeUsesAnimationGenreBeforeTvOrMovieKind() {
+        assertEquals(CommunityMediaType.ANIME, communityMediaType("tv", "10759, 16"))
+        assertEquals(CommunityMediaType.ANIME, communityMediaType("movie", "16"))
+        assertEquals(CommunityMediaType.TV, communityMediaType("tv", "18,10765"))
+        assertEquals(CommunityMediaType.MOVIE, communityMediaType("", "18"))
+    }
+
     @Test fun threadCreateFormIncludesFixedFieldsAndRepeatedTagIds() {
         assertEquals(
             listOf(
