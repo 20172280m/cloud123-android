@@ -1399,6 +1399,49 @@ fun OrganizeScreen(
         val cleanId = tmdbId.toIntOrNull() ?: 0
         val seasonNo = seasonText.toIntOrNull()?.coerceIn(1, 99) ?: 1
         val startNo = startText.toIntOrNull()?.coerceIn(1, 999) ?: 1
+        // 识别时没取到分集（例如季目录没认出来）时，手动填季号/起始集要能救回来：
+        // 重新递归读这个文件夹里的视频，按识别集号排序后从起始集依次编号。
+        if (item.episodes.isEmpty() && item.file.isFolder &&
+            (seasonText.isNotBlank() || startText.isNotBlank())
+        ) {
+            scope.launch {
+                val loaded = organizeAttempt { loadEpisodes(item.file.id, item.file.name, config) }
+                    .getOrDefault(emptyList())
+                val videos = if (loaded.isNotEmpty()) loaded.map { it.file }
+                    else organizeAttempt { loadFolderVideos(item.file.id, item.file.name, config) }
+                        .getOrDefault(emptyList())
+                if (videos.isEmpty()) {
+                    toast = "这个文件夹里没找到视频文件"
+                    return@launch
+                }
+                val ordered = if (loaded.isNotEmpty()) {
+                    loaded.sortedWith(compareBy({ it.season }, { it.episode }, { it.file.name }))
+                        .map { it.file }
+                } else videos.sortedBy { it.name }
+                val eps = ordered.mapIndexed { offset, file ->
+                    OrganizeEpisode(file, seasonNo, startNo + offset)
+                }
+                val current = items.getOrNull(index) ?: return@launch
+                if (current.file.id != item.file.id) return@launch
+                items[index] = applyOutputNames(
+                    current.copy(
+                        title = title.trim(),
+                        year = year.trim(),
+                        tmdbId = cleanId,
+                        mediaType = "tv",
+                        score = if (cleanId > 0) 1.0 else current.score,
+                        status = "手动修改",
+                        selected = cleanId > 0,
+                        needsConfirmation = false,
+                        episodes = eps,
+                        innerVideos = ordered,
+                    ),
+                    config,
+                )
+                toast = "已读到 ${eps.size} 集，按第 $seasonNo 季第 $startNo 集起编号"
+            }
+            return
+        }
         // 只改标题 / 年份时保留识别出的多季结构；只有季号或起始集被改动才整体重排。
         val first = item.episodes.firstOrNull()
         val episodeNumberChanged = first != null &&
@@ -6322,6 +6365,28 @@ private suspend fun loadEpisodes(
             }
         }
     return output.sortedWith(compareBy({ it.season }, { it.episode }))
+}
+
+/** 手动补救时递归收集文件夹里的全部视频（不要求文件名带集号标记）。 */
+private suspend fun loadFolderVideos(
+    folderId: String,
+    folderName: String,
+    config: OrganizePrefs.Config,
+): List<PanFile> {
+    val output = mutableListOf<PanFile>()
+    val directories = mutableSetOf<String>()
+    suspend fun walk(id: String, depth: Int, names: List<String>) {
+        require(depth <= 32 && directories.add(id) && directories.size <= 10_000) { "目录层级超过上限" }
+        listAllFiles(id).forEach { file ->
+            if (file.trashed || file.isSystem || file.name.startsWith(".") ||
+                com.cloud123.app.data.OrganizeScanPolicy.excluded(file.name, names, config) ||
+                com.cloud123.app.data.OrganizeScanPolicy.sample(file.name, names)) return@forEach
+            if (!file.isFolder && isVideoFile(file.name)) output += file
+            if (file.isFolder) walk(file.id, depth + 1, names + file.name)
+        }
+    }
+    walk(folderId, 0, listOf(folderName))
+    return output
 }
 
 internal fun seasonOfFolder(name: String): Int? =
