@@ -200,9 +200,9 @@ internal fun communityGenerateTitle(
     }
     val source = videoInfo.source.lowercase(java.util.Locale.ROOT)
     when {
-        "blu" in source || "bd" in source -> add("BluRay")
-        "remux" in source -> add("REMUX")
         "web" in source -> add("WEB-DL")
+        "remux" in source -> add("REMUX")
+        "blu" in source || "bd" in source -> add("BluRay")
         "hdtv" in source -> add("HDTV")
     }
     communityHdrLabel(videoInfo).takeIf { it.isNotBlank() }?.let(::add)
