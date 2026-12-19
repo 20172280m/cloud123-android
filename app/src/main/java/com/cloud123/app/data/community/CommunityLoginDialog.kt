@@ -376,8 +376,12 @@ fun CommunityLoginDialog(
                                     COMMUNITY_FORM_NAVIGATION_GUARD_SCRIPT,
                                     CommunitySite.domains.flatMap { listOf("https://$it/*", "https://www.$it/*") }.toSet(),
                                 )
+                                loadUrl("${CommunitySite.baseUrl(domain)}/?user-login.htm")
+                            } else {
+                                loading = false
+                                pageLoadFailed = true
+                                hint = "系统 WebView 版本过旧，请更新 Android System WebView 后再登录"
                             }
-                            loadUrl("${CommunitySite.baseUrl(domain)}/?user-login.htm")
                         }
                     },
                     update = { webView = it },
