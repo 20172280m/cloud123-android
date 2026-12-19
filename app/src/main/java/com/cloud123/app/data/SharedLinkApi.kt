@@ -465,7 +465,10 @@ private fun shareKeyInUrl(url: MatchResult): String? = SHARE_PATH.find(url.value
 private fun isPlausibleBareShareCode(match: MatchResult, text: String): Boolean {
     val code = match.groupValues[1]
     val hasNumber = code.any(Char::isDigit)
-    val hasMixedCase = code.any(Char::isUpperCase) && code.any(Char::isLowerCase)
+    val sides = code.split('-', limit = 2)
+    val hasMixedCase = sides.size == 2 && sides.all { side ->
+        side.any(Char::isUpperCase) && side.any(Char::isLowerCase)
+    }
     val before = text.substring((match.range.first - 40).coerceAtLeast(0), match.range.first)
     val after = text.substring(match.range.last + 1, (match.range.last + 1 + 40).coerceAtMost(text.length))
     if (SHARE_BARE_PREFIX_CONTEXT.containsMatchIn(before)) return true
