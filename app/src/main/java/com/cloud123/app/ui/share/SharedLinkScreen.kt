@@ -166,7 +166,19 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
         error = ""
         scope.launch {
             runCatching { AppGraph.sharedLinks.listAll(target, parentId) }
-                .onSuccess { if (version == requestVersion) files = it }
+                .onSuccess {
+                    if (version == requestVersion) {
+                        files = it
+                        // 社区帖子的分享能打开但根目录是空的，资源等于没了，按失效上报。
+                        if (it.isEmpty() && shouldReportDeadLinkFromDirectory(parentId)) {
+                            communityTid?.let { tid ->
+                                scope.launch {
+                                    CommunityDeadLinkApi.reportDead(tid, target.shareKey, DeadLinkErrorType.DELETED)
+                                }
+                            }
+                        }
+                    }
+                }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     if (version != requestVersion) return@onFailure
