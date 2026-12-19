@@ -6261,7 +6261,7 @@ internal data class ScoredMatch(
 )
 
 internal fun looksLikeTv(name: String): Boolean =
-    Regex("(?i)(s\\d{1,2}\\s*e\\d{1,2}|s\\d{1,2}(?:[ ._-\\[]|$)|season\\s*\\d|第\\s*(?:\\d+|[一二三四五六七八九十]+)\\s*季)")
+    Regex("(?i)(s\\d{1,2}\\s*e\\d{1,2}|s\\d{1,2}(?:[ ._\\[-]|$)|season\\s*\\d|第\\s*(?:\\d+|[一二三四五六七八九十]+)\\s*季)")
         .containsMatchIn(name)
 
 internal fun looksLikeAnime(name: String): Boolean =
