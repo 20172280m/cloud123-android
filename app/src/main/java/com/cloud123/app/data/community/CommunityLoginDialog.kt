@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -13,12 +14,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
@@ -28,9 +30,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.launch
@@ -79,10 +83,28 @@ fun CommunityLoginDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    // 与臻影登录一致：全屏弹窗，键盘弹出时页面上移，不用小窗挤网页。
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = true,
+        ),
+    ) {
+        val dialogView = LocalView.current
+        val window = (dialogView.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            window?.setLayout(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+            )
+        }
         Column(
-            Modifier.fillMaxWidth().height(660.dp).clip(RoundedCornerShape(24.dp))
-                .background(MiuixTheme.colorScheme.surface).padding(14.dp),
+            Modifier.fillMaxSize()
+                .background(MiuixTheme.colorScheme.surface).imePadding().padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -96,8 +118,17 @@ fun CommunityLoginDialog(
                     CookieManager.getInstance().setAcceptCookie(true)
                     WebView(viewContext).apply {
                         webView = this
+                        isFocusable = true
+                        isFocusableInTouchMode = true
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        // 与臻影一致按手机宽度排版；不设宽视口时社区登录页会按
+                        // 桌面宽度排，左侧装饰图占满、登录表单被挤到看不见。
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = false
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
                         settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
@@ -115,6 +146,9 @@ fun CommunityLoginDialog(
                             }
                             override fun onPageFinished(view: WebView, url: String?) {
                                 super.onPageFinished(view, url)
+                                // 登录页左侧是装饰图、右侧才是表单，手机上把装饰图
+                                // 藏掉、表单撑满并滚到表单处，和臻影修弹窗同理。
+                                view.evaluateJavascript(LOGIN_PAGE_FIX_SCRIPT, null)
                                 CookieManager.getInstance().flush()
                                 handler.postDelayed({ verifyCookies() }, 350)
                             }
@@ -146,3 +180,11 @@ fun CommunityLoginDialog(
         }
     }
 }
+
+private const val LOGIN_PAGE_FIX_SCRIPT =
+    "(function(){var f=document.getElementById('form');if(!f)return false;" +
+        "var card=f.closest('.card');if(card){card.style.width='100%';card.style.margin='0';}" +
+        "document.querySelectorAll('.background,.login-card-right-bg').forEach(function(e){e.style.display='none';});" +
+        "var right=document.querySelector('.login-card-right');" +
+        "if(right){right.style.flex='0 0 100%';right.style.maxWidth='100%';right.style.width='100%';}" +
+        "setTimeout(function(){f.scrollIntoView({block:'start'});},300);return true;})()"
