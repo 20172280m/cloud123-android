@@ -89,7 +89,7 @@ class CommunityPostTest {
         val html = communityThreadMessageHtml("<p>剧情</p>", "https://example.com/a?x=1&y=2")
         assertTrue(html.contains("[ttreply]"))
         assertTrue(html.contains("[/ttreply]"))
-        assertTrue(html.contains("href=\"https://example.com/a?x=1&amp;y=2\""))
+        assertTrue(html.contains("[ttreply] https://example.com/a?x=1&y=2 [/ttreply]"))
         assertEquals("正文", communityThreadMessageHtml("正文", ""))
     }
 

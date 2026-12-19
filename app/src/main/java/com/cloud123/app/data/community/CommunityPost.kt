@@ -403,6 +403,6 @@ internal fun communityThreadMessageHtml(messageHtml: String, shareUrl: String): 
     require(url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
         "分享链接必须以 http:// 或 https:// 开头"
     }
-    val escapedUrl = url.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+    val escapedUrl = url.replace("<", "").replace(">", "").replace("\"", "")
     return "$messageHtml\n<p>[ttreply] $escapedUrl [/ttreply]</p>"
 }
