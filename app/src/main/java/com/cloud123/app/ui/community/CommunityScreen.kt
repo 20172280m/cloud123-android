@@ -40,6 +40,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.IconButton
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.data.parseSharedLink
 import com.cloud123.app.data.community.CommunityApi
@@ -299,28 +301,6 @@ fun CommunityScreen(
                     Icon(MiuixSymbols.settings, "社区设置", Modifier.size(23.dp))
                 }
             }
-            if (loggedIn) {
-                top.yukonga.miuix.kmp.basic.TextButton(
-                    text = "退出社区",
-                    onClick = {
-                        if (transferBusy) return@TextButton
-                        CommunitySessionStore.clear(domain)
-                        credentials = null
-                        loggedIn = false
-                    },
-                    colors = ButtonDefaults.textButtonColors(),
-                    insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    minWidth = 0.dp,
-                )
-            } else {
-                top.yukonga.miuix.kmp.basic.TextButton(
-                    text = "社区登录",
-                    onClick = { if (!transferBusy) loginOpen = true },
-                    colors = ButtonDefaults.textButtonColors(),
-                    insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    minWidth = 0.dp,
-                )
-            }
         },
     ) {
         if (post == null) {
@@ -382,35 +362,42 @@ fun CommunityScreen(
                             )
                         }
                     }
+                    Text(
+                        "社区账号",
+                        Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    Button(
+                        onClick = {
+                            if (transferBusy) return@Button
+                            if (loggedIn) {
+                                CommunitySessionStore.clear(domain)
+                                credentials = null
+                                loggedIn = false
+                            } else {
+                                loginOpen = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
+                    ) { Text(if (loggedIn) "退出社区" else "社区登录") }
                 }
             } else {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(Radius.sm))
-                            .background(MiuixTheme.colorScheme.surface).padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (query.isEmpty()) Text("搜索社区帖子", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        BasicTextField(
-                            value = query,
-                            onValueChange = {
-                                query = it
-                                onQueryChanged(it)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 16.sp),
-                            cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { search() }),
-                        )
-                    }
-                    Button(onClick = ::search, enabled = !searching) { Text("搜索") }
-                }
+                TextField(
+                    value = query,
+                    onValueChange = {
+                        query = it
+                        onQueryChanged(it)
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
+                    singleLine = true,
+                    trailingIcon = { IconButton(onClick = ::search) { Icon(MiuixSymbols.search, "搜索") } },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { search() }),
+                    label = "搜索社区帖子",
+                    useLabelAsPlaceholder = false,
+                )
                 when {
                     searching -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     error.isNotBlank() -> Text(error, Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm), color = MiuixTheme.colorScheme.error)
