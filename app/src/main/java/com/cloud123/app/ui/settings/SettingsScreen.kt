@@ -1,6 +1,7 @@
 package com.cloud123.app.ui.settings
 
 import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.LogoutDialog
 import com.cloud123.app.ui.components.PreferenceGroup
 import com.cloud123.app.ui.components.PreferenceEntry
 import com.cloud123.app.ui.components.PreferenceIcon
@@ -348,55 +349,6 @@ internal fun SettingsContent(
 
         if (toast.isNotEmpty()) {
             PageMessage(toast, Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp))
-        }
-    }
-}
-
-@Composable
-internal fun LogoutDialog(
-    onDismiss: () -> Unit,
-    onLogout: () -> Unit,
-) {
-    OverlayDialog(
-        show = true,
-        title = "退出登录",
-        onDismissRequest = onDismiss,
-    ) {
-        LogoutContent(
-            onDismiss = onDismiss,
-            onLogout = onLogout,
-        )
-    }
-}
-
-@Composable
-internal fun LogoutContent(
-    onDismiss: () -> Unit,
-    onLogout: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-            Text("退出将清除当前账号的上传和下载记录及未完成的断点。已保存的文件会保留。")
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(1f)) {
-                TextButton(modifier = Modifier.fillMaxWidth(), 
-                    text = "取消",
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.textButtonColors(),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    minWidth = 0.dp,
-                )
-            }
-            Box(Modifier.weight(1f)) {
-                TextButton(modifier = Modifier.fillMaxWidth(), 
-                    text = "退出登录",
-                    onClick = { onDismiss(); onLogout() },
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    minWidth = 0.dp,
-                )
-            }
         }
     }
 }

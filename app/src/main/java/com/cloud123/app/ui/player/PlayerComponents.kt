@@ -229,7 +229,7 @@ fun PlayerControlBar(
             val stacked = maxWidth < controlsWidth + (if (wideText) 32.dp else 0.dp)
             val transport: @Composable () -> Unit = {
                 ControlIcon(
-                    icon = MiuixSymbols.back,
+                    icon = MiuixSymbols.jumpPrevious,
                     label = "上一集",
                     enabled = episodeIndex > 0,
                 ) { onStepEpisode(-1) }
@@ -242,7 +242,7 @@ fun PlayerControlBar(
                     )
                 }
                 ControlIcon(
-                    icon = MiuixSymbols.forward,
+                    icon = MiuixSymbols.jumpNext,
                     label = "下一集",
                     enabled = episodeIndex >= 0 && episodeIndex + 1 < episodes.size,
                 ) { onStepEpisode(1) }
