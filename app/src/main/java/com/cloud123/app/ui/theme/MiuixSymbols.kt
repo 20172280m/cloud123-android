@@ -265,6 +265,61 @@ internal object MiuixSymbols {
             }
         }.build()
     }
+    val pictureInPicture by lazy {
+        ImageVector.Builder("PictureInPicture", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(19f, 5f)
+                horizontalLineTo(5f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 3f, 7f)
+                verticalLineTo(17f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 5f, 19f)
+                horizontalLineTo(11.5f)
+                moveTo(19f, 5f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 21f, 7f)
+                verticalLineTo(11.5f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(13.5f, 13f)
+                horizontalLineTo(20.5f)
+                arcTo(1.2f, 1.2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 21.7f, 14.2f)
+                verticalLineTo(18.3f)
+                arcTo(1.2f, 1.2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 20.5f, 19.5f)
+                horizontalLineTo(13.5f)
+                arcTo(1.2f, 1.2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12.3f, 18.3f)
+                verticalLineTo(14.2f)
+                arcTo(1.2f, 1.2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 13.5f, 13f)
+                close()
+            }
+        }.build()
+    }
+    val seekBackCircle by lazy {
+        ImageVector.Builder("SeekBackCircle", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.75f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(9.2f, 4.6f)
+                lineTo(12.0f, 2.2f)
+                moveTo(9.2f, 4.6f)
+                lineTo(12.0f, 7.0f)
+            }
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.75f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(9.8f, 4.6f)
+                arcTo(8.5f, 8.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 3.6f, 13.0f)
+            }
+        }.build()
+    }
+    val seekForwardCircle by lazy {
+        ImageVector.Builder("SeekForwardCircle", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.75f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(14.8f, 4.6f)
+                lineTo(12.0f, 2.2f)
+                moveTo(14.8f, 4.6f)
+                lineTo(12.0f, 7.0f)
+            }
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.75f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(14.2f, 4.6f)
+                arcTo(8.5f, 8.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 20.4f, 13.0f)
+            }
+        }.build()
+    }
     val add by lazy { MiuixIcons.Symbol.Add.toImageVector() }
     val addFolder by lazy { MiuixIcons.Symbol.AddFolder.toImageVector() }
     val ai by lazy { MiuixIcons.Symbol.Ai.toImageVector() }

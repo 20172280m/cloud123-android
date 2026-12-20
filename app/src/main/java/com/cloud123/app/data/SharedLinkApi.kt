@@ -467,11 +467,29 @@ private val SHARE_HOST = Regex(
 )
 
 /**
- * 从任意文本解析 123 分享链接；提取码优先级：?pwd/p= > ?提取码= > 文案「提取码：」。
- * 无有效 123 域名或 key 时返回 null。
+ * 从任意文本解析 123 或光鸭分享链接；提取码优先级：?pwd/p/code= > ?提取码= > 文案「提取码：」。
  */
 fun parseSharedLink(text: String): SharedLinkRef? {
     com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(text)?.let { return it }
+    return parse123SharedLink(text)
+}
+
+fun detectSharedLinkProvider(text: String): com.cloud123.app.core.CloudProvider? = when {
+    com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(text) != null ->
+        com.cloud123.app.core.CloudProvider.GUANGYA
+    parse123SharedLink(text) != null ->
+        com.cloud123.app.core.CloudProvider.CLOUD123
+    else -> null
+}
+
+fun parseSharedLinkForProvider(text: String, provider: com.cloud123.app.core.CloudProvider): SharedLinkRef? = when (provider) {
+    com.cloud123.app.core.CloudProvider.GUANGYA ->
+        com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(text)
+    com.cloud123.app.core.CloudProvider.CLOUD123 ->
+        parse123SharedLink(text)
+}
+
+private fun parse123SharedLink(text: String): SharedLinkRef? {
     val match = SHARE_HOST.find(text) ?: return null
     val key = match.groupValues[1]
     val tail = match.groupValues[2]

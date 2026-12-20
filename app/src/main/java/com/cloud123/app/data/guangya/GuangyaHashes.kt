@@ -28,6 +28,40 @@ internal data class GuangyaFileHashes(
 internal object GuangyaHashes {
     private const val SAMPLE_SIZE = 20_480
     private const val FULL_CID_THRESHOLD = 61_440L
+    const val EMPTY_SHA1_HEX_UPPER = "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709"
+
+    fun cidRangesFor(fileSize: Long): List<LongRange> {
+        require(fileSize >= 0) { "文件大小无效：$fileSize" }
+        if (fileSize == 0L) return emptyList()
+        if (fileSize < FULL_CID_THRESHOLD) return listOf(0L until fileSize)
+        val s = SAMPLE_SIZE.toLong()
+        val midStart = fileSize / 3L
+        val tailStart = (fileSize - s).coerceAtLeast(0L)
+        return listOf(
+            0L until s,
+            midStart until (midStart + s),
+            tailStart until fileSize,
+        )
+    }
+
+    /** 基于区间采样字节计算光鸭 CID；与全流式 `calculate` 使用完全相同的采样窗口。 */
+    fun computeCidFromRanges(
+        fileSize: Long,
+        fetchRange: (start: Long, endInclusive: Long) -> ByteArray,
+    ): String {
+        val ranges = cidRangesFor(fileSize)
+        if (ranges.isEmpty()) return EMPTY_SHA1_HEX_UPPER
+        val digest = MessageDigest.getInstance("SHA-1")
+        for (range in ranges) {
+            val expectedLen = (range.last - range.first + 1).toInt()
+            val bytes = fetchRange(range.first, range.last)
+            require(bytes.size == expectedLen) {
+                "Range ${range.first}-${range.last} 返回字节数不匹配：期望 $expectedLen，实际 ${bytes.size}"
+            }
+            digest.update(bytes)
+        }
+        return digest.digest().toHexUpper()
+    }
 
     fun chunkSizeFor(fileSize: Long): Int = when {
         fileSize <= 128L * 1024 * 1024 -> 256 * 1024

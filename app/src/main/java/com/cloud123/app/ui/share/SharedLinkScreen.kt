@@ -1,11 +1,17 @@
 package com.cloud123.app.ui.share
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.data.FastlinkImportResult
 import com.cloud123.app.data.FastlinkImportStatus
 import com.cloud123.app.data.FastlinkShareSelection
 import com.cloud123.app.data.ParsedFastlink
 import com.cloud123.app.data.SharedLinkInfo
+import com.cloud123.app.data.detectSharedLinkProvider
+import com.cloud123.app.data.parseSharedLinkForProvider
+import com.cloud123.app.data.guangya.GuangyaFastTransferEntry
 import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.TopBarProviderSwitcher
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
 import top.yukonga.miuix.kmp.basic.BreadcrumbItem
@@ -101,9 +107,15 @@ private data class SelectedSharedFile(
  * 目录与转存参数对齐鸿蒙 SharedLinkPage / SharedLinkRepository。
  */
 @Composable
-fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
+fun SharedLinkScreen(
+    onClose: () -> Unit,
+    initialLink: String? = null,
+    onBeforeProviderSwitch: (CloudProvider) -> Unit = {},
+) {
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    var lastProvider by remember { mutableStateOf(activeProvider) }
     var input by remember { mutableStateOf("") }
     var ref by remember { mutableStateOf<SharedLinkRef?>(null) }
     var info by remember { mutableStateOf<com.cloud123.app.data.SharedLinkInfo?>(null) }
@@ -114,6 +126,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
     var loading by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var mismatchProvider by remember { mutableStateOf<CloudProvider?>(null) }
     var toast by remember { mutableStateOf("") }
     var searchMode by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -132,6 +145,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
     var generating by remember { mutableStateOf(false) }
     var generatedLink by remember { mutableStateOf("") }
     var generatedJson by remember { mutableStateOf("") }
+    var generatedIsGuangyaJson by remember { mutableStateOf(false) }
     var generatedFileCount by remember { mutableStateOf(0) }
     var generatedMissingEtag by remember { mutableStateOf(0) }
     var generatedUnavailableItems by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -142,7 +156,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
     var importProgress by remember { mutableStateOf("") }
     var importTargetFolderId by remember { mutableStateOf("0") }
     var pickerForImport by remember { mutableStateOf(false) }
-
+    var guangyaFastInput by remember { mutableStateOf("") }
     var requestVersion by remember { mutableStateOf(0) }
     var pickerVersion by remember { mutableStateOf(0) }
     fun load(target: SharedLinkRef, parentId: String) {
@@ -169,10 +183,21 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
         }
     }
 
-    fun openLink(text: String) {
-        val parsed = parseSharedLink(text)
+    fun openLink(text: String, provider: CloudProvider = AppGraph.provider.current) {
+        mismatchProvider = null
+        val detected = detectSharedLinkProvider(text)
+        if (detected != null && detected != provider) {
+            mismatchProvider = detected
+            error = "识别为${detected.displayName}分享链接，当前已选择${provider.displayName}"
+            return
+        }
+        val parsed = parseSharedLinkForProvider(text, provider)
         if (parsed == null) {
-            error = "未识别到 123 / 光鸭云盘分享链接"
+            error = if (provider == CloudProvider.GUANGYA) {
+                "未识别到光鸭分享链接（请粘贴 guangyapan.com/s/...）"
+            } else {
+                "未识别到 123 分享链接"
+            }
             return
         }
         val version = ++requestVersion
@@ -214,10 +239,42 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
         }
     }
 
+    LaunchedEffect(activeProvider) {
+        if (lastProvider != activeProvider) {
+            lastProvider = activeProvider
+            requestVersion++
+            ref = null
+            info = null
+            files = emptyList()
+            selected.clear()
+            pwdRequired = false
+            pwdInput = ""
+            error = ""
+            mismatchProvider = null
+            searchMode = false
+            searchQuery = ""
+            generatedLink = ""
+            generatedJson = ""
+            generatedUnavailableItems = emptyList()
+            importResult = null
+            parsedImport = null
+            importProgress = ""
+            saveOutcomeUnknown = false
+            crumbs.clear()
+            crumbs.add(Pair("0", "分享根目录"))
+        }
+    }
+
     LaunchedEffect(initialLink) {
         val link = initialLink?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         input = link
-        openLink(link)
+        val detected = detectSharedLinkProvider(link)
+        if (detected != null && detected != activeProvider && AppGraph.verifiedNamespace(detected) != null) {
+            com.cloud123.app.core.SharedLinkInbox.offer(link)
+            AppGraph.switchProvider(detected)
+        } else {
+            openLink(link, activeProvider)
+        }
     }
 
     fun enterSearch(query: String) {
@@ -334,9 +391,11 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
             toast = "当前目录没有可生成的分享内容"
             return
         }
+        val isGuangyaMode = activeProvider == CloudProvider.GUANGYA
         generating = true
         generatedLink = ""
         generatedJson = ""
+        generatedIsGuangyaJson = isGuangyaMode
         generatedUnavailableItems = emptyList()
         scope.launch {
             runCatching {
@@ -348,13 +407,35 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                     sharedLinks = AppGraph.sharedLinks,
                     ref = target,
                     selected = picks.map { FastlinkShareSelection(it.file, it.relativePath) },
+                    allowGcid40 = isGuangyaMode,
                 ) { scanned, name ->
                     toast = "正在读取分享校验信息 $scanned 项：$name"
                 }
-                val generated = if (collection.files.isEmpty()) null else AppGraph.fastlink.generateFromEntries(
-                    name = info?.shareName.orEmpty().ifBlank { "分享秒传" },
-                    entries = collection.files,
-                )
+                val generated = when {
+                    collection.files.isEmpty() -> null
+                    isGuangyaMode -> {
+                        val gyEntries = collection.files.map { entry ->
+                            val isGcid40 = entry.gcid.length == 40 || entry.etag.length == 40
+                            GuangyaFastTransferEntry(
+                                path = entry.path,
+                                size = entry.size,
+                                md5 = if (!isGcid40 && entry.etag.length == 32) entry.etag else "",
+                                gcid = entry.gcid.ifBlank { if (isGcid40) entry.etag.uppercase() else "" },
+                                cid = entry.cid,
+                            )
+                        }
+                        val gyJson = AppGraph.guangyaFastTransfer.buildExportJson(gyEntries)
+                        com.cloud123.app.data.FastlinkGeneratedData(
+                            link = gyJson,
+                            json = gyJson,
+                            fileCount = gyEntries.size,
+                        )
+                    }
+                    else -> AppGraph.fastlink.generateFromEntries(
+                        name = info?.shareName.orEmpty().ifBlank { "分享秒传" },
+                        entries = collection.files,
+                    )
+                }
                 generated to collection
             }.onSuccess { (generated, collection) ->
                 generatedLink = generated?.link.orEmpty()
@@ -362,10 +443,10 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                 generatedFileCount = collection.files.size
                 generatedMissingEtag = collection.missingEtag
                 generatedUnavailableItems = collection.unusablePaths.ifEmpty {
-                    if (generated == null) listOf("未找到可导出的文件；所选目录可能为空") else emptyList()
+                    if (generated == null) listOf("未找到可导出的文件；所选目录可能为空或缺少哈希") else emptyList()
                 }
-                toast = if (generated == null) "没有可靠 etag/size，无法生成秒传；请查看未导出文件清单"
-                    else if (collection.missingEtag > 0) "秒传已生成；${collection.missingEtag} 个文件缺少可靠 etag/size"
+                toast = if (generated == null) "没有可靠哈希/大小，无法生成秒传；请查看未导出文件清单"
+                    else if (collection.missingEtag > 0) "秒传已生成；${collection.missingEtag} 个文件缺少可靠校验值"
                     else "秒传已生成（${collection.files.size} 个文件）"
             }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -473,6 +554,7 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
 
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         SharedLinkContent(
+            activeProvider = activeProvider,
             input = input,
             hasLink = ref != null,
             crumbs = crumbs,
@@ -486,15 +568,30 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
             saving = saving,
             loading = loading,
             error = error,
+            mismatchProvider = mismatchProvider,
             saveOutcomeUnknown = saveOutcomeUnknown,
             generating = generating,
             importInput = importInput,
             importBusy = importing,
             importProgress = importProgress,
             importResult = importResult,
+            guangyaFastInput = guangyaFastInput,
+            onGuangyaFastInput = { guangyaFastInput = it },
+            onShowToast = { toast = it },
+            onSwitchMismatchProvider = { target ->
+                scope.launch {
+                    val savedText = input
+                    com.cloud123.app.core.SharedLinkInbox.offer(savedText)
+                    AppGraph.switchProvider(target)
+                }
+            },
+            onBeforeProviderSwitch = onBeforeProviderSwitch,
             onClose = onClose,
             onRefresh = { ref?.let { load(it, crumbs.last().first) } },
-            onInput = { input = it },
+            onInput = {
+                input = it
+                if (mismatchProvider != null) mismatchProvider = null
+            },
             onPaste = {
                 val text = clipboard.getText()?.text.orEmpty()
                 input = text
@@ -719,9 +816,18 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
 
         if (generatedLink.isNotEmpty() || generatedUnavailableItems.isNotEmpty()) {
             AppSheet(onDismiss = { generatedLink = ""; generatedJson = ""; generatedUnavailableItems = emptyList() }, scrollable = true) {
-                Text(if (generatedLink.isNotEmpty()) "分享秒传已生成" else "无法生成秒传", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                Text(
+                    when {
+                        generatedLink.isNotEmpty() && generatedIsGuangyaJson -> "光鸭秒传 JSON 已生成"
+                        generatedLink.isNotEmpty() -> "分享秒传已生成"
+                        else -> "无法生成秒传"
+                    },
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
                 Spacer(Modifier.height(Space.sm))
-                Text("${generatedFileCount} 个文件可生成；${generatedMissingEtag} 个缺少可靠 etag/size", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Text("${generatedFileCount} 个文件可生成；${generatedMissingEtag} 个缺少可靠校验值/大小", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 if (generatedUnavailableItems.isNotEmpty()) {
                     Spacer(Modifier.height(Space.xs))
                     Text("未导出项目：", fontSize = FontSize.caption, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
@@ -731,29 +837,47 @@ fun SharedLinkScreen(onClose: () -> Unit, initialLink: String? = null) {
                     if (generatedUnavailableItems.size > 20) Text("还有 ${generatedUnavailableItems.size - 20} 项未列出", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
                 if (generatedLink.isNotEmpty()) {
-                    Spacer(Modifier.height(Space.xs))
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(generatedLink, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface)
+                    if (!generatedIsGuangyaJson) {
+                        Spacer(Modifier.height(Space.xs))
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text(generatedLink, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface)
+                        }
                     }
                     Spacer(Modifier.height(Space.sm))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    Button(
-                        onClick = {
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(generatedLink))
-                            toast = "已复制秒传链接"
-                        },
-                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
-                        colors = ButtonDefaults.buttonColorsPrimary(),
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) { Text("复制链接", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onPrimary) }
-                    Button(
-                        onClick = {
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(generatedJson))
-                            toast = "已复制秒传 JSON"
-                        },
-                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) { Text("复制 JSON", fontSize = FontSize.body) }
+                        if (generatedIsGuangyaJson) {
+                            Button(
+                                onClick = {
+                                    guangyaFastInput = generatedJson
+                                    ref = null
+                                    generatedLink = ""
+                                    generatedJson = ""
+                                    generatedUnavailableItems = emptyList()
+                                    toast = "已填入光鸭秒传工具，请选择导入目录"
+                                },
+                                modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                                colors = ButtonDefaults.buttonColorsPrimary(),
+                                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) { Text("填入光鸭秒传", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onPrimary) }
+                        } else {
+                            Button(
+                                onClick = {
+                                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(generatedLink))
+                                    toast = "已复制秒传链接"
+                                },
+                                modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                                colors = ButtonDefaults.buttonColorsPrimary(),
+                                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) { Text("复制链接", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onPrimary) }
+                        }
+                        Button(
+                            onClick = {
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(generatedJson))
+                                toast = "已复制秒传 JSON"
+                            },
+                            modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) { Text("复制 JSON", fontSize = FontSize.body) }
                     }
                     Spacer(Modifier.height(Space.sm))
                     androidx.compose.foundation.text.selection.SelectionContainer {
@@ -815,6 +939,7 @@ private fun formatSharedSize(size: Long): String {
 
 @Composable
 internal fun SharedLinkContent(
+    activeProvider: CloudProvider = CloudProvider.CLOUD123,
     input: String,
     hasLink: Boolean,
     crumbs: List<Pair<String, String>>,
@@ -828,12 +953,18 @@ internal fun SharedLinkContent(
     saving: Boolean,
     loading: Boolean,
     error: String,
+    mismatchProvider: CloudProvider? = null,
     saveOutcomeUnknown: Boolean,
     generating: Boolean,
     importInput: String,
     importBusy: Boolean,
     importProgress: String,
     importResult: FastlinkImportResult?,
+    guangyaFastInput: String = "",
+    onGuangyaFastInput: (String) -> Unit = {},
+    onShowToast: (String) -> Unit = {},
+    onSwitchMismatchProvider: (CloudProvider) -> Unit = {},
+    onBeforeProviderSwitch: (CloudProvider) -> Unit = {},
     onClose: () -> Unit,
     onRefresh: () -> Unit,
     onInput: (String) -> Unit,
@@ -858,11 +989,13 @@ internal fun SharedLinkContent(
     onResetImport: () -> Unit,
 ) {
     PageScaffold(
-        title = "转存分享",
+        title = if (activeProvider == CloudProvider.GUANGYA) "光鸭分享与秒传" else "123 分享与秒传",
         scrollState = if (!hasLink) rememberScrollState() else null,
         onBack = onClose,
         actions = {
+            TopBarProviderSwitcher(onBeforeSwitch = onBeforeProviderSwitch)
             if (hasLink) {
+                Spacer(Modifier.width(Space.xs))
                 PageIconButton(onClick = onRefresh) {
                     Icon(MiuixSymbols.refresh, "刷新", Modifier.size(23.dp))
                 }
@@ -871,8 +1004,14 @@ internal fun SharedLinkContent(
     ) {
 
         if (!hasLink) {
+            val isGuangya = activeProvider == CloudProvider.GUANGYA
             Column(Modifier.padding(horizontal = Space.md, vertical = Space.sm)) {
-                Text("打开分享", fontSize = FontSize.sub, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                Text(
+                    if (isGuangya) "打开光鸭分享" else "打开 123 分享",
+                    fontSize = FontSize.sub,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
                 Spacer(Modifier.height(Space.xs))
                 Row(
                     modifier = Modifier
@@ -887,7 +1026,7 @@ internal fun SharedLinkContent(
                         value = input,
                         onValueChange = onInput,
                         modifier = Modifier.weight(1f),
-                        label = "粘贴 123 分享链接",
+                        label = if (isGuangya) "粘贴光鸭分享链接" else "粘贴 123 分享链接",
                         useLabelAsPlaceholder = true,
                         singleLine = true,
                         insideMargin = DpSize(12.dp, 10.dp),
@@ -909,70 +1048,92 @@ internal fun SharedLinkContent(
                 if (error.isNotEmpty()) {
                     Spacer(Modifier.height(Space.sm))
                     Text(error, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
+                    if (mismatchProvider != null) {
+                        Spacer(Modifier.height(Space.xxs))
+                        TextButton(
+                            text = "切换到${mismatchProvider.displayName}并打开",
+                            onClick = { onSwitchMismatchProvider(mismatchProvider) },
+                            colors = ButtonDefaults.textButtonColors(
+                                color = MiuixTheme.colorScheme.secondaryContainer,
+                                textColor = MiuixTheme.colorScheme.primary,
+                            ),
+                            insideMargin = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            minWidth = 0.dp,
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(Space.lg))
                 HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
                 Spacer(Modifier.height(Space.md))
-                Text("秒传转存导入", fontSize = FontSize.sub, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
-                Spacer(Modifier.height(Space.xs))
-                Text(
-                    "支持 JSON、123FLCP/123FSLink V1/V2、.123share 和多条链接。重名不覆盖、不自动保留副本；秒传未命中不会下载补传。二级种子会保留在目标目录，不自动删除。",
-                    fontSize = FontSize.caption,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-                Spacer(Modifier.height(Space.sm))
-                TextField(
-                    value = importInput,
-                    onValueChange = onImportInput,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 210.dp),
-                    label = "粘贴秒传 JSON / 链接",
-                    useLabelAsPlaceholder = true,
-                    singleLine = false,
-                    insideMargin = DpSize(12.dp, 10.dp),
-                    textStyle = TextStyle(fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface),
-                )
-                Spacer(Modifier.height(Space.xs))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(text = "粘贴", onClick = onImportPaste, enabled = !importBusy)
-                    Button(
-                        onClick = onImport,
-                        enabled = importInput.isNotBlank() && !importBusy,
-                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
-                        colors = ButtonDefaults.buttonColorsPrimary(),
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) { Text(if (importBusy) "正在导入…" else "解析并选择目录", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onPrimary) }
-                }
-                if (importProgress.isNotBlank()) {
-                    Spacer(Modifier.height(Space.xs))
-                    Text(importProgress, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                }
-                importResult?.let { result ->
-                    Spacer(Modifier.height(Space.sm))
-                    Text(
-                        "成功 ${result.succeeded} · 未命中 ${result.misses} · 失败 ${result.failures} · 结果不明 ${result.unknown} · 无效 ${result.invalid}",
-                        fontSize = FontSize.caption,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
+                if (isGuangya) {
+                    GuangyaFastTransferPanel(
+                        jsonInput = guangyaFastInput,
+                        onJsonInputChange = onGuangyaFastInput,
+                        onShowToast = onShowToast,
                     )
-                    if (result.retainedSeeds.isNotEmpty()) {
-                        Text("种子已保留：${result.retainedSeeds.joinToString("、")}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                } else {
+                    Text("123 秒传转存导入", fontSize = FontSize.sub, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                    Spacer(Modifier.height(Space.xs))
+                    Text(
+                        "支持 JSON、123FLCP/123FSLink V1/V2、.123share 和多条链接。重名不覆盖、不自动保留副本；秒传未命中不会下载补传。二级种子会保留在目标目录，不自动删除。",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    Spacer(Modifier.height(Space.sm))
+                    TextField(
+                        value = importInput,
+                        onValueChange = onImportInput,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 210.dp),
+                        label = "粘贴秒传 JSON / 链接",
+                        useLabelAsPlaceholder = true,
+                        singleLine = false,
+                        insideMargin = DpSize(12.dp, 10.dp),
+                        textStyle = TextStyle(fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface),
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(text = "粘贴", onClick = onImportPaste, enabled = !importBusy)
+                        Button(
+                            onClick = onImport,
+                            enabled = importInput.isNotBlank() && !importBusy,
+                            modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                            colors = ButtonDefaults.buttonColorsPrimary(),
+                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) { Text(if (importBusy) "正在导入…" else "解析并选择目录", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onPrimary) }
                     }
-                    result.items.take(20).forEach { item ->
-                        val label = when (item.status) {
-                            FastlinkImportStatus.SUCCESS -> "成功"
-                            FastlinkImportStatus.MISS -> "未命中"
-                            FastlinkImportStatus.FAILED -> "失败"
-                            FastlinkImportStatus.UNKNOWN -> "结果不明"
-                        }
-                        Text("$label：${item.entry.path}${item.message.takeIf(String::isNotBlank)?.let { "（$it）" }.orEmpty()}", fontSize = FontSize.caption, color = if (item.status == FastlinkImportStatus.UNKNOWN || item.status == FastlinkImportStatus.FAILED) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    if (importProgress.isNotBlank()) {
+                        Spacer(Modifier.height(Space.xs))
+                        Text(importProgress, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     }
-                    if (result.items.size > 20) Text("其余 ${result.items.size - 20} 项请按统计信息核对", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                        if (result.retryableCount > 0) {
-                            TextButton(text = "仅重试明确失败 ${result.retryableCount} 项", onClick = onRetryImport, enabled = !importBusy)
+                    importResult?.let { result ->
+                        Spacer(Modifier.height(Space.sm))
+                        Text(
+                            "成功 ${result.succeeded} · 跳过 ${result.skipped} · 未命中 ${result.misses} · 失败 ${result.failures} · 结果不明 ${result.unknown} · 无效 ${result.invalid}",
+                            fontSize = FontSize.caption,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        if (result.retainedSeeds.isNotEmpty()) {
+                            Text("种子已保留：${result.retainedSeeds.joinToString("、")}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                         }
-                        TextButton(text = "清空 / 新建", onClick = onResetImport, enabled = !importBusy)
+                        result.items.take(20).forEach { item ->
+                            val label = when (item.status) {
+                                FastlinkImportStatus.SUCCESS -> "成功"
+                                FastlinkImportStatus.SKIPPED -> "已跳过"
+                                FastlinkImportStatus.MISS -> "未命中"
+                                FastlinkImportStatus.FAILED -> "失败"
+                                FastlinkImportStatus.UNKNOWN -> "结果不明"
+                            }
+                            Text("$label：${item.entry.path}${item.message.takeIf(String::isNotBlank)?.let { "（$it）" }.orEmpty()}", fontSize = FontSize.caption, color = if (item.status == FastlinkImportStatus.UNKNOWN || item.status == FastlinkImportStatus.FAILED) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
+                        if (result.items.size > 20) Text("其余 ${result.items.size - 20} 项请按统计信息核对", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                            if (result.retryableCount > 0) {
+                                TextButton(text = "仅重试明确失败 ${result.retryableCount} 项", onClick = onRetryImport, enabled = !importBusy)
+                            }
+                            TextButton(text = "清空 / 新建", onClick = onResetImport, enabled = !importBusy)
+                        }
                     }
                 }
             }

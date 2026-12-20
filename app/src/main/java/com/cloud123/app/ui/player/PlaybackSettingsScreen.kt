@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cloud123.app.core.AiSubtitlePrefs
 import com.cloud123.app.core.FillMode
 import com.cloud123.app.core.IntroSource
 import com.cloud123.app.core.PlayMode
@@ -53,6 +54,9 @@ import com.cloud123.app.core.PlayerCacheLevel
 import com.cloud123.app.core.PlayerLanguage
 import com.cloud123.app.core.PlayerOrientation
 import com.cloud123.app.core.PlayerSettings
+import com.cloud123.app.ui.components.PreferenceEntry
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Ai
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
@@ -63,7 +67,7 @@ import com.cloud123.app.ui.theme.Space
  * 所有改动即时写档，播放页下一次起播/切换时生效。
  */
 @Composable
-fun PlaybackSettingsScreen(onClose: () -> Unit) {
+fun PlaybackSettingsScreen(onClose: () -> Unit, onOpenAiSubtitle: () -> Unit = {}) {
     var revision by remember { mutableIntStateOf(0) }
     fun touch() {
         revision += 1
@@ -76,6 +80,8 @@ fun PlaybackSettingsScreen(onClose: () -> Unit) {
     PlaybackSettingsContent(
         onClose = onClose,
         hwdec = PlaybackPreference(PlayerSettings.hwdec) { PlayerSettings.hwdec = it; touch() },
+        ffmpegAudioPrefer = PlaybackPreference(PlayerSettings.ffmpegAudioPrefer) { PlayerSettings.ffmpegAudioPrefer = it; touch() },
+        stereoDownmix = PlaybackPreference(PlayerSettings.stereoDownmix) { PlayerSettings.stereoDownmix = it; touch() },
         orientation = PlaybackPreference(PlayerSettings.orientation) { PlayerSettings.orientation = it; touch() },
         seekBackSeconds = PlaybackPreference(PlayerSettings.seekBackSeconds) { PlayerSettings.seekBackSeconds = it; touch() },
         seekForwardSeconds = PlaybackPreference(PlayerSettings.seekForwardSeconds) { PlayerSettings.seekForwardSeconds = it; touch() },
@@ -93,6 +99,7 @@ fun PlaybackSettingsScreen(onClose: () -> Unit) {
         immediateSkipIntro = PlaybackPreference(PlayerSettings.immediateSkipIntro) { PlayerSettings.immediateSkipIntro = it; touch() },
         immediateSkipOutro = PlaybackPreference(PlayerSettings.immediateSkipOutro) { PlayerSettings.immediateSkipOutro = it; touch() },
         completionPercent = PlaybackPreference(PlayerSettings.completionPercent) { PlayerSettings.completionPercent = it; touch() },
+        onOpenAiSubtitle = onOpenAiSubtitle,
     )
 }
 
@@ -124,6 +131,8 @@ internal class PlaybackPreference<T>(val value: T, val change: (T) -> Unit)
 internal fun PlaybackSettingsContent(
     onClose: () -> Unit,
     hwdec: PlaybackPreference<Boolean>,
+    ffmpegAudioPrefer: PlaybackPreference<Boolean>,
+    stereoDownmix: PlaybackPreference<Boolean>,
     orientation: PlaybackPreference<PlayerOrientation>,
     seekBackSeconds: PlaybackPreference<Int>,
     seekForwardSeconds: PlaybackPreference<Int>,
@@ -141,6 +150,7 @@ internal fun PlaybackSettingsContent(
     immediateSkipIntro: PlaybackPreference<Boolean>,
     immediateSkipOutro: PlaybackPreference<Boolean>,
     completionPercent: PlaybackPreference<Int>,
+    onOpenAiSubtitle: () -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
@@ -158,6 +168,22 @@ internal fun PlaybackSettingsContent(
                 ) { key ->
                     hwdec.change(key == "hw")
                 }
+                SwitchPreference(
+                    title = "FFmpeg 音频解码优先",
+                    summary = "解决 TrueHD / E-AC-3 / Atmos / AC-3 / DTS 等无声问题",
+                    checked = ffmpegAudioPrefer.value,
+                    onCheckedChange = {
+                        ffmpegAudioPrefer.change(it)
+                    },
+                )
+                SwitchPreference(
+                    title = "多声道立体声下混",
+                    summary = "将 5.1 / 7.1 环绕声混音为立体声输出",
+                    checked = stereoDownmix.value,
+                    onCheckedChange = {
+                        stereoDownmix.change(it)
+                    },
+                )
                 ChoiceRow("屏幕方向", PlayerOrientation.entries.map { it.label to it.key }, orientation.value.key) {
                     orientation.change(PlayerOrientation.entries.first { item -> item.key == it })
                 }
@@ -209,6 +235,21 @@ internal fun PlaybackSettingsContent(
                 ChoiceRow("首选字幕语言", PlayerLanguage.entries.map { (if (it.key == "auto") "不设置" else it.label) to it.key }, subtitleLang.value.key) {
                     subtitleLang.change(PlayerLanguage.entries.first { item -> item.key == it })
                 }
+                val aiRevision = AiSubtitlePrefs.revision
+                val aiConfig = remember(aiRevision) { AiSubtitlePrefs.load() }
+                val aiSummary = buildList {
+                    if (PlayerSettings.aiSubtitleEnabled) add("已开启") else add("未开启")
+                    if (PlayerSettings.aiSubtitleBilingual) add("双语") else add("仅译文")
+                    if (PlayerSettings.aiSubtitleRemoveFillers) add("去语气词")
+                    if (PlayerSettings.aiSubtitleRemoveSdh) add("去听障词")
+                    if (!aiConfig.isConfigured) add("未填接口")
+                }.joinToString(" · ")
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Ai,
+                    title = "AI 字幕翻译",
+                    summary = aiSummary,
+                    onClick = onOpenAiSubtitle,
+                )
             }
 
             PreferenceGroup("预加载下一集") {

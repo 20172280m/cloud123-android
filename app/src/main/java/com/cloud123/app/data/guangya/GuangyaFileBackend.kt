@@ -323,8 +323,20 @@ class GuangyaFileBackend(private val http: GuangyaHttpClient) : CloudFileBackend
         return urls.toList()
     }
 
-    private fun normalizeHttps(url: String): String =
-        if (url.startsWith("http://", ignoreCase = true)) "https://" + url.substring(7) else url
+    private fun normalizeHttps(url: String): String {
+        if (!url.startsWith("http://", ignoreCase = true)) return url
+        val rest = url.substring(7)
+        val hostPort = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+        val host = if (hostPort.startsWith("[")) {
+            hostPort.substringBefore(']') + "]"
+        } else {
+            hostPort.substringBefore(':')
+        }
+        val isLoopback = host.equals("127.0.0.1", ignoreCase = true) ||
+            host.equals("localhost", ignoreCase = true) ||
+            host.equals("[::1]", ignoreCase = true)
+        return if (isLoopback) url else "https://$rest"
+    }
 
     private fun apiOrderBy(sortKey: SortKey): Int = when (sortKey) {
         SortKey.NAME -> 0

@@ -229,6 +229,34 @@ class AuthRepository(private val store: SessionPersistence) : AuthGateway {
     /** 业务请求带 loginuuid 头（鸿蒙口径）；旧会话无此字段时返回空串不带头。 */
     override fun loginUuid(): String = session.loginUuid
 
+    fun currentSessionSnapshot(): Session = session
+
+    suspend fun importToken(
+        accessToken: String,
+        expiresAtMillis: Long? = null,
+        loginUuid: String = "",
+        beforeCommit: suspend () -> Unit = {},
+    ): Result<Session> {
+        val clean = accessToken.trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Access Token 不能为空"))
+        val resolvedExpiry = expiresAtMillis
+            ?: parseJwtExpiryMillis(clean)
+            ?: (System.currentTimeMillis() + AppConfig.TOKEN_TTL_MS)
+        if (resolvedExpiry <= System.currentTimeMillis()) {
+            return Result.failure(IllegalArgumentException("该 123 Access Token 已过期"))
+        }
+        val cleanUuid = loginUuid.trim().ifBlank { UUID.randomUUID().toString().replace("-", "") }
+        return try {
+            beforeCommit()
+            applyTokenWithExpiry(clean, cleanUuid, resolvedExpiry)
+            Result.success(session)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
     /**
      * 登录响应统一解析：成功码兼容 0/200（原作者版只认 200，0 会被误判失败），
      * token/loginUuid 兼容大小写与 accessToken 等字段名，VerifyUser 兼容布尔/字符串/数字。
@@ -261,9 +289,12 @@ class AuthRepository(private val store: SessionPersistence) : AuthGateway {
         return LoginOutcome.Ok
     }
 
-    private suspend fun applyToken(token: String, loginUuid: String) = sessionLock.withLock {
-        val next = Session(token, System.currentTimeMillis() + AppConfig.TOKEN_TTL_MS, loginUuid)
-        store.save(next)
+    private suspend fun applyToken(token: String, loginUuid: String) =
+        applyTokenWithExpiry(token, loginUuid, System.currentTimeMillis() + AppConfig.TOKEN_TTL_MS)
+
+    private suspend fun applyTokenWithExpiry(token: String, loginUuid: String, expiresAt: Long) = sessionLock.withLock {
+        val next = Session(token, expiresAt, loginUuid)
+        withContext(Dispatchers.IO) { store.save(next) }
         session = next
         _state.value = AuthState.LoggedIn(next)
     }

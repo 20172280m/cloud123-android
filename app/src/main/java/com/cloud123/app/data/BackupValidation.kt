@@ -7,9 +7,9 @@ import org.json.JSONObject
 
 /** 导入前验证存储类型与嵌套业务结构，禁止把坏 JSON 写入后被各页面悄悄当成空库。 */
 internal object BackupValidation {
-    private val booleanPlayer = setOf("hwdec", "preciseSeek", "timeRemaining", "subBackdrop", "rememberAudio", "rememberSubtitle", "progressAlways", "autoSkipIntro", "autoSkipOutro", "immediateSkipIntro", "immediateSkipOutro")
+    private val booleanPlayer = setOf("hwdec", "ffmpegAudioPrefer", "stereoDownmix", "preciseSeek", "timeRemaining", "subBackdrop", "rememberAudio", "rememberSubtitle", "progressAlways", "autoSkipIntro", "autoSkipOutro", "immediateSkipIntro", "immediateSkipOutro", "aiSubtitleEnabled", "aiSubtitleBilingual", "aiSubtitleRemoveFillers", "aiSubtitleRemoveSdh")
     private val integerPlayer = setOf("seekBack", "seekForward", "autoHide", "audioBoost", "preloadNext", "completionPercent", "subFontSize", "subPosition", "subDelay")
-    private val stringPlayer = setOf("cacheLevel", "audioLang", "subtitleLang", "fillMode", "aspectRatio", "playMode", "orientation", "introSource")
+    private val stringPlayer = setOf("cacheLevel", "audioLang", "subtitleLang", "fillMode", "aspectRatio", "playMode", "orientation", "introSource", "aiSubtitleTargetLang")
     private val booleanOrganize = setOf("tmdb_api_key_explicit", "archive_mode", "collection_folder", "season_folder", "clean_cleanup_source")
     private val stringOrganize = setOf("tmdb_api_key", "library_root_id", "library_root_name", "clean_exclude_words", "clean_drop_suffixes", "recognition_word_rules", "recognition_word_mode", "recognition_special_groups", "recognition_special_kinds", "recognition_fixed_mappings", "naming_rules", "naming_customization", "recognition_category_rules")
 

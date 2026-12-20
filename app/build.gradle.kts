@@ -26,8 +26,8 @@ android {
         applicationId = "com.cloud123.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104001
-        versionName = "1.2.1"
+        versionCode = 104002
+        versionName = "1.2.2"
         // 内置 TMDB v3 Key（可在「我的 → 媒体整理」里覆盖）；官方域名不可达时 TmdbApi 会切到 api.tmdb.org。
         buildConfigField("String", "TMDB_API_KEY", "\"8265bd1679663a7ea12ac168da84d2e8\"")
     }
@@ -119,6 +119,7 @@ dependencies {
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.database)
+    implementation(libs.nextlib.media3ext)
     // MIT libass/Media3 integration: full ASS/SSA rendering, including Matroska attachments.
     implementation("io.github.peerless2012:ass-media:0.5.1")
     implementation(libs.androidx.media3.effect)

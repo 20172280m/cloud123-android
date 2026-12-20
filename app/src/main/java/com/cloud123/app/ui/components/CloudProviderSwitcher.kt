@@ -38,6 +38,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun TopBarProviderSwitcher(
     modifier: Modifier = Modifier,
+    onBeforeSwitch: (CloudProvider) -> Unit = {},
 ) {
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val auth123 by AppGraph.cloud123Auth.state.collectAsStateWithLifecycle()
@@ -102,6 +103,7 @@ internal fun TopBarProviderSwitcher(
                     onClick = {
                         expanded = false
                         if (target != activeProvider) {
+                            onBeforeSwitch(target)
                             scope.launch { AppGraph.switchProvider(target) }
                         }
                     },

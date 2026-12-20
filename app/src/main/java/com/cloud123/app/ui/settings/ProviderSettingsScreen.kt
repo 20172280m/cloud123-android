@@ -90,6 +90,7 @@ fun ProviderSettingsScreen(
     provider: CloudProvider,
     onClose: () -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenTokenManager: () -> Unit = onOpenAccount,
     onOpenDevices: () -> Unit,
     onOpenMount: () -> Unit,
     onOpenZy: () -> Unit,
@@ -356,10 +357,16 @@ fun ProviderSettingsScreen(
                 if (provider == CloudProvider.GUANGYA && loggedIn) {
                     BasicComponent(
                         title = "光鸭账号说明",
-                        summary = "支持扫码与短信验证码登录；光鸭网页协议暂不支持在第三方修改昵称、密码或绑定手机",
+                        summary = "支持扫码、短信验证码及 Token 导入登录；光鸭网页协议暂不支持修改昵称、密码或绑定手机",
                         startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
                     )
                 }
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Lock,
+                    title = "${provider.shortLabel} Token 管理",
+                    summary = "查看访问令牌、校验有效性、手动续期或导入多账号凭证",
+                    onClick = onOpenTokenManager,
+                )
                 if (loggedIn) {
                     BasicComponent(
                         title = "退出${provider.displayName}登录",

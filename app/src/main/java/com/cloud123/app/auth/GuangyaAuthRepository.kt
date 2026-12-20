@@ -242,11 +242,14 @@ sealed interface GuangyaQrPollOutcome {
  * 3) 自动 401 refresh_token 无感续期（保持 loginUuid 稳定，避免浏览过程中重置界面）
  */
 class GuangyaAuthRepository(
-    private val store: GuangyaSessionStore,
+    private val store: GuangyaSessionPersistence,
     private val http: GuangyaHttpClient,
 ) : AuthGateway {
     private val _state = MutableStateFlow<AuthState>(AuthState.Loading)
     override val state: StateFlow<AuthState> = _state.asStateFlow()
+
+    private val _credentialsState = MutableStateFlow(GuangyaCredentials())
+    val credentialsState: StateFlow<GuangyaCredentials> = _credentialsState.asStateFlow()
 
     private val sessionLock = Mutex()
     private val storageWarning = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -256,6 +259,8 @@ class GuangyaAuthRepository(
 
     @Volatile
     private var exposedToken: String = ""
+
+    fun currentCredentials(): GuangyaCredentials = credentials
 
     init {
         http.tokenProvider = { credentials.accessToken }
@@ -288,10 +293,13 @@ class GuangyaAuthRepository(
                 loaded.copy(loginUuid = UUID.randomUUID().toString())
             } else loaded
             credentials = normalized
+            _credentialsState.value = normalized
             exposedToken = normalized.accessToken
             _state.value = AuthState.LoggedIn(normalized.toSession())
         } else {
-            credentials = loaded.copy(accessToken = "", refreshToken = "", accessExpiresAt = 0L, loginUuid = "")
+            val cleared = loaded.copy(accessToken = "", refreshToken = "", accessExpiresAt = 0L, loginUuid = "")
+            credentials = cleared
+            _credentialsState.value = cleared
             exposedToken = ""
             if (loaded.accessToken.isNotBlank()) {
                 runCatching { withContext(Dispatchers.IO) { store.clear() } }
@@ -411,6 +419,28 @@ class GuangyaAuthRepository(
         }
     }
 
+    private suspend fun requestRefreshLocked(currentRefresh: String): GuangyaCredentials {
+        val resp = http.accountRequest(
+            "/v1/auth/token",
+            body = buildJsonObject {
+                put("client_id", GuangyaConfig.CLIENT_ID)
+                put("grant_type", "refresh_token")
+                put("refresh_token", currentRefresh)
+            },
+            extraHeaders = mapOf("x-action" to "401"),
+            authenticated = false,
+        )
+        val newAccess = JsonDeep.findString(resp, listOf("access_token", "accessToken"))
+            ?: throw ApiException("刷新令牌未返回有效 access_token")
+        val newRefresh = JsonDeep.findString(resp, listOf("refresh_token", "refreshToken")) ?: currentRefresh
+        val expiresIn = JsonDeep.findLong(resp, listOf("expires_in", "expiresIn")) ?: 7200L
+        return credentials.copy(
+            accessToken = newAccess,
+            refreshToken = newRefresh,
+            accessExpiresAt = System.currentTimeMillis() + expiresIn.coerceAtLeast(60L) * 1000L,
+        )
+    }
+
     internal suspend fun refreshAccessToken(): String? = sessionLock.withLock {
         val currentRefresh = credentials.refreshToken
         if (currentRefresh.isBlank()) {
@@ -418,37 +448,105 @@ class GuangyaAuthRepository(
             return@withLock null
         }
         return@withLock try {
-            val resp = http.accountRequest(
-                "/v1/auth/token",
-                body = buildJsonObject {
-                    put("client_id", GuangyaConfig.CLIENT_ID)
-                    put("grant_type", "refresh_token")
-                    put("refresh_token", currentRefresh)
-                },
-                extraHeaders = mapOf("x-action" to "401"),
-                authenticated = false,
-            )
-            val newAccess = JsonDeep.findString(resp, listOf("access_token", "accessToken"))
-            if (newAccess.isNullOrBlank()) {
-                endSessionLocked()
-                null
-            } else {
-                val newRefresh = JsonDeep.findString(resp, listOf("refresh_token", "refreshToken")) ?: currentRefresh
-                val expiresIn = JsonDeep.findLong(resp, listOf("expires_in", "expiresIn")) ?: 7200L
-                val updated = credentials.copy(
-                    accessToken = newAccess,
-                    refreshToken = newRefresh,
-                    accessExpiresAt = System.currentTimeMillis() + expiresIn.coerceAtLeast(60L) * 1000L,
-                )
-                credentials = updated
-                withContext(Dispatchers.IO) { store.save(updated) }
-                newAccess
-            }
+            val updated = requestRefreshLocked(currentRefresh)
+            credentials = updated
+            _credentialsState.value = updated
+            withContext(Dispatchers.IO) { store.save(updated) }
+            updated.accessToken
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
             endSessionLocked()
             null
+        }
+    }
+
+    /** 手动续期（Token 管理页触发）：保留当前状态并返回详细错误原因，不在瞬断时直接清空。 */
+    suspend fun refreshSessionNow(): Result<GuangyaCredentials> = sessionLock.withLock {
+        val currentRefresh = credentials.refreshToken.trim()
+        if (currentRefresh.isBlank()) {
+            return@withLock Result.failure(IllegalStateException("当前未保存 Refresh Token，无法自动续期"))
+        }
+        return@withLock try {
+            val updated = requestRefreshLocked(currentRefresh).let { base ->
+                if (base.loginUuid.isBlank()) base.copy(loginUuid = UUID.randomUUID().toString()) else base
+            }
+            credentials = updated
+            exposedToken = updated.accessToken
+            _credentialsState.value = updated
+            withContext(Dispatchers.IO) { store.save(updated) }
+            _state.value = AuthState.LoggedIn(updated.toSession())
+            Result.success(updated)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    /** 通过手动输入的 access_token / refresh_token 登录或替换当前光鸭凭证。 */
+    suspend fun importTokenCredentials(
+        accessToken: String,
+        refreshToken: String = "",
+        expiresAtMillis: Long? = null,
+        deviceId: String = "",
+        userId: String = "",
+        phone: String = "",
+        beforeCommit: suspend () -> Unit = {},
+    ): Result<GuangyaCredentials> = sessionLock.withLock {
+        var cleanAccess = accessToken.trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
+        var cleanRefresh = refreshToken.trim()
+        if (cleanAccess.isBlank() && cleanRefresh.isBlank()) {
+            return@withLock Result.failure(IllegalArgumentException("请至少填写 access_token 或 refresh_token"))
+        }
+        return@withLock try {
+            val devId = deviceId.trim().ifBlank { deviceId() }
+            var resolvedExpiry = expiresAtMillis ?: parseJwtExpiryMillis(cleanAccess) ?: 0L
+            if (cleanAccess.isBlank() && cleanRefresh.isNotBlank()) {
+                val exchanged = requestRefreshLocked(cleanRefresh)
+                cleanAccess = exchanged.accessToken
+                cleanRefresh = exchanged.refreshToken
+                resolvedExpiry = exchanged.accessExpiresAt
+            }
+            if (resolvedExpiry <= 0L) {
+                resolvedExpiry = System.currentTimeMillis() + if (cleanRefresh.isNotBlank()) 7200_000L else 30L * 24 * 3600 * 1000L
+            }
+            val saved = GuangyaCredentials(
+                accessToken = cleanAccess,
+                refreshToken = cleanRefresh,
+                accessExpiresAt = resolvedExpiry,
+                loginUuid = UUID.randomUUID().toString(),
+                deviceId = devId,
+                cachedUserId = userId.trim(),
+                cachedPhone = phone.trim(),
+            )
+            if (!saved.hasLogin()) {
+                return@withLock Result.failure(IllegalArgumentException("导入的光鸭 Token 已过期，请提供 refresh_token 或更新 access_token"))
+            }
+            beforeCommit()
+            credentials = saved
+            exposedToken = saved.accessToken
+            _credentialsState.value = saved
+            withContext(Dispatchers.IO) { store.save(saved) }
+            _state.value = AuthState.LoggedIn(saved.toSession())
+            Result.success(saved)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun updateCachedIdentity(userId: String, phone: String) = sessionLock.withLock {
+        if (!credentials.hasLogin()) return@withLock
+        val updated = credentials.copy(
+            cachedUserId = userId.ifBlank { credentials.cachedUserId },
+            cachedPhone = phone.ifBlank { credentials.cachedPhone },
+        )
+        if (updated != credentials) {
+            credentials = updated
+            _credentialsState.value = updated
+            runCatching { withContext(Dispatchers.IO) { store.save(updated) } }
         }
     }
 
@@ -470,6 +568,7 @@ class GuangyaAuthRepository(
         )
         credentials = saved
         exposedToken = saved.accessToken
+        _credentialsState.value = saved
         withContext(Dispatchers.IO) { store.save(saved) }
         _state.value = AuthState.LoggedIn(saved.toSession())
         LoginOutcome.Ok
@@ -477,7 +576,9 @@ class GuangyaAuthRepository(
 
     private suspend fun endSessionLocked() {
         val devId = credentials.deviceId
-        credentials = GuangyaCredentials(deviceId = devId)
+        val empty = GuangyaCredentials(deviceId = devId)
+        credentials = empty
+        _credentialsState.value = empty
         exposedToken = ""
         try {
             withContext(Dispatchers.IO) { store.clear() }

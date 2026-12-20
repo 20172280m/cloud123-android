@@ -1,0 +1,463 @@
+package com.cloud123.app.auth
+
+import android.content.Context
+import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.CloudProviderStore
+import com.cloud123.app.data.CloudUserBackend
+import com.cloud123.app.model.UserProfile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.util.Base64
+import java.util.Locale
+import java.util.UUID
+
+private val TOKEN_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+private val PRETTY_TOKEN_JSON = Json { ignoreUnknownKeys = true; isLenient = true; prettyPrint = true }
+
+/** 脱敏展示敏感令牌，防止完整凭证直接暴露在截屏或旁观者视野中。 */
+fun maskToken(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return "未设置"
+    if (clean.length <= 14) {
+        return "${clean.take(3)}••••${clean.takeLast(3)}"
+    }
+    return "${clean.take(8)}••••••${clean.takeLast(6)}"
+}
+
+/** 从标准 JWT Payload 中解析 `exp` 字段并转为毫秒时间戳；非 JWT 或无 `exp` 返回 null。 */
+fun parseJwtExpiryMillis(token: String): Long? {
+    val clean = token.trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
+    val parts = clean.split('.')
+    if (parts.size != 3 || parts[1].isBlank()) return null
+    return runCatching {
+        val payload = parts[1].replace('-', '+').replace('_', '/')
+        val padded = payload + "=".repeat((4 - payload.length % 4) % 4)
+        val decoded = String(Base64.getDecoder().decode(padded), Charsets.UTF_8)
+        val obj = TOKEN_JSON.parseToJsonElement(decoded) as? JsonObject ?: return null
+        val exp = obj["exp"]?.jsonPrimitive?.longOrNull ?: return null
+        if (exp <= 0L) null else if (exp > 9_999_999_999L) exp else exp * 1000L
+    }.getOrNull()
+}
+
+data class ParsedTokenPayload(
+    val providerHint: CloudProvider? = null,
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresAtMillis: Long? = null,
+    val deviceId: String = "",
+    val userId: String = "",
+    val phone: String = "",
+    val label: String = "",
+)
+
+/**
+ * 解析手动粘贴或导入的 Token 内容：
+ * - 支持 `guangyapan` `token.json`、`guangya_flutter`、OpenList/LitePan 或本机导出 JSON；
+ * - 也支持直接粘贴纯 `access_token` / JWT / `Bearer xxx` 字符串，自动解析 JWT 过期时间。
+ */
+fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
+    val clean = rawInput.trim().trimStart('\uFEFF')
+    require(clean.isNotEmpty()) { "请输入或粘贴 Token 内容" }
+    val root = runCatching { TOKEN_JSON.parseToJsonElement(clean) }.getOrNull()
+    if (root is JsonObject) {
+        val dataObj = (root["data"] as? JsonObject) ?: root
+        fun str(vararg keys: String): String = keys.firstNotNullOfOrNull { k ->
+            (dataObj[k] ?: root[k])?.let { el -> (el as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null } }
+        }.orEmpty()
+
+        fun num(vararg keys: String): Long? = keys.firstNotNullOfOrNull { k ->
+            (dataObj[k] ?: root[k])?.let { el ->
+                val p = el as? kotlinx.serialization.json.JsonPrimitive ?: return@firstNotNullOfOrNull null
+                p.longOrNull ?: p.contentOrNull?.trim()?.toLongOrNull()
+            }
+        }
+
+        val providerRaw = str("provider", "driver_type", "driver", "cloudProvider").lowercase(Locale.ROOT)
+        val providerHint = when {
+            providerRaw.contains("guangya") || providerRaw.contains("光鸭") -> CloudProvider.GUANGYA
+            providerRaw.contains("123") -> CloudProvider.CLOUD123
+            else -> null
+        }
+        val access = str("access_token", "accessToken", "token")
+            .removePrefix("Bearer ").removePrefix("bearer ").trim()
+        val refresh = str("refresh_token", "refreshToken")
+        require(access.isNotBlank() || refresh.isNotBlank()) {
+            "JSON 中未找到 access_token / accessToken / refresh_token"
+        }
+        val explicitExpiresAt = num("expires_at", "expiresAt", "expired_at", "expiredAt")?.let { ts ->
+            when {
+                ts <= 0L -> null
+                ts > 9_999_999_999L -> ts
+                else -> ts * 1000L
+            }
+        } ?: num("expires_in", "expiresIn")?.takeIf { it > 0L }?.let { sec ->
+            System.currentTimeMillis() + sec * 1000L
+        } ?: parseJwtExpiryMillis(access)
+
+        return ParsedTokenPayload(
+            providerHint = providerHint,
+            accessToken = access,
+            refreshToken = refresh,
+            expiresAtMillis = explicitExpiresAt,
+            deviceId = str("device_id", "deviceId", "deviceID"),
+            userId = str("user_id", "userId", "uid", "sub"),
+            phone = str("phone", "phone_number", "mobile", "account"),
+            label = str("label", "remark", "name", "alias"),
+        )
+    }
+
+    val token = clean.removePrefix("Bearer ").removePrefix("bearer ").trim()
+    require(!token.contains('\n') && !token.contains('\r') && token.length >= 8) {
+        "未识别到有效 Token 或 JSON 对象"
+    }
+    return ParsedTokenPayload(
+        accessToken = token,
+        expiresAtMillis = parseJwtExpiryMillis(token),
+    )
+}
+
+fun buildTokenExportJson(
+    provider: CloudProvider,
+    accessToken: String,
+    refreshToken: String = "",
+    expiresAtMillis: Long = 0L,
+    deviceId: String = "",
+    userId: String = "",
+    phone: String = "",
+    label: String = "",
+    pretty: Boolean = true,
+): String {
+    val obj = buildJsonObject {
+        put("provider", provider.id)
+        if (label.isNotBlank()) put("label", label)
+        put("access_token", accessToken)
+        if (refreshToken.isNotBlank()) put("refresh_token", refreshToken)
+        if (expiresAtMillis > 0L) put("expires_at", expiresAtMillis)
+        if (deviceId.isNotBlank()) put("device_id", deviceId)
+        if (userId.isNotBlank()) put("user_id", userId)
+        if (phone.isNotBlank()) put("phone", phone)
+        put("exported_at", System.currentTimeMillis())
+    }
+    return if (pretty) PRETTY_TOKEN_JSON.encodeToString(JsonElement.serializer(), obj) else obj.toString()
+}
+
+@Serializable
+data class TokenProfile(
+    val id: String,
+    val providerId: String,
+    val label: String,
+    val accessToken: String,
+    val refreshToken: String = "",
+    val expiresAtMillis: Long = 0L,
+    val deviceId: String = "",
+    val userId: String = "",
+    val phone: String = "",
+    val savedAtMillis: Long = System.currentTimeMillis(),
+) {
+    val provider: CloudProvider get() = CloudProvider.fromId(providerId)
+}
+
+interface TokenProfileBacking {
+    fun readRaw(): String
+    fun writeRaw(raw: String)
+}
+
+/** 已保存的多账号 Token 档案存储，按私有存储隔离。 */
+class TokenProfileStore(private val backing: TokenProfileBacking) {
+    constructor(context: Context) : this(
+        object : TokenProfileBacking {
+            private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            override fun readRaw(): String = prefs.getString(KEY_PROFILES, "").orEmpty()
+            override fun writeRaw(raw: String) {
+                check(prefs.edit().putString(KEY_PROFILES, raw).commit()) { "无法保存 Token 档案列表" }
+            }
+        },
+    )
+
+    private val lock = Any()
+    private val _profiles = MutableStateFlow(readAllInternal())
+    val profiles: StateFlow<List<TokenProfile>> = _profiles.asStateFlow()
+
+    fun list(provider: CloudProvider? = null): List<TokenProfile> {
+        val current = _profiles.value
+        return if (provider == null) current else current.filter { it.provider == provider }
+    }
+
+    fun saveOrUpdate(profile: TokenProfile): TokenProfile {
+        synchronized(lock) {
+            val all = readAllInternal().toMutableList()
+            val cleanAccess = profile.accessToken.trim()
+            val cleanRefresh = profile.refreshToken.trim()
+            val cleanLabel = profile.label.trim().ifBlank { "${profile.provider.shortLabel} 凭证" }
+            val existingIndex = all.indexOfFirst {
+                it.id == profile.id || (
+                    it.provider == profile.provider && (
+                        (cleanAccess.isNotBlank() && it.accessToken == cleanAccess) ||
+                            (cleanRefresh.isNotBlank() && it.refreshToken == cleanRefresh)
+                        )
+                    )
+            }
+            val saved = profile.copy(
+                id = if (existingIndex >= 0) all[existingIndex].id else profile.id.ifBlank { UUID.randomUUID().toString() },
+                label = cleanLabel,
+                accessToken = cleanAccess,
+                refreshToken = cleanRefresh,
+                savedAtMillis = System.currentTimeMillis(),
+            )
+            if (existingIndex >= 0) all.removeAt(existingIndex)
+            all.add(0, saved)
+            if (all.size > MAX_PROFILES) all.subList(MAX_PROFILES, all.size).clear()
+            writeAllInternal(all)
+            _profiles.value = all
+            return saved
+        }
+    }
+
+    fun rename(id: String, newLabel: String) {
+        val clean = newLabel.trim()
+        require(clean.isNotEmpty()) { "备注名称不能为空" }
+        synchronized(lock) {
+            val updated = readAllInternal().map { if (it.id == id) it.copy(label = clean) else it }
+            writeAllInternal(updated)
+            _profiles.value = updated
+        }
+    }
+
+    fun delete(id: String) {
+        synchronized(lock) {
+            val updated = readAllInternal().filterNot { it.id == id }
+            writeAllInternal(updated)
+            _profiles.value = updated
+        }
+    }
+
+    private fun readAllInternal(): List<TokenProfile> {
+        val raw = backing.readRaw().trim()
+        if (raw.isEmpty()) return emptyList()
+        return runCatching { TOKEN_JSON.decodeFromString<List<TokenProfile>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun writeAllInternal(items: List<TokenProfile>) {
+        backing.writeRaw(TOKEN_JSON.encodeToString(items))
+    }
+
+    private companion object {
+        const val PREFS_NAME = "cloud123_token_profiles"
+        const val KEY_PROFILES = "profiles_json"
+        const val MAX_PROFILES = 30
+    }
+}
+
+data class ProviderTokenSnapshot(
+    val provider: CloudProvider,
+    val loggedIn: Boolean,
+    val isActiveProvider: Boolean,
+    val accessToken: String,
+    val refreshToken: String,
+    val expiresAtMillis: Long,
+    val loginUuid: String,
+    val deviceId: String,
+    val userId: String,
+    val phone: String,
+)
+
+/** 双网盘 Token 查看、手动刷新、有效性校验、导入/切换统一协调器。 */
+class TokenManager(
+    private val providerStore: CloudProviderStore,
+    private val cloud123Auth: AuthRepository,
+    private val guangyaAuth: GuangyaAuthRepository,
+    private val cloud123Users: CloudUserBackend,
+    private val guangyaUsers: CloudUserBackend,
+    val profileStore: TokenProfileStore,
+    private val onResetActiveSessionCache: suspend () -> Unit,
+) {
+    fun snapshot(provider: CloudProvider): ProviderTokenSnapshot = when (provider) {
+        CloudProvider.CLOUD123 -> {
+            val s = cloud123Auth.currentSessionSnapshot()
+            val jwtExp = parseJwtExpiryMillis(s.token) ?: s.expiresAt
+            ProviderTokenSnapshot(
+                provider = provider,
+                loggedIn = cloud123Auth.currentTokenOrNull() != null,
+                isActiveProvider = providerStore.current == provider,
+                accessToken = s.token,
+                refreshToken = "",
+                expiresAtMillis = jwtExp,
+                loginUuid = s.loginUuid,
+                deviceId = "",
+                userId = "",
+                phone = "",
+            )
+        }
+        CloudProvider.GUANGYA -> {
+            val c = guangyaAuth.currentCredentials()
+            val jwtExp = parseJwtExpiryMillis(c.accessToken) ?: c.accessExpiresAt
+            ProviderTokenSnapshot(
+                provider = provider,
+                loggedIn = c.hasLogin(),
+                isActiveProvider = providerStore.current == provider,
+                accessToken = c.accessToken,
+                refreshToken = c.refreshToken,
+                expiresAtMillis = jwtExp,
+                loginUuid = c.loginUuid,
+                deviceId = c.deviceId,
+                userId = c.cachedUserId,
+                phone = c.cachedPhone,
+            )
+        }
+    }
+
+    suspend fun verifyActiveToken(provider: CloudProvider): Result<UserProfile> {
+        val snap = snapshot(provider)
+        if (!snap.loggedIn) return Result.failure(IllegalStateException("${provider.displayName}当前未登录"))
+        return try {
+            val profile = when (provider) {
+                CloudProvider.CLOUD123 -> cloud123Users.profile()
+                CloudProvider.GUANGYA -> guangyaUsers.profile().also { p ->
+                    guangyaAuth.updateCachedIdentity(userId = p.stableUid, phone = p.passport)
+                }
+            }
+            Result.success(profile)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun refreshGuangyaToken(): Result<GuangyaCredentials> = guangyaAuth.refreshSessionNow()
+
+    suspend fun importToken(
+        provider: CloudProvider,
+        rawInput: String,
+        saveAsProfile: Boolean = false,
+        profileLabel: String = "",
+    ): Result<ProviderTokenSnapshot> {
+        val parsed = try {
+            parseTokenImportPayload(rawInput)
+        } catch (error: Exception) {
+            return Result.failure(error)
+        }
+        return importParsedToken(
+            provider = provider,
+            accessToken = parsed.accessToken,
+            refreshToken = parsed.refreshToken,
+            expiresAtMillis = parsed.expiresAtMillis,
+            deviceId = parsed.deviceId,
+            userId = parsed.userId,
+            phone = parsed.phone,
+            saveAsProfile = saveAsProfile,
+            profileLabel = profileLabel.ifBlank { parsed.label },
+        )
+    }
+
+    suspend fun importParsedToken(
+        provider: CloudProvider,
+        accessToken: String,
+        refreshToken: String = "",
+        expiresAtMillis: Long? = null,
+        deviceId: String = "",
+        userId: String = "",
+        phone: String = "",
+        saveAsProfile: Boolean = false,
+        profileLabel: String = "",
+    ): Result<ProviderTokenSnapshot> {
+        val wasActive = providerStore.current == provider
+        val previousToken = snapshot(provider).accessToken
+        val beforeCommit: suspend () -> Unit = {
+            if (wasActive && previousToken.isNotBlank() && previousToken != accessToken.trim()) {
+                onResetActiveSessionCache()
+            }
+        }
+        val applyingResult: Result<Unit> = when (provider) {
+            CloudProvider.CLOUD123 -> {
+                cloud123Auth.importToken(
+                    accessToken = accessToken,
+                    expiresAtMillis = expiresAtMillis,
+                    beforeCommit = beforeCommit,
+                ).map { Unit }
+            }
+            CloudProvider.GUANGYA -> {
+                guangyaAuth.importTokenCredentials(
+                    accessToken = accessToken,
+                    refreshToken = refreshToken,
+                    expiresAtMillis = expiresAtMillis,
+                    deviceId = deviceId,
+                    userId = userId,
+                    phone = phone,
+                    beforeCommit = beforeCommit,
+                ).map { Unit }
+            }
+        }
+        if (applyingResult.isFailure) {
+            return Result.failure(applyingResult.exceptionOrNull() ?: IllegalStateException("导入 Token 失败"))
+        }
+        val currentSnap = snapshot(provider)
+        if (saveAsProfile) {
+            val defaultLabel = profileLabel.ifBlank {
+                currentSnap.phone.ifBlank { currentSnap.userId.ifBlank { "${provider.shortLabel} ${maskToken(currentSnap.accessToken)}" } }
+            }
+            profileStore.saveOrUpdate(
+                TokenProfile(
+                    id = UUID.randomUUID().toString(),
+                    providerId = provider.id,
+                    label = defaultLabel,
+                    accessToken = currentSnap.accessToken,
+                    refreshToken = currentSnap.refreshToken,
+                    expiresAtMillis = currentSnap.expiresAtMillis,
+                    deviceId = currentSnap.deviceId,
+                    userId = currentSnap.userId,
+                    phone = currentSnap.phone,
+                ),
+            )
+        }
+        return Result.success(currentSnap)
+    }
+
+    fun saveCurrentAsProfile(provider: CloudProvider, customLabel: String): Result<TokenProfile> {
+        val snap = snapshot(provider)
+        if (!snap.loggedIn && snap.accessToken.isBlank() && snap.refreshToken.isBlank()) {
+            return Result.failure(IllegalStateException("${provider.displayName}当前没有可保存的登录凭证"))
+        }
+        val label = customLabel.trim().ifBlank {
+            snap.phone.ifBlank { snap.userId.ifBlank { "${provider.shortLabel} (${maskToken(snap.accessToken)})" } }
+        }
+        val saved = profileStore.saveOrUpdate(
+            TokenProfile(
+                id = UUID.randomUUID().toString(),
+                providerId = provider.id,
+                label = label,
+                accessToken = snap.accessToken,
+                refreshToken = snap.refreshToken,
+                expiresAtMillis = snap.expiresAtMillis,
+                deviceId = snap.deviceId,
+                userId = snap.userId,
+                phone = snap.phone,
+            ),
+        )
+        return Result.success(saved)
+    }
+
+    suspend fun activateProfile(profile: TokenProfile): Result<ProviderTokenSnapshot> =
+        importParsedToken(
+            provider = profile.provider,
+            accessToken = profile.accessToken,
+            refreshToken = profile.refreshToken,
+            expiresAtMillis = profile.expiresAtMillis.takeIf { it > 0L },
+            deviceId = profile.deviceId,
+            userId = profile.userId,
+            phone = profile.phone,
+            saveAsProfile = false,
+        )
+}

@@ -21,8 +21,14 @@ import java.io.IOException
 import java.math.BigInteger
 import java.util.Base64
 
-/** 可导入或导出的秒传记录；path 是目标目录下的相对路径，etag 固定为 32 位十六进制。 */
-data class FastlinkEntry(val path: String, val etag: String, val size: Long) {
+/** 可导入或导出的秒传记录；123 使用 32 位 etag，光鸭可同时携带 gcid/cid。 */
+data class FastlinkEntry(
+    val path: String,
+    val etag: String,
+    val size: Long,
+    val gcid: String = "",
+    val cid: String = "",
+) {
     val fileName: String get() = path.substringAfterLast('/')
 }
 
@@ -31,7 +37,7 @@ data class ParsedFastlink(
     val invalid: Int = 0,
 )
 
-enum class FastlinkImportStatus { SUCCESS, MISS, FAILED, UNKNOWN }
+enum class FastlinkImportStatus { SUCCESS, SKIPPED, MISS, FAILED, UNKNOWN }
 
 data class FastlinkImportItemResult(
     val entry: FastlinkEntry,
@@ -48,6 +54,7 @@ data class FastlinkImportResult(
     val retainedSeeds: List<String> = emptyList(),
 ) {
     val succeeded: Int get() = items.count { it.status == FastlinkImportStatus.SUCCESS }
+    val skipped: Int get() = items.count { it.status == FastlinkImportStatus.SKIPPED }
     val misses: Int get() = items.count { it.status == FastlinkImportStatus.MISS }
     val failures: Int get() = items.count { it.status == FastlinkImportStatus.FAILED }
     val unknown: Int get() = items.count { it.status == FastlinkImportStatus.UNKNOWN }
@@ -82,6 +89,7 @@ private val FASTLINK_PREFIXES = listOf(
     FastlinkPrefix("123FSLinkV1\$", hasCommonPath = false, base62Etag = false),
 )
 private val FASTLINK_HEX_ETAG = Regex("^[0-9a-f]{32}$", RegexOption.IGNORE_CASE)
+private val FASTLINK_HEX_GCID = Regex("^[0-9a-f]{40}$", RegexOption.IGNORE_CASE)
 private const val MAX_FASTLINK_INPUT_CHARS = 16 * 1024 * 1024
 private const val MAX_FASTLINK_FILES = 10_000
 private const val MAX_FASTLINK_RAW_ENTRIES = 20_000
@@ -461,19 +469,12 @@ class FastlinkImporter(
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
     ): FastlinkImportResult {
         if (providerStore?.current == com.cloud123.app.core.CloudProvider.GUANGYA && guangyaFastTransfer != null) {
-            val entries = kotlinx.serialization.json.JsonArray(
-                parsed.files.map { e ->
-                    JsonObject(
-                        mapOf(
-                            "path" to kotlinx.serialization.json.JsonPrimitive(e.path),
-                            "size" to kotlinx.serialization.json.JsonPrimitive(e.size),
-                            "etag" to kotlinx.serialization.json.JsonPrimitive(e.etag),
-                        ),
-                    )
-                },
+            return guangyaFastTransfer.importFastlinkEntries(
+                entries = parsed.files,
+                targetFolderId = targetFolderId,
+                invalidCount = parsed.invalid,
+                onProgress = onProgress,
             )
-            val jsonInput = JsonObject(mapOf("files" to entries)).toString()
-            return guangyaFastTransfer.importText(jsonInput, targetFolderId, onProgress)
         }
         require(targetFolderId.toLongOrNull()?.let { it >= 0 } == true) { "目标目录 ID 无效" }
         require(parsed.files.isNotEmpty()) { "秒传内容没有可导入的有效文件" }
@@ -590,6 +591,9 @@ class FastlinkImporter(
         targetFolderId: String,
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
     ): FastlinkImportResult {
+        if (providerStore?.current == com.cloud123.app.core.CloudProvider.GUANGYA && guangyaFastTransfer != null) {
+            return guangyaFastTransfer.retryFailed(previous, targetFolderId, onProgress)
+        }
         val candidates = previous.items.filter { it.status == FastlinkImportStatus.FAILED && it.retryable }
         if (candidates.isEmpty()) return previous
         val retriedItems = importEntries(candidates.map { it.entry }, targetFolderId, onProgress)
@@ -749,11 +753,12 @@ class FastlinkImporter(
     private fun seedRequestFailure(entry: FastlinkEntry, error: Exception): FastlinkImportItemResult =
         uploadRequestFailure(entry, error).copy(retryable = false)
 
-    /** 递归收集分享元数据，不转存；缺少可靠 etag 的文件计入 missingEtag。 */
+    /** 递归收集分享元数据，不转存；缺少可靠 etag/gcid 的文件计入 missingEtag。 */
     suspend fun collectShareRecords(
         sharedLinks: CloudSharedLinkBackend,
         ref: SharedLinkRef,
         selected: List<FastlinkShareSelection>,
+        allowGcid40: Boolean = providerStore?.current == com.cloud123.app.core.CloudProvider.GUANGYA,
         onProgress: (scanned: Int, name: String) -> Unit = { _, _ -> },
     ): FastlinkShareCollection {
         val output = linkedMapOf<String, FastlinkEntry>()
@@ -774,11 +779,18 @@ class FastlinkImporter(
                 for (child in children) walk(child, "$safePath/${child.name}", depth + 1)
             } else {
                 scanned++
-                if (!FASTLINK_HEX_ETAG.matches(item.etag.trim()) || item.size < 0) {
+                val rawHash = item.etag.trim()
+                val isMd5 = FASTLINK_HEX_ETAG.matches(rawHash)
+                val isGcid = allowGcid40 && FASTLINK_HEX_GCID.matches(rawHash)
+                if ((!isMd5 && !isGcid) || item.size < 0) {
                     missingEtag++
                     unusablePaths += safePath
                 } else {
-                    val entry = FastlinkEntry(safePath, item.etag.trim().lowercase(), item.size)
+                    val entry = if (isMd5) {
+                        FastlinkEntry(safePath, rawHash.lowercase(), item.size)
+                    } else {
+                        FastlinkEntry(safePath, rawHash.uppercase(), item.size, gcid = rawHash.uppercase())
+                    }
                     val old = output[entry.path]
                     require(old == null) { "分享路径重复或搜索结果缺少目录路径：${entry.path}；请缩小选择范围" }
                     output[entry.path] = entry
@@ -797,5 +809,6 @@ class FastlinkImporter(
     private fun isSeedEntry(entry: FastlinkEntry): Boolean =
         Regex("\\.123fastlink\\.(?:json|txt)$", RegexOption.IGNORE_CASE).containsMatchIn(entry.fileName)
 
-    private fun entryKey(entry: FastlinkEntry): String = "${entry.path}\u0000${entry.etag}\u0000${entry.size}"
+    private fun entryKey(entry: FastlinkEntry): String =
+        "${entry.path}\u0000${entry.etag}\u0000${entry.gcid}\u0000${entry.cid}\u0000${entry.size}"
 }

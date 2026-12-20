@@ -234,6 +234,20 @@ object AppGraph {
     val cloud123Users: UserApi by lazy { UserApi(api) }
     val guangyaUsers: GuangyaUserBackend by lazy { GuangyaUserBackend(guangyaHttp) }
     val users: CloudUserBackend by lazy { RoutingUserBackend(provider, cloud123Users, guangyaUsers) }
+    val tokenProfiles: com.cloud123.app.auth.TokenProfileStore by lazy {
+        com.cloud123.app.auth.TokenProfileStore(appContext)
+    }
+    val tokenManager: com.cloud123.app.auth.TokenManager by lazy {
+        com.cloud123.app.auth.TokenManager(
+            providerStore = provider,
+            cloud123Auth = cloud123Auth,
+            guangyaAuth = guangyaAuth,
+            cloud123Users = cloud123Users,
+            guangyaUsers = guangyaUsers,
+            profileStore = tokenProfiles,
+            onResetActiveSessionCache = { clearSessionWork(discardCurrentTransfers = false) },
+        )
+    }
     private val downloadStores = mutableMapOf<String, DownloadRepository>()
     val downloads: DownloadRepository get() = synchronized(downloadStores) { downloadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { DownloadRepository(appContext) } }
     val cloud123Shares: ShareApi by lazy { ShareApi(api) }
@@ -303,5 +317,6 @@ class Cloud123App : Application() {
         com.cloud123.app.core.AppearanceStore.init(this)
         com.cloud123.app.data.LocalLibraryStore.init(this)
         com.cloud123.app.core.PlayerSettings.init(this)
+        com.cloud123.app.core.AiSubtitlePrefs.init(this)
     }
 }

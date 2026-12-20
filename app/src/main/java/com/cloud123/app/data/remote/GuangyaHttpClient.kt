@@ -36,6 +36,8 @@ internal class GuangyaAccountException(
  * - account 请求（account.guangyapan.com）：携带 Web 网关指纹头（x-client-id / x-device-*），跳过 business code 检查。
  */
 class GuangyaHttpClient(
+    private val apiBase: String = GuangyaConfig.API_BASE,
+    private val accountBase: String = GuangyaConfig.ACCOUNT_BASE,
     private val deviceIdProvider: suspend () -> String,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -89,7 +91,7 @@ class GuangyaHttpClient(
                 .addFormDataPart("clientId", GuangyaConfig.CLIENT_ID)
                 .build()
             val builder = Request.Builder()
-                .url("${GuangyaConfig.API_BASE}$path")
+                .url("${apiBase.trimEnd('/')}$path")
                 .header("Accept", "application/json, text/plain, */*")
                 .header("Origin", GuangyaConfig.SHARE_ORIGIN)
                 .header("Referer", GuangyaConfig.SHARE_REFERER)
@@ -129,7 +131,8 @@ class GuangyaHttpClient(
         authenticated: Boolean = false,
     ): JsonObject = withContext(Dispatchers.IO) {
         val deviceId = deviceIdProvider()
-        val osVersion = if (Build.SUPPORTED_ABIS.firstOrNull()?.contains("arm", ignoreCase = true) == true) {
+        val firstAbi = runCatching { Build.SUPPORTED_ABIS?.firstOrNull() }.getOrNull()
+        val osVersion = if (firstAbi?.contains("arm", ignoreCase = true) == true) {
             "Linux armv8l"
         } else {
             "Android"
@@ -137,7 +140,7 @@ class GuangyaHttpClient(
 
         suspend fun send(token: String?): Pair<Int, String> {
             val builder = Request.Builder()
-                .url("${GuangyaConfig.ACCOUNT_BASE}$path")
+                .url("${accountBase.trimEnd('/')}$path")
                 .header("Accept", "*/*")
                 .header("Origin", GuangyaConfig.SHARE_ORIGIN)
                 .header("Referer", GuangyaConfig.SHARE_REFERER)
@@ -219,7 +222,7 @@ class GuangyaHttpClient(
 
         suspend fun send(token: String?): Pair<Int, String> {
             val builder = Request.Builder()
-                .url("${GuangyaConfig.API_BASE}$path")
+                .url("${apiBase.trimEnd('/')}$path")
                 .header("Accept", "application/json, text/plain, */*")
                 .header("Origin", GuangyaConfig.SHARE_ORIGIN)
                 .header("Referer", GuangyaConfig.SHARE_REFERER)

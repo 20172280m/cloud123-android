@@ -12,6 +12,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Computer
 import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.icon.symbol.Favorites
 import top.yukonga.miuix.kmp.icon.symbol.Folder
+import top.yukonga.miuix.kmp.icon.symbol.Lock
 import top.yukonga.miuix.kmp.icon.symbol.MoreConnections
 import top.yukonga.miuix.kmp.icon.symbol.Music2
 import top.yukonga.miuix.kmp.icon.symbol.Play
@@ -109,6 +110,7 @@ fun MineScreen(
     onOpenTrash: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit = {},
+    onOpenTokenManager: () -> Unit = {},
     onOpenShares: () -> Unit = {},
     onOpenSharedLink: () -> Unit = {},
     onOpenOrganize: () -> Unit = {},
@@ -155,6 +157,7 @@ fun MineScreen(
         onOpenTrash = onOpenTrash,
         onOpenSettings = onOpenSettings,
         onOpenAccount = onOpenAccount,
+        onOpenTokenManager = onOpenTokenManager,
         onOpenShares = onOpenShares,
         onOpenSharedLink = onOpenSharedLink,
         onOpenOrganize = onOpenOrganize,
@@ -292,6 +295,7 @@ internal fun MineContent(
     onOpenTrash: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenTokenManager: () -> Unit = {},
     onOpenShares: () -> Unit,
     onOpenSharedLink: () -> Unit,
     onOpenOrganize: () -> Unit,
@@ -515,12 +519,13 @@ internal fun MineContent(
             }
             PreferenceGroup("整理与备份") {
                 PreferenceEntry(MiuixIcons.Symbol.Rocket, "秒传与转存", onClick = onOpenSharedLink)
+                PreferenceEntry(MiuixIcons.Symbol.Lock, "Token 管理", summary = "查看、续期、导入与多账号凭证切换", onClick = onOpenTokenManager)
                 PreferenceEntry(MiuixIcons.Symbol.Ai, "整理设置", onClick = onOpenOrganize)
                 PreferenceEntry(MiuixIcons.Symbol.Folder, "整理还原", onClick = onOpenOrganizeRestore)
                 PreferenceEntry(MiuixIcons.Symbol.Backup, "备份与还原", onClick = onOpenBackup)
             }
-            PreferenceGroup("设备与连接") {
-                if (!isGuangya) {
+            if (!isGuangya) {
+                PreferenceGroup("设备与连接") {
                     PreferenceEntry(MiuixIcons.Symbol.Computer, "设备管理", onClick = onOpenDevices)
                     PreferenceEntry(MiuixIcons.Symbol.MoreConnections, "第三方挂载", onClick = onOpenMount)
                 }

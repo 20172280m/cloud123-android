@@ -116,27 +116,28 @@ class FrontendRegressionTest {
         assertEquals(listOf("2"), expiredOnly.map { it.shareId })
     }
 
-    @Test fun quickFillToggleAndCornerOverlayQuarterBounds() {
+    @Test fun quickFillToggleAndAnchoredOverlayBounds() {
         assertEquals(FillMode.CROP, nextQuickFillMode(FillMode.FIT))
         assertEquals(FillMode.FIT, nextQuickFillMode(FillMode.CROP))
         assertEquals(FillMode.FIT, nextQuickFillMode(FillMode.STRETCH))
 
         val landscape = cornerOverlayLayout(914f, 411f)
         val landscapeAreaRatio = (landscape.widthDp * landscape.maxHeightDp) / (914f * 411f)
-        assertTrue(landscapeAreaRatio in 0.12f..0.28f)
-        assertEquals(128f, landscape.bottomPaddingDp)
+        assertTrue(landscapeAreaRatio in 0.16f..0.30f)
+        assertEquals(88f, landscape.bottomPaddingDp)
 
         val portrait = cornerOverlayLayout(411f, 914f)
         val portraitAreaRatio = (portrait.widthDp * portrait.maxHeightDp) / (411f * 914f)
-        assertTrue(portraitAreaRatio in 0.15f..0.28f)
-        assertEquals(160f, portrait.bottomPaddingDp)
+        assertTrue(portraitAreaRatio in 0.22f..0.38f)
+        assertEquals(104f, portrait.bottomPaddingDp)
 
+        // 旋转按钮已并入右上角胶囊栏，右侧边悬浮态应始终保持关闭避免遮挡
         assertFalse(shouldShowRightEdgeActions(PlayerMenu.AUDIO))
         assertFalse(shouldShowRightEdgeActions(PlayerMenu.SUBTITLE))
         assertFalse(shouldShowRightEdgeActions(PlayerMenu.SPEED))
         assertFalse(shouldShowRightEdgeActions(PlayerMenu.SETTINGS))
         assertFalse(shouldShowRightEdgeActions(PlayerMenu.INTRO_OUTRO_QUICK))
-        assertTrue(shouldShowRightEdgeActions(PlayerMenu.NONE))
+        assertFalse(shouldShowRightEdgeActions(PlayerMenu.NONE))
     }
 
     @Test fun formatsCompactPlayerTechSummary() {

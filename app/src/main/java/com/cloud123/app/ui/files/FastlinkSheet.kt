@@ -297,7 +297,8 @@ internal fun ColumnScope.FastlinkSheetContent(
                 }
                 Spacer(Modifier.height(Space.xs))
                 Text(
-                    "长按口令可复制；口令可直接粘贴导入。",
+                    if (onTransferTo123 != null) "长按可复制 JSON；可在「光鸭分享与秒传」中直接粘贴导入。"
+                    else "长按口令可复制；口令可直接粘贴导入。",
                     fontSize = FontSize.caption,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
@@ -333,10 +334,10 @@ internal fun ColumnScope.FastlinkSheetContent(
                     )
                 } else {
                     SheetButton(
-                        "复制秒传口令",
+                        if (onTransferTo123 != null) "复制秒传 JSON" else "复制秒传口令",
                         primary = true,
                         modifier = Modifier.weight(1f),
-                        onClick = { copy(item.copyText, "已复制秒传口令") },
+                        onClick = { copy(item.copyText, if (onTransferTo123 != null) "已复制光鸭秒传 JSON" else "已复制秒传口令") },
                     )
                 }
             }

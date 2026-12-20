@@ -101,6 +101,7 @@ import com.cloud123.app.ui.library.FavoritesScreen
 import com.cloud123.app.ui.library.TagsScreen
 import com.cloud123.app.ui.mount.MountScreen
 import com.cloud123.app.ui.player.PlaybackHistoryScreen
+import com.cloud123.app.ui.player.AiSubtitleSettingsScreen
 import com.cloud123.app.ui.player.PlaybackSettingsScreen
 import com.cloud123.app.ui.player.PlayerScreen
 import com.cloud123.app.ui.safebox.SafeBoxScreen
@@ -110,6 +111,7 @@ import com.cloud123.app.ui.settings.ProviderSettingsScreen
 import com.cloud123.app.ui.settings.RenamePresetsSettingsScreen
 import com.cloud123.app.ui.settings.SettingsScreen
 import com.cloud123.app.ui.settings.ThemeSettingsScreen
+import com.cloud123.app.ui.settings.TokenManagementScreen
 import com.cloud123.app.ui.settings.ChangePhoneScreen
 import com.cloud123.app.ui.settings.PasswordSettingsScreen
 import com.cloud123.app.ui.share.ShareListScreen
@@ -133,9 +135,13 @@ fun AppRoot() {
     val scope = rememberCoroutineScope()
     var cleaningSession by remember { mutableStateOf(true) }
     var loggingOut by remember { mutableStateOf(false) }
+    var resumeOverlayAfterSwitch by remember { mutableStateOf("") }
+    var resumeTokenManagerProviderId by remember { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(state is AuthState.LoggedOut) {
         if (state is AuthState.LoggedOut) {
+            resumeOverlayAfterSwitch = ""
+            resumeTokenManagerProviderId = ""
             cleaningSession = true
             val failures = AppGraph.clearSessionWork(discardCurrentTransfers = false)
             auth.takeStorageWarning()?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }
@@ -209,6 +215,18 @@ fun AppRoot() {
             }
         } else AccountDataGate(activeProvider, (state as AuthState.LoggedIn).session.token) {
             MainScreen(
+                initialOverlay = resumeOverlayAfterSwitch,
+                initialTokenManagerProviderId = resumeTokenManagerProviderId,
+                onConsumeResumeOverlay = {
+                    resumeOverlayAfterSwitch = ""
+                    resumeTokenManagerProviderId = ""
+                },
+                onPrepareProviderSwitchOverlay = { targetProvider, overlayName, tmProviderId ->
+                    if (AppGraph.authFor(targetProvider).currentTokenOrNull() != null) {
+                        resumeOverlayAfterSwitch = overlayName
+                        resumeTokenManagerProviderId = tmProviderId
+                    }
+                },
                 onLogout = {
                     if (!loggingOut) {
                         loggingOut = true
@@ -226,7 +244,13 @@ fun AppRoot() {
 }
 
 @Composable
-private fun MainScreen(onLogout: () -> Unit) {
+private fun MainScreen(
+    initialOverlay: String = "",
+    initialTokenManagerProviderId: String = "",
+    onConsumeResumeOverlay: () -> Unit = {},
+    onPrepareProviderSwitchOverlay: (com.cloud123.app.core.CloudProvider, String, String) -> Unit = { _, _, _ -> },
+    onLogout: () -> Unit,
+) {
     val mainContext = androidx.compose.ui.platform.LocalContext.current
     val navRevision = DisplayPrefs.homeNavRevision
     val visibleTabs = remember(navRevision) { DisplayPrefs.visibleTabs(mainContext) }
@@ -241,11 +265,22 @@ private fun MainScreen(onLogout: () -> Unit) {
     var lastExitPressAt by remember { mutableLongStateOf(0L) }
     // 切标签后重新计二次退出，避免跨标签的两次返回误退出。
     LaunchedEffect(tab) { lastExitPressAt = 0L }
-    var overlay by rememberSaveable { mutableStateOf("") }
+    var overlay by rememberSaveable { mutableStateOf(initialOverlay) }
     var pendingSharedLink by remember { mutableStateOf<String?>(null) }
     var sharedLinkReturnOverlay by rememberSaveable { mutableStateOf("") }
     var homeNavReturn by rememberSaveable { mutableStateOf("settings") }
     var accountReturn by rememberSaveable { mutableStateOf("") }
+    var tokenManagerReturn by rememberSaveable { mutableStateOf("") }
+    var tokenManagerProviderId by rememberSaveable { mutableStateOf(initialTokenManagerProviderId) }
+    LaunchedEffect(initialOverlay, initialTokenManagerProviderId) {
+        if (initialOverlay.isNotEmpty()) {
+            if (overlay.isEmpty()) {
+                overlay = initialOverlay
+                tokenManagerProviderId = initialTokenManagerProviderId
+            }
+            onConsumeResumeOverlay()
+        }
+    }
     var devicesReturn by rememberSaveable { mutableStateOf("") }
     var mountReturn by rememberSaveable { mutableStateOf("") }
     var zyReturn by rememberSaveable { mutableStateOf("") }
@@ -438,6 +473,10 @@ private fun MainScreen(onLogout: () -> Unit) {
             overlay = sharedLinkReturnOverlay
             sharedLinkReturnOverlay = ""
             pendingSharedLink = null
+        } else if (overlay == "tokenManager") {
+            overlay = tokenManagerReturn
+            tokenManagerReturn = ""
+            tokenManagerProviderId = ""
         } else {
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
@@ -504,6 +543,11 @@ private fun MainScreen(onLogout: () -> Unit) {
                         accountReturn = "provider123Settings"
                         overlay = "account"
                     },
+                    onOpenTokenManager = {
+                        tokenManagerProviderId = com.cloud123.app.core.CloudProvider.CLOUD123.id
+                        tokenManagerReturn = "provider123Settings"
+                        overlay = "tokenManager"
+                    },
                     onOpenDevices = {
                         devicesReturn = "provider123Settings"
                         overlay = "devices"
@@ -522,12 +566,32 @@ private fun MainScreen(onLogout: () -> Unit) {
                 "providerGuangyaSettings" -> ProviderSettingsScreen(
                     provider = com.cloud123.app.core.CloudProvider.GUANGYA,
                     onClose = { overlay = "settings" },
-                    onOpenAccount = {},
+                    onOpenAccount = {
+                        tokenManagerProviderId = com.cloud123.app.core.CloudProvider.GUANGYA.id
+                        tokenManagerReturn = "providerGuangyaSettings"
+                        overlay = "tokenManager"
+                    },
+                    onOpenTokenManager = {
+                        tokenManagerProviderId = com.cloud123.app.core.CloudProvider.GUANGYA.id
+                        tokenManagerReturn = "providerGuangyaSettings"
+                        overlay = "tokenManager"
+                    },
                     onOpenDevices = {},
                     onOpenMount = {},
                     onOpenZy = {},
                     onSafeBoxEntryChanged = {},
                     onLogoutActive = onLogout,
+                )
+                "tokenManager" -> TokenManagementScreen(
+                    initialProvider = tokenManagerProviderId.takeIf { it.isNotBlank() }?.let { com.cloud123.app.core.CloudProvider.fromId(it) },
+                    onBeforeProviderSwitch = { target, inspectingProvider ->
+                        onPrepareProviderSwitchOverlay(target, "tokenManager", inspectingProvider.id)
+                    },
+                    onClose = {
+                        overlay = tokenManagerReturn
+                        tokenManagerReturn = ""
+                        tokenManagerProviderId = ""
+                    },
                 )
                 "settings" -> SettingsScreen(
                     onOpenTheme = { overlay = "themeSettings" },
@@ -550,6 +614,11 @@ private fun MainScreen(onLogout: () -> Unit) {
                         } else {
                             "provider123Settings"
                         }
+                    },
+                    onOpenTokenManager = {
+                        tokenManagerProviderId = ""
+                        tokenManagerReturn = "settings"
+                        overlay = "tokenManager"
                     },
                     onOpenBackup = { overlay = "settingsBackup" },
                     onClose = { overlay = "" },
@@ -581,6 +650,9 @@ private fun MainScreen(onLogout: () -> Unit) {
                 )
                 "sharedLink" -> SharedLinkScreen(
                     initialLink = pendingSharedLink,
+                    onBeforeProviderSwitch = { target ->
+                        onPrepareProviderSwitchOverlay(target, "sharedLink", "")
+                    },
                     onClose = {
                         overlay = sharedLinkReturnOverlay
                         sharedLinkReturnOverlay = ""
@@ -622,7 +694,13 @@ private fun MainScreen(onLogout: () -> Unit) {
                     },
                 )
                 "tags" -> TagsScreen(onClose = { overlay = "" })
-                "playbackSettings" -> PlaybackSettingsScreen(onClose = { overlay = playbackReturn })
+                "playbackSettings" -> PlaybackSettingsScreen(
+                    onClose = { overlay = playbackReturn },
+                    onOpenAiSubtitle = { overlay = "aiSubtitleSettings" },
+                )
+                "aiSubtitleSettings" -> AiSubtitleSettingsScreen(
+                    onClose = { overlay = "playbackSettings" },
+                )
                 "playbackHistory" -> PlaybackHistoryScreen(
                     onClose = { overlay = "" },
                     onPlay = { file, parent ->
@@ -802,6 +880,11 @@ private fun MainScreen(onLogout: () -> Unit) {
                     onOpenAccount = {
                         accountReturn = ""
                         overlay = "account"
+                    },
+                    onOpenTokenManager = {
+                        tokenManagerProviderId = ""
+                        tokenManagerReturn = ""
+                        overlay = "tokenManager"
                     },
                     onOpenShares = { navigateTo(HomeTab.SHARES, "shares") },
                     onOpenSharedLink = { overlay = "sharedLink" },

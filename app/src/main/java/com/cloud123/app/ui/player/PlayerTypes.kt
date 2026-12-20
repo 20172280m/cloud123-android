@@ -37,9 +37,19 @@ data class TrackOption(
     val selected: Boolean,
     val external: Boolean,
     val mime: String = "",
+    val codecs: String = "",
+    val channelCount: Int = 0,
+    val sampleRate: Int = 0,
+    val isDefault: Boolean = false,
+    val supported: Boolean = true,
 )
 
 data class CueLine(val text: String)
+
+data class RenderedSubtitleCue(
+    val primaryText: String,
+    val secondaryText: String = "",
+)
 
 /** 手势 HUD：亮度 / 音量 / 进度共用一张卡片。 */
 data class HudState(
@@ -68,8 +78,13 @@ class PlayerUi {
     var frameRate by mutableStateOf(0f)
     var videoCodec by mutableStateOf("")
     var audioCodec by mutableStateOf("")
+    var audioChannels by mutableStateOf(0)
+    var audioSampleRate by mutableStateOf(0)
     var container by mutableStateOf("")
     var pixelFormat by mutableStateOf("")
+    var hdrFormats by mutableStateOf<List<String>>(emptyList())
+    var videoDecoderName by mutableStateOf("")
+    var audioDecoderName by mutableStateOf("")
     var audioTracks by mutableStateOf<List<TrackOption>>(emptyList())
     var subtitleTracks by mutableStateOf<List<TrackOption>>(emptyList())
     var cues by mutableStateOf<List<CueLine>>(emptyList())
@@ -94,6 +109,12 @@ class PlayerUi {
         speed = 1f
         videoWidth = 0
         videoHeight = 0
+        audioCodec = ""
+        audioChannels = 0
+        audioSampleRate = 0
+        hdrFormats = emptyList()
+        videoDecoderName = ""
+        audioDecoderName = ""
         audioTracks = emptyList()
         subtitleTracks = emptyList()
         cues = emptyList()
@@ -184,4 +205,154 @@ internal fun playerTechSummary(ui: PlayerUi, fileName: String, hwdec: Boolean): 
         }
     }
     return parts.joinToString("  ")
+}
+
+internal fun audioCodecDisplayName(codecs: String, mime: String, labelHint: String = ""): String {
+    val c = codecs.lowercase(java.util.Locale.ROOT)
+    val m = mime.lowercase(java.util.Locale.ROOT)
+    val h = labelHint.lowercase(java.util.Locale.ROOT)
+    return when {
+        "truehd" in h || "true-hd" in m || c.startsWith("mlpa") || "mlp" in m ->
+            if ("atmos" in h) "Dolby TrueHD + Dolby Atmos" else "Dolby TrueHD"
+        "eac3-joc" in m || ("eac3" in m && "atmos" in h) || ("ec-3" in c && "atmos" in h) ->
+            "Dolby Digital Plus + Dolby Atmos"
+        "eac3" in m || c.startsWith("ec-3") || "ec-3" in c -> "Dolby Digital Plus"
+        "ac3" in m || c.startsWith("ac-3") || "ac-3" in c -> "Dolby Digital"
+        "dts.uhd" in m || "dtsx" in c || "dts:x" in h -> "DTS:X"
+        "dts.hd" in m || "dtsh" in c || "dtsl" in c || "dts-hd" in h -> "DTS-HD"
+        "dts" in m || c.startsWith("dts") -> "DTS"
+        "flac" in m || c.startsWith("flac") -> "FLAC"
+        "alac" in m || c.startsWith("alac") -> "ALAC"
+        "opus" in m || c.startsWith("opus") -> "Opus"
+        "vorbis" in m || c.startsWith("vorbis") -> "Vorbis"
+        "mp4a" in m || c.startsWith("mp4a") || "aac" in m -> "AAC"
+        "mpeg" in m || c.startsWith("mp3") || c.startsWith(".mp3") -> "MP3"
+        "wma" in m || c.startsWith("wma") -> "WMA"
+        "raw" in m || "lpcm" in h || "pcm" in m -> "PCM"
+        c.isNotBlank() -> c.substringBefore('.').uppercase(java.util.Locale.ROOT)
+        m.startsWith("audio/") -> m.removePrefix("audio/").uppercase(java.util.Locale.ROOT)
+        else -> ""
+    }
+}
+
+internal fun channelLayoutLabel(channelCount: Int): String = when (channelCount) {
+    1 -> "1.0"
+    2 -> "2.0"
+    3 -> "2.1"
+    4 -> "4.0"
+    6 -> "5.1"
+    8 -> "7.1"
+    else -> if (channelCount > 0) "${channelCount}ch" else ""
+}
+
+internal fun playerLanguageDisplay(code: String?): String {
+    val raw = code.orEmpty().trim()
+    if (raw.isEmpty() || raw.equals("und", ignoreCase = true)) return "未标注"
+    val norm = raw.lowercase(java.util.Locale.ROOT).replace('_', '-')
+    return when {
+        norm == "zh" || norm == "chi" || norm == "zho" || norm == "cn" || norm == "cmn" ||
+            norm.startsWith("zh-") -> when {
+            "hant" in norm || "tw" in norm || "hk" in norm -> "繁体中文"
+            "hans" in norm || "cn" in norm -> "简体中文"
+            else -> "中文"
+        }
+        norm == "en" || norm == "eng" || norm.startsWith("en-") -> "英语"
+        norm == "ja" || norm == "jpn" || norm.startsWith("ja-") -> "日语"
+        norm == "ko" || norm == "kor" || norm.startsWith("ko-") -> "韩语"
+        norm == "de" || norm == "deu" || norm == "ger" || norm.startsWith("de-") -> "德语"
+        norm == "fr" || norm == "fra" || norm == "fre" || norm.startsWith("fr-") -> "法语"
+        norm == "es" || norm == "spa" || norm.startsWith("es-") -> "西班牙语"
+        norm == "ru" || norm == "rus" || norm.startsWith("ru-") -> "俄语"
+        norm == "it" || norm == "ita" || norm.startsWith("it-") -> "意大利语"
+        norm == "yue" || "cantonese" in norm -> "粤语"
+        else -> raw
+    }
+}
+
+internal fun formatAudioTrackTitle(
+    formatLabel: String?,
+    language: String?,
+    codecs: String?,
+    mime: String?,
+    channelCount: Int,
+    isDefault: Boolean,
+    fallbackIndex: Int,
+): String {
+    val rawLabel = formatLabel.orEmpty().trim()
+    val codec = audioCodecDisplayName(codecs.orEmpty(), mime.orEmpty(), rawLabel)
+    val channels = channelLayoutLabel(channelCount)
+    val langName = playerLanguageDisplay(language)
+    val base = if (rawLabel.isNotBlank() && !rawLabel.equals("und", ignoreCase = true)) {
+        val lower = rawLabel.lowercase(java.util.Locale.ROOT)
+        buildString {
+            append(rawLabel)
+            if (codec.isNotEmpty() && codec.lowercase(java.util.Locale.ROOT) !in lower &&
+                !("truehd" in lower && "truehd" in codec.lowercase(java.util.Locale.ROOT)) &&
+                !("atmos" in lower && "atmos" in codec.lowercase(java.util.Locale.ROOT))
+            ) {
+                append(" ")
+                append(codec)
+            }
+            if (channels.isNotEmpty() && channels !in lower) {
+                append(" ")
+                append(channels)
+            }
+        }
+    } else {
+        listOfNotNull(
+            langName.takeIf { it != "未标注" } ?: "音轨 $fallbackIndex",
+            codec.takeIf { it.isNotEmpty() },
+            channels.takeIf { it.isNotEmpty() },
+        ).joinToString(" ")
+    }
+    return if (isDefault && "(默认)" !in base) "$base (默认)" else base
+}
+
+internal fun formatBitrateTag(bitrateKbps: Int): String = when {
+    bitrateKbps >= 1000 -> java.lang.String.format(java.util.Locale.US, "%.1f Mbps", bitrateKbps / 1000f)
+    bitrateKbps > 0 -> "$bitrateKbps kbps"
+    else -> ""
+}
+
+internal fun formatExactFpsTag(frameRate: Float): String {
+    if (frameRate <= 0f) return ""
+    val rounded = frameRate.roundToInt()
+    return if (abs(frameRate - rounded) < 0.01f) "$rounded fps"
+    else java.lang.String.format(java.util.Locale.US, "%.2f fps", frameRate)
+}
+
+internal fun formatDurationHuman(durationMs: Long): String {
+    if (durationMs <= 0L) return "未知"
+    val totalMinutes = (durationMs / 60_000L).toInt()
+    val hours = totalMinutes / 60
+    val minutes = totalMinutes % 60
+    return when {
+        hours > 0 && minutes > 0 -> "${hours}h ${minutes}m"
+        hours > 0 -> "${hours}h"
+        minutes > 0 -> "${minutes}m"
+        else -> "${(durationMs / 1000L).coerceAtLeast(1)}s"
+    }
+}
+
+internal fun hdrBadgesOf(videoMime: String?, codecs: String?, colorTransfer: Int): List<String> {
+    val tags = mutableListOf<String>()
+    val c = codecs.orEmpty().lowercase(java.util.Locale.ROOT)
+    val m = videoMime.orEmpty().lowercase(java.util.Locale.ROOT)
+    val isDolbyVision = "dolby-vision" in m || c.startsWith("dvhe") || c.startsWith("dvh1") || c.startsWith("dav1")
+    if (isDolbyVision) tags += "Dolby Vision"
+    // androidx.media3.common.C.COLOR_TRANSFER_ST2084 == 6, COLOR_TRANSFER_HLG == 7
+    if (colorTransfer == 6) tags += "HDR10"
+    else if (colorTransfer == 7) tags += "HLG"
+    return tags
+}
+
+internal fun decoderDisplayLabel(decoderName: String, hwdec: Boolean): String {
+    val lower = decoderName.lowercase(java.util.Locale.ROOT)
+    return when {
+        "ffmpeg" in lower -> "FFmpeg 软解"
+        "c2.android." in lower || "omx.google." in lower || ".sw" in lower -> "系统软解"
+        decoderName.isNotBlank() -> "硬件解码 ($decoderName)"
+        hwdec -> "硬件解码"
+        else -> "FFmpeg 软解"
+    }
 }

@@ -89,6 +89,16 @@ object PlayerSettings {
         get() = store.getBoolean("hwdec", true)
         set(value) = store.edit().putBoolean("hwdec", value).apply()
 
+    /** 优先使用 FFmpeg 音频解码：解决 TrueHD / E-AC-3 / Atmos / AC-3 / DTS 等无声或直通异常。 */
+    var ffmpegAudioPrefer: Boolean
+        get() = store.getBoolean("ffmpegAudioPrefer", true)
+        set(value) = store.edit().putBoolean("ffmpegAudioPrefer", value).apply()
+
+    /** 将 5.1 / 7.1 等多声道音频下混为立体声 PCM 输出，避免多声道被吞音或直通失败。 */
+    var stereoDownmix: Boolean
+        get() = store.getBoolean("stereoDownmix", true)
+        set(value) = store.edit().putBoolean("stereoDownmix", value).apply()
+
     var defaultSpeed: Float
         get() = store.getFloat("defaultSpeed", 1f).coerceIn(0.25f, 8f)
         set(value) = store.edit().putFloat("defaultSpeed", value.coerceIn(0.25f, 8f)).apply()
@@ -203,4 +213,25 @@ object PlayerSettings {
     var subtitleDelayMs: Int
         get() = store.getInt("subDelay", 0)
         set(value) = store.edit().putInt("subDelay", value.coerceIn(-60000, 60000)).apply()
+
+    /** AI 字幕翻译开关与显示/清洗偏好（API Key 单独存在 AiSubtitlePrefs，不随常规设置备份）。 */
+    var aiSubtitleEnabled: Boolean
+        get() = store.getBoolean("aiSubtitleEnabled", false)
+        set(value) = store.edit().putBoolean("aiSubtitleEnabled", value).apply()
+
+    var aiSubtitleBilingual: Boolean
+        get() = store.getBoolean("aiSubtitleBilingual", true)
+        set(value) = store.edit().putBoolean("aiSubtitleBilingual", value).apply()
+
+    var aiSubtitleRemoveFillers: Boolean
+        get() = store.getBoolean("aiSubtitleRemoveFillers", true)
+        set(value) = store.edit().putBoolean("aiSubtitleRemoveFillers", value).apply()
+
+    var aiSubtitleRemoveSdh: Boolean
+        get() = store.getBoolean("aiSubtitleRemoveSdh", true)
+        set(value) = store.edit().putBoolean("aiSubtitleRemoveSdh", value).apply()
+
+    var aiSubtitleTargetLang: PlayerLanguage
+        get() = enumPref("aiSubtitleTargetLang", PlayerLanguage.ZH) { it.key }
+        set(value) = store.edit().putString("aiSubtitleTargetLang", value.key).apply()
 }

@@ -113,6 +113,7 @@ fun SettingsScreen(
     onOpenOrganize: () -> Unit = {},
     onOpenRenamePresets: () -> Unit = {},
     onOpenProvider: (CloudProvider) -> Unit = {},
+    onOpenTokenManager: () -> Unit = {},
     onOpenBackup: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -120,6 +121,7 @@ fun SettingsScreen(
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val auth123 by AppGraph.cloud123Auth.state.collectAsStateWithLifecycle()
     val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
+    val tokenProfileList by AppGraph.tokenProfiles.profiles.collectAsStateWithLifecycle()
     val presetCount = remember(activeProvider, auth123, authGuangya) {
         RenamePresetStore.presets(context, AccountStorage.namespace).size
     }
@@ -263,6 +265,7 @@ fun SettingsScreen(
         toast = toast,
         onShowToast = { toast = it },
         presetCount = presetCount,
+        tokenProfileCount = tokenProfileList.size,
         cloud123Status = providerStatus(CloudProvider.CLOUD123),
         guangyaStatus = providerStatus(CloudProvider.GUANGYA),
         onClose = onClose,
@@ -272,6 +275,7 @@ fun SettingsScreen(
         onOpenOrganize = onOpenOrganize,
         onOpenRenamePresets = onOpenRenamePresets,
         onOpenProvider = onOpenProvider,
+        onOpenTokenManager = onOpenTokenManager,
         onOpenBackup = onOpenBackup,
         clearCache = clearCache,
         checkingUpdate = checkingUpdate,
@@ -314,6 +318,7 @@ internal fun SettingsContent(
     toast: String,
     onShowToast: (String) -> Unit = {},
     presetCount: Int = 0,
+    tokenProfileCount: Int = 0,
     cloud123Status: String = "未登录",
     guangyaStatus: String = "未登录",
     onClose: () -> Unit,
@@ -323,6 +328,7 @@ internal fun SettingsContent(
     onOpenOrganize: () -> Unit = {},
     onOpenRenamePresets: () -> Unit = {},
     onOpenProvider: (CloudProvider) -> Unit = {},
+    onOpenTokenManager: () -> Unit = {},
     onOpenBackup: () -> Unit,
     clearCache: () -> Unit,
     checkingUpdate: Boolean = false,
@@ -417,6 +423,13 @@ internal fun SettingsContent(
                 )
             }
             PreferenceGroup("各云盘单独设置") {
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Lock,
+                    title = "Token 管理",
+                    value = if (tokenProfileCount > 0) "${tokenProfileCount} 组存档" else "查看 / 导入",
+                    summary = "双网盘 Access / Refresh Token 查看、续期、导入与切换",
+                    onClick = onOpenTokenManager,
+                )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,
                     title = "123云盘设置",

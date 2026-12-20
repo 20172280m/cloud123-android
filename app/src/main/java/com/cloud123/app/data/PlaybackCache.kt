@@ -5,6 +5,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.Cache
@@ -68,18 +69,24 @@ object PlaybackCache {
             put("Accept", "*/*")
         })
 
-    fun factory(context: Context, level: PlayerCacheLevel): DataSource.Factory {
-        val upstream = upstream()
-        if (level == PlayerCacheLevel.DISABLED) return upstream
-        return CacheDataSource.Factory().setCache(disk(context.applicationContext, level))
-            .setUpstreamDataSourceFactory(upstream)
+    private fun cacheFactory(context: Context, level: PlayerCacheLevel): CacheDataSource.Factory =
+        CacheDataSource.Factory().setCache(disk(context.applicationContext, level))
+            .setUpstreamDataSourceFactory(upstream())
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    fun factory(context: Context, level: PlayerCacheLevel): DataSource.Factory {
+        val base: DataSource.Factory = if (level == PlayerCacheLevel.DISABLED) {
+            upstream()
+        } else {
+            cacheFactory(context, level)
+        }
+        return DefaultDataSource.Factory(context.applicationContext, base)
     }
 
     /** 只预取下一集开头 8MB，取消时立刻停止；按稳定 etag/fileId 复用缓存，不依赖临时签名 URL。 */
     suspend fun preload(context: Context, url: String, key: String, level: PlayerCacheLevel) {
         if (level == PlayerCacheLevel.DISABLED) return
-        val dataSource = (factory(context, level) as CacheDataSource.Factory).createDataSource()
+        val dataSource = cacheFactory(context, level).createDataSource()
         val spec = DataSpec.Builder().setUri(url).setKey(key).setLength(8L * 1024 * 1024).build()
         val writer = CacheWriter(dataSource, spec, ByteArray(64 * 1024), null)
         suspendCancellableCoroutine<Unit> { continuation ->

@@ -44,8 +44,15 @@ data class GuangyaCredentials(
     }
 }
 
+interface GuangyaSessionPersistence {
+    suspend fun load(): GuangyaCredentials
+    suspend fun save(credentials: GuangyaCredentials)
+    suspend fun ensureDeviceId(): String
+    suspend fun clear()
+}
+
 /** 独立持久化光鸭云盘 OAuth 会话与设备标识（与 123 云盘完全隔离）。 */
-class GuangyaSessionStore(private val context: Context) {
+class GuangyaSessionStore(private val context: Context) : GuangyaSessionPersistence {
     private val revokedPrefs
         get() = context.applicationContext.getSharedPreferences("guangya_session_control", Context.MODE_PRIVATE)
     private val revokedKey = "logout_revoked"
@@ -57,7 +64,7 @@ class GuangyaSessionStore(private val context: Context) {
     private val userIdKey = stringPreferencesKey("gy_user_id")
     private val phoneKey = stringPreferencesKey("gy_phone")
 
-    suspend fun load(): GuangyaCredentials {
+    override suspend fun load(): GuangyaCredentials {
         val prefs = context.guangyaSessionDataStore.data.first()
         var deviceId = prefs[deviceIdKey].orEmpty()
         if (deviceId.isBlank()) {
@@ -99,7 +106,7 @@ class GuangyaSessionStore(private val context: Context) {
         )
     }
 
-    suspend fun save(credentials: GuangyaCredentials) {
+    override suspend fun save(credentials: GuangyaCredentials) {
         context.guangyaSessionDataStore.edit { prefs ->
             prefs[tokenKey] = credentials.accessToken
             prefs[refreshKey] = credentials.refreshToken
@@ -112,7 +119,7 @@ class GuangyaSessionStore(private val context: Context) {
         check(revokedPrefs.edit().remove(revokedKey).commit()) { "无法更新光鸭本机登录状态" }
     }
 
-    suspend fun ensureDeviceId(): String {
+    override suspend fun ensureDeviceId(): String {
         val prefs = context.guangyaSessionDataStore.data.first()
         val existing = prefs[deviceIdKey].orEmpty()
         if (existing.isNotBlank()) return existing
@@ -121,7 +128,7 @@ class GuangyaSessionStore(private val context: Context) {
         return generated
     }
 
-    suspend fun clear() {
+    override suspend fun clear() {
         var markerError: Exception? = null
         try {
             if (!revokedPrefs.edit().putBoolean(revokedKey, true).commit()) {

@@ -98,6 +98,11 @@ fun LoginScreen() {
     var passport by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPrivacy by remember { mutableStateOf(false) }
+    var showTokenSheet by remember { mutableStateOf(false) }
+    val allTokenProfiles by AppGraph.tokenProfiles.profiles.collectAsStateWithLifecycle()
+    val providerSavedTokenCount = remember(allTokenProfiles, activeProvider) {
+        allTokenProfiles.count { it.provider == activeProvider }
+    }
     val passwordFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val enabled123 = passport.isNotBlank() && password.isNotEmpty() && !vm.busy
@@ -137,8 +142,25 @@ fun LoginScreen() {
         onPasswordChange = { password = it; vm.clearError() },
         submit123 = submit123,
         guangyaVm = vm,
+        savedTokenCount = providerSavedTokenCount,
+        onOpenTokenLogin = { showTokenSheet = true },
         onOpenPrivacy = { showPrivacy = true },
     )
+
+    if (showTokenSheet) {
+        com.cloud123.app.ui.settings.TokenImportSheet(
+            defaultProvider = activeProvider,
+            allowProviderSwitch = true,
+            showSavedQuickLogin = true,
+            onDismiss = { showTokenSheet = false },
+            onImported = { snap ->
+                showTokenSheet = false
+                if (snap.provider != activeProvider) {
+                    AppGraph.provider.set(snap.provider)
+                }
+            },
+        )
+    }
 
     if (showPrivacy) {
         PublicDisclosureDialog(PublicDisclosureDocument.PRIVACY) { showPrivacy = false }
@@ -261,6 +283,8 @@ internal fun LoginContent(
     onPasswordChange: (String) -> Unit,
     submit123: () -> Unit,
     guangyaVm: LoginViewModel? = null,
+    savedTokenCount: Int = 0,
+    onOpenTokenLogin: () -> Unit = {},
     onOpenPrivacy: () -> Unit = {},
 ) {
     val colors = MiuixTheme.colorScheme
@@ -355,7 +379,22 @@ internal fun LoginContent(
                 }
             }
 
-            Spacer(Modifier.height(Space.lg))
+            Spacer(Modifier.height(Space.sm))
+            TextButton(
+                text = if (savedTokenCount > 0) {
+                    "通过 Token 登录 / 已存凭证（$savedTokenCount）"
+                } else {
+                    "通过 Token / token.json 快速登录"
+                },
+                onClick = onOpenTokenLogin,
+                colors = ButtonDefaults.textButtonColors(
+                    color = colors.secondaryContainer,
+                    textColor = colors.primary,
+                ),
+                insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.xs),
+            )
+
+            Spacer(Modifier.height(Space.md))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(

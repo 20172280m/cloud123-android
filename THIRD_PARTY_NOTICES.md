@@ -15,6 +15,7 @@
 | RE2/J 1.8 | 正则表达式 | Go License（BSD 风格三条款） |
 | libass-android `ass-media` 0.5.1、`ass-kt` | ExoPlayer ASS/SSA 字幕渲染 | MIT License |
 | libass | ASS/SSA 字幕原生渲染 | ISC License |
+| nextlib-media3ext 1.8.0-0.9.0（含 FFmpeg 音视频解码库） | ExoPlayer FFmpeg 音视频软解（TrueHD / E-AC-3 / AC-3 / DTS 等） | GPL-3.0 |
 | Gradle Wrapper 9.9.3 | 源码构建工具（不随 APK 打包） | Apache License 2.0 |
 
 说明：APK 中的 `ass-media` 还依赖 `ass-kt` 和 libass native binary；相应的 MIT / ISC 文本均在下方列出。Apache License 2.0 的组件清单以当前 Release APK 的 Gradle runtime graph 为准；未随 APK 打包的测试和构建工具依赖不在其内。
@@ -30,6 +31,7 @@
 - [RE2/J](https://github.com/google/re2j)
 - [libass-android](https://github.com/peerless2012/libass-android) · [Maven Central artifact](https://central.sonatype.com/artifact/io.github.peerless2012/ass-media/0.5.1)
 - [libass](https://github.com/libass/libass)
+- [NextLib (`nextlib-media3ext`)](https://github.com/anilbeesetti/nextlib) · [FFmpeg](https://ffmpeg.org/)
 
 ## Apache License 2.0
 
@@ -316,3 +318,10 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## GNU General Public License v3.0：nextlib-media3ext / FFmpeg
+
+`io.github.anilbeesetti:nextlib-media3ext:1.8.0-0.9.0` 及其内置的 `FFmpeg`
+原生解码库依据 GNU General Public License v3.0 (GPL-3.0) 分发。
+完整许可文本见 https://www.gnu.org/licenses/gpl-3.0.txt ，上游源码与构建说明见
+https://github.com/anilbeesetti/nextlib 与 https://ffmpeg.org/ 。
