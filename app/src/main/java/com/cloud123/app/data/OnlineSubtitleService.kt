@@ -1,0 +1,683 @@
+package com.cloud123.app.data
+
+import com.cloud123.app.AppGraph
+import com.cloud123.app.core.OnlineSubtitleConfig
+import com.cloud123.app.data.guangya.GuangyaHashes
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.URI
+import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.util.Locale
+import java.util.zip.ZipInputStream
+
+enum class OnlineSubtitleSource(val id: String, val label: String) {
+    THUNDER("thunder", "迅雷"),
+    ASSRT("assrt", "伪射手"),
+}
+
+data class OnlineSubtitleCandidate(
+    val id: String,
+    val source: OnlineSubtitleSource,
+    val title: String,
+    val format: String,
+    val language: String,
+    val isHashMatch: Boolean = false,
+    val detailText: String = "",
+    val downloadUrl: String = "",
+    val assrtId: String = "",
+)
+
+data class ExtractedSubtitleEntry(
+    val entryName: String,
+    val format: String,
+    val utf8Bytes: ByteArray,
+)
+
+sealed interface OnlineSubtitleDownloadResult {
+    data class Single(
+        val fileName: String,
+        val format: String,
+        val utf8Bytes: ByteArray,
+    ) : OnlineSubtitleDownloadResult
+
+    data class ArchiveChoices(
+        val archiveName: String,
+        val entries: List<ExtractedSubtitleEntry>,
+    ) : OnlineSubtitleDownloadResult
+}
+
+data class OnlineSubtitleSearchResult(
+    val items: List<OnlineSubtitleCandidate>,
+    val computedCid: String = "",
+    val warnings: List<String> = emptyList(),
+)
+
+/**
+ * 基于 https://github.com/91270/MeiamSubtitles 的在线字幕搜索与校验引擎：
+ * - 迅雷（Thunder）：免 Token，使用 `api-shoulei-ssl.xunlei.com/oracle/subtitle` 并复用 GuangyaHashes 的 60KB Range CID 做精确哈希匹配。
+ * - 伪射手（Assrt.net）：需用户自备 API Token，支持 `.srt`/`.ass`/`.ssa`/`.vtt` 直链及 `.zip` 压缩包原生解压。
+ * - 老射手（Shooter）：上游已因接口失效移除，不再接入。
+ */
+object OnlineSubtitleService {
+    internal const val THUNDER_SEARCH_URL = "https://api-shoulei-ssl.xunlei.com/oracle/subtitle"
+    internal const val ASSRT_BASE_URL = "https://api.assrt.net/v1"
+    private const val BROWSER_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    private const val ASSRT_REFERER = "https://assrt.net/"
+    private const val MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
+    private const val MAX_ARCHIVE_ENTRIES = 60
+    private const val MAX_ARCHIVE_TOTAL_BYTES = 16 * 1024 * 1024
+    private const val MAX_SINGLE_SUB_BYTES = 4 * 1024 * 1024
+    private const val MAX_REDIRECTS = 6
+
+    private val SUPPORTED_FORMATS = setOf("srt", "ass", "ssa", "vtt")
+    private val GB18030: Charset by lazy { Charset.forName("GB18030") }
+
+    /** 提取更干净的默认搜索词（去扩展名）。 */
+    fun defaultQueryFromFileName(fileName: String): String {
+        val trimmed = fileName.trim()
+        val lastDot = trimmed.lastIndexOf('.')
+        val base = if (lastDot > 0) trimmed.substring(0, lastDot) else trimmed
+        return base.trim()
+    }
+
+    fun normalizeFormat(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().lowercase(Locale.ROOT).trimStart('.')
+        return cleaned.takeIf { it in SUPPORTED_FORMATS }
+    }
+
+    fun extractFormat(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        val lower = text.lowercase(Locale.ROOT)
+        // 先匹配结尾扩展名，再做包含兜底（对齐 MeiamSubtitles AssrtProvider.ExtractFormat）
+        val dotExt = lower.substringAfterLast('.', "").takeIf { it in SUPPORTED_FORMATS }
+        if (dotExt != null) return dotExt
+        return when {
+            "ass" in lower -> "ass"
+            "ssa" in lower -> "ssa"
+            "vtt" in lower -> "vtt"
+            "srt" in lower -> "srt"
+            else -> null
+        }
+    }
+
+    /** 并行检索已启用的字幕源；单一来源失败不会隐藏其他来源结果。 */
+    suspend fun searchAll(
+        query: String,
+        config: OnlineSubtitleConfig,
+        videoUrl: String = "",
+        fileSize: Long = 0L,
+        thunderSearchUrl: String = THUNDER_SEARCH_URL,
+        assrtBaseUrl: String = ASSRT_BASE_URL,
+        client: OkHttpClient = AppGraph.http,
+    ): OnlineSubtitleSearchResult = withContext(Dispatchers.IO) {
+        val trimmedQuery = query.trim()
+        if (trimmedQuery.isEmpty()) {
+            return@withContext OnlineSubtitleSearchResult(emptyList(), warnings = listOf("请输入搜索关键词"))
+        }
+        val runThunder = config.thunderEnabled
+        val runAssrt = config.assrtEnabled && config.isAssrtConfigured
+        val warnings = mutableListOf<String>()
+        if (config.assrtEnabled && !config.isAssrtConfigured) {
+            warnings += "伪射手未配置 API Token（可在「播放设置 → 在线字幕搜索」填写）"
+        }
+        if (!runThunder && !runAssrt) {
+            return@withContext OnlineSubtitleSearchResult(
+                items = emptyList(),
+                warnings = warnings.ifEmpty { listOf("请先启用至少一个在线字幕源") },
+            )
+        }
+
+        coroutineScope {
+            val cidDeferred = if (runThunder) {
+                async { computeVideoCid(videoUrl, fileSize, client) }
+            } else null
+
+            val thunderDeferred = if (runThunder) {
+                async {
+                    try {
+                        val cid = cidDeferred?.await().orEmpty()
+                        searchThunder(trimmedQuery, cid, thunderSearchUrl, client) to null
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (err: Exception) {
+                        emptyList<OnlineSubtitleCandidate>() to "迅雷搜索失败：${err.message ?: "网络异常"}"
+                    }
+                }
+            } else null
+
+            val assrtDeferred = if (runAssrt) {
+                async {
+                    try {
+                        searchAssrt(trimmedQuery, config.assrtApiToken, assrtBaseUrl, client) to null
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (err: Exception) {
+                        emptyList<OnlineSubtitleCandidate>() to "伪射手搜索失败：${err.message ?: "网络异常"}"
+                    }
+                }
+            } else null
+
+            val computedCid = cidDeferred?.await().orEmpty()
+            val thunderPair = thunderDeferred?.await()
+            val assrtPair = assrtDeferred?.await()
+            thunderPair?.second?.let { warnings += it }
+            assrtPair?.second?.let { warnings += it }
+
+            val combined = buildList {
+                addAll(thunderPair?.first.orEmpty())
+                addAll(assrtPair?.first.orEmpty())
+            }.sortedWith(
+                compareByDescending<OnlineSubtitleCandidate> { it.isHashMatch }
+                    .thenByDescending { it.language.contains("简体") || it.language.contains("简中") }
+                    .thenByDescending { it.language.contains("双语") || it.language.contains("中") }
+                    .thenBy { if (it.source == OnlineSubtitleSource.THUNDER) 0 else 1 },
+            )
+
+            OnlineSubtitleSearchResult(
+                items = combined,
+                computedCid = computedCid,
+                warnings = warnings,
+            )
+        }
+    }
+
+    /** 迅雷 CID 采样（与 GuangyaHashes.computeCidFromRanges 完全相同：首/中/尾各 20KB）。 */
+    fun computeVideoCid(
+        videoUrl: String,
+        fileSize: Long,
+        client: OkHttpClient = AppGraph.http,
+    ): String {
+        val url = videoUrl.trim()
+        if (url.isEmpty()) return ""
+        return runCatching {
+            when {
+                url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> {
+                    if (fileSize <= 0L) return ""
+                    computeRemoteCid(url, fileSize, client)
+                }
+                url.startsWith("file://", ignoreCase = true) -> {
+                    val file = File(URI(url))
+                    if (!file.isFile) return ""
+                    computeLocalFileCid(file)
+                }
+                else -> ""
+            }
+        }.getOrDefault("")
+    }
+
+    private fun computeRemoteCid(videoUrl: String, fileSize: Long, client: OkHttpClient): String {
+        val ranges = GuangyaHashes.cidRangesFor(fileSize)
+        if (ranges.isEmpty()) return ""
+        return GuangyaHashes.computeCidFromRanges(fileSize) { start, endInclusive ->
+            val req = Request.Builder()
+                .url(videoUrl)
+                .header("Range", "bytes=$start-$endInclusive")
+                .build()
+            client.newCall(req).execute().use { res ->
+                val expectedLen = (endInclusive - start + 1).toInt()
+                if (res.code == 206) {
+                    val bytes = readBoundedStream(res.body?.byteStream(), expectedLen + 1)
+                    if (bytes.size != expectedLen) error("Range 字节数不符")
+                    bytes
+                } else if (res.code == 200 && start == 0L && fileSize < 61_440L) {
+                    val bytes = readBoundedStream(res.body?.byteStream(), expectedLen + 1)
+                    if (bytes.size != expectedLen) error("文件字节数不符")
+                    bytes
+                } else {
+                    error("服务端不支持 Range（HTTP ${res.code}）")
+                }
+            }
+        }
+    }
+
+    private fun computeLocalFileCid(file: File): String {
+        val fileSize = file.length()
+        if (fileSize <= 0L) return ""
+        RandomAccessFile(file, "r").use { raf ->
+            return GuangyaHashes.computeCidFromRanges(fileSize) { start, endInclusive ->
+                val len = (endInclusive - start + 1).toInt()
+                val buf = ByteArray(len)
+                raf.seek(start)
+                raf.readFully(buf)
+                buf
+            }
+        }
+    }
+
+    internal fun searchThunder(
+        query: String,
+        cid: String,
+        baseUrl: String = THUNDER_SEARCH_URL,
+        client: OkHttpClient = AppGraph.http,
+    ): List<OnlineSubtitleCandidate> {
+        val encoded = URLEncoder.encode(query, Charsets.UTF_8.name())
+        val req = Request.Builder()
+            .url("$baseUrl?name=$encoded")
+            .header("User-Agent", BROWSER_UA)
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) error("HTTP ${res.code}")
+            val body = res.body?.string().orEmpty()
+            return parseThunderResponse(body, cid)
+        }
+    }
+
+    internal fun parseThunderResponse(json: String, cid: String): List<OnlineSubtitleCandidate> {
+        val root = JSONObject(json)
+        val data = root.optJSONArray("data") ?: return emptyList()
+        val seenUrls = HashSet<String>()
+        val results = mutableListOf<OnlineSubtitleCandidate>()
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i) ?: continue
+            val name = item.optString("name").trim()
+            val url = item.optString("url").trim()
+            val format = normalizeFormat(item.optString("ext")) ?: continue
+            if (name.isEmpty() || url.isEmpty()) continue
+            if (!seenUrls.add(url.lowercase(Locale.ROOT))) continue
+
+            val itemCid = item.optString("cid").trim()
+            val isHashMatch = cid.isNotEmpty() && itemCid.equals(cid, ignoreCase = true)
+            val langsArray = item.optJSONArray("languages")
+            val languages = buildList {
+                if (langsArray != null) {
+                    for (j in 0 until langsArray.length()) {
+                        langsArray.optString(j).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }
+            val langLabel = languages.joinToString("/").ifBlank { "未知语言" }
+            val extra = item.optString("extra_name").trim()
+            val detail = extra.takeIf { it.isNotEmpty() && it != name }.orEmpty()
+            results += OnlineSubtitleCandidate(
+                id = "thunder:${url.hashCode()}:$i",
+                source = OnlineSubtitleSource.THUNDER,
+                title = name,
+                format = format,
+                language = langLabel,
+                isHashMatch = isHashMatch,
+                detailText = detail,
+                downloadUrl = url,
+            )
+        }
+        return results
+            .sortedWith(
+                compareByDescending<OnlineSubtitleCandidate> { it.isHashMatch }
+                    .thenByDescending { it.language.contains("简体") },
+            )
+            .take(20)
+    }
+
+    internal fun searchAssrt(
+        query: String,
+        token: String,
+        baseUrl: String = ASSRT_BASE_URL,
+        client: OkHttpClient = AppGraph.http,
+    ): List<OnlineSubtitleCandidate> {
+        val trimmedToken = token.trim()
+        if (trimmedToken.isEmpty()) return emptyList()
+        val encToken = URLEncoder.encode(trimmedToken, Charsets.UTF_8.name())
+        val encQuery = URLEncoder.encode(query, Charsets.UTF_8.name())
+        val url = "${baseUrl.trimEnd('/')}/sub/search?token=$encToken&q=$encQuery&is_file=1&cnt=15"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) error("HTTP ${res.code}")
+            val body = res.body?.string().orEmpty()
+            return parseAssrtSearchResponse(body)
+        }
+    }
+
+    internal fun parseAssrtSearchResponse(json: String): List<OnlineSubtitleCandidate> {
+        val root = JSONObject(json)
+        val status = root.optInt("status", -1)
+        if (status != 0) {
+            val errmsg = root.optString("errmsg").trim()
+            if (status == 20001 || errmsg.contains("token", ignoreCase = true)) {
+                error("API Token 无效或无权限")
+            }
+            if (status == 20900 || errmsg.contains("no result", ignoreCase = true)) return emptyList()
+            error(errmsg.ifBlank { "接口错误（status=$status）" })
+        }
+        val list = root.optJSONObject("sub")?.optJSONArray("subs") ?: return emptyList()
+        val out = mutableListOf<OnlineSubtitleCandidate>()
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            val rawId = item.opt("id")?.toString()?.trim().orEmpty()
+            if (rawId.isEmpty() || rawId == "null") continue
+            val nativeName = item.optString("native_name").trim()
+            val videoName = item.optString("videoname").trim()
+            val subtype = item.optString("subtype").trim()
+            val format = extractFormat(subtype) ?: extractFormat(nativeName) ?: "srt"
+            val langDesc = item.optJSONObject("lang")?.optString("desc")?.trim().orEmpty().ifBlank { "中文" }
+            val title = nativeName.ifBlank { videoName }.ifBlank { "字幕 #$rawId" }
+            val detail = videoName.takeIf { it.isNotEmpty() && it != title }?.let { "适配 $it" }.orEmpty()
+            out += OnlineSubtitleCandidate(
+                id = "assrt:$rawId",
+                source = OnlineSubtitleSource.ASSRT,
+                title = title,
+                format = format,
+                language = langDesc,
+                isHashMatch = false,
+                detailText = detail,
+                assrtId = rawId,
+            )
+        }
+        return out
+    }
+
+    suspend fun testAssrtToken(
+        token: String,
+        baseUrl: String = ASSRT_BASE_URL,
+        client: OkHttpClient = AppGraph.http,
+    ): String = withContext(Dispatchers.IO) {
+        val trimmed = token.trim()
+        require(trimmed.isNotEmpty()) { "请先填写 Assrt API Token" }
+        val encToken = URLEncoder.encode(trimmed, Charsets.UTF_8.name())
+        val url = "${baseUrl.trimEnd('/')}/sub/search?token=$encToken&q=hello&cnt=1"
+        val req = Request.Builder().url(url).header("User-Agent", BROWSER_UA).build()
+        client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) error("HTTP ${res.code}")
+            val body = res.body?.string().orEmpty()
+            val root = JSONObject(body)
+            val status = root.optInt("status", -1)
+            if (status != 0) {
+                val errmsg = root.optString("errmsg").trim()
+                error(errmsg.ifBlank { "Token 校验失败（status=$status）" })
+            }
+            val count = root.optJSONObject("sub")?.optJSONArray("subs")?.length() ?: 0
+            "连接成功（伪射手返回 $count 条测试结果）"
+        }
+    }
+
+    suspend fun downloadSubtitle(
+        candidate: OnlineSubtitleCandidate,
+        assrtToken: String = "",
+        assrtBaseUrl: String = ASSRT_BASE_URL,
+        client: OkHttpClient = AppGraph.http,
+    ): OnlineSubtitleDownloadResult = withContext(Dispatchers.IO) {
+        when (candidate.source) {
+            OnlineSubtitleSource.THUNDER -> {
+                val req = Request.Builder()
+                    .url(candidate.downloadUrl)
+                    .header("User-Agent", BROWSER_UA)
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) error("下载字幕失败（HTTP ${res.code}）")
+                    val bytes = readBoundedStream(res.body?.byteStream(), MAX_DOWNLOAD_BYTES)
+                    val format = normalizeFormat(candidate.format) ?: "srt"
+                    val utf8 = validateAndConvertToUtf8(bytes, format, res.header("Content-Type"))
+                    val fileName = ensureExtension(candidate.title, format)
+                    OnlineSubtitleDownloadResult.Single(fileName = fileName, format = format, utf8Bytes = utf8)
+                }
+            }
+            OnlineSubtitleSource.ASSRT -> {
+                val trimmedToken = assrtToken.trim()
+                require(trimmedToken.isNotEmpty()) { "请先在「播放设置 → 在线字幕搜索」配置 Assrt API Token" }
+                val encToken = URLEncoder.encode(trimmedToken, Charsets.UTF_8.name())
+                val encId = URLEncoder.encode(candidate.assrtId, Charsets.UTF_8.name())
+                val detailUrl = "${assrtBaseUrl.trimEnd('/')}/sub/detail?token=$encToken&id=$encId"
+                val detailReq = Request.Builder().url(detailUrl).header("User-Agent", BROWSER_UA).build()
+                val (downloadUrl, remoteFileName) = client.newCall(detailReq).execute().use { res ->
+                    if (!res.isSuccessful) error("获取字幕详情失败（HTTP ${res.code}）")
+                    parseAssrtDetailResponse(res.body?.string().orEmpty())
+                }
+                val (payload, contentType) = downloadWithManualRedirects(downloadUrl, client)
+                val directFormat = extractFormat(remoteFileName)
+                if (directFormat != null && !isZipBytes(payload) && !isRarBytes(payload) && !isSevenZipBytes(payload)) {
+                    val utf8 = validateAndConvertToUtf8(payload, directFormat, contentType)
+                    OnlineSubtitleDownloadResult.Single(
+                        fileName = ensureExtension(remoteFileName.ifBlank { candidate.title }, directFormat),
+                        format = directFormat,
+                        utf8Bytes = utf8,
+                    )
+                } else if (isRarBytes(payload) || isSevenZipBytes(payload) ||
+                    remoteFileName.lowercase(Locale.ROOT).let { it.endsWith(".rar") || it.endsWith(".7z") }
+                ) {
+                    error("该结果是 RAR/7Z 压缩包，当前仅支持直链或 ZIP 压缩包，请尝试其他结果")
+                } else if (isZipBytes(payload) || remoteFileName.lowercase(Locale.ROOT).endsWith(".zip")) {
+                    val entries = extractSubtitlesFromZip(payload)
+                    if (entries.isEmpty()) error("ZIP 压缩包内未找到受支持的 .srt / .ass / .ssa / .vtt 字幕")
+                    if (entries.size == 1) {
+                        val only = entries.first()
+                        OnlineSubtitleDownloadResult.Single(
+                            fileName = ensureExtension(only.entryName.substringAfterLast('/'), only.format),
+                            format = only.format,
+                            utf8Bytes = only.utf8Bytes,
+                        )
+                    } else {
+                        OnlineSubtitleDownloadResult.ArchiveChoices(
+                            archiveName = remoteFileName.ifBlank { candidate.title },
+                            entries = entries,
+                        )
+                    }
+                } else {
+                    val fallbackFmt = normalizeFormat(candidate.format) ?: "srt"
+                    val utf8 = validateAndConvertToUtf8(payload, fallbackFmt, contentType)
+                    OnlineSubtitleDownloadResult.Single(
+                        fileName = ensureExtension(remoteFileName.ifBlank { candidate.title }, fallbackFmt),
+                        format = fallbackFmt,
+                        utf8Bytes = utf8,
+                    )
+                }
+            }
+        }
+    }
+
+    internal fun parseAssrtDetailResponse(json: String): Pair<String, String> {
+        val root = JSONObject(json)
+        val status = root.optInt("status", -1)
+        if (status != 0) {
+            val errmsg = root.optString("errmsg").trim()
+            error(errmsg.ifBlank { "伪射手详情接口错误（status=$status）" })
+        }
+        val firstSub = root.optJSONObject("sub")?.optJSONArray("subs")?.optJSONObject(0)
+            ?: error("API 响应中未找到字幕下载地址")
+        val url = firstSub.optString("url").trim()
+        if (url.isEmpty()) error("API 响应中字幕下载地址为空")
+        val filename = firstSub.optString("filename").trim()
+        return url to filename
+    }
+
+    private fun downloadWithManualRedirects(startUrl: String, client: OkHttpClient): Pair<ByteArray, String?> {
+        val noRedirectClient = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        var currentUrl = startUrl
+        repeat(MAX_REDIRECTS) {
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header("Connection", "close")
+                .header("User-Agent", BROWSER_UA)
+                .header("Referer", ASSRT_REFERER)
+                .build()
+            noRedirectClient.newCall(req).execute().use { res ->
+                if (res.code in setOf(301, 302, 303, 307, 308)) {
+                    val location = res.header("Location")?.trim()
+                        ?: error("字幕下载重定向缺少 Location")
+                    currentUrl = URI(currentUrl).resolve(location).toString()
+                    return@repeat
+                }
+                if (!res.isSuccessful) error("下载字幕文件失败（HTTP ${res.code}）")
+                val bytes = readBoundedStream(res.body?.byteStream(), MAX_DOWNLOAD_BYTES)
+                return bytes to res.header("Content-Type")
+            }
+        }
+        error("字幕下载重定向次数过多")
+    }
+
+    internal fun extractSubtitlesFromZip(zipBytes: ByteArray): List<ExtractedSubtitleEntry> {
+        val entries = mutableListOf<ExtractedSubtitleEntry>()
+        var totalExtracted = 0
+        var scannedEntries = 0
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            while (scannedEntries < MAX_ARCHIVE_ENTRIES) {
+                val entry = zis.nextEntry ?: break
+                scannedEntries += 1
+                try {
+                    if (entry.isDirectory) continue
+                    val rawName = entry.name.replace('\\', '/')
+                    if (rawName.contains("__MACOSX/") || rawName.substringAfterLast('/').startsWith("._")) continue
+                    val format = extractFormat(rawName.substringAfterLast('/')) ?: continue
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val read = zis.read(buf)
+                        if (read <= 0) break
+                        if (out.size() + read > MAX_SINGLE_SUB_BYTES || totalExtracted + read > MAX_ARCHIVE_TOTAL_BYTES) {
+                            error("ZIP 内字幕文件过大，已停止解压")
+                        }
+                        out.write(buf, 0, read)
+                        totalExtracted += read
+                    }
+                    val utf8 = runCatching {
+                        validateAndConvertToUtf8(out.toByteArray(), format, null)
+                    }.getOrNull() ?: continue
+                    entries += ExtractedSubtitleEntry(
+                        entryName = rawName.substringAfterLast('/').ifBlank { rawName },
+                        format = format,
+                        utf8Bytes = utf8,
+                    )
+                } finally {
+                    zis.closeEntry()
+                }
+            }
+        }
+        return entries.sortedByDescending { name ->
+            val lower = name.entryName.lowercase(Locale.ROOT)
+            when {
+                "chs" in lower || "sc" in lower || "简" in lower -> 2
+                "cht" in lower || "tc" in lower || "繁" in lower || "eng" in lower -> 1
+                else -> 0
+            }
+        }
+    }
+
+    /**
+     * 对齐 MeiamSubtitles/Shared/SubtitleContentValidator.cs：
+     * 校验非压缩包 / 非 HTML / 非 JSON 错误页，按 BOM -> 严格 UTF-8 / UTF-16LE / UTF-16BE / GB18030 解码，
+     * 并检查字幕关键特征后统一输出 UTF-8 字节。
+     */
+    internal fun validateAndConvertToUtf8(
+        data: ByteArray,
+        format: String,
+        contentType: String?,
+    ): ByteArray {
+        if (data.size < 8) error("字幕内容为空或过短")
+        if (isZipBytes(data) || isRarBytes(data) || isSevenZipBytes(data)) {
+            error("返回内容是压缩包而非纯文本字幕")
+        }
+        val lowerType = contentType.orEmpty().lowercase(Locale.ROOT)
+        if ("html" in lowerType || "json" in lowerType) {
+            error("接口返回了错误页面而非字幕文件")
+        }
+        val normalizedFmt = normalizeFormat(format) ?: "srt"
+        var sawErrorDoc = false
+        for (sample in decodeSamples(data)) {
+            val trimmed = sample.trimStart('\uFEFF', ' ', '\r', '\n', '\t')
+            if (trimmed.startsWith("<") || trimmed.startsWith("{")) {
+                sawErrorDoc = true
+                continue
+            }
+            if (isValidSubtitleContent(trimmed, normalizedFmt)) {
+                return trimmed.toByteArray(Charsets.UTF_8)
+            }
+            if (trimmed.startsWith("[")) {
+                sawErrorDoc = true
+            }
+        }
+        if (sawErrorDoc) error("接口返回了错误文档而非有效字幕")
+        error("下载内容不是有效的 ${normalizedFmt.uppercase(Locale.ROOT)} 字幕")
+    }
+
+    private fun isValidSubtitleContent(sample: String, format: String): Boolean = when (format) {
+        "srt" -> "-->" in sample
+        "vtt" -> sample.startsWith("WEBVTT", ignoreCase = true) || "-->" in sample
+        "ass", "ssa" -> sample.contains("[Script Info]", ignoreCase = true) ||
+            sample.contains("Dialogue:", ignoreCase = true)
+        else -> false
+    }
+
+    private fun decodeSamples(data: ByteArray): List<String> {
+        if (data.size >= 2) {
+            if (data[0] == 0xFF.toByte() && data[1] == 0xFE.toByte()) {
+                return listOfNotNull(decodeStrict(data, Charsets.UTF_16LE))
+            }
+            if (data[0] == 0xFE.toByte() && data[1] == 0xFF.toByte()) {
+                return listOfNotNull(decodeStrict(data, Charsets.UTF_16BE))
+            }
+        }
+        if (data.size >= 3 && data[0] == 0xEF.toByte() && data[1] == 0xBB.toByte() && data[2] == 0xBF.toByte()) {
+            return listOfNotNull(decodeStrict(data, Charsets.UTF_8))
+        }
+        return listOf(Charsets.UTF_8, Charsets.UTF_16LE, Charsets.UTF_16BE, GB18030)
+            .mapNotNull { decodeStrict(data, it) }
+    }
+
+    private fun decodeStrict(data: ByteArray, charset: Charset): String? = runCatching {
+        charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(data))
+            .toString()
+    }.getOrNull()
+
+    internal fun isZipBytes(data: ByteArray): Boolean =
+        data.size >= 2 && data[0] == 'P'.code.toByte() && data[1] == 'K'.code.toByte()
+
+    internal fun isRarBytes(data: ByteArray): Boolean =
+        data.size >= 7 &&
+            data[0] == 'R'.code.toByte() &&
+            data[1] == 'a'.code.toByte() &&
+            data[2] == 'r'.code.toByte() &&
+            data[3] == '!'.code.toByte() &&
+            data[4] == 0x1A.toByte() &&
+            data[5] == 0x07.toByte()
+
+    internal fun isSevenZipBytes(data: ByteArray): Boolean =
+        data.size >= 6 &&
+            data[0] == 0x37.toByte() &&
+            data[1] == 0x7A.toByte() &&
+            data[2] == 0xBC.toByte() &&
+            data[3] == 0xAF.toByte() &&
+            data[4] == 0x27.toByte() &&
+            data[5] == 0x1C.toByte()
+
+    private fun ensureExtension(name: String, format: String): String {
+        val clean = name.trim().ifBlank { "online_subtitle" }
+        val ext = ".$format"
+        return if (clean.endsWith(ext, ignoreCase = true)) clean else "$clean$ext"
+    }
+
+    private fun readBoundedStream(input: java.io.InputStream?, maxBytes: Int): ByteArray {
+        val stream = input ?: return ByteArray(0)
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        stream.use {
+            while (true) {
+                val read = it.read(buf)
+                if (read <= 0) break
+                if (out.size() + read > maxBytes) error("响应体积超过限制（${maxBytes / 1024 / 1024} MB）")
+                out.write(buf, 0, read)
+            }
+        }
+        return out.toByteArray()
+    }
+}

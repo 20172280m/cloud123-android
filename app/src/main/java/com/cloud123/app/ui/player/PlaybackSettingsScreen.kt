@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.core.AiSubtitlePrefs
+import com.cloud123.app.core.OnlineSubtitlePrefs
 import com.cloud123.app.core.FillMode
 import com.cloud123.app.core.IntroSource
 import com.cloud123.app.core.PlayMode
@@ -57,6 +58,7 @@ import com.cloud123.app.core.PlayerSettings
 import com.cloud123.app.ui.components.PreferenceEntry
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Ai
+import top.yukonga.miuix.kmp.icon.symbol.Search
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
@@ -67,7 +69,11 @@ import com.cloud123.app.ui.theme.Space
  * 所有改动即时写档，播放页下一次起播/切换时生效。
  */
 @Composable
-fun PlaybackSettingsScreen(onClose: () -> Unit, onOpenAiSubtitle: () -> Unit = {}) {
+fun PlaybackSettingsScreen(
+    onClose: () -> Unit,
+    onOpenAiSubtitle: () -> Unit = {},
+    onOpenOnlineSubtitle: () -> Unit = {},
+) {
     var revision by remember { mutableIntStateOf(0) }
     fun touch() {
         revision += 1
@@ -100,6 +106,7 @@ fun PlaybackSettingsScreen(onClose: () -> Unit, onOpenAiSubtitle: () -> Unit = {
         immediateSkipOutro = PlaybackPreference(PlayerSettings.immediateSkipOutro) { PlayerSettings.immediateSkipOutro = it; touch() },
         completionPercent = PlaybackPreference(PlayerSettings.completionPercent) { PlayerSettings.completionPercent = it; touch() },
         onOpenAiSubtitle = onOpenAiSubtitle,
+        onOpenOnlineSubtitle = onOpenOnlineSubtitle,
     )
 }
 
@@ -151,6 +158,7 @@ internal fun PlaybackSettingsContent(
     immediateSkipOutro: PlaybackPreference<Boolean>,
     completionPercent: PlaybackPreference<Int>,
     onOpenAiSubtitle: () -> Unit = {},
+    onOpenOnlineSubtitle: () -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
@@ -249,6 +257,21 @@ internal fun PlaybackSettingsContent(
                     title = "AI 字幕翻译",
                     summary = aiSummary,
                     onClick = onOpenAiSubtitle,
+                )
+                val onlineRevision = OnlineSubtitlePrefs.revision
+                val onlineConfig = remember(onlineRevision) { OnlineSubtitlePrefs.load() }
+                val onlineSummary = buildList {
+                    if (onlineConfig.thunderEnabled) add("迅雷")
+                    if (onlineConfig.assrtEnabled) {
+                        if (onlineConfig.isAssrtConfigured) add("伪射手已配置") else add("伪射手待填 Token")
+                    }
+                    if (isEmpty()) add("已全部关闭")
+                }.joinToString(" · ")
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Search,
+                    title = "在线字幕搜索",
+                    summary = onlineSummary,
+                    onClick = onOpenOnlineSubtitle,
                 )
             }
 

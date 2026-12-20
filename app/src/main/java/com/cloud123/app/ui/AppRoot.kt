@@ -102,6 +102,7 @@ import com.cloud123.app.ui.library.TagsScreen
 import com.cloud123.app.ui.mount.MountScreen
 import com.cloud123.app.ui.player.PlaybackHistoryScreen
 import com.cloud123.app.ui.player.AiSubtitleSettingsScreen
+import com.cloud123.app.ui.player.OnlineSubtitleSettingsScreen
 import com.cloud123.app.ui.player.PlaybackSettingsScreen
 import com.cloud123.app.ui.player.PlayerScreen
 import com.cloud123.app.ui.safebox.SafeBoxScreen
@@ -697,8 +698,12 @@ private fun MainScreen(
                 "playbackSettings" -> PlaybackSettingsScreen(
                     onClose = { overlay = playbackReturn },
                     onOpenAiSubtitle = { overlay = "aiSubtitleSettings" },
+                    onOpenOnlineSubtitle = { overlay = "onlineSubtitleSettings" },
                 )
                 "aiSubtitleSettings" -> AiSubtitleSettingsScreen(
+                    onClose = { overlay = "playbackSettings" },
+                )
+                "onlineSubtitleSettings" -> OnlineSubtitleSettingsScreen(
                     onClose = { overlay = "playbackSettings" },
                 )
                 "playbackHistory" -> PlaybackHistoryScreen(

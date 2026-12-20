@@ -4,8 +4,9 @@
 
 > **声明：**本项目基于 [ssabv/cloud123-android](https://github.com/ssabv/cloud123-android) 进行二次开发（光鸭协议部分参考 [ngfchl/guangya_flutter](https://github.com/ngfchl/guangya_flutter)），由第三方独立维护与分发，不是 123 云盘或光鸭云盘官方产品，与两家云盘运营方无隶属、授权或背书关系。应用完全免费、无广告，使用前请自行评估账号风险。
 
-## 二开新增亮点（v1.2.2）
+## 二开新增亮点（v1.2.3）
 
+- **在线字幕搜索（参考 MeiamSubtitles）**：支持迅雷（免 Token + 60KB Range CID 精确匹配）与伪射手 Assrt.net（自备 Token + 原生 ZIP 解压与多条选择）双源并行检索，严格校验并自动兼容 UTF-8 / UTF-16 / GB18030 转码；下载后按视频缓存在本机自动复用，并无缝衔接 AI 字幕翻译。
 - **AI 字幕翻译与清洗（BYOK）**：支持自定义 OpenAI 兼容接口（内置 DeepSeek / 硅基流动 / OpenAI / 本地 Ollama 预设），覆盖内封/外挂/本地 `.srt`/`.vtt`/`.ass`/`.ssa` 字幕双语或仅译文显示、批量预翻译与本地缓存；支持独立开关「去除语气词」与「去除听障词（SDH）」（API Key 与常规备份隔离）。
 - **NextLib FFmpeg 软解与立体声下混**：默认开启 FFmpeg 音频软解优先与 5.1/7.1 → 立体声 PCM 下混，解决 TrueHD / Atmos / E-AC-3 / AC-3 / DTS 等高码率视频无声问题（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 - **大字号锚定浮窗、播放信息抽屉与画中画**：音轨/字幕/AI 字幕设置浮窗改为更易阅读与点按的圆角卡片，新增右侧深色「播放信息」抽屉与系统 PiP 支持。

@@ -53,6 +53,8 @@ import com.cloud123.app.core.FillMode
 import com.cloud123.app.core.PlayMode
 import com.cloud123.app.core.PlayerLanguage
 import com.cloud123.app.core.PlayerSettings
+import com.cloud123.app.data.ExtractedSubtitleEntry
+import com.cloud123.app.data.OnlineSubtitleCandidate
 import com.cloud123.app.data.PlaybackRecord
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.theme.FontSize
@@ -195,6 +197,12 @@ fun PlayerMenuOverlay(
     onAiSubtitleTargetLang: (PlayerLanguage) -> Unit = {},
     onAiSubtitlePretranslate: () -> Unit = {},
     onAiSubtitleCancelPretranslate: () -> Unit = {},
+    onlineSubtitleState: OnlineSubtitlePanelState = OnlineSubtitlePanelState(),
+    onOnlineSubtitleQueryChange: (String) -> Unit = {},
+    onOnlineSubtitleSearch: (String) -> Unit = {},
+    onOnlineSubtitleDownload: (OnlineSubtitleCandidate) -> Unit = {},
+    onOnlineSubtitlePickArchiveEntry: (ExtractedSubtitleEntry) -> Unit = {},
+    onOnlineSubtitleDismissArchive: () -> Unit = {},
 ) {
     when (menu) {
         PlayerMenu.NONE, PlayerMenu.VARIANT -> Unit
@@ -233,6 +241,12 @@ fun PlayerMenuOverlay(
             onAiSubtitleTargetLang = onAiSubtitleTargetLang,
             onAiSubtitlePretranslate = onAiSubtitlePretranslate,
             onAiSubtitleCancelPretranslate = onAiSubtitleCancelPretranslate,
+            onlineSubtitleState = onlineSubtitleState,
+            onOnlineSubtitleQueryChange = onOnlineSubtitleQueryChange,
+            onOnlineSubtitleSearch = onOnlineSubtitleSearch,
+            onOnlineSubtitleDownload = onOnlineSubtitleDownload,
+            onOnlineSubtitlePickArchiveEntry = onOnlineSubtitlePickArchiveEntry,
+            onOnlineSubtitleDismissArchive = onOnlineSubtitleDismissArchive,
         )
         PlayerMenu.AUDIO -> AudioCornerOverlay(
             ui = ui,
@@ -515,6 +529,7 @@ private enum class SubtitlePopoverPage {
     TRACKS,
     AI_SETTINGS,
     CONTROLS,
+    ONLINE_SEARCH,
 }
 
 @Composable
@@ -538,11 +553,32 @@ internal fun SubtitleCornerOverlay(
     onAiSubtitleTargetLang: (PlayerLanguage) -> Unit = {},
     onAiSubtitlePretranslate: () -> Unit = {},
     onAiSubtitleCancelPretranslate: () -> Unit = {},
+    onlineSubtitleState: OnlineSubtitlePanelState = OnlineSubtitlePanelState(),
+    onOnlineSubtitleQueryChange: (String) -> Unit = {},
+    onOnlineSubtitleSearch: (String) -> Unit = {},
+    onOnlineSubtitleDownload: (OnlineSubtitleCandidate) -> Unit = {},
+    onOnlineSubtitlePickArchiveEntry: (ExtractedSubtitleEntry) -> Unit = {},
+    onOnlineSubtitleDismissArchive: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var page by remember { mutableStateOf(SubtitlePopoverPage.ROOT) }
     val selectedIndex = subtitleSelectionIndex(ui.subtitleTracks, settings.disableSubtitleForFile)
     val activeTrack = if (selectedIndex >= 0) ui.subtitleTracks.getOrNull(selectedIndex) else null
+
+    if (page == SubtitlePopoverPage.ONLINE_SEARCH) {
+        OnlineSubtitleSearchOverlay(
+            state = onlineSubtitleState,
+            onBack = { page = SubtitlePopoverPage.ROOT },
+            onClose = onClose,
+            onQueryChange = onOnlineSubtitleQueryChange,
+            onSearch = onOnlineSubtitleSearch,
+            onDownload = onOnlineSubtitleDownload,
+            onPickArchiveEntry = onOnlineSubtitlePickArchiveEntry,
+            onDismissArchive = onOnlineSubtitleDismissArchive,
+            modifier = modifier,
+        )
+        return
+    }
 
     if (page == SubtitlePopoverPage.TRACKS) {
         CornerSubMenuScaffold(
@@ -831,6 +867,24 @@ internal fun SubtitleCornerOverlay(
                     PopoverActionRow(
                         title = "导入本地字幕",
                         onClick = onImportLocal,
+                    )
+                }
+                item { PopoverHairlineDivider() }
+                item {
+                    val onlineDetail = buildList {
+                        if (onlineSubtitleState.thunderEnabled) add("迅雷")
+                        if (onlineSubtitleState.assrtEnabled && onlineSubtitleState.assrtConfigured) add("伪射手")
+                    }.joinToString(" · ")
+                    PopoverActionRow(
+                        title = "在线搜索字幕",
+                        detail = onlineDetail,
+                        showChevron = true,
+                        onClick = {
+                            page = SubtitlePopoverPage.ONLINE_SEARCH
+                            if (!onlineSubtitleState.searchedOnce && !onlineSubtitleState.searching) {
+                                onOnlineSubtitleSearch(onlineSubtitleState.query)
+                            }
+                        },
                     )
                 }
             }

@@ -318,5 +318,6 @@ class Cloud123App : Application() {
         com.cloud123.app.data.LocalLibraryStore.init(this)
         com.cloud123.app.core.PlayerSettings.init(this)
         com.cloud123.app.core.AiSubtitlePrefs.init(this)
+        com.cloud123.app.core.OnlineSubtitlePrefs.init(this)
     }
 }

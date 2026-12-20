@@ -81,7 +81,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.cloud123.app.core.OnlineSubtitlePrefs
 import com.cloud123.app.core.OrganizePrefs
+import com.cloud123.app.data.CachedOnlineSubtitle
+import com.cloud123.app.data.ExtractedSubtitleEntry
+import com.cloud123.app.data.OnlineSubtitleCache
+import com.cloud123.app.data.OnlineSubtitleCandidate
+import com.cloud123.app.data.OnlineSubtitleDownloadResult
+import com.cloud123.app.data.OnlineSubtitleService
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -248,6 +255,8 @@ private fun PlayerRuntime(
     var audioBoost by remember { mutableIntStateOf(PlayerSettings.audioBoost) }
     var pendingReloadPositionMs by remember(fileIdentity) { mutableStateOf<Long?>(null) }
     var localSubtitles by remember(fileIdentity) { mutableStateOf<List<PanFile>>(emptyList()) }
+    var onlineSubtitles by remember(fileIdentity) { mutableStateOf<List<PanFile>>(emptyList()) }
+    var onlineCacheLoaded by remember(fileIdentity) { mutableStateOf(false) }
     var pendingSelectSubtitleId by remember(fileIdentity) { mutableStateOf<String?>(null) }
     var isInPipMode by remember { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     var progressAlways by remember { mutableStateOf(PlayerSettings.progressAlways) }
@@ -272,6 +281,21 @@ private fun PlayerRuntime(
     var aiSubtitleTargetLang by remember { mutableStateOf(PlayerSettings.aiSubtitleTargetLang) }
     val aiConfigRevision = AiSubtitlePrefs.revision
     val aiSubtitleConfig = remember(aiConfigRevision) { AiSubtitlePrefs.load() }
+    val onlineConfigRevision = OnlineSubtitlePrefs.revision
+    val onlineSubtitleConfig = remember(onlineConfigRevision) { OnlineSubtitlePrefs.load() }
+    val aiFileKey = remember(fileIdentity) { fileIdentity.etag.ifBlank { fileIdentity.fileId } }
+    var onlineSearchState by remember(fileIdentity) {
+        mutableStateOf(
+            OnlineSubtitlePanelState(
+                query = OnlineSubtitleService.defaultQueryFromFileName(file.name),
+                thunderEnabled = onlineSubtitleConfig.thunderEnabled,
+                assrtEnabled = onlineSubtitleConfig.assrtEnabled,
+                assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
+            ),
+        )
+    }
+    var onlineSearchJob by remember(fileIdentity) { mutableStateOf<Job?>(null) }
+    var onlineDownloadJob by remember(fileIdentity) { mutableStateOf<Job?>(null) }
     var aiTranslationMap by remember(fileIdentity) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var aiStatusText by remember(fileIdentity) { mutableStateOf("") }
     var aiFailedSignature by remember(fileIdentity) { mutableStateOf("") }
@@ -279,8 +303,24 @@ private fun PlayerRuntime(
     var aiPretranslateJob by remember(fileIdentity) { mutableStateOf<Job?>(null) }
     var activeExternalCues by remember(fileIdentity) { mutableStateOf<List<TimedSubtitleCue>>(emptyList()) }
     var disableSubtitleForFile by remember(fileIdentity) { mutableStateOf(record.subtitlesDisabled) }
+    LaunchedEffect(onlineConfigRevision, fileIdentity) {
+        onlineSearchState = onlineSearchState.copy(
+            thunderEnabled = onlineSubtitleConfig.thunderEnabled,
+            assrtEnabled = onlineSubtitleConfig.assrtEnabled,
+            assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
+        )
+    }
+    LaunchedEffect(fileIdentity, aiFileKey) {
+        val cached = OnlineSubtitleCache.loadForVideo(context, aiFileKey)
+        onlineSubtitles = cached.map { it.toPanFile() }
+        onlineCacheLoaded = true
+    }
     DisposableEffect(fileIdentity) {
-        onDispose { aiPretranslateJob?.cancel() }
+        onDispose {
+            aiPretranslateJob?.cancel()
+            onlineSearchJob?.cancel()
+            onlineDownloadJob?.cancel()
+        }
     }
     var lastStored by remember(fileIdentity) { mutableStateOf(record) }
     var resolutionLabel by remember { mutableStateOf("") }
@@ -368,13 +408,14 @@ private fun PlayerRuntime(
     }
 
     // ===== 播放内核 =====
-    LaunchedEffect(fileIdentity, source, playerView, hwdec, ffmpegAudioPrefer, stereoDownmix, audioBoost) {
+    LaunchedEffect(fileIdentity, source, onlineCacheLoaded, playerView, hwdec, ffmpegAudioPrefer, stereoDownmix, audioBoost) {
         val src = source ?: return@LaunchedEffect
+        if (!onlineCacheLoaded) return@LaunchedEffect
         if (!audioOnly && playerView == null) return@LaunchedEffect
         ui.loading = true
         val reloadPos = pendingReloadPositionMs?.also { pendingReloadPositionMs = null }
         val startMs = reloadPos ?: progress.startMs
-        val extSubtitles = src.subtitles + localSubtitles
+        val extSubtitles = src.subtitles + localSubtitles + onlineSubtitles
         // 选择和关闭音轨本身也会触发 onTracksChanged。只在各类轨道首次就绪时自动选择。
         var audioInitialized = false
         var subtitleInitialized = false
@@ -402,7 +443,7 @@ private fun PlayerRuntime(
                     }
                 },
                 onTracksChanged = { tracks ->
-                    val currentExternals = (source?.subtitles ?: src.subtitles) + localSubtitles
+                    val currentExternals = (source?.subtitles ?: src.subtitles) + localSubtitles + onlineSubtitles
                     applyTrackState(ui, tracks, currentExternals)
                     resolutionLabel = resolutionLabelOf(ui)
                     mediaChips = mediaChipsOf(ui, hwdec)
@@ -798,7 +839,7 @@ private fun PlayerRuntime(
         if (engine != null && src != null) {
             val resumePos = engine.currentPosition.coerceAtLeast(0L)
             val wasPlaying = engine.playWhenReady
-            val item = buildMediaItem(src, src.subtitles + updatedLocals)
+            val item = buildMediaItem(src, src.subtitles + updatedLocals + onlineSubtitles)
                 .buildUpon()
                 .setCustomCacheKey(file.etag.ifEmpty { file.id })
                 .build()
@@ -918,7 +959,7 @@ private fun PlayerRuntime(
 
     val activeSubtitleOption = ui.subtitleTracks.getOrNull(subtitleSelectionIndex(ui.subtitleTracks, disableSubtitleForFile))
     val activeSubtitleIsBitmap = activeSubtitleOption != null && isBitmapSubtitle(activeSubtitleOption)
-    val allExternalSubtitles = remember(source, localSubtitles) { source?.subtitles.orEmpty() + localSubtitles }
+    val allExternalSubtitles = remember(source, localSubtitles, onlineSubtitles) { source?.subtitles.orEmpty() + localSubtitles + onlineSubtitles }
     val activeExternalPanFile = remember(activeSubtitleOption, allExternalSubtitles) {
         val option = activeSubtitleOption ?: return@remember null
         if (!option.external) return@remember null
@@ -932,7 +973,6 @@ private fun PlayerRuntime(
             removeSdh = aiSubtitleRemoveSdh,
         )
     }
-    val aiFileKey = remember(fileIdentity) { fileIdentity.etag.ifBlank { fileIdentity.fileId } }
     val aiCacheTrackKey = activeSubtitleOption?.id ?: "default"
     val aiErrorSignature = "${aiCacheTrackKey}|${aiOptions}|${aiSubtitleConfig.baseUrl}|${aiSubtitleConfig.model}|${aiSubtitleConfig.apiKey}"
 
@@ -1536,7 +1576,7 @@ private fun PlayerRuntime(
                 onDisableSubtitleForFile = { disabled ->
                     disableSubtitleForFile = disabled
                     record = record.copy(subtitlesDisabled = disabled)
-                    if (disabled) disableSubtitle(player) else autoSelectSubtitle(player, ui, source?.subtitles.orEmpty(), preferredSubtitleLang, file.name)
+                    if (disabled) disableSubtitle(player) else autoSelectSubtitle(player, ui, allExternalSubtitles, preferredSubtitleLang, file.name)
                 },
                 onSubtitleBackdrop = {
                     subtitleBackdrop = !subtitleBackdrop
@@ -1558,7 +1598,7 @@ private fun PlayerRuntime(
                 onPreferredSubtitleLang = { lang ->
                     preferredSubtitleLang = lang
                     PlayerSettings.subtitleLang = lang
-                    if (!disableSubtitleForFile) autoSelectSubtitle(player, ui, source?.subtitles.orEmpty(), lang, file.name)
+                    if (!disableSubtitleForFile) autoSelectSubtitle(player, ui, allExternalSubtitles, lang, file.name)
                 },
                 onRememberSubtitle = {
                     rememberSubtitle = !rememberSubtitle
@@ -1636,6 +1676,155 @@ private fun PlayerRuntime(
                 },
                 onAiSubtitlePretranslate = { startAiPretranslate() },
                 onAiSubtitleCancelPretranslate = { aiPretranslateJob?.cancel() },
+                onlineSubtitleState = onlineSearchState,
+                onOnlineSubtitleQueryChange = { q ->
+                    onlineSearchState = onlineSearchState.copy(query = q)
+                },
+                onOnlineSubtitleSearch = { rawQuery ->
+                    onlineSearchJob?.cancel()
+                    val q = rawQuery.trim()
+                    if (q.isEmpty()) {
+                        onlineSearchState = onlineSearchState.copy(error = "请输入搜索关键词", searching = false)
+                        return@PlayerMenuOverlay
+                    }
+                    onlineSearchState = onlineSearchState.copy(
+                        query = q,
+                        searching = true,
+                        searchedOnce = true,
+                        error = "",
+                        warnings = emptyList(),
+                        archiveEntries = emptyList(),
+                        archiveName = "",
+                        thunderEnabled = onlineSubtitleConfig.thunderEnabled,
+                        assrtEnabled = onlineSubtitleConfig.assrtEnabled,
+                        assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
+                    )
+                    onlineSearchJob = scope.launch {
+                        try {
+                            val result = OnlineSubtitleService.searchAll(
+                                query = q,
+                                config = onlineSubtitleConfig,
+                                videoUrl = source?.url.orEmpty(),
+                                fileSize = file.size,
+                            )
+                            onlineSearchState = onlineSearchState.copy(
+                                searching = false,
+                                items = result.items,
+                                computedCid = result.computedCid,
+                                warnings = result.warnings,
+                            )
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            throw cancel
+                        } catch (err: Exception) {
+                            onlineSearchState = onlineSearchState.copy(
+                                searching = false,
+                                error = err.message ?: "在线搜索失败",
+                            )
+                        }
+                    }
+                },
+                onOnlineSubtitleDownload = { candidate ->
+                    onlineDownloadJob?.cancel()
+                    onlineSearchState = onlineSearchState.copy(downloadingId = candidate.id, error = "")
+                    onlineDownloadJob = scope.launch {
+                        try {
+                            when (val result = OnlineSubtitleService.downloadSubtitle(candidate, onlineSubtitleConfig.assrtApiToken)) {
+                                is OnlineSubtitleDownloadResult.Single -> {
+                                    val saved = OnlineSubtitleCache.save(
+                                        context = context,
+                                        fileKey = aiFileKey,
+                                        displayName = result.fileName,
+                                        format = result.format,
+                                        sourceLabel = candidate.source.label,
+                                        language = candidate.language,
+                                        utf8Bytes = result.utf8Bytes,
+                                    )
+                                    val savedPan = saved.toPanFile()
+                                    val updatedOnline = onlineSubtitles.filterNot { it.id == savedPan.id } + savedPan
+                                    onlineSubtitles = updatedOnline
+                                    pendingSelectSubtitleId = savedPan.id
+                                    disableSubtitleForFile = false
+                                    record = record.copy(subtitlesDisabled = false)
+                                    val engine = player
+                                    val src = source
+                                    if (engine != null && src != null) {
+                                        val resumePos = engine.currentPosition.coerceAtLeast(0L)
+                                        val wasPlaying = engine.playWhenReady
+                                        val item = buildMediaItem(src, src.subtitles + localSubtitles + updatedOnline)
+                                            .buildUpon()
+                                            .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                                            .build()
+                                        engine.setMediaItem(item, resumePos)
+                                        engine.prepare()
+                                        engine.playWhenReady = wasPlaying
+                                    }
+                                    onlineSearchState = onlineSearchState.copy(downloadingId = "")
+                                    closeMenu()
+                                    showNotice("已加载在线字幕：${saved.name}")
+                                }
+                                is OnlineSubtitleDownloadResult.ArchiveChoices -> {
+                                    onlineSearchState = onlineSearchState.copy(
+                                        downloadingId = "",
+                                        archiveName = result.archiveName,
+                                        archiveSourceLabel = candidate.source.label,
+                                        archiveLanguage = candidate.language,
+                                        archiveEntries = result.entries,
+                                    )
+                                }
+                            }
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            onlineSearchState = onlineSearchState.copy(downloadingId = "")
+                            throw cancel
+                        } catch (err: Exception) {
+                            onlineSearchState = onlineSearchState.copy(
+                                downloadingId = "",
+                                error = err.message ?: "下载字幕失败",
+                            )
+                        }
+                    }
+                },
+                onOnlineSubtitlePickArchiveEntry = { entry ->
+                    scope.launch {
+                        runCatching {
+                            val saved = OnlineSubtitleCache.save(
+                                context = context,
+                                fileKey = aiFileKey,
+                                displayName = entry.entryName,
+                                format = entry.format,
+                                sourceLabel = onlineSearchState.archiveSourceLabel.ifBlank { "伪射手" },
+                                language = onlineSearchState.archiveLanguage,
+                                utf8Bytes = entry.utf8Bytes,
+                            )
+                            val savedPan = saved.toPanFile()
+                            val updatedOnline = onlineSubtitles.filterNot { it.id == savedPan.id } + savedPan
+                            onlineSubtitles = updatedOnline
+                            pendingSelectSubtitleId = savedPan.id
+                            disableSubtitleForFile = false
+                            record = record.copy(subtitlesDisabled = false)
+                            val engine = player
+                            val src = source
+                            if (engine != null && src != null) {
+                                val resumePos = engine.currentPosition.coerceAtLeast(0L)
+                                val wasPlaying = engine.playWhenReady
+                                val item = buildMediaItem(src, src.subtitles + localSubtitles + updatedOnline)
+                                    .buildUpon()
+                                    .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                                    .build()
+                                engine.setMediaItem(item, resumePos)
+                                engine.prepare()
+                                engine.playWhenReady = wasPlaying
+                            }
+                            onlineSearchState = onlineSearchState.copy(archiveEntries = emptyList(), archiveName = "")
+                            closeMenu()
+                            showNotice("已加载在线字幕：${saved.name}")
+                        }.onFailure { err ->
+                            onlineSearchState = onlineSearchState.copy(error = err.message ?: "缓存字幕失败")
+                        }
+                    }
+                },
+                onOnlineSubtitleDismissArchive = {
+                    onlineSearchState = onlineSearchState.copy(archiveEntries = emptyList(), archiveName = "")
+                },
                 onFillMode = { mode ->
                     fillMode = mode
                     PlayerSettings.fillMode = mode
