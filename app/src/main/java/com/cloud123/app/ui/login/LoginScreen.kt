@@ -166,7 +166,7 @@ fun LoginScreen() {
         ) {
             Column(Modifier.fillMaxWidth()) {
                 Text(
-                    "光鸭云盘要求完成一次人机安全验证后再下发短信。请点击打开验证页面完成验证，完成后返回点击「发送验证码」。",
+                    "光鸭云盘要求完成一次人机安全验证。请点击打开验证页面完成验证，完成后返回再次点击按钮重试。",
                     fontSize = FontSize.sub,
                     color = MiuixTheme.colorScheme.onSurface,
                 )

@@ -96,11 +96,33 @@ class HomeNavPrefsTest {
         assertEquals(HomeTab.MINE, HomeNavRules.fallbackTab(HomeTab.MINE, visible))
 
         BackupValidation.validate("cloud123_display_prefs", DisplayPrefs.KEY_HOME_NAV_TABS, "files,shares,mine")
+        BackupValidation.validate("cloud123_display_prefs", DisplayPrefs.KEY_FORCE_HIGH_REFRESH, true)
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupValidation.validate("cloud123_display_prefs", DisplayPrefs.KEY_FORCE_HIGH_REFRESH, "yes")
+        }
         assertThrows(IllegalArgumentException::class.java) {
             BackupValidation.validate("cloud123_display_prefs", DisplayPrefs.KEY_HOME_NAV_TABS, "unknown_tab,mine")
         }
         assertThrows(IllegalArgumentException::class.java) {
             BackupValidation.validate("cloud123_display_prefs", DisplayPrefs.KEY_HOME_NAV_TABS, 123)
         }
+    }
+
+    @Test
+    fun selectsHighestRefreshRateKeepingCurrentResolution() {
+        val modes = listOf(
+            RefreshModeCandidate(modeId = 1, width = 1080, height = 2400, refreshRate = 60f),
+            RefreshModeCandidate(modeId = 2, width = 1080, height = 2400, refreshRate = 120f),
+            RefreshModeCandidate(modeId = 3, width = 1440, height = 3200, refreshRate = 144f),
+        )
+        val picked = RefreshRatePolicy.selectHighestMode(modes, currentWidth = 1080, currentHeight = 2400, currentModeId = 1)
+        assertEquals(2, picked?.modeId)
+        assertEquals(120f, picked?.refreshRate)
+
+        val kept = RefreshRatePolicy.selectHighestMode(modes, currentWidth = 1080, currentHeight = 2400, currentModeId = 2)
+        assertEquals(2, kept?.modeId)
+
+        val fallback = RefreshRatePolicy.selectHighestMode(modes, currentWidth = 720, currentHeight = 1600)
+        assertEquals(3, fallback?.modeId)
     }
 }

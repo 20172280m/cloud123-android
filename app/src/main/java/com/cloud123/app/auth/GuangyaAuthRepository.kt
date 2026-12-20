@@ -19,8 +19,202 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.UUID
 
+private val CN_MOBILE_REGEX = Regex("^1\\d{10}$")
+private val CN_86_MOBILE_REGEX = Regex("^\\+?86(1\\d{10})$")
+private val CAPTCHA_VERIFY_URL_KEYS = listOf("verify_url", "verifyUrl", "url", "captcha_url", "captchaUrl")
+
+/**
+ * 规范化光鸭短信登录手机号。
+ * 光鸭账号服务在 `/v1/shield/captcha/init` 与 `/v1/auth/signin` 中均对大陆手机号采用 `+86 <11位手机号>` 格式；
+ * 若省略 `+86 ` 直接以纯 11 位数字提交 `username`，服务端会按 `meta.username` 校验从而与 `meta.phone_number` 冲突。
+ */
+internal fun normalizeGuangyaPhone(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val collapsed = trimmed.replace(Regex("\\s+"), "")
+    CN_MOBILE_REGEX.matchEntire(collapsed)?.let { match ->
+        return "+86 ${match.value}"
+    }
+    CN_86_MOBILE_REGEX.matchEntire(collapsed)?.let { match ->
+        return "+86 ${match.groupValues[1]}"
+    }
+    return trimmed
+}
+
+internal fun signinCaptchaMeta(identifier: String): JsonObject = buildJsonObject {
+    when {
+        identifier.startsWith("+") -> put("phone_number", identifier)
+        identifier.contains("@") -> put("email", identifier)
+        else -> put("username", identifier)
+    }
+}
+
+internal fun isGuangyaCaptchaError(error: Throwable): Boolean {
+    val message = error.message.orEmpty().lowercase()
+    return message.contains("captcha") ||
+        message.contains("meta.") ||
+        message.contains("init params")
+}
+
+private class NeedCaptchaException(val verifyUrl: String) : Exception()
+
+internal suspend fun executeGuangyaSmsSend(
+    phone: String,
+    captchaTokenOverride: String? = null,
+    deviceId: suspend () -> String,
+    request: suspend (path: String, body: JsonObject, extraHeaders: Map<String, String>) -> JsonObject,
+): GuangyaSmsSendOutcome {
+    val normalizedPhone = normalizeGuangyaPhone(phone)
+    if (normalizedPhone.isEmpty()) return GuangyaSmsSendOutcome.Failure("请输入手机号")
+    return try {
+        val devId = deviceId()
+        val initBody = buildJsonObject {
+            put("client_id", GuangyaConfig.CLIENT_ID)
+            put("action", "POST:/v1/auth/verification")
+            put("device_id", devId)
+            put("meta", buildJsonObject { put("phone_number", normalizedPhone) })
+            if (!captchaTokenOverride.isNullOrBlank()) {
+                put("captcha_token", captchaTokenOverride.trim())
+            }
+        }
+        val initResp = request("/v1/shield/captcha/init", initBody, emptyMap())
+        val captcha = JsonDeep.findString(initResp, listOf("captcha_token", "captchaToken"))
+        if (captcha.isNullOrBlank()) {
+            val verifyUrl = JsonDeep.findString(initResp, CAPTCHA_VERIFY_URL_KEYS)
+            if (!verifyUrl.isNullOrBlank()) {
+                return GuangyaSmsSendOutcome.NeedCaptcha(verifyUrl)
+            }
+            return GuangyaSmsSendOutcome.Failure("安全验证初始化失败，请重试")
+        }
+        val sendResp = request(
+            "/v1/auth/verification",
+            buildJsonObject {
+                put("phone_number", normalizedPhone)
+                put("target", "ANY")
+                put("client_id", GuangyaConfig.CLIENT_ID)
+            },
+            mapOf("x-captcha-token" to captcha),
+        )
+        val verificationId = JsonDeep.findString(
+            sendResp,
+            listOf("verification_id", "verificationId", "id"),
+        ) ?: return GuangyaSmsSendOutcome.Failure("发送验证码失败，未返回验证标识")
+        val isUser = JsonDeep.findBoolean(sendResp, listOf("is_user", "isUser")) ?: true
+        GuangyaSmsSendOutcome.Sent(
+            verificationId = verificationId,
+            captchaToken = captcha,
+            isUser = isUser,
+        )
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Exception) {
+        GuangyaSmsSendOutcome.Failure(error.message?.takeIf { it.isNotBlank() } ?: "发送验证码失败")
+    }
+}
+
+internal suspend fun executeGuangyaSmsSignIn(
+    phone: String,
+    verificationId: String,
+    code: String,
+    captchaToken: String,
+    isUser: Boolean = true,
+    deviceId: suspend () -> String,
+    request: suspend (path: String, body: JsonObject, extraHeaders: Map<String, String>) -> JsonObject,
+    onCommit: suspend (resp: JsonObject, normalizedPhone: String) -> LoginOutcome,
+): LoginOutcome {
+    val normalizedPhone = normalizeGuangyaPhone(phone)
+    val trimmedCode = code.trim()
+    if (normalizedPhone.isEmpty() || verificationId.isBlank() || trimmedCode.isEmpty()) {
+        return LoginOutcome.Failure("请先获取验证码并填写完整")
+    }
+    return try {
+        val verifyResp = request(
+            "/v1/auth/verification/verify",
+            buildJsonObject {
+                put("verification_id", verificationId)
+                put("verification_code", trimmedCode)
+                put("client_id", GuangyaConfig.CLIENT_ID)
+            },
+            emptyMap(),
+        )
+        val verificationToken = JsonDeep.findString(
+            verifyResp,
+            listOf("verification_token", "verificationToken", "token"),
+        ) ?: return LoginOutcome.Failure("验证码校验失败，请重试")
+
+        val endpoint = if (isUser) "/v1/auth/signin" else "/v1/auth/signup"
+        val authBody = buildJsonObject {
+            put("verification_code", trimmedCode)
+            put("verification_token", verificationToken)
+            put(if (isUser) "username" else "phone_number", normalizedPhone)
+            put("client_id", GuangyaConfig.CLIENT_ID)
+        }
+
+        suspend fun submitWithCaptcha(token: String): JsonObject = request(
+            endpoint,
+            authBody,
+            if (token.isNotBlank()) mapOf("x-captcha-token" to token) else emptyMap(),
+        )
+
+        suspend fun initSignInCaptcha(previousToken: String): Result<String> {
+            val initBody = buildJsonObject {
+                put("client_id", GuangyaConfig.CLIENT_ID)
+                put("action", "POST:$endpoint")
+                put("device_id", deviceId())
+                put(
+                    "meta",
+                    if (isUser) signinCaptchaMeta(normalizedPhone) else buildJsonObject { put("phone_number", normalizedPhone) },
+                )
+                if (previousToken.isNotBlank()) {
+                    put("captcha_token", previousToken)
+                }
+            }
+            val initResp = request("/v1/shield/captcha/init", initBody, emptyMap())
+            val fresh = JsonDeep.findString(initResp, listOf("captcha_token", "captchaToken"))
+            if (!fresh.isNullOrBlank()) return Result.success(fresh)
+            val verifyUrl = JsonDeep.findString(initResp, CAPTCHA_VERIFY_URL_KEYS)
+            return if (!verifyUrl.isNullOrBlank()) {
+                Result.failure(NeedCaptchaException(verifyUrl))
+            } else {
+                Result.failure(IllegalStateException("安全验证初始化失败，请重试"))
+            }
+        }
+
+        val resp = try {
+            val initialToken = captchaToken.trim()
+            if (initialToken.isNotBlank()) {
+                submitWithCaptcha(initialToken)
+            } else {
+                val freshToken = initSignInCaptcha("").getOrElse { err ->
+                    if (err is NeedCaptchaException) return LoginOutcome.NeedVerify(err.verifyUrl)
+                    return LoginOutcome.Failure(err.message ?: "安全验证初始化失败，请重试")
+                }
+                submitWithCaptcha(freshToken)
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            if (!isGuangyaCaptchaError(error)) throw error
+            val freshToken = initSignInCaptcha(captchaToken.trim()).getOrElse { err ->
+                if (err is NeedCaptchaException) return LoginOutcome.NeedVerify(err.verifyUrl)
+                return LoginOutcome.Failure(err.message ?: "安全验证初始化失败，请重试")
+            }
+            submitWithCaptcha(freshToken)
+        }
+        onCommit(resp, normalizedPhone)
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Exception) {
+        LoginOutcome.Failure(error.message?.takeIf { it.isNotBlank() } ?: "登录失败")
+    }
+}
+
 sealed interface GuangyaSmsSendOutcome {
-    data class Sent(val verificationId: String, val captchaToken: String) : GuangyaSmsSendOutcome
+    data class Sent(
+        val verificationId: String,
+        val captchaToken: String,
+        val isUser: Boolean = true,
+    ) : GuangyaSmsSendOutcome
     data class NeedCaptcha(val verifyUrl: String) : GuangyaSmsSendOutcome
     data class Failure(val message: String) : GuangyaSmsSendOutcome
 }
@@ -108,50 +302,14 @@ class GuangyaAuthRepository(
 
     suspend fun sendSmsCode(phone: String, captchaTokenOverride: String? = null): GuangyaSmsSendOutcome =
         withContext(Dispatchers.IO) {
-            val trimmed = phone.trim()
-            if (trimmed.isEmpty()) return@withContext GuangyaSmsSendOutcome.Failure("请输入手机号")
-            try {
-                val devId = deviceId()
-                val initBody = buildJsonObject {
-                    put("client_id", GuangyaConfig.CLIENT_ID)
-                    put("action", "POST:/v1/auth/verification")
-                    put("device_id", devId)
-                    put("meta", buildJsonObject { put("phone_number", trimmed) })
-                    if (!captchaTokenOverride.isNullOrBlank()) {
-                        put("captcha_token", captchaTokenOverride.trim())
-                    }
-                }
-                val initResp = http.accountRequest("/v1/shield/captcha/init", body = initBody)
-                val captcha = JsonDeep.findString(initResp, listOf("captcha_token", "captchaToken"))
-                if (captcha.isNullOrBlank()) {
-                    val verifyUrl = JsonDeep.findString(
-                        initResp,
-                        listOf("verify_url", "verifyUrl", "url", "captcha_url", "captchaUrl"),
-                    )
-                    if (!verifyUrl.isNullOrBlank()) {
-                        return@withContext GuangyaSmsSendOutcome.NeedCaptcha(verifyUrl)
-                    }
-                    return@withContext GuangyaSmsSendOutcome.Failure("安全验证初始化失败，请重试")
-                }
-                val sendResp = http.accountRequest(
-                    "/v1/auth/verification",
-                    body = buildJsonObject {
-                        put("phone_number", trimmed)
-                        put("target", "ANY")
-                        put("client_id", GuangyaConfig.CLIENT_ID)
-                    },
-                    extraHeaders = mapOf("x-captcha-token" to captcha),
-                )
-                val verificationId = JsonDeep.findString(
-                    sendResp,
-                    listOf("verification_id", "verificationId", "id"),
-                ) ?: return@withContext GuangyaSmsSendOutcome.Failure("发送验证码失败，未返回验证标识")
-                GuangyaSmsSendOutcome.Sent(verificationId = verificationId, captchaToken = captcha)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                GuangyaSmsSendOutcome.Failure(error.message?.takeIf { it.isNotBlank() } ?: "发送验证码失败")
-            }
+            executeGuangyaSmsSend(
+                phone = phone,
+                captchaTokenOverride = captchaTokenOverride,
+                deviceId = ::deviceId,
+                request = { path, body, extraHeaders ->
+                    http.accountRequest(path, body = body, extraHeaders = extraHeaders)
+                },
+            )
         }
 
     suspend fun signInWithSms(
@@ -159,42 +317,22 @@ class GuangyaAuthRepository(
         verificationId: String,
         code: String,
         captchaToken: String,
+        isUser: Boolean = true,
     ): LoginOutcome = withContext(Dispatchers.IO) {
-        val trimmedPhone = phone.trim()
-        val trimmedCode = code.trim()
-        if (trimmedPhone.isEmpty() || verificationId.isBlank() || trimmedCode.isEmpty()) {
-            return@withContext LoginOutcome.Failure("请先获取验证码并填写完整")
-        }
-        try {
-            val verifyResp = http.accountRequest(
-                "/v1/auth/verification/verify",
-                body = buildJsonObject {
-                    put("verification_id", verificationId)
-                    put("verification_code", trimmedCode)
-                    put("client_id", GuangyaConfig.CLIENT_ID)
-                },
-            )
-            val verificationToken = JsonDeep.findString(
-                verifyResp,
-                listOf("verification_token", "verificationToken", "token"),
-            ) ?: return@withContext LoginOutcome.Failure("验证码校验失败，请重试")
-
-            val signInResp = http.accountRequest(
-                "/v1/auth/signin",
-                body = buildJsonObject {
-                    put("verification_code", trimmedCode)
-                    put("verification_token", verificationToken)
-                    put("username", trimmedPhone)
-                    put("client_id", GuangyaConfig.CLIENT_ID)
-                },
-                extraHeaders = if (captchaToken.isNotBlank()) mapOf("x-captcha-token" to captchaToken) else emptyMap(),
-            )
-            commitTokenResponse(signInResp, phone = trimmedPhone)
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            LoginOutcome.Failure(error.message?.takeIf { it.isNotBlank() } ?: "登录失败")
-        }
+        executeGuangyaSmsSignIn(
+            phone = phone,
+            verificationId = verificationId,
+            code = code,
+            captchaToken = captchaToken,
+            isUser = isUser,
+            deviceId = ::deviceId,
+            request = { path, body, extraHeaders ->
+                http.accountRequest(path, body = body, extraHeaders = extraHeaders)
+            },
+            onCommit = { resp, normalizedPhone ->
+                commitTokenResponse(resp, phone = normalizedPhone)
+            },
+        )
     }
 
     suspend fun startQrLogin(): GuangyaQrInit = withContext(Dispatchers.IO) {

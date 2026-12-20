@@ -17,10 +17,12 @@ import top.yukonga.miuix.kmp.icon.symbol.Edit
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Lock
 import top.yukonga.miuix.kmp.icon.symbol.Play
+import top.yukonga.miuix.kmp.icon.symbol.PlaybackSpeed
 import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.icon.symbol.Tune
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Card
@@ -83,6 +85,7 @@ import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.AppearanceStore
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.DisplayPrefs
+import com.cloud123.app.core.DisplayRefreshController
 import com.cloud123.app.core.HomeTab
 import com.cloud123.app.core.ThemeMode
 import com.cloud123.app.ui.theme.Control
@@ -99,6 +102,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -257,6 +261,7 @@ fun SettingsScreen(
     SettingsContent(
         clearing = clearing,
         toast = toast,
+        onShowToast = { toast = it },
         presetCount = presetCount,
         cloud123Status = providerStatus(CloudProvider.CLOUD123),
         guangyaStatus = providerStatus(CloudProvider.GUANGYA),
@@ -307,6 +312,7 @@ private fun ClearingProgress() {
 internal fun SettingsContent(
     clearing: Boolean,
     toast: String,
+    onShowToast: (String) -> Unit = {},
     presetCount: Int = 0,
     cloud123Status: String = "未登录",
     guangyaStatus: String = "未登录",
@@ -334,7 +340,20 @@ internal fun SettingsContent(
             PreferenceGroup("通用设置") {
                 val context = LocalContext.current
                 val navRevision = DisplayPrefs.homeNavRevision
+                val highRefreshRevision = DisplayPrefs.highRefreshRevision
                 val visibleTabs = remember(navRevision) { DisplayPrefs.visibleTabs(context) }
+                val forceHighRefresh = remember(highRefreshRevision) { DisplayPrefs.forceHighRefreshRate(context) }
+                val maxRefreshHz = remember(context) {
+                    DisplayRefreshController.maxSupportedRefreshHz(context)
+                }
+                val refreshHint = if (maxRefreshHz > 60.5f) {
+                    val hz = maxRefreshHz.roundToInt()
+                    if (forceHighRefresh) "已请求锁定最高 ${hz}Hz 刷新率，减少列表与动画掉帧"
+                    else "由系统自适应；开启后将请求锁定最高 ${hz}Hz 刷新率"
+                } else {
+                    val currentLabel = if (maxRefreshHz > 0f) "当前屏幕最高 ${maxRefreshHz.roundToInt()}Hz；" else ""
+                    "${currentLabel}在支持高刷的设备上开启后可锁定最高刷新率"
+                }
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Theme,
                     title = "主题设置",
@@ -347,6 +366,22 @@ internal fun SettingsContent(
                     value = "${visibleTabs.size}/${HomeTab.entries.size}",
                     summary = visibleTabs.joinToString(" · ") { it.label },
                     onClick = onOpenHomeNav,
+                )
+                SwitchPreference(
+                    title = "强制高刷",
+                    summary = refreshHint,
+                    checked = forceHighRefresh,
+                    startAction = { PreferenceIcon(MiuixIcons.Symbol.PlaybackSpeed) },
+                    onCheckedChange = { enabled ->
+                        DisplayPrefs.setForceHighRefreshRate(context, enabled)
+                        DisplayRefreshController.apply(DisplayRefreshController.findActivity(context), enabled)
+                        val msg = if (enabled) {
+                            if (maxRefreshHz > 60.5f) "已开启强制高刷（${maxRefreshHz.roundToInt()}Hz）" else "已开启强制高刷"
+                        } else {
+                            "已恢复系统自适应刷新率"
+                        }
+                        onShowToast(msg)
+                    },
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Play,

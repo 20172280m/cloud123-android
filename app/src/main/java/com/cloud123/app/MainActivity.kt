@@ -12,10 +12,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalView
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import com.cloud123.app.core.AppearanceStore
+import com.cloud123.app.core.DisplayPrefs
+import com.cloud123.app.core.DisplayRefreshController
 import com.cloud123.app.core.OfflineLinkInbox
 import com.cloud123.app.core.SharedLinkInbox
 import com.cloud123.app.core.SharedUploadInbox
@@ -36,18 +39,36 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
+            val highRefreshRevision = DisplayPrefs.highRefreshRevision
+            val forceHighRefresh = remember(highRefreshRevision) {
+                DisplayPrefs.forceHighRefreshRate(this@MainActivity)
+            }
             val view = LocalView.current
             SideEffect {
-                view.context.findActivity()?.window?.let { window ->
+                val activity = view.context.findActivity()
+                activity?.window?.let { window ->
                     WindowCompat.getInsetsController(window, view).apply {
                         isAppearanceLightStatusBars = !dark
                         isAppearanceLightNavigationBars = !dark
                     }
                 }
+                DisplayRefreshController.apply(activity, forceHighRefresh)
             }
             Cloud123Theme(darkTheme = dark) {
                 AppRoot()
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        DisplayRefreshController.apply(this, DisplayPrefs.forceHighRefreshRate(this))
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            DisplayRefreshController.apply(this, DisplayPrefs.forceHighRefreshRate(this))
         }
     }
     override fun onNewIntent(intent: Intent) {

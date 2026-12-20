@@ -1,5 +1,10 @@
 package com.cloud123.app.data.guangya
 
+import com.cloud123.app.auth.GuangyaSmsSendOutcome
+import com.cloud123.app.auth.LoginOutcome
+import com.cloud123.app.auth.executeGuangyaSmsSend
+import com.cloud123.app.auth.executeGuangyaSmsSignIn
+import com.cloud123.app.auth.normalizeGuangyaPhone
 import com.cloud123.app.core.AccountStorageKeys
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.QrCodeEncoder
@@ -7,8 +12,13 @@ import com.cloud123.app.core.Session
 import com.cloud123.app.core.VerifiedAccountBinding
 import com.cloud123.app.core.validCloudFileId
 import com.cloud123.app.data.remote.GuangyaHttpClient
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -292,5 +302,81 @@ class GuangyaIntegrationTest {
         val binding = VerifiedAccountBinding.verified(CloudProvider.GUANGYA, session, "gy_user_xyz", now)
         assertTrue(binding.matches(session, now + 1))
         assertFalse(binding.matches(session.copy(token = "other"), now + 1))
+    }
+
+    @Test
+    fun smsAuthNormalizesPhoneAndReinitializesSigninCaptchaOnMismatch() = runBlocking {
+        assertEquals("+86 15562245572", normalizeGuangyaPhone("15562245572"))
+        assertEquals("+86 15562245572", normalizeGuangyaPhone(" 15562245572 "))
+        assertEquals("+86 15562245572", normalizeGuangyaPhone("+8615562245572"))
+        assertEquals("+86 15562245572", normalizeGuangyaPhone("+86  15562245572"))
+        assertEquals("+1 6505550100", normalizeGuangyaPhone("+1 6505550100"))
+
+        val recorded = mutableListOf<Triple<String, JsonObject, Map<String, String>>>()
+        var signinAttempt = 0
+        val requester: suspend (String, JsonObject, Map<String, String>) -> JsonObject = { path, body, headers ->
+            recorded += Triple(path, body, headers)
+            when (path) {
+                "/v1/shield/captcha/init" -> {
+                    val action = body["action"]?.jsonPrimitive?.content.orEmpty()
+                    val token = if (action == "POST:/v1/auth/signin") "cap_signin_fresh" else "cap_verify_1"
+                    buildJsonObject { put("captcha_token", token) }
+                }
+                "/v1/auth/verification" -> buildJsonObject {
+                    put("verification_id", "ver_123")
+                    put("is_user", true)
+                }
+                "/v1/auth/verification/verify" -> buildJsonObject {
+                    put("verification_token", "vtok_456")
+                }
+                "/v1/auth/signin" -> {
+                    signinAttempt++
+                    if (signinAttempt == 1) {
+                        throw IllegalStateException("meta.username expect 15562245572, but got map[phone_number:+86 15562245572], please check captcha init params")
+                    }
+                    buildJsonObject { put("access_token", "acc_ok") }
+                }
+                else -> buildJsonObject {}
+            }
+        }
+
+        val sendOutcome = executeGuangyaSmsSend(
+            phone = "15562245572",
+            deviceId = { "dev-test" },
+            request = requester,
+        )
+        assertTrue(sendOutcome is GuangyaSmsSendOutcome.Sent)
+        val sent = sendOutcome as GuangyaSmsSendOutcome.Sent
+        assertEquals("ver_123", sent.verificationId)
+        assertEquals("cap_verify_1", sent.captchaToken)
+        assertEquals("+86 15562245572", recorded[0].second["meta"]!!.jsonObject["phone_number"]!!.jsonPrimitive.content)
+        assertEquals("+86 15562245572", recorded[1].second["phone_number"]!!.jsonPrimitive.content)
+
+        var committedPhone = ""
+        val signInOutcome = executeGuangyaSmsSignIn(
+            phone = "15562245572",
+            verificationId = sent.verificationId,
+            code = "1067",
+            captchaToken = sent.captchaToken,
+            isUser = sent.isUser,
+            deviceId = { "dev-test" },
+            request = requester,
+            onCommit = { _, normalized ->
+                committedPhone = normalized
+                LoginOutcome.Ok
+            },
+        )
+        assertEquals(LoginOutcome.Ok, signInOutcome)
+        assertEquals("+86 15562245572", committedPhone)
+        assertEquals(2, signinAttempt)
+
+        val reinitCall = recorded.last { it.first == "/v1/shield/captcha/init" }
+        assertEquals("POST:/v1/auth/signin", reinitCall.second["action"]!!.jsonPrimitive.content)
+        assertEquals("+86 15562245572", reinitCall.second["meta"]!!.jsonObject["phone_number"]!!.jsonPrimitive.content)
+        assertEquals("cap_verify_1", reinitCall.second["captcha_token"]!!.jsonPrimitive.content)
+
+        val finalSigninCall = recorded.last { it.first == "/v1/auth/signin" }
+        assertEquals("+86 15562245572", finalSigninCall.second["username"]!!.jsonPrimitive.content)
+        assertEquals("cap_signin_fresh", finalSigninCall.third["x-captcha-token"])
     }
 }

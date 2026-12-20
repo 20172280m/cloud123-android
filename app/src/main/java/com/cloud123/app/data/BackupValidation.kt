@@ -60,6 +60,7 @@ internal object BackupValidation {
             "cloud123_display_prefs" -> when (key) {
                 com.cloud123.app.core.DisplayPrefs.KEY_SAFE_BOX_ENTRY -> "boolean"
                 com.cloud123.app.core.DisplayPrefs.KEY_HOME_NAV_TABS -> "string"
+                com.cloud123.app.core.DisplayPrefs.KEY_FORCE_HIGH_REFRESH -> "boolean"
                 else -> null
             }
             "cloud123_player_settings" -> when (key) { in booleanPlayer -> "boolean"; in integerPlayer -> "int"; in stringPlayer -> "string"; "defaultSpeed" -> "float"; else -> null }

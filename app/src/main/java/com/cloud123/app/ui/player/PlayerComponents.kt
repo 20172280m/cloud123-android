@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cloud123.app.core.FillMode
 import com.cloud123.app.core.formatSpeed
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
@@ -111,7 +112,7 @@ fun AudioArtwork(fileName: String) {
     }
 }
 
-/** 顶部信息条：关闭 / 标题 / 网速。整条可点，用于收放控制层。 */
+/** 顶部控制区：状态信息行 + 返回/来源徽章 + 顶部快捷按钮（选集 / 片头片尾 / 铺满全屏 / 播放设置）。 */
 @Composable
 fun PlayerTopBar(
     title: String,
@@ -119,83 +120,258 @@ fun PlayerTopBar(
     onClose: () -> Unit,
     onToggle: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    clockText: String = "",
+    batteryPercent: Int = -1,
+    batteryCharging: Boolean = false,
+    sourceBadge: String = "",
+    sourceLabel: String = "",
+    hasEpisodes: Boolean = false,
+    fillMode: FillMode = FillMode.FIT,
+    showActions: Boolean = onToggle != null,
+    onOpenMenu: (PlayerMenu) -> Unit = {},
+    onToggleFill: () -> Unit = {},
 ) {
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(MediaScrim, Color.Transparent)))
+            .background(Brush.verticalGradient(listOf(MediaScrim.copy(alpha = 0.85f), Color.Transparent)))
             .statusBarsPadding()
-            .height(52.dp)
-            .padding(horizontal = Space.xs),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = Space.sm, vertical = Space.xxs),
     ) {
-        IconButton(onClick = onClose) { Icon(MiuixSymbols.close1, "关闭", tint = MediaText) }
-        Button(
-            onClick = { onToggle?.invoke() },
-            modifier = Modifier.weight(1f),
-            enabled = onToggle != null,
-            colors = ButtonDefaults.buttonColors(color = Color.Transparent, disabledColor = Color.Transparent),
-            minWidth = 0.dp,
-            insideMargin = PaddingValues(horizontal = Space.sm),
+        if (clockText.isNotEmpty() || bandwidth > 0 || batteryPercent >= 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.xs, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (clockText.isNotEmpty()) {
+                    Text(clockText, color = MediaText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.weight(1f))
+                if (bandwidth > 0) {
+                    Text(
+                        formatSpeed(bandwidth),
+                        color = MediaText,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(end = Space.xs),
+                    )
+                }
+                if (batteryPercent >= 0) {
+                    Text(
+                        "$batteryPercent%",
+                        color = MediaText,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                    PlayerBatteryGlyph(percent = batteryPercent, charging = batteryCharging)
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().height(44.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = title,
-                color = MediaText,
-                fontSize = FontSize.callout,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier,
+            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                Icon(MiuixSymbols.close1, "关闭", tint = MediaText, modifier = Modifier.size(22.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .then(if (onToggle != null) Modifier.clickable { onToggle() } else Modifier)
+                    .padding(horizontal = Space.xs),
+            ) {
+                Text(
+                    text = title,
+                    color = MediaText,
+                    fontSize = FontSize.callout,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (showActions) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    if (hasEpisodes) {
+                        TopActionIcon(MiuixSymbols.playlist, "选集") { onOpenMenu(PlayerMenu.EPISODES) }
+                    }
+                    TopActionIcon(MiuixSymbols.skipBoltCircle, "片头片尾") { onOpenMenu(PlayerMenu.INTRO_OUTRO_QUICK) }
+                    TopActionIcon(
+                        icon = if (fillMode == FillMode.FIT) MiuixSymbols.expandDiagonal else MiuixSymbols.collapseDiagonal,
+                        label = if (fillMode == FillMode.FIT) "铺满全屏" else "适应画面",
+                        onClick = onToggleFill,
+                    )
+                    TopActionIcon(MiuixSymbols.settings, "播放设置") { onOpenMenu(PlayerMenu.SETTINGS) }
+                }
+            }
+        }
+        if (sourceLabel.isNotBlank()) {
+            Row(
+                modifier = Modifier.padding(start = 42.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF34C759)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = sourceBadge.ifBlank { "1" },
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Text(
+                    text = sourceLabel,
+                    color = MediaTextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopActionIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
+        Icon(icon, label, Modifier.size(21.dp), tint = MediaText)
+    }
+}
+
+@Composable
+private fun PlayerBatteryGlyph(percent: Int, charging: Boolean) {
+    val clamped = percent.coerceIn(0, 100)
+    val fillColor = when {
+        charging -> Color(0xFF34C759)
+        clamped <= 20 -> Color(0xFFFF453A)
+        clamped <= 50 -> Color(0xFFFF9F0A)
+        else -> Color.White
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .width(20.dp)
+                .height(10.dp)
+                .clip(RoundedCornerShape(2.5.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.78f), RoundedCornerShape(2.5.dp))
+                .padding(1.5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(clamped / 100f)
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(fillColor),
             )
         }
-        Text(
-            text = if (bandwidth > 0) formatSpeed(bandwidth) else "",
-            color = MediaTextSecondary,
-            fontSize = FontSize.caption,
-            modifier = Modifier.padding(horizontal = Space.sm),
+        Box(
+            modifier = Modifier
+                .padding(start = 1.dp)
+                .width(1.5.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(Color.White.copy(alpha = 0.78f)),
         )
     }
 }
 
-/** 锁定和选集操作。 */
+/** 锁定、旋转屏幕等两侧边栏悬浮图标（无底框极简样式）。 */
 @Composable
 fun PlayerActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(44.dp), backgroundColor = MediaOverlay) {
-        Icon(icon, label, Modifier.size(22.dp), tint = MediaText)
+    IconButton(onClick = onClick, modifier = Modifier.size(44.dp), backgroundColor = Color.Transparent) {
+        Icon(icon, label, Modifier.size(23.dp), tint = MediaText)
     }
 }
 
-/** 底部控制层：进度行 + 动作行，与 VideoControlLayer 的两行结构一致。 */
+internal fun shouldShowRightEdgeActions(menu: PlayerMenu): Boolean =
+    menu == PlayerMenu.NONE
+
+/** 播放器最右边中间操作区：显示极简旋转屏幕图标（右中居中，避让右侧完整浮窗）。 */
+@Composable
+internal fun PlayerRightActionButtons(
+    fullscreen: Boolean,
+    hasEpisodes: Boolean,
+    onRotate: () -> Unit,
+    onOpenEpisodes: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.fillMaxSize().padding(end = Space.xl),
+        contentAlignment = Alignment.CenterEnd,
+    ) {
+        PlayerActionButton(
+            icon = MiuixSymbols.rotateScreen,
+            label = if (fullscreen) "切为竖屏" else "旋转全屏",
+            onClick = onRotate,
+        )
+    }
+}
+
+/** 底部控制层：片名与编码参数行 + 进度行 + 左播控右功能（倍速 / 音轨 / 字幕）。 */
 @Composable
 fun PlayerControlBar(
     ui: PlayerUi,
     episodes: List<com.cloud123.app.model.PanFile>,
     episodeIndex: Int,
     speed: Float,
-    fullscreen: Boolean,
     tailText: String,
     marks: IntroOutroMarks,
     onTogglePlay: () -> Unit,
     onStepEpisode: (Int) -> Unit,
     onOpenMenu: (PlayerMenu) -> Unit,
-    onToggleFullscreen: () -> Unit,
     onScrubStart: () -> Unit,
     onScrubEnd: (Long) -> Unit,
     onSeekTap: (Long) -> Unit,
     onLongPressProgress: () -> Unit,
     showTrackButtons: Boolean = true,
     chips: List<String> = emptyList(),
+    mediaTitle: String = "",
+    techSummary: String = "",
+    fillMode: FillMode = FillMode.FIT,
+    onToggleFill: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.851f))))
+            .background(Brush.verticalGradient(listOf(Color.Transparent, MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.88f))))
             .navigationBarsPadding()
             .padding(bottom = Space.xs),
     ) {
-        if (chips.isNotEmpty()) {
+        if (mediaTitle.isNotBlank() || techSummary.isNotBlank()) {
+            Column(
+                modifier = Modifier.padding(horizontal = Space.md, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (mediaTitle.isNotBlank()) {
+                    Text(
+                        text = mediaTitle,
+                        color = MediaText,
+                        fontSize = FontSize.callout,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val summaryLine = techSummary.ifBlank { chips.joinToString("  ") }
+                if (summaryLine.isNotBlank()) {
+                    Text(
+                        text = summaryLine,
+                        color = MediaTextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else if (chips.isNotEmpty()) {
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.md).padding(bottom = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(Space.xxs),
@@ -223,64 +399,60 @@ fun PlayerControlBar(
             onSeekTap = onSeekTap,
             onOpenMarks = onLongPressProgress,
         )
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Space.xs)) {
-            val wideText = LocalDensity.current.fontScale > 1.15f
-            val controlsWidth = if (showTrackButtons) 340.dp else 260.dp
-            val stacked = maxWidth < controlsWidth + (if (wideText) 32.dp else 0.dp)
-            val transport: @Composable () -> Unit = {
-                ControlIcon(
-                    icon = MiuixSymbols.back,
-                    label = "上一集",
-                    enabled = episodeIndex > 0,
-                ) { onStepEpisode(-1) }
-                IconButton(onClick = onTogglePlay, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        imageVector = if (ui.playing) MiuixSymbols.pause else MiuixSymbols.play,
-                        contentDescription = if (ui.playing) "暂停" else "播放",
-                        tint = MediaText,
-                        modifier = Modifier.size(30.dp),
-                    )
-                }
-                ControlIcon(
-                    icon = MiuixSymbols.forward,
-                    label = "下一集",
-                    enabled = episodeIndex >= 0 && episodeIndex + 1 < episodes.size,
-                ) { onStepEpisode(1) }
-            }
-            val options: @Composable () -> Unit = {
-                if (showTrackButtons) {
-                    ControlIcon(icon = MiuixSymbols.earphones, label = "音轨") { onOpenMenu(PlayerMenu.AUDIO) }
-                    ControlIcon(icon = MiuixSymbols.editSubtitle, label = "字幕") { onOpenMenu(PlayerMenu.SUBTITLE) }
-                }
-                val speedText = speedChipLabel(speed)
-                TextButton(
-                    text = speedText,
-                    modifier = Modifier.semantics { contentDescription = "播放倍速 $speedText" },
-                    minWidth = 48.dp,
-                    insideMargin = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    colors = ButtonDefaults.textButtonColors(color = MediaTrack, textColor = MediaText),
-                    onClick = { onOpenMenu(PlayerMenu.SPEED) },
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .padding(horizontal = Space.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onTogglePlay, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    imageVector = if (ui.playing) MiuixSymbols.pause else MiuixSymbols.play,
+                    contentDescription = if (ui.playing) "暂停" else "播放",
+                    tint = MediaText,
+                    modifier = Modifier.size(26.dp),
                 )
-                ControlIcon(icon = MiuixSymbols.more, label = "更多") { onOpenMenu(PlayerMenu.MEDIA_INFO) }
-                ControlIcon(
-                    icon = if (fullscreen) MiuixSymbols.fitToScreen else MiuixSymbols.fullScreen,
-                    label = if (fullscreen) "退出全屏" else "全屏",
-                ) { onToggleFullscreen() }
             }
-            if (stacked) {
-                Column(Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) { transport() }
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        Arrangement.SpaceEvenly,
-                        Alignment.CenterVertically,
-                    ) { options() }
+            Spacer(Modifier.width(2.dp))
+            ControlIcon(
+                icon = MiuixSymbols.nextEpisode,
+                label = "下一集",
+                enabled = episodeIndex >= 0 && episodeIndex + 1 < episodes.size,
+            ) { onStepEpisode(1) }
+            Spacer(Modifier.weight(1f))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .clickable { onOpenMenu(PlayerMenu.SPEED) }
+                        .semantics { contentDescription = "播放倍速 ${speedChipLabel(speed)}" }
+                        .padding(horizontal = Space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = MiuixSymbols.speedGauge,
+                        contentDescription = null,
+                        tint = MediaText,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    if (speed != 1f) {
+                        Text(
+                            text = "${formatSpeedValue(speed)}x",
+                            color = MediaText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
-            } else {
-                Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                    transport()
-                    Spacer(Modifier.weight(1f))
-                    options()
+                if (showTrackButtons) {
+                    ControlIcon(icon = MiuixSymbols.audioWaveCircle, label = "音轨") { onOpenMenu(PlayerMenu.AUDIO) }
+                    ControlIcon(icon = MiuixSymbols.subtitleCard, label = "字幕") { onOpenMenu(PlayerMenu.SUBTITLE) }
                 }
             }
         }
@@ -295,9 +467,12 @@ private fun ControlIcon(
     onClick: () -> Unit,
 ) {
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(40.dp)) {
-        Icon(icon, label, Modifier.size(22.dp), tint = if (enabled) MediaText else MediaTextSecondary.copy(alpha = 0.35f))
+        Icon(icon, label, Modifier.size(22.dp), tint = if (enabled) MediaText else MediaText.copy(alpha = 0.38f))
     }
 }
+
+internal fun nextQuickFillMode(current: FillMode): FillMode =
+    if (current == FillMode.FIT) FillMode.CROP else FillMode.FIT
 
 /** 进度行：起止时间 + 可拖动进度条；「常显」模式只画进度条。 */
 @Composable
@@ -352,9 +527,9 @@ private fun VideoProgressBar(
     val played = if (dragging) dragValue else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
     val buffered = (bufferedMs.toFloat() / duration).coerceIn(0f, 1f)
     val density = LocalDensity.current
-    val thumbRadius = with(density) { 7.dp.toPx() }
-    val trackHeight = with(density) { 6.dp.toPx() }
-    val playedColor = MiuixTheme.colorScheme.primary
+    val thumbRadius = with(density) { (if (dragging) 7.dp else 5.5.dp).toPx() }
+    val trackHeight = with(density) { 4.dp.toPx() }
+    val playedColor = MediaText
     val thumbOutlineColor = MediaText
     val trackColor = MediaTrack
     val bufferedColor = MediaBuffered
@@ -369,7 +544,7 @@ private fun VideoProgressBar(
 
     Box(
         modifier = modifier
-            .height(44.dp)
+            .height(30.dp)
             .clearAndSetSemantics {
                 contentDescription = "播放进度"
                 if (durationMs > 0) {
@@ -416,7 +591,7 @@ private fun VideoProgressBar(
                 )
             },
     ) {
-        Canvas(Modifier.fillMaxWidth().height(44.dp).align(Alignment.Center)) {
+        Canvas(Modifier.fillMaxWidth().height(30.dp).align(Alignment.Center)) {
             val inset = thumbRadius.coerceAtMost(size.width / 2f)
             val trackWidth = (size.width - inset * 2f).coerceAtLeast(0f)
             val centerY = size.height / 2f
@@ -457,7 +632,6 @@ private fun VideoProgressBar(
             if (durationMs > 0) {
                 val thumbCenter = Offset(playedX, centerY)
                 drawCircle(thumbOutlineColor, thumbRadius, thumbCenter)
-                drawCircle(playedColor, thumbRadius * 0.72f, thumbCenter)
             }
         }
         if (dragging) {

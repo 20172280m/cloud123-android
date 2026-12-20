@@ -116,6 +116,155 @@ internal object MiuixSymbols {
             }
         }.build()
     }
+    val previousEpisode by lazy {
+        ImageVector.Builder("PreviousEpisode", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
+                moveTo(6f, 6f)
+                verticalLineTo(18f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(18f, 6f)
+                lineTo(9.5f, 12f)
+                lineTo(18f, 18f)
+                close()
+            }
+        }.build()
+    }
+    val nextEpisode by lazy {
+        ImageVector.Builder("NextEpisode", 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(6f, 6f)
+                lineTo(14.5f, 12f)
+                lineTo(6f, 18f)
+                close()
+            }
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
+                moveTo(18f, 6f)
+                verticalLineTo(18f)
+            }
+        }.build()
+    }
+    val rotateScreen by lazy {
+        ImageVector.Builder("RotateScreen", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(7.5f, 9f)
+                horizontalLineTo(16.5f)
+                verticalLineTo(15f)
+                horizontalLineTo(7.5f)
+                close()
+            }
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(6.5f, 6f)
+                quadTo(12f, 2.5f, 17.5f, 6f)
+                moveTo(15f, 6.3f)
+                lineTo(17.8f, 6.2f)
+                lineTo(17.2f, 3.5f)
+            }
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(17.5f, 18f)
+                quadTo(12f, 21.5f, 6.5f, 18f)
+                moveTo(9f, 17.7f)
+                lineTo(6.2f, 17.8f)
+                lineTo(6.8f, 20.5f)
+            }
+        }.build()
+    }
+    val skipBoltCircle by lazy {
+        ImageVector.Builder("SkipBoltCircle", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 3f)
+                arcTo(9f, 9f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 21f)
+                arcTo(9f, 9f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 3f)
+                close()
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(13.1f, 6.7f)
+                lineTo(8.5f, 12.9f)
+                horizontalLineTo(11.9f)
+                lineTo(10.9f, 17.3f)
+                lineTo(15.5f, 11.1f)
+                horizontalLineTo(12.1f)
+                close()
+            }
+        }.build()
+    }
+    val speedGauge by lazy {
+        ImageVector.Builder("SpeedGauge", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 3.5f)
+                arcTo(8.5f, 8.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 20.5f)
+                arcTo(8.5f, 8.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 3.5f)
+                close()
+                moveTo(12f, 3.5f)
+                verticalLineTo(5.8f)
+                moveTo(8.6f, 8.6f)
+                lineTo(12f, 12.2f)
+                lineTo(15f, 10.6f)
+            }
+        }.build()
+    }
+    val audioWaveCircle by lazy {
+        ImageVector.Builder("AudioWaveCircle", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 3f)
+                arcTo(9f, 9f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 21f)
+                arcTo(9f, 9f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 3f)
+                close()
+                moveTo(7.5f, 10.5f); verticalLineTo(13.5f)
+                moveTo(9.75f, 8.5f); verticalLineTo(15.5f)
+                moveTo(12f, 7f); verticalLineTo(17f)
+                moveTo(14.25f, 9f); verticalLineTo(15f)
+                moveTo(16.5f, 10.8f); verticalLineTo(13.2f)
+            }
+        }.build()
+    }
+    val subtitleCard by lazy {
+        ImageVector.Builder("SubtitleCard", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(5f, 5.5f)
+                horizontalLineTo(19f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 21f, 7.5f)
+                verticalLineTo(16.5f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 19f, 18.5f)
+                horizontalLineTo(5f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 3f, 16.5f)
+                verticalLineTo(7.5f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 5f, 5.5f)
+                close()
+                moveTo(7f, 11.5f); horizontalLineTo(17f)
+                moveTo(7f, 14.5f); horizontalLineTo(13.5f)
+            }
+        }.build()
+    }
+    val expandDiagonal by lazy {
+        ImageVector.Builder("ExpandDiagonal", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(14.5f, 4.5f); horizontalLineTo(19.5f); verticalLineTo(9.5f)
+                moveTo(19.5f, 4.5f); lineTo(13.5f, 10.5f)
+                moveTo(9.5f, 19.5f); horizontalLineTo(4.5f); verticalLineTo(14.5f)
+                moveTo(4.5f, 19.5f); lineTo(10.5f, 13.5f)
+            }
+        }.build()
+    }
+    val collapseDiagonal by lazy {
+        ImageVector.Builder("CollapseDiagonal", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(19.5f, 4.5f); lineTo(14f, 10f)
+                moveTo(14f, 5.5f); verticalLineTo(10f); horizontalLineTo(18.5f)
+                moveTo(4.5f, 19.5f); lineTo(10f, 14f)
+                moveTo(10f, 18.5f); verticalLineTo(14f); horizontalLineTo(5.5f)
+            }
+        }.build()
+    }
+    val chevronDown by lazy {
+        ImageVector.Builder("ChevronDown", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(6.5f, 9.5f)
+                lineTo(12f, 15f)
+                lineTo(17.5f, 9.5f)
+            }
+        }.build()
+    }
     val add by lazy { MiuixIcons.Symbol.Add.toImageVector() }
     val addFolder by lazy { MiuixIcons.Symbol.AddFolder.toImageVector() }
     val ai by lazy { MiuixIcons.Symbol.Ai.toImageVector() }

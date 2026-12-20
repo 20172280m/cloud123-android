@@ -1,11 +1,18 @@
 package com.cloud123.app.ui
 
+import com.cloud123.app.core.FillMode
 import com.cloud123.app.data.FastlinkResultItem
 import com.cloud123.app.data.ShareRecord
 import com.cloud123.app.model.UserProfile
 import com.cloud123.app.ui.files.copyable
 import com.cloud123.app.ui.mine.MineUiState
+import com.cloud123.app.ui.player.PlayerMenu
+import com.cloud123.app.ui.player.PlayerUi
 import com.cloud123.app.ui.player.TrackOption
+import com.cloud123.app.ui.player.cornerOverlayLayout
+import com.cloud123.app.ui.player.nextQuickFillMode
+import com.cloud123.app.ui.player.playerTechSummary
+import com.cloud123.app.ui.player.shouldShowRightEdgeActions
 import com.cloud123.app.ui.player.subtitleSelectionIndex
 import com.cloud123.app.ui.search.SearchUiState
 import com.cloud123.app.ui.search.forQuery
@@ -107,5 +114,50 @@ class FrontendRegressionTest {
 
         val expiredOnly = filterAndSortShares(records, ShareStatusFilter.EXPIRED, ShareSortMode.NEWEST)
         assertEquals(listOf("2"), expiredOnly.map { it.shareId })
+    }
+
+    @Test fun quickFillToggleAndCornerOverlayQuarterBounds() {
+        assertEquals(FillMode.CROP, nextQuickFillMode(FillMode.FIT))
+        assertEquals(FillMode.FIT, nextQuickFillMode(FillMode.CROP))
+        assertEquals(FillMode.FIT, nextQuickFillMode(FillMode.STRETCH))
+
+        val landscape = cornerOverlayLayout(914f, 411f)
+        val landscapeAreaRatio = (landscape.widthDp * landscape.maxHeightDp) / (914f * 411f)
+        assertTrue(landscapeAreaRatio in 0.12f..0.28f)
+        assertEquals(128f, landscape.bottomPaddingDp)
+
+        val portrait = cornerOverlayLayout(411f, 914f)
+        val portraitAreaRatio = (portrait.widthDp * portrait.maxHeightDp) / (411f * 914f)
+        assertTrue(portraitAreaRatio in 0.15f..0.28f)
+        assertEquals(160f, portrait.bottomPaddingDp)
+
+        assertFalse(shouldShowRightEdgeActions(PlayerMenu.AUDIO))
+        assertFalse(shouldShowRightEdgeActions(PlayerMenu.SUBTITLE))
+        assertFalse(shouldShowRightEdgeActions(PlayerMenu.SPEED))
+        assertFalse(shouldShowRightEdgeActions(PlayerMenu.SETTINGS))
+        assertFalse(shouldShowRightEdgeActions(PlayerMenu.INTRO_OUTRO_QUICK))
+        assertTrue(shouldShowRightEdgeActions(PlayerMenu.NONE))
+    }
+
+    @Test fun formatsCompactPlayerTechSummary() {
+        val ui = PlayerUi().apply {
+            container = "video/x-matroska"
+            videoCodec = "hev1.1.6.L120"
+            bitrateKbps = 36_100
+            frameRate = 24f
+        }
+        assertEquals("EXO  MKV  36.1 Mbps  24 fps", playerTechSummary(ui, "movie.mkv", hwdec = true))
+
+        val fallback = PlayerUi().apply {
+            videoCodec = "avc1.640028"
+            frameRate = 23.976f
+        }
+        assertEquals("EXO·SW  MP4  H264  24 fps", playerTechSummary(fallback, "clip.mp4", hwdec = false))
+
+        val decimalFps = PlayerUi().apply {
+            videoCodec = "av01.0.04M.08"
+            frameRate = 59.94f
+        }
+        assertEquals("EXO  MP4  AV1  59.94 fps", playerTechSummary(decimalFps, "high.mp4", hwdec = true))
     }
 }

@@ -14,10 +14,13 @@ import android.app.Activity
 import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.view.View
 import android.util.TypedValue
@@ -190,7 +193,6 @@ private fun PlayerRuntime(
     val playbackStore = remember { AppGraph.playback }
     var record by remember(fileIdentity) { mutableStateOf(playbackStore.load(file.etag.ifEmpty { file.id })) }
     var menu by remember { mutableStateOf(PlayerMenu.NONE) }
-    var quickMenu by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf(false) }
     var controlsVisible by remember(fileIdentity) { mutableStateOf(true) }
     var hud by remember(fileIdentity) { mutableStateOf(HudState()) }
@@ -238,6 +240,48 @@ private fun PlayerRuntime(
     var lastStored by remember(fileIdentity) { mutableStateOf(record) }
     var resolutionLabel by remember { mutableStateOf("") }
     var mediaChips by remember { mutableStateOf<List<String>>(emptyList()) }
+    var clockText by remember { mutableStateOf("") }
+    var batteryPercent by remember { mutableIntStateOf(-1) }
+    var batteryCharging by remember { mutableStateOf(false) }
+    val providerNow = remember(fileIdentity) { runCatching { AppGraph.provider.current }.getOrDefault(com.cloud123.app.core.CloudProvider.CLOUD123) }
+    val libraryItem = remember(fileIdentity) {
+        runCatching {
+            AppGraph.mediaLibraryStore.load().firstOrNull { item ->
+                item.files.any { it.id == file.id } || (item.folderId.isNotEmpty() && item.folderId == file.parentId)
+            }
+        }.getOrNull()
+    }
+    val sourceBadge = if (providerNow == com.cloud123.app.core.CloudProvider.GUANGYA) "光" else "1"
+    val sourceLabel = remember(libraryItem, providerNow) {
+        libraryItem?.title?.takeIf { it.isNotBlank() } ?: providerNow.displayName
+    }
+    val mediaDisplayTitle = remember(file.name, libraryItem) {
+        val clean = MediaSourceRepository.episodeDisplayName(file.name).ifBlank { file.name }
+        if (libraryItem != null && libraryItem.title.isNotBlank() && libraryItem.mediaType != "tv") {
+            libraryItem.title
+        } else {
+            clean
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val formatter = java.text.SimpleDateFormat("HH:mm", Locale.getDefault())
+        while (isActive) {
+            clockText = formatter.format(java.util.Date())
+            val batteryIntent = runCatching {
+                context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }.getOrNull()
+            if (batteryIntent != null) {
+                val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                if (level >= 0) batteryPercent = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
+                val status = batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                batteryCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL
+            }
+            delay(30_000L)
+        }
+    }
 
     // ===== 取源 =====
     LaunchedEffect(fileIdentity, resolveAttempt) {
@@ -414,14 +458,14 @@ private fun PlayerRuntime(
     }
 
     // 自动隐藏
-    LaunchedEffect(controlsVisible, ui.playing, menu, quickMenu, locked, ui.completed, ui.error) {
-        if (!controlsVisible || !ui.playing || menu != PlayerMenu.NONE || quickMenu || locked ||
+    LaunchedEffect(controlsVisible, ui.playing, menu, locked, ui.completed, ui.error) {
+        if (!controlsVisible || !ui.playing || menu != PlayerMenu.NONE || locked ||
             ui.completed || ui.error.isNotEmpty()
         ) return@LaunchedEffect
         val seconds = PlayerSettings.controlsAutoHideSeconds
         if (seconds <= 0) return@LaunchedEffect
         delay(seconds * 1000L)
-        if (ui.playing && menu == PlayerMenu.NONE && !quickMenu && !locked) controlsVisible = false
+        if (ui.playing && menu == PlayerMenu.NONE && !locked) controlsVisible = false
     }
 
     // 窗口状态：常亮 + 方向 + 亮度复位 + 状态栏隐藏
@@ -590,7 +634,6 @@ private fun PlayerRuntime(
 
     fun openMenu(target: PlayerMenu) {
         if (target == PlayerMenu.EPISODES && !hasEpisodes(episodes)) return
-        quickMenu = false
         menu = target
         controlsVisible = true
     }
@@ -617,7 +660,6 @@ private fun PlayerRuntime(
 
     fun toggleLock() {
         locked = !locked
-        quickMenu = false
         controlsVisible = true
         if (locked) hud = HudState()
     }
@@ -625,7 +667,6 @@ private fun PlayerRuntime(
     BackHandler {
         when {
             menu != PlayerMenu.NONE -> closeMenu()
-            quickMenu -> quickMenu = false
             locked -> toggleLock()
             else -> {
                 persist()
@@ -659,10 +700,6 @@ private fun PlayerRuntime(
                 closeMenu()
                 return
             }
-            if (quickMenu) {
-                quickMenu = false
-                return
-            }
             if (locked) {
                 controlsVisible = true
                 return
@@ -675,10 +712,6 @@ private fun PlayerRuntime(
                 closeMenu()
                 return
             }
-            if (quickMenu) {
-                quickMenu = false
-                return
-            }
             if (locked) {
                 controlsVisible = true
                 return
@@ -686,7 +719,7 @@ private fun PlayerRuntime(
             // 控制层已显示时，顶栏/底栏区域的点击交给按钮自己处理，避免手势层抢先收起控制层。
             if (controlsVisible) {
                 val bottomBar = 130.dp.value * density.density
-                val topBar = 80.dp.value * density.density
+                val topBar = 96.dp.value * density.density
                 if (y > panAreaHeight - bottomBar || y < topBar) return
             }
             val zone = tapZone(x, panAreaWidth)
@@ -908,10 +941,20 @@ private fun PlayerRuntime(
         }
 
         // ===== 控制层 =====
+        val toggleFillModeAction = {
+            val next = nextQuickFillMode(fillMode)
+            fillMode = next
+            PlayerSettings.fillMode = next
+            if (aspectRatio.isNotEmpty()) {
+                aspectRatio = ""
+                PlayerSettings.aspectRatio = ""
+            }
+            showNotice(if (next == FillMode.CROP) "画面：铺满全屏" else "画面：适应屏幕")
+        }
         if (!locked) {
             if (controlsVisible && ui.error.isEmpty()) {
                 PlayerTopBar(
-                    title = file.name,
+                    title = if (libraryItem != null) "" else file.name,
                     bandwidth = ui.bandwidth,
                     onClose = {
                         persist()
@@ -919,6 +962,16 @@ private fun PlayerRuntime(
                     },
                     onToggle = { onTapAt(panAreaWidth / 2, panAreaHeight / 2) },
                     modifier = Modifier.align(Alignment.TopCenter),
+                    clockText = clockText,
+                    batteryPercent = batteryPercent,
+                    batteryCharging = batteryCharging,
+                    sourceBadge = sourceBadge,
+                    sourceLabel = sourceLabel,
+                    hasEpisodes = hasEpisodes(episodes),
+                    fillMode = fillMode,
+                    showActions = true,
+                    onOpenMenu = { openMenu(it) },
+                    onToggleFill = toggleFillModeAction,
                 )
             }
 
@@ -939,21 +992,21 @@ private fun PlayerRuntime(
                 ) {
                     PlayerActionButton(MiuixSymbols.unlock, "锁定") { toggleLock() }
                 }
-                // 右中选集
-                if (hasEpisodes(episodes)) {
-                    Box(
-                        modifier = Modifier.fillMaxSize().padding(end = Space.md),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        PlayerActionButton(MiuixSymbols.playlist, "选集") { openMenu(PlayerMenu.EPISODES) }
-                    }
+                // 右中操作：旋转屏幕极简图标放在最右边中间；全高度右侧弹窗打开时避让
+                if (shouldShowRightEdgeActions(menu)) {
+                    val fullscreen = context.resources.configuration.screenWidthDp > context.resources.configuration.screenHeightDp
+                    PlayerRightActionButtons(
+                        fullscreen = fullscreen,
+                        hasEpisodes = hasEpisodes(episodes),
+                        onRotate = { toggleFullscreen() },
+                        onOpenEpisodes = { openMenu(PlayerMenu.EPISODES) },
+                    )
                 }
                 PlayerControlBar(
                     ui = ui,
                     episodes = episodes,
                     episodeIndex = episodeIndex,
                     speed = ui.speed,
-                    fullscreen = context.resources.configuration.screenWidthDp > context.resources.configuration.screenHeightDp,
                     tailText = tailTimeText(ui.positionMs, ui.durationMs, PlayerSettings.progressTimeRemaining),
                     marks = marksOf(record),
                     onTogglePlay = { togglePlay() },
@@ -961,14 +1014,17 @@ private fun PlayerRuntime(
                         val target = episodeIndex + direction
                         if (target in episodes.indices) switchEpisode(episodes[target])
                     },
-                    onOpenMenu = { target -> if (target == PlayerMenu.MEDIA_INFO) quickMenu = true else openMenu(target) },
-                    onToggleFullscreen = { toggleFullscreen() },
+                    onOpenMenu = { openMenu(it) },
                     onScrubStart = ::startScrub,
                     onScrubEnd = ::finishScrub,
                     onSeekTap = { ms -> seekTo(ms) },
-                    onLongPressProgress = { openMenu(PlayerMenu.INTRO_OUTRO) },
+                    onLongPressProgress = { openMenu(PlayerMenu.INTRO_OUTRO_QUICK) },
                     showTrackButtons = !audioOnly,
                     chips = if (menu == PlayerMenu.NONE) mediaChips else emptyList(),
+                    mediaTitle = mediaDisplayTitle,
+                    techSummary = playerTechSummary(ui, file.name, hwdec),
+                    fillMode = fillMode,
+                    onToggleFill = toggleFillModeAction,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
@@ -976,11 +1032,15 @@ private fun PlayerRuntime(
         } else {
             // 锁定态：只保留退出、标题与解锁键
             PlayerTopBar(
-                title = file.name,
+                title = mediaDisplayTitle,
                 bandwidth = 0,
                 onClose = { persist(); onClose() },
                 onToggle = null,
                 modifier = Modifier.align(Alignment.TopCenter),
+                clockText = clockText,
+                batteryPercent = batteryPercent,
+                batteryCharging = batteryCharging,
+                showActions = false,
             )
             Box(
                 modifier = Modifier.fillMaxSize().padding(start = Space.xl),
@@ -991,7 +1051,7 @@ private fun PlayerRuntime(
         }
 
         // 进度条常显
-        if (progressAlways && !controlsVisible && !locked && menu == PlayerMenu.NONE && !quickMenu &&
+        if (progressAlways && !controlsVisible && !locked && menu == PlayerMenu.NONE &&
             ui.error.isEmpty() && !ui.completed
         ) {
             Box(
@@ -1280,36 +1340,8 @@ private fun PlayerRuntime(
                     progressAlways = !progressAlways
                     PlayerSettings.progressAlways = progressAlways
                 },
-            )
-        }
-        if (quickMenu) {
-            QuickMenuOverlay(
-                ui = ui,
-                hwdec = hwdec,
-                fillMode = fillMode,
-                playMode = playMode,
-                sleepMinutes = sleepMinutes,
-                endAfterEpisode = sleepEndAfterEpisode,
-                // 快捷菜单是总开关：任一开启显示开，点按同时开关片头与片尾。
-                autoSkip = autoSkipIntro || autoSkipOutro,
-                progressAlways = progressAlways,
-                marksSummary = marksSummary(record),
-                onDismiss = { quickMenu = false },
                 onOpenMenu = { openMenu(it) },
-                onToggleAutoSkip = {
-                    val next = !(autoSkipIntro || autoSkipOutro)
-                    autoSkipIntro = next
-                    autoSkipOutro = next
-                    PlayerSettings.autoSkipIntro = next
-                    PlayerSettings.autoSkipOutro = next
-                },
-                onToggleProgress = {
-                    progressAlways = !progressAlways
-                    PlayerSettings.progressAlways = progressAlways
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = Space.md, bottom = 112.dp),
+                onShowNotice = { showNotice(it) },
             )
         }
     }
@@ -1539,6 +1571,8 @@ private fun applyTrackState(ui: PlayerUi, tracks: Tracks, external: List<PanFile
     val audio = mutableListOf<TrackOption>()
     val subtitle = mutableListOf<TrackOption>()
     var videoCount = 0
+    var activeVideoFormat: androidx.media3.common.Format? = null
+    var activeAudioFormat: androidx.media3.common.Format? = null
     tracks.groups.forEachIndexed { groupIndex, group ->
         val type = group.type
         for (index in 0 until group.length) {
@@ -1546,18 +1580,24 @@ private fun applyTrackState(ui: PlayerUi, tracks: Tracks, external: List<PanFile
             val format = group.getTrackFormat(index)
             val selected = group.isTrackSelected(index)
             when (type) {
-                C.TRACK_TYPE_VIDEO -> videoCount += 1
-                C.TRACK_TYPE_AUDIO -> audio += TrackOption(
-                    id = format.id ?: "audio-$groupIndex-$index",
-                    label = audioLabel(format, audio.size + 1),
-                    detail = languageLabel(format.language),
-                    type = type,
-                    groupIndex = groupIndex,
-                    trackIndex = index,
-                    language = format.language.orEmpty(),
-                    selected = selected,
-                    external = false,
-                )
+                C.TRACK_TYPE_VIDEO -> {
+                    videoCount += 1
+                    if (selected || activeVideoFormat == null) activeVideoFormat = format
+                }
+                C.TRACK_TYPE_AUDIO -> {
+                    if (selected || activeAudioFormat == null) activeAudioFormat = format
+                    audio += TrackOption(
+                        id = format.id ?: "audio-$groupIndex-$index",
+                        label = audioLabel(format, audio.size + 1),
+                        detail = languageLabel(format.language),
+                        type = type,
+                        groupIndex = groupIndex,
+                        trackIndex = index,
+                        language = format.language.orEmpty(),
+                        selected = selected,
+                        external = false,
+                    )
+                }
                 C.TRACK_TYPE_TEXT -> {
                     val isExternal = external.any { it.id == format.id } ||
                         external.any { MediaSourceRepository.episodeDisplayName(it.name) == format.label }
@@ -1582,6 +1622,15 @@ private fun applyTrackState(ui: PlayerUi, tracks: Tracks, external: List<PanFile
     ui.videoTrackCount = videoCount
     ui.audioTrackCount = audio.size
     ui.subtitleTrackCount = subtitle.size
+    activeVideoFormat?.let { fmt ->
+        ui.videoCodec = (fmt.codecs ?: fmt.sampleMimeType).orEmpty()
+        ui.container = fmt.containerMimeType.orEmpty()
+        ui.bitrateKbps = if (fmt.bitrate > 0) fmt.bitrate / 1000 else 0
+        ui.frameRate = if (fmt.frameRate > 0f) fmt.frameRate else 0f
+    }
+    activeAudioFormat?.let { fmt ->
+        ui.audioCodec = (fmt.codecs ?: fmt.sampleMimeType).orEmpty()
+    }
     videoCount
 }
 

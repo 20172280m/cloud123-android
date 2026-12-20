@@ -56,6 +56,8 @@ class LoginViewModel(
         private set
     var smsVerificationId by mutableStateOf("")
         private set
+    var smsIsUser by mutableStateOf(true)
+        private set
     var smsCountdownSec by mutableIntStateOf(0)
         private set
     var smsSending by mutableStateOf(false)
@@ -164,6 +166,7 @@ class LoginViewModel(
                 is GuangyaSmsSendOutcome.Sent -> {
                     smsVerificationId = res.verificationId
                     smsCaptchaToken = res.captchaToken
+                    smsIsUser = res.isUser
                     smsError = ""
                     startSmsCooldown()
                 }
@@ -203,10 +206,17 @@ class LoginViewModel(
         smsSigningIn = true
         smsError = ""
         viewModelScope.launch {
-            when (val outcome = authGuangya.signInWithSms(smsPhone, smsVerificationId, smsCode, smsCaptchaToken)) {
+            when (val outcome = authGuangya.signInWithSms(smsPhone, smsVerificationId, smsCode, smsCaptchaToken, smsIsUser)) {
                 is LoginOutcome.Ok -> Unit
                 is LoginOutcome.Failure -> smsError = outcome.message
-                is LoginOutcome.NeedVerify -> smsError = "请完成安全验证后重试"
+                is LoginOutcome.NeedVerify -> {
+                    if (outcome.passport.startsWith("http://") || outcome.passport.startsWith("https://")) {
+                        smsCaptchaVerifyUrl = outcome.passport
+                        smsError = "请完成安全滑块验证后再次点击登录"
+                    } else {
+                        smsError = "请完成安全验证后重试"
+                    }
+                }
             }
             smsSigningIn = false
         }

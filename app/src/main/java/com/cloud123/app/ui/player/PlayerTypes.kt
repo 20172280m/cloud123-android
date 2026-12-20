@@ -4,10 +4,25 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** 播放页浮层面板：同一时刻只允许一个展开。 */
 enum class PlayerMenu {
-    NONE, SPEED, SUBTITLE, AUDIO, VARIANT, EPISODES, DECODE, SCALE, PLAY_MODE, SLEEP, INTRO_OUTRO, MEDIA_INFO
+    NONE,
+    SPEED,
+    SUBTITLE,
+    AUDIO,
+    VARIANT,
+    EPISODES,
+    DECODE,
+    SCALE,
+    PLAY_MODE,
+    SLEEP,
+    INTRO_OUTRO_QUICK,
+    INTRO_OUTRO,
+    MEDIA_INFO,
+    SETTINGS,
 }
 
 /** 一条可选轨道：音频 / 字幕共用。 */
@@ -118,3 +133,55 @@ fun tailTimeText(positionMs: Long, durationMs: Long, remaining: Boolean): String
 
 internal fun subtitleSelectionIndex(tracks: List<TrackOption>, disabled: Boolean): Int =
     if (disabled) -1 else tracks.indexOfFirst { it.selected }
+
+internal fun containerTagOf(containerMime: String, fileName: String): String {
+    val mime = containerMime.lowercase(java.util.Locale.ROOT)
+    val fromMime = when {
+        "matroska" in mime || "mkv" in mime -> "MKV"
+        "mp4" in mime || "m4v" in mime -> "MP4"
+        "quicktime" in mime -> "MOV"
+        "webm" in mime -> "WEBM"
+        "mp2t" in mime || "mpegts" in mime -> "TS"
+        "flv" in mime -> "FLV"
+        "avi" in mime || "msvideo" in mime -> "AVI"
+        else -> ""
+    }
+    if (fromMime.isNotEmpty()) return fromMime
+    return fileName.substringAfterLast('.', "").uppercase(java.util.Locale.ROOT)
+        .takeIf { it.length in 2..5 && it.all(Char::isLetterOrDigit) }
+        .orEmpty()
+}
+
+internal fun videoCodecTagOf(codecs: String): String {
+    val value = codecs.lowercase(java.util.Locale.ROOT)
+    return when {
+        value.startsWith("avc") || value.startsWith("h264") -> "H264"
+        value.startsWith("hev") || value.startsWith("hvc") || value.startsWith("h265") -> "H265"
+        value.startsWith("av01") -> "AV1"
+        value.startsWith("vp09") || value.startsWith("vp9") -> "VP9"
+        value.startsWith("vp08") || value.startsWith("vp8") -> "VP8"
+        else -> ""
+    }
+}
+
+/** 底部左下角技术参数摘要，对齐 `EXO  MKV  36.1 Mbps  24 fps` 紧凑风格。 */
+internal fun playerTechSummary(ui: PlayerUi, fileName: String, hwdec: Boolean): String {
+    val parts = mutableListOf(if (hwdec) "EXO" else "EXO·SW")
+    containerTagOf(ui.container, fileName).takeIf { it.isNotEmpty() }?.let { parts += it }
+    if (ui.bitrateKbps >= 1000) {
+        parts += java.lang.String.format(java.util.Locale.US, "%.1f Mbps", ui.bitrateKbps / 1000f)
+    } else if (ui.bitrateKbps > 0) {
+        parts += "${ui.bitrateKbps} kbps"
+    } else {
+        videoCodecTagOf(ui.videoCodec).takeIf { it.isNotEmpty() }?.let { parts += it }
+    }
+    if (ui.frameRate > 0f) {
+        val rounded = ui.frameRate.roundToInt()
+        parts += if (abs(ui.frameRate - rounded) < 0.05f) {
+            "$rounded fps"
+        } else {
+            java.lang.String.format(java.util.Locale.US, "%.2f fps", ui.frameRate)
+        }
+    }
+    return parts.joinToString("  ")
+}

@@ -88,9 +88,14 @@ object DisplayPrefs {
     private const val PREFS = "cloud123_display_prefs"
     const val KEY_SAFE_BOX_ENTRY = "safe_box_entry_visible"
     const val KEY_HOME_NAV_TABS = "home_nav_tabs"
+    const val KEY_FORCE_HIGH_REFRESH = "force_high_refresh_rate"
 
     /** 每次底栏可见项修改后递增，驱动宿主即时重绘而无需重启。 */
     var homeNavRevision by mutableIntStateOf(0)
+        private set
+
+    /** 每次高刷开关变更或还原配置后递增，驱动 Activity 即时更新窗口刷新率。 */
+    var highRefreshRevision by mutableIntStateOf(0)
         private set
 
     fun safeBoxEntryVisible(context: Context): Boolean =
@@ -100,6 +105,16 @@ object DisplayPrefs {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_SAFE_BOX_ENTRY, visible).apply()
         return visible
+    }
+
+    fun forceHighRefreshRate(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_FORCE_HIGH_REFRESH, false)
+
+    fun setForceHighRefreshRate(context: Context, enabled: Boolean): Boolean {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_FORCE_HIGH_REFRESH, enabled).apply()
+        highRefreshRevision++
+        return enabled
     }
 
     fun visibleTabs(prefs: SharedPreferences): List<HomeTab> =
@@ -137,5 +152,6 @@ object DisplayPrefs {
 
     fun notifyHomeNavChanged() {
         homeNavRevision++
+        highRefreshRevision++
     }
 }
