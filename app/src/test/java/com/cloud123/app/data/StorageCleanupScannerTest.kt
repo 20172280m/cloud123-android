@@ -1,0 +1,182 @@
+package com.cloud123.app.data
+
+import com.cloud123.app.model.FilePage
+import com.cloud123.app.model.FileTypeFilter
+import com.cloud123.app.model.PanFile
+import com.cloud123.app.model.SortKey
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StorageCleanupScannerTest {
+
+    private fun file(
+        id: String,
+        name: String,
+        parentId: String,
+        size: Long = 100L,
+        etag: String = "",
+        createdAt: Long = 1000L,
+        modifiedAt: Long = 1000L,
+        isFolder: Boolean = false,
+        isSystem: Boolean = false,
+    ) = PanFile(
+        id = id,
+        name = name,
+        isFolder = isFolder,
+        size = if (isFolder) 0L else size,
+        downloadSize = 0L,
+        modifiedAt = modifiedAt,
+        createdAt = createdAt,
+        isSystem = isSystem,
+        parentId = parentId,
+        etag = etag,
+        s3KeyFlag = "",
+        downloadUrl = "",
+        thumbnail = "",
+        directLink = 0,
+        liveSize = 0L,
+        liveLink = "",
+    )
+
+    @Test
+    fun findsExactAndSuspectedDuplicatesAndIgnoresZeroByteFiles() {
+        val f1 = file("f1", "movie.mkv", "d1", size = 5000L, etag = "AABBCC", createdAt = 100, modifiedAt = 200)
+        val f2 = file("f2", "movie_copy.mkv", "d2", size = 5000L, etag = "aabbcc", createdAt = 300, modifiedAt = 400)
+        val f3 = file("f3", "zero1.txt", "0", size = 0L, etag = "d41d8cd9")
+        val f4 = file("f4", "zero2.txt", "0", size = 0L, etag = "d41d8cd9")
+        val s1 = file("s1", "notes.pdf", "d1", size = 2000L, etag = "")
+        val s2 = file("s2", "NOTES.pdf", "d2", size = 2000L, etag = "")
+        val d1 = file("d1", "Movies", "0", isFolder = true)
+        val d2 = file("d2", "Backup", "0", isFolder = true)
+
+        val result = StorageCleanupScanner.analyzeTree(
+            rootId = "0",
+            rootName = "根目录",
+            childrenByParent = mapOf(
+                "0" to listOf(d1, d2, f3, f4),
+                "d1" to listOf(f1, s1),
+                "d2" to listOf(f2, s2),
+            ),
+            folderMeta = mapOf("d1" to d1, "d2" to d2),
+            incompleteFolderIds = emptySet(),
+            providerLabel = "123 云盘",
+            fingerprintLabel = "MD5",
+        )
+
+        assertEquals(1, result.exactDuplicates.size)
+        assertEquals(5000L, result.exactDuplicates[0].reclaimableBytes)
+        assertEquals(1, result.suspectedDuplicates.size)
+        assertFalse(result.suspectedDuplicates[0].exactHashMatch)
+        assertTrue(result.emptyFolders.isEmpty())
+    }
+
+    @Test
+    fun smartSelectAlwaysKeepsExactlyOneFilePerGroup() {
+        val oldest = IndexedCloudFile(file("a", "long/path/movie.mkv", "0", size = 1000, etag = "h1", createdAt = 10, modifiedAt = 100), "long/path/movie.mkv")
+        val newest = IndexedCloudFile(file("b", "x/m.mkv", "0", size = 1000, etag = "h1", createdAt = 50, modifiedAt = 900), "x/m.mkv")
+        val middle = IndexedCloudFile(file("c", "mid/movie.mkv", "0", size = 1000, etag = "h1", createdAt = 30, modifiedAt = 300), "mid/movie.mkv")
+        val group = DuplicateGroup("k1", exactHashMatch = true, sizeBytes = 1000L, items = listOf(oldest, newest, middle))
+
+        assertEquals(setOf("b", "c"), StorageCleanupScanner.smartSelectDuplicates(listOf(group), KeepStrategy.OLDEST_CREATED))
+        assertEquals(setOf("a", "c"), StorageCleanupScanner.smartSelectDuplicates(listOf(group), KeepStrategy.NEWEST_MODIFIED))
+        assertEquals(setOf("a", "c"), StorageCleanupScanner.smartSelectDuplicates(listOf(group), KeepStrategy.SHORTEST_PATH))
+    }
+
+    @Test
+    fun detectsNestedEmptyFoldersAndProtectsSystemAndIncompleteSubtrees() {
+        val emptyParent = file("ep", "EmptyParent", "0", isFolder = true)
+        val emptyLeaf = file("el", "EmptyLeaf", "ep", isFolder = true)
+        val sysParent = file("sp", "SysParent", "0", isFolder = true)
+        val sysChild = file("sc", "保险箱", "sp", isFolder = true, isSystem = true)
+        val brokenParent = file("bp", "BrokenParent", "0", isFolder = true)
+        val brokenChild = file("bc", "BrokenChild", "bp", isFolder = true)
+
+        val result = StorageCleanupScanner.analyzeTree(
+            rootId = "0",
+            rootName = "根目录",
+            childrenByParent = mapOf(
+                "0" to listOf(emptyParent, sysParent, brokenParent),
+                "ep" to listOf(emptyLeaf),
+                "el" to emptyList(),
+                "sp" to listOf(sysChild),
+                "bp" to listOf(brokenChild),
+            ),
+            folderMeta = listOf(emptyParent, emptyLeaf, sysParent, sysChild, brokenParent, brokenChild).associateBy { it.id },
+            incompleteFolderIds = setOf("bc"),
+            incompleteDisplayPaths = listOf("BrokenParent/BrokenChild"),
+            skippedSystemFolders = 1,
+        )
+
+        assertEquals(listOf("el", "ep"), result.emptyFolders.map { it.file.id })
+        assertFalse(result.emptyFolders[0].hasEmptySubfolders)
+        assertTrue(result.emptyFolders[1].hasEmptySubfolders)
+
+        val merged = StorageCleanupScanner.effectiveFoldersToTrash(result.emptyFolders, setOf("el", "ep"))
+        assertEquals(listOf("ep"), merged.map { it.file.id })
+
+        val leafOnly = StorageCleanupScanner.effectiveFoldersToTrash(result.emptyFolders, setOf("el"))
+        assertEquals(listOf("el"), leafOnly.map { it.file.id })
+    }
+
+    @Test
+    fun scanHandlesBackendFailureAndBatchTrashChunks() = runBlocking {
+        val emptyDir = file("empty", "OldEmpty", "0", isFolder = true)
+        val failingDir = file("fail", "RateLimited", "0", isFolder = true)
+        val sysDir = file("sys", "System", "0", isFolder = true, isSystem = true)
+        val dup1 = file("d1", "a.zip", "0", size = 900L, etag = "GCID1")
+        val dup2 = file("d2", "b.zip", "empty", size = 900L, etag = "gcid1")
+        val empty2 = file("empty2", "RealEmpty", "0", isFolder = true)
+
+        val trashedBatches = mutableListOf<List<String>>()
+        val fakeBackend = object : CloudFileBackend {
+            override suspend fun listAll(parentId: String, maxPages: Int, maxEntries: Int): List<PanFile> = when (parentId) {
+                "0" -> listOf(emptyDir, failingDir, sysDir, empty2, dup1)
+                "empty" -> listOf(dup2)
+                "empty2" -> emptyList()
+                "fail" -> throw IllegalStateException("HTTP 429")
+                else -> emptyList()
+            }
+            override suspend fun trash(fileIds: List<String>) {
+                trashedBatches += fileIds
+            }
+            override suspend fun livePhotoLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun list(parentId: String, page: Int, sortKey: SortKey, ascending: Boolean, filter: FileTypeFilter?, keyword: String): FilePage = throw UnsupportedOperationException()
+            override suspend fun browseFolders(parentId: String, page: Int): FolderBrowser.Page = throw UnsupportedOperationException()
+            override suspend fun mkdir(parentId: String, name: String) = throw UnsupportedOperationException()
+            override suspend fun copyBatch(files: List<PanFile>, targetParentId: String) = throw UnsupportedOperationException()
+            override suspend fun rename(fileId: String, name: String) = throw UnsupportedOperationException()
+            override suspend fun move(fileIds: List<String>, targetParentId: String) = throw UnsupportedOperationException()
+            override suspend fun trashList(page: Int): FilePage = throw UnsupportedOperationException()
+            override suspend fun restore(fileIds: List<String>) = throw UnsupportedOperationException()
+            override suspend fun deleteForever(fileIds: List<String>, vCode: String) = throw UnsupportedOperationException()
+            override suspend fun clearTrash(vCode: String) = throw UnsupportedOperationException()
+            override suspend fun info(fileId: String): PanFile? = null
+            override suspend fun filesByIds(fileIds: List<String>): List<PanFile> = emptyList()
+            override suspend fun enableDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun disableDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun shortDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun folderStats(fileId: String): FolderStats = throw UnsupportedOperationException()
+            override suspend fun directDownloadUrls(file: PanFile): List<String> = emptyList()
+        }
+
+        val scanResult = StorageCleanupScanner.scan(
+            backend = fakeBackend,
+            rootId = "0",
+            rootName = "根目录",
+            providerLabel = "光鸭云盘",
+            fingerprintLabel = "GCID",
+        )
+        assertEquals(1, scanResult.skippedSystemFolders)
+        assertEquals(listOf("RateLimited"), scanResult.incompleteFolders)
+        assertEquals(1, scanResult.exactDuplicates.size)
+        assertEquals(listOf("empty2"), scanResult.emptyFolders.map { it.file.id })
+
+        val trashOutcome = StorageCleanupScanner.trashInBatches(fakeBackend, listOf("1", "2", "3", "4", "5"), batchSize = 2)
+        assertEquals(5, trashOutcome.trashedCount)
+        assertEquals(0, trashOutcome.failedCount)
+        assertEquals(listOf(listOf("1", "2"), listOf("3", "4"), listOf("5")), trashedBatches)
+    }
+}

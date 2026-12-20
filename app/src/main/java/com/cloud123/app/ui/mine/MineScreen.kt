@@ -89,6 +89,7 @@ import coil.compose.AsyncImage
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.AppearanceStore
 import com.cloud123.app.core.ThemeMode
+import top.yukonga.miuix.kmp.icon.symbol.Clear
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.model.UserProfile
 import com.cloud123.app.ui.theme.Control
@@ -111,6 +112,7 @@ fun MineScreen(
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
+    onOpenStorageCleanup: () -> Unit = {},
     onOpenShares: () -> Unit = {},
     onOpenSharedLink: () -> Unit = {},
     onOpenOrganize: () -> Unit = {},
@@ -158,6 +160,7 @@ fun MineScreen(
         onOpenSettings = onOpenSettings,
         onOpenAccount = onOpenAccount,
         onOpenTokenManager = onOpenTokenManager,
+        onOpenStorageCleanup = onOpenStorageCleanup,
         onOpenShares = onOpenShares,
         onOpenSharedLink = onOpenSharedLink,
         onOpenOrganize = onOpenOrganize,
@@ -296,6 +299,7 @@ internal fun MineContent(
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit,
     onOpenTokenManager: () -> Unit = {},
+    onOpenStorageCleanup: () -> Unit = {},
     onOpenShares: () -> Unit,
     onOpenSharedLink: () -> Unit,
     onOpenOrganize: () -> Unit,
@@ -518,6 +522,7 @@ internal fun MineContent(
                 PreferenceEntry(MiuixIcons.Symbol.Settings, "播放设置", onClick = onOpenPlaybackSettings)
             }
             PreferenceGroup("整理与备份") {
+                PreferenceEntry(MiuixIcons.Symbol.Clear, "存储清理", summary = "盘内重复文件查重与空文件夹清理", onClick = onOpenStorageCleanup)
                 PreferenceEntry(MiuixIcons.Symbol.Rocket, "秒传与转存", onClick = onOpenSharedLink)
                 PreferenceEntry(MiuixIcons.Symbol.Lock, "Token 管理", summary = "查看、续期、导入与多账号凭证切换", onClick = onOpenTokenManager)
                 PreferenceEntry(MiuixIcons.Symbol.Ai, "整理设置", onClick = onOpenOrganize)

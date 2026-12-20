@@ -91,6 +91,8 @@ interface CloudOfflineBackend {
     suspend fun resolve(url: String): OfflineApi.Resolved
     suspend fun resolveTorrent(fileName: String, bytes: ByteArray): OfflineApi.Resolved
     suspend fun submit(resourceId: String, fileIds: List<String>)
+    suspend fun submitToFolder(resourceId: String, fileIds: List<String>, targetParentId: String) =
+        submit(resourceId, fileIds)
     suspend fun abort(ids: List<String>)
     suspend fun retry(ids: List<String>)
     suspend fun remove(ids: List<String>)
@@ -197,6 +199,8 @@ class RoutingOfflineBackend(
     override suspend fun resolve(url: String) = active().resolve(url)
     override suspend fun resolveTorrent(fileName: String, bytes: ByteArray) = active().resolveTorrent(fileName, bytes)
     override suspend fun submit(resourceId: String, fileIds: List<String>) = active().submit(resourceId, fileIds)
+    override suspend fun submitToFolder(resourceId: String, fileIds: List<String>, targetParentId: String) =
+        active().submitToFolder(resourceId, fileIds, targetParentId)
     override suspend fun abort(ids: List<String>) = active().abort(ids)
     override suspend fun retry(ids: List<String>) = active().retry(ids)
     override suspend fun remove(ids: List<String>) = active().remove(ids)

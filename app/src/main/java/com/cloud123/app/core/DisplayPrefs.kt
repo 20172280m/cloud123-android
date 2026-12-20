@@ -17,6 +17,7 @@ enum class HomeTab(
     MEDIA_LIBRARY("media", "媒体库", "海报墙、剧集分组、演职员与刮削"),
     TRANSFER("transfer", "传输", "上传、下载与磁力离线下载管理"),
     SHARES("shares", "分享", "分享管理、转存次数统计与外链转存"),
+    RESOURCES("resources", "资源", "在线资源搜索与跨盘磁力离线保存"),
     MINE("mine", "我的", "账号空间、收藏标签、回收站与设置（固定保留）", required = true);
 
     companion object {

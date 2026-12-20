@@ -153,8 +153,26 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
     override fun clearPendingSubmit(resourceId: String): Boolean =
         OfflineSubmissionFence.clear(resourceId, com.cloud123.app.core.AccountStorage.namespace)
 
-    override suspend fun submit(resourceId: String, fileIds: List<String>) {
+    override suspend fun submit(resourceId: String, fileIds: List<String>) =
+        submitToFolder(resourceId, fileIds, "0")
+
+    override suspend fun submitToFolder(resourceId: String, fileIds: List<String>, targetParentId: String) {
+        submitToFolderForAccount(
+            resourceId = resourceId,
+            fileIds = fileIds,
+            targetParentId = targetParentId,
+            account = com.cloud123.app.core.AccountStorage.namespace,
+        )
+    }
+
+    suspend fun submitToFolderForAccount(
+        resourceId: String,
+        fileIds: List<String>,
+        targetParentId: String,
+        account: String,
+    ) {
         require(resourceId.isNotBlank() && fileIds.isNotEmpty() && fileIds.size <= 20_000 && fileIds.all { it.toLongOrNull()?.let { id -> id > 0 } == true }) { "离线资源或文件 ID 无效" }
+        val targetDirId = targetParentId.trim().takeIf { it.isNotEmpty() && it != "0" }?.toLongOrNull()
         val body = buildJsonObject {
             put("resource_list", buildJsonArray {
                 add(buildJsonObject {
@@ -162,9 +180,11 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
                     put("select_file_id", buildJsonArray { fileIds.distinct().forEach { add(it.toLong()) } })
                 })
             })
+            if (targetDirId != null && targetDirId > 0L) {
+                put("parent_file_id", targetDirId)
+            }
         }
         // Persist before the non-idempotent POST; a lost response/cancel must not be resubmitted after restart.
-        val account = com.cloud123.app.core.AccountStorage.namespace
         OfflineSubmissionFence.reserve(resourceId, account)
         val data = try { client.post("/v2/offline_download/task/submit", body) }
         catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }

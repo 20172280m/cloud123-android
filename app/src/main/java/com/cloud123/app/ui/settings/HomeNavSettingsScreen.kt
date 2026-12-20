@@ -152,7 +152,7 @@ internal fun HomeNavSettingsScreen(onClose: () -> Unit) {
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Tune,
                     title = "显示全部标签",
-                    summary = "文件 · 媒体库 · 传输 · 分享 · 我的",
+                    summary = "文件 · 媒体库 · 传输 · 分享 · 资源 · 我的",
                     onClick = { DisplayPrefs.setVisibleTabs(context, HomeTab.entries) },
                 )
                 PreferenceEntry(

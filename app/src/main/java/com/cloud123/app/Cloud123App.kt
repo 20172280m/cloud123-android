@@ -133,6 +133,11 @@ object AppGraph {
         CloudProvider.GUANGYA -> guangyaFiles
     }
 
+    fun offlineFor(target: CloudProvider): CloudOfflineBackend = when (target) {
+        CloudProvider.CLOUD123 -> cloud123Offline
+        CloudProvider.GUANGYA -> guangyaOffline
+    }
+
     fun verifiedNamespace(target: CloudProvider): String? {
         if (target == provider.current) {
             return com.cloud123.app.core.AccountStorage.namespace.takeIf { it.isNotBlank() && it != "guest" }
@@ -319,5 +324,6 @@ class Cloud123App : Application() {
         com.cloud123.app.core.PlayerSettings.init(this)
         com.cloud123.app.core.AiSubtitlePrefs.init(this)
         com.cloud123.app.core.OnlineSubtitlePrefs.init(this)
+        com.cloud123.app.core.ResourceSourcePrefs.init(this)
     }
 }

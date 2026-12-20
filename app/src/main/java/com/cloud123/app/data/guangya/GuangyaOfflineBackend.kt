@@ -68,13 +68,16 @@ class GuangyaOfflineBackend(private val http: GuangyaHttpClient) : CloudOfflineB
         return GuangyaMappers.toResolvedOffline(fileName, resp)
     }
 
-    override suspend fun submit(resourceId: String, fileIds: List<String>) {
+    override suspend fun submit(resourceId: String, fileIds: List<String>) =
+        submitToFolder(resourceId, fileIds, "")
+
+    override suspend fun submitToFolder(resourceId: String, fileIds: List<String>, targetParentId: String) {
         require(resourceId.isNotBlank()) { "离线资源链接无效" }
         http.apiPost(
             "/nd.bizcloudcollection.s/v1/create_task",
             buildJsonObject {
                 put("url", resourceId)
-                put("parentId", "")
+                put("parentId", GuangyaMappers.toApiParentId(targetParentId))
             },
         )
     }

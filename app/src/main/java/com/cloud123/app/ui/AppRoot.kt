@@ -96,6 +96,7 @@ import com.cloud123.app.ui.organize.OrganizeScreen
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.archive.ArchiveScreen
 import com.cloud123.app.ui.backup.BackupScreen
+import com.cloud123.app.ui.cleanup.StorageCleanupScreen
 import com.cloud123.app.ui.device.DevicesScreen
 import com.cloud123.app.ui.library.FavoritesScreen
 import com.cloud123.app.ui.library.TagsScreen
@@ -105,6 +106,7 @@ import com.cloud123.app.ui.player.AiSubtitleSettingsScreen
 import com.cloud123.app.ui.player.OnlineSubtitleSettingsScreen
 import com.cloud123.app.ui.player.PlaybackSettingsScreen
 import com.cloud123.app.ui.player.PlayerScreen
+import com.cloud123.app.ui.resource.ResourceLibraryScreen
 import com.cloud123.app.ui.safebox.SafeBoxScreen
 import com.cloud123.app.ui.search.SearchScreen
 import com.cloud123.app.ui.settings.HomeNavSettingsScreen
@@ -685,6 +687,10 @@ private fun MainScreen(
                 )
                 "safebox" -> SafeBoxScreen(onClose = { overlay = "" })
                 "backup" -> BackupScreen(onClose = { overlay = "" })
+                "storageCleanup" -> StorageCleanupScreen(
+                    onClose = { overlay = "" },
+                    onFilesChanged = { filesRefresh++ },
+                )
                 "devices" -> DevicesScreen(onClose = { overlay = devicesReturn })
                 "mount" -> MountScreen(onClose = { overlay = mountReturn })
                 "favorites" -> FavoritesScreen(
@@ -877,6 +883,15 @@ private fun MainScreen(
                     },
                     active = page == tab,
                 )
+                HomeTab.RESOURCES -> ResourceLibraryScreen(
+                    bottomClearance = bottomClearance,
+                    onOpenTransfer = { target ->
+                        if (target == AppGraph.provider.current) {
+                            offlineRequest += 1
+                            navigateTo(HomeTab.TRANSFER, "transfer")
+                        }
+                    },
+                )
                 HomeTab.MINE -> MineScreen(
                     bottomClearance = bottomClearance,
                     onLogout = onLogout,
@@ -891,6 +906,7 @@ private fun MainScreen(
                         tokenManagerReturn = ""
                         overlay = "tokenManager"
                     },
+                    onOpenStorageCleanup = { overlay = "storageCleanup" },
                     onOpenShares = { navigateTo(HomeTab.SHARES, "shares") },
                     onOpenSharedLink = { overlay = "sharedLink" },
                     onOpenOrganize = {

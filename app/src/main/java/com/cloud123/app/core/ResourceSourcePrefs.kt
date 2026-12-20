@@ -1,0 +1,187 @@
+package com.cloud123.app.core
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class ResourceSiteParser(val id: String, val label: String) {
+    BTSOW_HTML("btsow_html", "BtSow HTML"),
+    DMHY_RSS("dmhy_rss", "动漫花园 RSS"),
+    BANGUMI_MOE_API("bangumi_moe", "萌番组 API"),
+    NYAA_RSS("nyaa_rss", "Nyaa RSS"),
+    CILIMAO_HTML("cilimao_html", "磁力猫 HTML"),
+    ZHONGZISOU_HTML("zhongzisou_html", "种子搜 HTML"),
+    GENERIC_RSS("generic_rss", "通用 RSS"),
+    GENERIC_HTML("generic_html", "通用 HTML");
+
+    companion object {
+        fun fromId(id: String): ResourceSiteParser =
+            entries.firstOrNull { it.id == id } ?: GENERIC_HTML
+    }
+}
+
+data class ResourceSource(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val parser: ResourceSiteParser,
+    val enabled: Boolean = true,
+    val builtIn: Boolean = true,
+    /** 自定义站点可填写完整搜索地址模板，支持 `{q}` 与可选 `{page}`。 */
+    val searchUrlTemplate: String = "",
+)
+
+/**
+ * 在线资源库站点配置：
+ * - 初版内置 6 个常规/动漫磁力索引站（BtSow、动漫花园、萌番组、Nyaa、磁力猫、种子搜），
+ *   并支持自定义镜像域名和添加自定义 RSS / HTML 搜索源。
+ * - 不内置成人索引站（如 U3C3 / U9A9 / Sukebei）。
+ */
+object ResourceSourcePrefs {
+    private const val PREFS = "cloud123_resource_sources"
+    private const val KEY_OVERRIDES = "overrides_json"
+    private const val KEY_CUSTOM = "custom_sources_json"
+    private const val KEY_SELECTED_ID = "selected_source_id"
+
+    val DEFAULT_BUILT_INS: List<ResourceSource> = listOf(
+        ResourceSource("btsow", "BtSow", "https://btsow.lol", ResourceSiteParser.BTSOW_HTML),
+        ResourceSource("dmhy", "动漫花园", "https://share.dmhy.org", ResourceSiteParser.DMHY_RSS),
+        ResourceSource("bangumi_moe", "萌番组", "https://bangumi.moe", ResourceSiteParser.BANGUMI_MOE_API),
+        ResourceSource("nyaa", "Nyaa", "https://nyaa.si", ResourceSiteParser.NYAA_RSS),
+        ResourceSource("cilimao", "磁力猫", "https://clmclm.com", ResourceSiteParser.CILIMAO_HTML),
+        ResourceSource("zhongzisou", "种子搜", "https://www.zhongziso.com", ResourceSiteParser.ZHONGZISOU_HTML),
+    )
+
+    private lateinit var prefs: SharedPreferences
+
+    var revision by mutableIntStateOf(0)
+        private set
+
+    fun init(context: Context) {
+        if (::prefs.isInitialized) return
+        prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    }
+
+    fun loadAll(): List<ResourceSource> {
+        if (!::prefs.isInitialized) return DEFAULT_BUILT_INS
+        val overrides = parseOverrides(prefs.getString(KEY_OVERRIDES, "").orEmpty())
+        val builtIns = DEFAULT_BUILT_INS.map { def ->
+            val ov = overrides[def.id]
+            if (ov == null) def
+            else def.copy(
+                baseUrl = ov.first.ifBlank { def.baseUrl },
+                enabled = ov.second,
+            )
+        }
+        val customs = parseCustomSources(prefs.getString(KEY_CUSTOM, "").orEmpty())
+        return builtIns + customs
+    }
+
+    fun loadEnabled(): List<ResourceSource> =
+        loadAll().filter { it.enabled }.ifEmpty { DEFAULT_BUILT_INS.take(1) }
+
+    fun loadSelectedId(): String =
+        if (!::prefs.isInitialized) DEFAULT_BUILT_INS.first().id
+        else prefs.getString(KEY_SELECTED_ID, DEFAULT_BUILT_INS.first().id).orEmpty().ifBlank { DEFAULT_BUILT_INS.first().id }
+
+    fun saveSelectedId(id: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_SELECTED_ID, id.trim()).apply()
+    }
+
+    fun updateBuiltIn(id: String, baseUrl: String, enabled: Boolean) {
+        if (!::prefs.isInitialized) return
+        val overrides = parseOverrides(prefs.getString(KEY_OVERRIDES, "").orEmpty()).toMutableMap()
+        overrides[id] = baseUrl.trim().trimEnd('/') to enabled
+        val obj = JSONObject()
+        overrides.forEach { (k, pair) ->
+            obj.put(k, JSONObject().put("baseUrl", pair.first).put("enabled", pair.second))
+        }
+        prefs.edit().putString(KEY_OVERRIDES, obj.toString()).apply()
+        revision += 1
+    }
+
+    fun saveCustomSource(source: ResourceSource) {
+        if (!::prefs.isInitialized) return
+        val current = parseCustomSources(prefs.getString(KEY_CUSTOM, "").orEmpty())
+            .filterNot { it.id == source.id } + source.copy(builtIn = false)
+        writeCustomSources(current)
+    }
+
+    fun deleteCustomSource(id: String) {
+        if (!::prefs.isInitialized) return
+        val current = parseCustomSources(prefs.getString(KEY_CUSTOM, "").orEmpty())
+            .filterNot { it.id == id }
+        writeCustomSources(current)
+    }
+
+    fun resetBuiltIns() {
+        if (!::prefs.isInitialized) return
+        prefs.edit().remove(KEY_OVERRIDES).apply()
+        revision += 1
+    }
+
+    private fun writeCustomSources(list: List<ResourceSource>) {
+        val arr = JSONArray()
+        list.forEach { s ->
+            arr.put(
+                JSONObject()
+                    .put("id", s.id)
+                    .put("name", s.name.trim())
+                    .put("baseUrl", s.baseUrl.trim().trimEnd('/'))
+                    .put("parser", s.parser.id)
+                    .put("enabled", s.enabled)
+                    .put("template", s.searchUrlTemplate.trim()),
+            )
+        }
+        prefs.edit().putString(KEY_CUSTOM, arr.toString()).apply()
+        revision += 1
+    }
+
+    private fun parseOverrides(raw: String): Map<String, Pair<String, Boolean>> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optJSONObject(k) ?: continue
+                    put(k, v.optString("baseUrl") to v.optBoolean("enabled", true))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun parseCustomSources(raw: String): List<ResourceSource> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val name = obj.optString("name").trim()
+                    val base = obj.optString("baseUrl").trim()
+                    val template = obj.optString("template").trim()
+                    if (id.isEmpty() || name.isEmpty() || (base.isEmpty() && template.isEmpty())) continue
+                    add(
+                        ResourceSource(
+                            id = id,
+                            name = name,
+                            baseUrl = base,
+                            parser = ResourceSiteParser.fromId(obj.optString("parser")),
+                            enabled = obj.optBoolean("enabled", true),
+                            builtIn = false,
+                            searchUrlTemplate = template,
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}

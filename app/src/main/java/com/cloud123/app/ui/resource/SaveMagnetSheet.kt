@@ -1,0 +1,413 @@
+package com.cloud123.app.ui.resource
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cloud123.app.AppGraph
+import com.cloud123.app.auth.AuthState
+import com.cloud123.app.core.AccountStorage
+import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.formatSize
+import com.cloud123.app.data.OfflineApi
+import com.cloud123.app.data.OfflineSubmitPending
+import com.cloud123.app.data.ResourceSearchItem
+import com.cloud123.app.data.ResourceSearchService
+import com.cloud123.app.ui.organize.OrganizeFolderPicker
+import com.cloud123.app.ui.theme.Control
+import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.MiuixSymbols
+import com.cloud123.app.ui.theme.Radius
+import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/**
+ * 点击磁力条目后的跨网盘保存面板：
+ * - 无需切换全局当前网盘，可直接在 123 云盘 / 光鸭云盘 之间选择保存目标；
+ * - 支持通过 OrganizeFolderPicker(provider = targetProvider) 直接浏览目标网盘的任意文件夹；
+ * - 提交时自动解析资源并带目标目录 ID 发起离线下载。
+ */
+@Composable
+fun SaveMagnetSheet(
+    item: ResourceSearchItem,
+    onDismiss: () -> Unit,
+    onSaved: (CloudProvider, String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
+    val cloud123State by AppGraph.authFor(CloudProvider.CLOUD123).state.collectAsStateWithLifecycle()
+    val guangyaState by AppGraph.authFor(CloudProvider.GUANGYA).state.collectAsStateWithLifecycle()
+    val cloud123LoggedIn = cloud123State is AuthState.LoggedIn
+    val guangyaLoggedIn = guangyaState is AuthState.LoggedIn
+
+    var targetProvider by remember { mutableStateOf(activeProvider) }
+    var targetFolderByProvider by remember {
+        mutableStateOf(
+            mapOf(
+                CloudProvider.CLOUD123 to ("0" to "根目录"),
+                CloudProvider.GUANGYA to ("0" to "根目录"),
+            ),
+        )
+    }
+    var pickingFolder by remember { mutableStateOf(false) }
+
+    var magnet by remember(item.id) { mutableStateOf(item.magnet) }
+    var resolvingMagnet by remember(item.id) { mutableStateOf(false) }
+    var resolvedInfo by remember(item.id, targetProvider) { mutableStateOf<OfflineApi.Resolved?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf("") }
+
+    val targetLoggedIn = if (targetProvider == CloudProvider.GUANGYA) guangyaLoggedIn else cloud123LoggedIn
+    val (targetDirId, targetDirName) = targetFolderByProvider[targetProvider] ?: ("0" to "根目录")
+
+    // 若列表页未直接带磁力，打开面板时自动抓取详情页提取
+    LaunchedEffect(item.id) {
+        if (magnet.startsWith("magnet:", ignoreCase = true)) return@LaunchedEffect
+        resolvingMagnet = true
+        errorText = ""
+        try {
+            magnet = ResourceSearchService.resolveMagnetIfNeeded(item)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: Exception) {
+            errorText = err.message ?: "提取磁力链接失败"
+        } finally {
+            resolvingMagnet = false
+        }
+    }
+
+    if (pickingFolder) {
+        BackHandler { pickingFolder = false }
+        OrganizeFolderPicker(
+            title = "保存到${targetProvider.displayName}目录",
+            selectedId = targetDirId,
+            provider = targetProvider,
+            onClose = { pickingFolder = false },
+            onPick = { id, name ->
+                val cleanId = id.ifBlank { "0" }
+                val cleanName = if (cleanId == "0") "根目录" else name.ifBlank { cleanId }
+                targetFolderByProvider = targetFolderByProvider + (targetProvider to (cleanId to cleanName))
+                pickingFolder = false
+            },
+        )
+        return
+    }
+
+    fun submitToCloud() {
+        if (busy || resolvingMagnet) return
+        if (!targetLoggedIn) {
+            errorText = "${targetProvider.displayName}尚未登录，请先前往登录页或 Token 管理登录"
+            return
+        }
+        val cleanMagnet = magnet.trim()
+        if (!cleanMagnet.startsWith("magnet:", ignoreCase = true)) {
+            errorText = "未获取到有效磁力链接"
+            return
+        }
+        busy = true
+        errorText = ""
+        statusText = "正在向${targetProvider.displayName}解析并提交…"
+        val selectedProvider = targetProvider
+        val dirId = targetDirId
+        val dirName = targetDirName
+        scope.launch {
+            try {
+                when (selectedProvider) {
+                    CloudProvider.GUANGYA -> {
+                        // 光鸭 create_task 支持直接携带 parentId 提交磁力
+                        AppGraph.guangyaOffline.submitToFolder(cleanMagnet, emptyList(), dirId)
+                    }
+                    CloudProvider.CLOUD123 -> {
+                        val resolved = resolvedInfo ?: AppGraph.cloud123Offline.resolve(cleanMagnet).also { resolvedInfo = it }
+                        val account = AppGraph.verifiedNamespace(CloudProvider.CLOUD123) ?: AccountStorage.namespace
+                        AppGraph.cloud123Offline.submitToFolderForAccount(
+                            resourceId = resolved.resourceId,
+                            fileIds = resolved.fileIds,
+                            targetParentId = dirId,
+                            account = account,
+                        )
+                    }
+                }
+                onSaved(selectedProvider, "已提交至${selectedProvider.displayName}「$dirName」")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (pending: OfflineSubmitPending) {
+                errorText = pending.message ?: "提交结果待核对，请到传输页离线列表确认"
+            } catch (err: Exception) {
+                errorText = err.message ?: "提交离线任务失败"
+            } finally {
+                busy = false
+                statusText = ""
+            }
+        }
+    }
+
+    SaveMagnetSheetDialog(
+        item = item,
+        magnet = magnet,
+        resolvingMagnet = resolvingMagnet,
+        targetProvider = targetProvider,
+        cloud123LoggedIn = cloud123LoggedIn,
+        guangyaLoggedIn = guangyaLoggedIn,
+        targetDirName = targetDirName,
+        resolvedInfo = resolvedInfo,
+        busy = busy,
+        statusText = statusText,
+        errorText = errorText,
+        onSelectProvider = { provider ->
+            targetProvider = provider
+            errorText = ""
+        },
+        onCopyMagnet = {
+            clipboard.setText(AnnotatedString(magnet))
+            statusText = "已复制磁力链接"
+        },
+        onPickFolder = { pickingFolder = true },
+        onDismiss = onDismiss,
+        onSubmit = ::submitToCloud,
+    )
+}
+
+@Composable
+internal fun SaveMagnetSheetDialog(
+    item: ResourceSearchItem,
+    magnet: String,
+    resolvingMagnet: Boolean,
+    targetProvider: CloudProvider,
+    cloud123LoggedIn: Boolean,
+    guangyaLoggedIn: Boolean,
+    targetDirName: String,
+    resolvedInfo: OfflineApi.Resolved?,
+    busy: Boolean,
+    statusText: String,
+    errorText: String,
+    onSelectProvider: (CloudProvider) -> Unit,
+    onCopyMagnet: () -> Unit,
+    onPickFolder: () -> Unit,
+    onDismiss: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val targetLoggedIn = if (targetProvider == CloudProvider.GUANGYA) guangyaLoggedIn else cloud123LoggedIn
+    OverlayDialog(
+        show = true,
+        title = "保存磁力到云盘",
+        onDismissRequest = { if (!busy) onDismiss() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Space.sm),
+        ) {
+            Text(
+                text = item.title,
+                color = MiuixTheme.colorScheme.onSurface,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            // 磁力预览与复制
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Radius.md))
+                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                    .padding(horizontal = Space.sm, vertical = Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                if (resolvingMagnet) {
+                    CircularProgressIndicator(size = 14.dp, strokeWidth = 2.dp)
+                    Text("正在提取磁力链接…", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                } else {
+                    Text(
+                        text = magnet.ifBlank { "未提取到磁力链接" },
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 11.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (magnet.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Radius.pill))
+                                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                .clickable(onClick = onCopyMagnet)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text("复制", color = MiuixTheme.colorScheme.primary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+
+            // 选择目标云盘
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("目标云盘", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                ) {
+                    listOf(
+                        CloudProvider.CLOUD123 to cloud123LoggedIn,
+                        CloudProvider.GUANGYA to guangyaLoggedIn,
+                    ).forEach { (provider, loggedIn) ->
+                        val selected = targetProvider == provider
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(Radius.md))
+                                .background(
+                                    if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+                                )
+                                .border(
+                                    width = if (selected) 1.dp else Control.hairline,
+                                    color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
+                                    shape = RoundedCornerShape(Radius.md),
+                                )
+                                .clickable { onSelectProvider(provider) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = provider.displayName,
+                                color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (loggedIn) "已登录" else "未登录",
+                                color = if (loggedIn) Color(0xFF15803D) else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 选择目标保存目录
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("保存位置", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radius.md))
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                        .clickable(enabled = targetLoggedIn && !busy, onClick = onPickFolder)
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(MiuixSymbols.folder, null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = targetDirName,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (targetLoggedIn) "选择目录" else "需先登录",
+                        color = if (targetLoggedIn) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+
+            if (resolvedInfo != null) {
+                Text(
+                    text = "已解析：${resolvedInfo.name} · ${formatSize(resolvedInfo.size)} · ${resolvedInfo.fileIds.size} 个文件",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 11.5.sp,
+                )
+            }
+
+            if (statusText.isNotBlank()) {
+                Text(statusText, color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
+            }
+
+            if (errorText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radius.md))
+                        .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
+                        .padding(horizontal = Space.sm, vertical = Space.xs),
+                ) {
+                    Text(errorText, color = MiuixTheme.colorScheme.error, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Space.sm),
+            ) {
+                TextButton(
+                    text = "取消",
+                    enabled = !busy,
+                    colors = ButtonDefaults.textButtonColors(),
+                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss,
+                )
+                TextButton(
+                    text = if (busy) "提交中…" else "提交离线",
+                    enabled = !busy && !resolvingMagnet && magnet.startsWith("magnet:", ignoreCase = true) && targetLoggedIn,
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
+                    modifier = Modifier.weight(1f),
+                    onClick = onSubmit,
+                )
+            }
+        }
+    }
+}

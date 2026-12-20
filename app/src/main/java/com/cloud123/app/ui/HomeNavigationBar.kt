@@ -67,6 +67,7 @@ internal fun HomeTab.navIcon(): ImageVector = when (this) {
     HomeTab.MEDIA_LIBRARY -> MiuixSymbols.movie
     HomeTab.TRANSFER -> MiuixSymbols.transfer
     HomeTab.SHARES -> MiuixSymbols.share
+    HomeTab.RESOURCES -> MiuixSymbols.search
     HomeTab.MINE -> MiuixSymbols.profile
 }
 
