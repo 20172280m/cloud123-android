@@ -132,13 +132,14 @@ object OnlineSubtitleService {
         val runThunder = config.thunderEnabled
         val runAssrt = config.assrtEnabled && config.isAssrtConfigured
         val warnings = mutableListOf<String>()
-        if (config.assrtEnabled && !config.isAssrtConfigured) {
-            warnings += "伪射手未配置 API Token（可在「播放设置 → 在线字幕搜索」填写）"
-        }
         if (!runThunder && !runAssrt) {
             return@withContext OnlineSubtitleSearchResult(
                 items = emptyList(),
-                warnings = warnings.ifEmpty { listOf("请先启用至少一个在线字幕源") },
+                warnings = if (config.assrtEnabled && !config.isAssrtConfigured) {
+                    listOf("伪射手未配置 API Token（可在「播放设置 → 在线字幕搜索」填写）")
+                } else {
+                    listOf("请先启用至少一个在线字幕源")
+                },
             )
         }
 

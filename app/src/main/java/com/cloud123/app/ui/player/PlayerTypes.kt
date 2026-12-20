@@ -109,6 +109,11 @@ class PlayerUi {
         speed = 1f
         videoWidth = 0
         videoHeight = 0
+        bitrateKbps = 0
+        frameRate = 0f
+        videoCodec = ""
+        container = ""
+        pixelFormat = ""
         audioCodec = ""
         audioChannels = 0
         audioSampleRate = 0
@@ -319,6 +324,77 @@ internal fun formatExactFpsTag(frameRate: Float): String {
     val rounded = frameRate.roundToInt()
     return if (abs(frameRate - rounded) < 0.01f) "$rounded fps"
     else java.lang.String.format(java.util.Locale.US, "%.2f fps", frameRate)
+}
+
+/** 从轨道的 averageBitrate / bitrate / peakBitrate 中提取有效视频码率（kbps）。 */
+internal fun extractVideoBitrateKbps(averageBitrate: Int, bitrate: Int, peakBitrate: Int): Int {
+    val bps = when {
+        averageBitrate > 0 -> averageBitrate
+        bitrate > 0 -> bitrate
+        peakBitrate > 0 -> peakBitrate
+        else -> 0
+    }
+    return if (bps > 0) (bps / 1000).coerceAtLeast(1) else 0
+}
+
+/** 若轨道路由未携带码率（常见于 MKV Remux），退回用文件体积与时长估算总平均码率。 */
+internal fun effectiveBitrateKbps(
+    trackBitrateKbps: Int,
+    fileSizeBytes: Long,
+    durationMs: Long,
+): Pair<Int, Boolean> {
+    if (trackBitrateKbps > 0) return trackBitrateKbps to false
+    if (fileSizeBytes > 0L && durationMs > 1_000L) {
+        val kbps = (fileSizeBytes * 8.0 / (durationMs / 1000.0) / 1000.0).roundToInt()
+        if (kbps > 0) return kbps to true
+    }
+    return 0 to false
+}
+
+/**
+ * 基于连续渲染帧 PTS 差值中位数估算真实帧率，用于容器头缺失 DefaultDuration 的 MKV/Remux。
+ */
+internal class FrameRateEstimator(private val maxSamples: Int = 18, private val minSamples: Int = 8) {
+    private val deltasUs = ArrayDeque<Long>()
+    private var lastPtsUs: Long = Long.MIN_VALUE
+    private var lastEmittedFps: Float = 0f
+
+    private val standardRates = floatArrayOf(23.976f, 24f, 25f, 29.97f, 30f, 50f, 59.94f, 60f)
+
+    @Synchronized
+    fun reset() {
+        deltasUs.clear()
+        lastPtsUs = Long.MIN_VALUE
+        lastEmittedFps = 0f
+    }
+
+    @Synchronized
+    fun recordFrame(presentationTimeUs: Long): Float? {
+        if (presentationTimeUs < 0L) return null
+        val prev = lastPtsUs
+        lastPtsUs = presentationTimeUs
+        if (prev == Long.MIN_VALUE) return null
+        val delta = presentationTimeUs - prev
+        if (delta < 0L || delta > 250_000L) {
+            deltasUs.clear()
+            return null
+        }
+        if (delta !in 5_000L..120_000L) return null
+        if (deltasUs.size >= maxSamples) deltasUs.removeFirst()
+        deltasUs.addLast(delta)
+        if (deltasUs.size < minSamples) return null
+        val sorted = deltasUs.sorted()
+        val medianUs = sorted[sorted.size / 2]
+        if (medianUs <= 0L) return null
+        val rawFps = 1_000_000f / medianUs.toFloat()
+        val snapped = standardRates.firstOrNull { abs(rawFps - it) <= 0.15f } ?: rawFps
+        return if (abs(snapped - lastEmittedFps) >= 0.1f) {
+            lastEmittedFps = snapped
+            snapped
+        } else {
+            null
+        }
+    }
 }
 
 internal fun formatDurationHuman(durationMs: Long): String {

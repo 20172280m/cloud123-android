@@ -20,12 +20,16 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -260,201 +264,245 @@ internal fun ResourceLibraryContent(
     onCopyMagnet: (ResourceSearchItem) -> Unit,
     onPickItem: (ResourceSearchItem) -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(pageUrl, page, activeSource.id) {
+        if (searchedOnce && listState.firstVisibleItemIndex > 0) {
+            listState.scrollToItem(0)
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
             title = "资源搜索",
-            modifier = Modifier.fillMaxSize().padding(bottom = bottomClearance),
+            modifier = Modifier.fillMaxSize(),
             actions = {
                 PageIconButton(onClick = onOpenSettings) {
                     Icon(MiuixSymbols.settings, "站源设置")
                 }
             },
         ) {
-            // 搜索卡：站点下拉 + 关键字输入框 + 搜索按钮 + 快捷操作栏
-            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(Space.sm),
-                    verticalArrangement = Arrangement.spacedBy(Space.xs),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                    ) {
-                        Box {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(top = Space.xxs, bottom = bottomClearance + Space.xxl),
+            ) {
+                // 搜索卡：站点下拉 + 关键字输入框 + 搜索按钮 + 快捷操作栏
+                item(key = "search_card") {
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(Space.sm),
+                            verticalArrangement = Arrangement.spacedBy(Space.xs),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                            ) {
+                                Box {
+                                    Row(
+                                        modifier = Modifier
+                                            .height(44.dp)
+                                            .clip(RoundedCornerShape(Radius.md))
+                                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                            .clickable { onToggleMenu(true) }
+                                            .padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = activeSource.name,
+                                            color = MiuixTheme.colorScheme.onSurface,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                        Text("▾", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
+                                    }
+                                    AnchoredActionMenu(
+                                        expanded = menuOpen,
+                                        onDismissRequest = { onToggleMenu(false) },
+                                        title = "选择搜索站点",
+                                    ) {
+                                        sources.forEach { src ->
+                                            AnchoredActionMenuItem(
+                                                text = src.name,
+                                                icon = MiuixSymbols.search,
+                                                selected = src.id == activeSource.id,
+                                                onClick = { onSelectSource(src) },
+                                            )
+                                        }
+                                    }
+                                }
+
+                                TextField(
+                                    value = query,
+                                    onValueChange = onQueryChange,
+                                    label = "请输入搜索关键字",
+                                    useLabelAsPlaceholder = true,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                                    modifier = Modifier.weight(1f),
+                                )
+
+                                TextButton(
+                                    text = if (searching) "搜…" else "搜索",
+                                    enabled = !searching,
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    onClick = onSearch,
+                                )
+                            }
+
+                            // 工具栏（对齐参考图：上一页 / 下一页 / 刷新 / 复制链接 / 浏览器）
                             Row(
                                 modifier = Modifier
-                                    .height(44.dp)
-                                    .clip(RoundedCornerShape(Radius.md))
-                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-                                    .clickable { onToggleMenu(true) }
-                                    .padding(horizontal = 12.dp),
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    text = activeSource.name,
-                                    color = MiuixTheme.colorScheme.onSurface,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                )
-                                Text("▾", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
+                                ToolbarPill("‹ 上一页", enabled = searchedOnce && page > 1 && !searching, onClick = onPrevPage)
+                                ToolbarPill("下一页 ›", enabled = searchedOnce && hasNext && !searching, onClick = onNextPage)
+                                ToolbarPill("刷新", enabled = searchedOnce && !searching, onClick = onRefresh)
+                                ToolbarPill("复制链接", enabled = pageUrl.isNotBlank() || query.isNotBlank(), onClick = onCopyPageUrl)
+                                ToolbarPill("浏览器", enabled = pageUrl.isNotBlank() || query.isNotBlank(), onClick = onOpenBrowser)
                             }
-                            AnchoredActionMenu(
-                                expanded = menuOpen,
-                                onDismissRequest = { onToggleMenu(false) },
-                                title = "选择搜索站点",
-                            ) {
-                                sources.forEach { src ->
-                                    AnchoredActionMenuItem(
-                                        text = src.name,
-                                        icon = MiuixSymbols.search,
-                                        selected = src.id == activeSource.id,
-                                        onClick = { onSelectSource(src) },
+                        }
+                    }
+                }
+
+                if (toast.isNotBlank()) {
+                    item(key = "toast") {
+                        Spacer(Modifier.height(Space.xs))
+                        PageMessage(message = toast, modifier = Modifier.padding(horizontal = Space.md))
+                    }
+                }
+
+                if (warningText.isNotBlank()) {
+                    item(key = "warning") {
+                        Spacer(Modifier.height(Space.xs))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Space.md)
+                                .clip(RoundedCornerShape(Radius.md))
+                                .background(Color(0x18F59E0B))
+                                .padding(horizontal = Space.sm, vertical = Space.xs),
+                        ) {
+                            Text(warningText, color = Color(0xFFB45309), fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                if (errorText.isNotBlank()) {
+                    item(key = "error") {
+                        Spacer(Modifier.height(Space.xs))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Space.md)
+                                .clip(RoundedCornerShape(Radius.md))
+                                .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
+                                .padding(horizontal = Space.sm, vertical = Space.xs),
+                        ) {
+                            Text(errorText, color = MiuixTheme.colorScheme.error, fontSize = 12.sp, lineHeight = 17.sp)
+                        }
+                    }
+                }
+
+                item(key = "spacer_main") {
+                    Spacer(Modifier.height(Space.sm))
+                }
+
+                when {
+                    searching -> {
+                        item(key = "loading") {
+                            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(Space.xs))
+                                    Text("正在检索 ${activeSource.name}…", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = FontSize.body)
+                                }
+                            }
+                        }
+                    }
+                    items.isEmpty() -> {
+                        item(key = "empty") {
+                            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = Space.md),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(Space.xs),
+                                ) {
+                                    Icon(
+                                        MiuixSymbols.search,
+                                        contentDescription = null,
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(44.dp),
+                                    )
+                                    Text(
+                                        text = if (!searchedOnce) "暂无搜索结果" else "未找到匹配资源",
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = if (!searchedOnce) {
+                                            "请输入关键字并点击搜索；点击结果可直接选择保存云盘与目录"
+                                        } else {
+                                            "可尝试切换站点、精简关键词或点击「站源设置」更换镜像域名"
+                                        },
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        fontSize = 12.5.sp,
                                     )
                                 }
                             }
                         }
-
-                        TextField(
-                            value = query,
-                            onValueChange = onQueryChange,
-                            label = "请输入搜索关键字",
-                            useLabelAsPlaceholder = true,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                            modifier = Modifier.weight(1f),
-                        )
-
-                        TextButton(
-                            text = if (searching) "搜…" else "搜索",
-                            enabled = !searching,
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            onClick = onSearch,
-                        )
                     }
-
-                    // 工具栏（对齐参考图：上一页 / 下一页 / 刷新 / 复制链接 / 浏览器）
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ToolbarPill("‹ 上一页", enabled = searchedOnce && page > 1 && !searching, onClick = onPrevPage)
-                        ToolbarPill("下一页 ›", enabled = searchedOnce && hasNext && !searching, onClick = onNextPage)
-                        ToolbarPill("刷新", enabled = searchedOnce && !searching, onClick = onRefresh)
-                        ToolbarPill("复制链接", enabled = pageUrl.isNotBlank() || query.isNotBlank(), onClick = onCopyPageUrl)
-                        ToolbarPill("浏览器", enabled = pageUrl.isNotBlank() || query.isNotBlank(), onClick = onOpenBrowser)
-                    }
-                }
-            }
-
-            if (toast.isNotBlank()) {
-                Spacer(Modifier.height(Space.xs))
-                PageMessage(message = toast, modifier = Modifier.padding(horizontal = Space.md))
-            }
-
-            if (warningText.isNotBlank()) {
-                Spacer(Modifier.height(Space.xs))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Space.md)
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(Color(0x18F59E0B))
-                        .padding(horizontal = Space.sm, vertical = Space.xs),
-                ) {
-                    Text(warningText, color = Color(0xFFB45309), fontSize = 12.sp)
-                }
-            }
-
-            if (errorText.isNotBlank()) {
-                Spacer(Modifier.height(Space.xs))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Space.md)
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
-                        .padding(horizontal = Space.sm, vertical = Space.xs),
-                ) {
-                    Text(errorText, color = MiuixTheme.colorScheme.error, fontSize = 12.sp, lineHeight = 17.sp)
-                }
-            }
-
-            Spacer(Modifier.height(Space.sm))
-
-            when {
-                searching -> {
-                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
-                            Spacer(Modifier.width(Space.xs))
-                            Text("正在检索 ${activeSource.name}…", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = FontSize.body)
+                    else -> {
+                        item(key = "summary") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xxs),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${activeSource.name} · 第 $page 页 · 共 ${items.size} 条（点击选择保存位置）",
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            Spacer(Modifier.height(Space.xxs))
                         }
-                    }
-                }
-                items.isEmpty() -> {
-                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = Space.md),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(Space.xs),
-                        ) {
-                            Icon(
-                                MiuixSymbols.search,
-                                contentDescription = null,
-                                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.55f),
-                                modifier = Modifier.size(44.dp),
+                        itemsIndexed(
+                            items = items,
+                            key = { idx, entry -> "${entry.sourceId}_${entry.id}_$idx" },
+                        ) { idx, entry ->
+                            val isFirst = idx == 0
+                            val isLast = idx == items.lastIndex
+                            val shape = RoundedCornerShape(
+                                topStart = if (isFirst) Radius.lg else 0.dp,
+                                topEnd = if (isFirst) Radius.lg else 0.dp,
+                                bottomStart = if (isLast) Radius.lg else 0.dp,
+                                bottomEnd = if (isLast) Radius.lg else 0.dp,
                             )
-                            Text(
-                                text = if (!searchedOnce) "暂无搜索结果" else "未找到匹配资源",
-                                color = MiuixTheme.colorScheme.onSurface,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = if (!searchedOnce) {
-                                    "请输入关键字并点击搜索；点击结果可直接选择保存云盘与目录"
-                                } else {
-                                    "可尝试切换站点、精简关键词或点击「站源设置」更换镜像域名"
-                                },
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontSize = 12.5.sp,
-                            )
-                        }
-                    }
-                }
-                else -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${activeSource.name} · 第 $page 页 · 共 ${items.size} 条（点击选择保存位置）",
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Spacer(Modifier.height(Space.xs))
-                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            items.forEachIndexed { idx, entry ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = Space.md)
+                                    .clip(shape)
+                                    .background(MiuixTheme.colorScheme.surface),
+                            ) {
                                 ResourceResultRow(
                                     item = entry,
                                     onClick = { onPickItem(entry) },
                                     onCopy = { onCopyMagnet(entry) },
                                 )
-                                if (idx < items.lastIndex) {
+                                if (!isLast) {
                                     Box(
                                         Modifier
                                             .fillMaxWidth()
@@ -468,8 +516,6 @@ internal fun ResourceLibraryContent(
                     }
                 }
             }
-
-            Spacer(Modifier.height(Space.xxl))
         }
     }
 }

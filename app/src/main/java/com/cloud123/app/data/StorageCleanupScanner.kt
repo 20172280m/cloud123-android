@@ -70,6 +70,18 @@ data class BatchTrashResult(
     val errorMessage: String = "",
 )
 
+data class SingleFileDuplicateResult(
+    val providerLabel: String,
+    val fingerprintLabel: String,
+    val exactMatches: List<IndexedCloudFile>,
+    val suspectedMatches: List<IndexedCloudFile>,
+    val scannedCandidates: Int,
+    val truncated: Boolean = false,
+    val errorNote: String = "",
+) {
+    val totalMatches: Int get() = exactMatches.size + suspectedMatches.size
+}
+
 /**
  * 双网盘共用「存储清理（盘内查重 + 空文件夹清理）」扫描引擎。
  * 安全约束：
@@ -410,6 +422,201 @@ object StorageCleanupScanner {
             }
         }
         BatchTrashResult(trashedCount = trashed, failedCount = failed, errorMessage = lastError)
+    }
+
+    /** 为单文件快速查重构造全局检索关键词（完整去后缀名 + 精简核心词，兼顾改名副本）。 */
+    fun buildDuplicateSearchKeywords(fileName: String): List<String> {
+        val trimmed = fileName.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val dot = trimmed.lastIndexOf('.')
+        val stem = if (dot > 0 && trimmed.length - dot in 2..11) {
+            trimmed.substring(0, dot).trim()
+        } else {
+            trimmed
+        }
+        if (stem.isEmpty()) return emptyList()
+        val result = LinkedHashSet<String>()
+        result += if (stem.length > 60) stem.substring(0, 60).trim() else stem
+        val tokens = stem.split('.', '_', '-', ' ', '[', ']', '(', ')', '【', '】', '（', '）')
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+        if (tokens.size >= 2) {
+            val shortKey = tokens.take(2).joinToString(" ").trim()
+            if (shortKey.length >= 4 && shortKey != result.first()) {
+                result += shortKey
+            }
+            val firstDot = if (stem.contains('.')) tokens.take(2).joinToString(".") else ""
+            if (firstDot.length >= 4 && firstDot != result.first()) {
+                result += firstDot
+            }
+        } else if (stem.length > 16) {
+            result += stem.substring(0, 16).trim()
+        }
+        return result.take(3).toList()
+    }
+
+    /** 纯函数判定与目标文件重复的候选项，便于单测覆盖。 */
+    fun matchDuplicatesForFile(
+        target: PanFile,
+        candidates: List<PanFile>,
+        locationByParentId: Map<String, String>,
+        providerLabel: String = "",
+        fingerprintLabel: String = "哈希",
+        scannedCandidates: Int = candidates.size,
+        truncated: Boolean = false,
+        errorNote: String = "",
+    ): SingleFileDuplicateResult {
+        if (target.isFolder || target.size <= 0L) {
+            return SingleFileDuplicateResult(
+                providerLabel = providerLabel,
+                fingerprintLabel = fingerprintLabel,
+                exactMatches = emptyList(),
+                suspectedMatches = emptyList(),
+                scannedCandidates = 0,
+                truncated = false,
+                errorNote = if (target.size <= 0L) "0 字节文件不参与查重" else "",
+            )
+        }
+        val targetHash = target.etag.trim().lowercase(Locale.ROOT)
+        val targetName = target.name.trim().lowercase(Locale.ROOT)
+        val exact = mutableListOf<IndexedCloudFile>()
+        val suspected = mutableListOf<IndexedCloudFile>()
+        val seen = HashSet<String>()
+
+        for (cand in candidates) {
+            if (cand.isFolder || cand.trashed || cand.id == target.id || !seen.add(cand.id)) continue
+            if (cand.size != target.size) continue
+            val candHash = cand.etag.trim().lowercase(Locale.ROOT)
+            val parentPath = locationByParentId[cand.parentId]
+                ?: if (cand.parentId.isBlank() || cand.parentId == "0") "根目录" else "目录 ${cand.parentId}"
+            val entry = IndexedCloudFile(file = cand, path = joinPath(parentPath, cand.name))
+            when {
+                targetHash.isNotEmpty() && candHash.isNotEmpty() && targetHash == candHash -> {
+                    exact += entry
+                }
+                (targetHash.isEmpty() || candHash.isEmpty()) &&
+                    cand.name.trim().lowercase(Locale.ROOT) == targetName -> {
+                    suspected += entry
+                }
+            }
+        }
+        return SingleFileDuplicateResult(
+            providerLabel = providerLabel,
+            fingerprintLabel = fingerprintLabel,
+            exactMatches = exact.sortedWith(compareBy<IndexedCloudFile> { it.path }.thenBy { it.file.id }),
+            suspectedMatches = suspected.sortedWith(compareBy<IndexedCloudFile> { it.path }.thenBy { it.file.id }),
+            scannedCandidates = scannedCandidates,
+            truncated = truncated,
+            errorNote = errorNote,
+        )
+    }
+
+    /** 对单个文件发起快速全盘查重（同目录 + 全局关键词检索，不递归全盘）。 */
+    suspend fun findDuplicatesForFile(
+        backend: CloudFileBackend,
+        target: PanFile,
+        currentLocation: String,
+        providerLabel: String,
+        fingerprintLabel: String,
+    ): SingleFileDuplicateResult = withContext(Dispatchers.IO) {
+        if (target.isFolder || target.size <= 0L) {
+            return@withContext matchDuplicatesForFile(
+                target = target,
+                candidates = emptyList(),
+                locationByParentId = emptyMap(),
+                providerLabel = providerLabel,
+                fingerprintLabel = fingerprintLabel,
+            )
+        }
+        val candidates = LinkedHashMap<String, PanFile>()
+        val notes = mutableListOf<String>()
+        var truncated = false
+
+        // 1. 先检查同目录兄弟文件，避免搜索索引延迟漏报
+        try {
+            val siblings = backend.listAll(target.parentId.ifBlank { "0" }, maxPages = 5, maxEntries = 1000)
+            siblings.forEach { if (!it.isFolder && it.id != target.id) candidates[it.id] = it }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: Exception) {
+            notes += "同目录读取未完成：${err.message ?: "请重试"}"
+        }
+
+        // 2. 通过云盘全局关键词搜索查找跨目录副本
+        val keywords = buildDuplicateSearchKeywords(target.name)
+        var searchSucceeded = false
+        for (kw in keywords) {
+            currentCoroutineContext().ensureActive()
+            var page = 1
+            while (page <= 3) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    val resp = backend.list(
+                        parentId = "0",
+                        page = page,
+                        keyword = kw,
+                    )
+                    searchSucceeded = true
+                    resp.files.forEach { if (!it.isFolder && it.id != target.id) candidates[it.id] = it }
+                    if (!resp.hasMore) break
+                    if (page == 3) truncated = true
+                    page += 1
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (err: Exception) {
+                    notes += "关键词「$kw」检索失败：${err.message ?: "网络异常"}"
+                    break
+                }
+            }
+        }
+        if (!searchSucceeded && notes.isNotEmpty() && candidates.isEmpty()) {
+            return@withContext SingleFileDuplicateResult(
+                providerLabel = providerLabel,
+                fingerprintLabel = fingerprintLabel,
+                exactMatches = emptyList(),
+                suspectedMatches = emptyList(),
+                scannedCandidates = 0,
+                truncated = true,
+                errorNote = notes.joinToString("；"),
+            )
+        }
+
+        // 3. 仅对实际命中的候选文件补查父目录名称，避免多余请求
+        val targetHash = target.etag.trim().lowercase(Locale.ROOT)
+        val targetName = target.name.trim().lowercase(Locale.ROOT)
+        val matchedParentIds = candidates.values
+            .filter {
+                !it.trashed && it.size == target.size && (
+                    (targetHash.isNotEmpty() && it.etag.trim().lowercase(Locale.ROOT) == targetHash) ||
+                        ((targetHash.isEmpty() || it.etag.isBlank()) && it.name.trim().lowercase(Locale.ROOT) == targetName)
+                    )
+            }
+            .map { it.parentId.ifBlank { "0" } }
+            .distinct()
+            .take(20)
+
+        val locationMap = HashMap<String, String>()
+        locationMap["0"] = "根目录"
+        val cleanCurrentLoc = currentLocation.trim().ifBlank { "当前目录" }
+        if (target.parentId.isNotBlank()) locationMap[target.parentId] = cleanCurrentLoc
+        for (pid in matchedParentIds) {
+            if (pid in locationMap) continue
+            currentCoroutineContext().ensureActive()
+            runCatching { backend.info(pid) }.getOrNull()?.name?.takeIf { it.isNotBlank() }?.let {
+                locationMap[pid] = it
+            }
+        }
+
+        matchDuplicatesForFile(
+            target = target,
+            candidates = candidates.values.toList(),
+            locationByParentId = locationMap,
+            providerLabel = providerLabel,
+            fingerprintLabel = fingerprintLabel,
+            scannedCandidates = candidates.size,
+            truncated = truncated,
+            errorNote = notes.distinct().joinToString("；"),
+        )
     }
 
     private fun joinPath(parent: String, childName: String): String =

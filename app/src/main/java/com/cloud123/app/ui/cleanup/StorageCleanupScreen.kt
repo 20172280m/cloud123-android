@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -96,13 +97,21 @@ private val WarnAmberBg = Color(0x18F59E0B)
 fun StorageCleanupScreen(
     onClose: () -> Unit,
     onFilesChanged: () -> Unit = {},
+    initialRootId: String = "0",
+    initialRootName: String = "全盘（根目录）",
+    autoStart: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val provider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val fingerprintLabel = if (provider == CloudProvider.GUANGYA) "GCID" else "MD5"
 
-    var scanRootId by remember(provider) { mutableStateOf("0") }
-    var scanRootName by remember(provider) { mutableStateOf("全盘（根目录）") }
+    var scanRootId by remember(provider, initialRootId) { mutableStateOf(initialRootId.ifBlank { "0" }) }
+    var scanRootName by remember(provider, initialRootId, initialRootName) {
+        mutableStateOf(
+            if (initialRootId.isBlank() || initialRootId == "0") "全盘（根目录）"
+            else initialRootName.ifBlank { initialRootId },
+        )
+    }
     var showFolderPicker by remember { mutableStateOf(false) }
 
     var scanning by remember { mutableStateOf(false) }
@@ -166,6 +175,12 @@ fun StorageCleanupScreen(
             } finally {
                 scanning = false
             }
+        }
+    }
+
+    LaunchedEffect(autoStart, provider, initialRootId) {
+        if (autoStart && result == null && !scanning) {
+            startScan()
         }
     }
 

@@ -101,6 +101,7 @@ data class PlayerSettingsSnapshot(
     val sourceLabel: String = "",
     val mediaTitle: String = "",
     val fileName: String = "",
+    val fileSize: Long = 0L,
     val mediaOverview: String = "",
 )
 
@@ -1340,9 +1341,21 @@ internal fun MediaInfoDrawerOverlay(
     modifier: Modifier = Modifier,
 ) {
     val fileName = settings.fileName
+    val (effectiveBitrate, bitrateEstimated) = effectiveBitrateKbps(
+        trackBitrateKbps = ui.bitrateKbps,
+        fileSizeBytes = settings.fileSize,
+        durationMs = ui.durationMs,
+    )
+    val bitrateLabel = formatBitrateTag(effectiveBitrate).let { base ->
+        when {
+            base.isEmpty() -> "未知"
+            bitrateEstimated -> "~$base（平均）"
+            else -> base
+        }
+    }
     val badges = buildList {
         containerTagOf(ui.container, fileName).takeIf { it.isNotEmpty() }?.let { add(it) }
-        formatBitrateTag(ui.bitrateKbps).takeIf { it.isNotEmpty() }?.let { add(it) }
+        formatBitrateTag(effectiveBitrate).takeIf { it.isNotEmpty() }?.let { add(it) }
         formatExactFpsTag(ui.frameRate).takeIf { it.isNotEmpty() }?.let { add(it) }
         addAll(ui.hdrFormats)
         if (isEmpty()) {
@@ -1443,7 +1456,7 @@ internal fun MediaInfoDrawerOverlay(
                         DrawerKeyValueRow("分辨率", resLabel)
                         DrawerKeyValueRow("编码", videoCodecName)
                         DrawerKeyValueRow("帧率", formatExactFpsTag(ui.frameRate).ifBlank { "未知" })
-                        DrawerKeyValueRow("码率", formatBitrateTag(ui.bitrateKbps).ifBlank { "未知" })
+                        DrawerKeyValueRow("码率", bitrateLabel)
                         DrawerKeyValueRow("解码方式", decoderDisplayLabel(ui.videoDecoderName, settings.hwdec))
                     }
                 }

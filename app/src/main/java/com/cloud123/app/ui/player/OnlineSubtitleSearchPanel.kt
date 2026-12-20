@@ -81,8 +81,6 @@ private val OnlineTextSecondary = Color(0xFF6B7280)
 private val OnlineAccent = Color(0xFF1677FF)
 private val OnlineMatchGreen = Color(0xFF15803D)
 private val OnlineMatchGreenBg = Color(0x1A16A34A)
-private val OnlineWarningText = Color(0xFFB45309)
-private val OnlineWarningBg = Color(0x18F59E0B)
 private val OnlineTagBg = Color(0x0E000000)
 
 @Composable
@@ -113,9 +111,9 @@ internal fun OnlineSubtitleSearchOverlay(
             ),
     ) {
         val landscape = maxWidth > maxHeight
-        val cardWidth = if (landscape) (maxWidth * 0.46f).coerceIn(340.dp, 464.dp) else (maxWidth * 0.88f).coerceIn(300.dp, 400.dp)
-        val cardMaxHeight = if (landscape) (maxHeight - 116.dp).coerceIn(220.dp, 296.dp) else (maxHeight * 0.56f).coerceIn(300.dp, 460.dp)
-        val cardBottomPadding = if (landscape) 16.dp else 96.dp
+        val cardWidth = if (landscape) (maxWidth * 0.42f).coerceIn(320.dp, 410.dp) else (maxWidth * 0.88f).coerceIn(300.dp, 400.dp)
+        val cardMaxHeight = if (landscape) (maxHeight - 76.dp).coerceIn(250.dp, 360.dp) else (maxHeight * 0.64f).coerceIn(340.dp, 540.dp)
+        val cardBottomPadding = if (landscape) 12.dp else 96.dp
         val cardInteraction = remember { MutableInteractionSource() }
 
         Box(
@@ -124,7 +122,7 @@ internal fun OnlineSubtitleSearchOverlay(
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(
-                    top = if (landscape) 86.dp else 0.dp,
+                    top = if (landscape) 64.dp else 0.dp,
                     end = Space.md,
                     bottom = cardBottomPadding,
                 )
@@ -137,28 +135,28 @@ internal fun OnlineSubtitleSearchOverlay(
                 .clickable(interactionSource = cardInteraction, indication = null, onClick = {}),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // 标题栏
+                // 标题栏（紧凑留白，将更多高度留给字幕结果列表）
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 10.dp, top = 11.dp, bottom = 8.dp),
+                        .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
                             .clickable(onClick = { if (inArchiveMode) onDismissArchive() else onBack() }),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(MiuixSymbols.back, "返回", tint = OnlineTextPrimary, modifier = Modifier.size(18.dp))
+                        Icon(MiuixSymbols.back, "返回", tint = OnlineTextPrimary, modifier = Modifier.size(17.dp))
                     }
                     Spacer(Modifier.width(4.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (inArchiveMode) "选择压缩包内字幕" else "在线搜索字幕",
                             color = OnlineTextPrimary,
-                            fontSize = 16.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -167,7 +165,7 @@ internal fun OnlineSubtitleSearchOverlay(
                             Text(
                                 text = state.archiveName,
                                 color = OnlineTextSecondary,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -175,12 +173,12 @@ internal fun OnlineSubtitleSearchOverlay(
                     }
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onClose),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(MiuixSymbols.close1, "关闭", tint = OnlineTextSecondary, modifier = Modifier.size(18.dp))
+                        Icon(MiuixSymbols.close1, "关闭", tint = OnlineTextSecondary, modifier = Modifier.size(17.dp))
                     }
                 }
 
@@ -225,14 +223,14 @@ internal fun OnlineSubtitleSearchOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(36.dp)
+                                .height(32.dp)
                                 .clip(RoundedCornerShape(Radius.pill))
                                 .background(Color(0x10000000))
                                 .padding(horizontal = 12.dp),
@@ -242,14 +240,14 @@ internal fun OnlineSubtitleSearchOverlay(
                                 value = state.query,
                                 onValueChange = onQueryChange,
                                 singleLine = true,
-                                textStyle = TextStyle(color = OnlineTextPrimary, fontSize = 13.5.sp),
+                                textStyle = TextStyle(color = OnlineTextPrimary, fontSize = 13.sp),
                                 cursorBrush = SolidColor(OnlineAccent),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { onSearch(state.query) }),
                                 modifier = Modifier.fillMaxWidth().padding(end = if (state.query.isNotEmpty()) 20.dp else 0.dp),
                                 decorationBox = { inner ->
                                     if (state.query.isEmpty()) {
-                                        Text("输入片名或文件名搜索", color = OnlineTextSecondary, fontSize = 13.sp)
+                                        Text("输入片名或文件名搜索", color = OnlineTextSecondary, fontSize = 12.5.sp)
                                     }
                                     inner()
                                 },
@@ -269,17 +267,17 @@ internal fun OnlineSubtitleSearchOverlay(
                         }
                         Box(
                             modifier = Modifier
-                                .height(36.dp)
+                                .height(32.dp)
                                 .clip(RoundedCornerShape(Radius.pill))
                                 .background(if (state.searching) OnlineAccent.copy(alpha = 0.55f) else OnlineAccent)
                                 .clickable(enabled = !state.searching) { onSearch(state.query) }
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = 13.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = if (state.searching) "搜索中" else "搜索",
                                 color = Color.White,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
@@ -289,7 +287,7 @@ internal fun OnlineSubtitleSearchOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 2.dp),
+                            .padding(start = 12.dp, end = 12.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -303,13 +301,13 @@ internal fun OnlineSubtitleSearchOverlay(
                             Text(
                                 text = label,
                                 color = if (selected) OnlineAccent else OnlineTextPrimary,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(Radius.pill))
                                     .background(if (selected) OnlineAccent.copy(alpha = 0.14f) else OnlineTagBg)
                                     .clickable { sourceFilter = source }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
                             )
                         }
                         Spacer(Modifier.weight(1f))
@@ -317,41 +315,24 @@ internal fun OnlineSubtitleSearchOverlay(
                             Text(
                                 text = "CID 已就绪",
                                 color = OnlineMatchGreen,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(Radius.pill))
                                     .background(OnlineMatchGreenBg)
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
                             )
                         }
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-
-                    if (state.warnings.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(OnlineWarningBg)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            state.warnings.take(2).forEach { warn ->
-                                Text(warn, color = OnlineWarningText, fontSize = 11.5.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
                     }
 
                     if (state.error.isNotBlank()) {
                         Text(
                             text = state.error,
                             color = Color(0xFFDC2626),
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                            fontSize = 11.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
                         )
                     }
 
@@ -361,38 +342,41 @@ internal fun OnlineSubtitleSearchOverlay(
                     when {
                         state.searching -> {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 26.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
                                 Spacer(Modifier.width(10.dp))
-                                Text("正在检索在线字幕…", color = OnlineTextSecondary, fontSize = 13.5.sp)
+                                Text("正在检索在线字幕…", color = OnlineTextSecondary, fontSize = 13.sp)
                             }
                         }
                         filteredItems.isEmpty() -> {
                             val hint = when {
+                                sourceFilter == OnlineSubtitleSource.ASSRT && !state.assrtConfigured ->
+                                    "伪射手未配置 API Token，可在「播放设置 → 在线字幕搜索」填写。"
                                 !state.searchedOnce -> {
                                     buildList {
                                         if (state.thunderEnabled) add("迅雷免配置开箱即用")
                                         if (state.assrtEnabled && state.assrtConfigured) add("伪射手已就绪")
-                                        else if (state.assrtEnabled) add("伪射手可在播放设置填入 Token")
                                     }.joinToString(" · ").ifBlank { "请在播放设置中启用字幕源" }
                                 }
+                                state.warnings.any { it.contains("失败") } ->
+                                    state.warnings.first { it.contains("失败") }
                                 else -> "未找到匹配字幕，可精简关键词重试（例如只保留片名或集数）。"
                             }
                             Text(
                                 text = hint,
                                 color = OnlineTextSecondary,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 lineHeight = 18.sp,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 22.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 20.dp),
                             )
                         }
                         else -> {
                             LazyColumn(
                                 modifier = Modifier.fillMaxWidth().wrapContentHeight(),
-                                contentPadding = PaddingValues(vertical = 4.dp),
+                                contentPadding = PaddingValues(vertical = 2.dp),
                             ) {
                                 items(filteredItems, key = { it.id }) { item ->
                                     val downloadingThis = state.downloadingId == item.id
@@ -400,17 +384,17 @@ internal fun OnlineSubtitleSearchOverlay(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable(enabled = state.downloadingId.isEmpty()) { onDownload(item) }
-                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                            .padding(horizontal = 14.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 text = item.title,
                                                 color = OnlineTextPrimary,
-                                                fontSize = 13.5.sp,
+                                                fontSize = 13.sp,
                                                 fontWeight = FontWeight.Medium,
-                                                lineHeight = 18.sp,
+                                                lineHeight = 17.sp,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
@@ -424,18 +408,18 @@ internal fun OnlineSubtitleSearchOverlay(
                                                     Text(
                                                         text = "精确匹配",
                                                         color = OnlineMatchGreen,
-                                                        fontSize = 10.5.sp,
+                                                        fontSize = 10.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         modifier = Modifier
                                                             .clip(RoundedCornerShape(4.dp))
                                                             .background(OnlineMatchGreenBg)
-                                                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                                            .padding(horizontal = 5.dp, vertical = 1.dp),
                                                     )
                                                 }
                                                 Text(
                                                     text = item.language,
                                                     color = OnlineTextSecondary,
-                                                    fontSize = 11.5.sp,
+                                                    fontSize = 11.sp,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -444,7 +428,7 @@ internal fun OnlineSubtitleSearchOverlay(
                                                 Text(
                                                     text = item.detailText,
                                                     color = OnlineTextSecondary,
-                                                    fontSize = 11.5.sp,
+                                                    fontSize = 11.sp,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -455,16 +439,16 @@ internal fun OnlineSubtitleSearchOverlay(
                                         } else {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(30.dp)
+                                                    .size(28.dp)
                                                     .clip(CircleShape)
                                                     .background(OnlineAccent.copy(alpha = 0.12f)),
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                Icon(MiuixSymbols.download, "下载挂载", tint = OnlineAccent, modifier = Modifier.size(16.dp))
+                                                Icon(MiuixSymbols.download, "下载挂载", tint = OnlineAccent, modifier = Modifier.size(15.dp))
                                             }
                                         }
                                     }
-                                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(0.6.dp).background(OnlineCardDivider))
+                                    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(0.6.dp).background(OnlineCardDivider))
                                 }
                             }
                         }

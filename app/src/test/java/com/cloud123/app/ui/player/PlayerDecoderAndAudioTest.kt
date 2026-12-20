@@ -97,4 +97,46 @@ class PlayerDecoderAndAudioTest {
         assertNotNull(Class.forName("io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer"))
         assertNotNull(Class.forName("io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary"))
     }
+
+    @Test fun estimatesBitrateAndFrameRateWhenContainerOmitsTrackMetadata() {
+        assertEquals(28_500, extractVideoBitrateKbps(28_500_000, -1, -1))
+        assertEquals(15_200, extractVideoBitrateKbps(-1, 15_200_000, -1))
+        assertEquals(40_000, extractVideoBitrateKbps(-1, -1, 40_000_000))
+        assertEquals(0, extractVideoBitrateKbps(-1, -1, -1))
+
+        val (exactKbps, exactEst) = effectiveBitrateKbps(22_400, 10_000_000_000L, 3_600_000L)
+        assertEquals(22_400, exactKbps)
+        assertEquals(false, exactEst)
+
+        // ~12.78 GB over 52 minutes ≈ 35.1 Mbps total average bitrate
+        val (estKbps, isEst) = effectiveBitrateKbps(0, 13_722_419_200L, 52 * 60 * 1000L)
+        assertEquals(true, isEst)
+        assertTrue(estKbps in 34_000..36_000)
+
+        // FrameRateEstimator detects 23.976 fps and 25 fps, ignoring seek gaps
+        val estimator = FrameRateEstimator(maxSamples = 16, minSamples = 8)
+        var detected: Float? = null
+        var pts = 0L
+        repeat(12) {
+            detected = estimator.recordFrame(pts) ?: detected
+            pts += 41_708L // 23.976 fps
+        }
+        assertEquals(23.976f, detected!!, 0.01f)
+
+        // Simulate seek jump > 250ms then 25 fps playback
+        val est25 = FrameRateEstimator(maxSamples = 16, minSamples = 8)
+        var fps25: Float? = null
+        pts = 10_000_000L
+        repeat(4) {
+            est25.recordFrame(pts)
+            pts += 40_000L
+        }
+        // Backward jump resets window
+        pts = 1_000_000L
+        repeat(12) {
+            fps25 = est25.recordFrame(pts) ?: fps25
+            pts += 40_000L
+        }
+        assertEquals(25f, fps25!!, 0.01f)
+    }
 }

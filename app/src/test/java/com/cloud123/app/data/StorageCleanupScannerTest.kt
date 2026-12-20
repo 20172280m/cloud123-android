@@ -179,4 +179,75 @@ class StorageCleanupScannerTest {
         assertEquals(0, trashOutcome.failedCount)
         assertEquals(listOf(listOf("1", "2"), listOf("3", "4"), listOf("5")), trashedBatches)
     }
+
+    @Test
+    fun buildsDuplicateKeywordsAndMatchesSingleFileAcrossSiblingsAndSearch() = runBlocking {
+        val keywords = StorageCleanupScanner.buildDuplicateSearchKeywords("Poirot.S09E03.2003.Repack.1080i.BluRay.mkv")
+        assertTrue(keywords.isNotEmpty())
+        assertTrue(keywords.any { it.contains("Poirot") })
+
+        val target = file("t1", "Poirot.S09E03.2003.mkv", "dirA", size = 5000L, etag = "HASH_SAME")
+        val exactSibling = file("c1", "renamed_copy.mkv", "dirA", size = 5000L, etag = "hash_same")
+        val exactOther = file("c2", "Poirot.S09E03.backup.mkv", "dirB", size = 5000L, etag = "HASH_SAME")
+        val diffHash = file("c3", "Poirot.S09E03.2003.mkv", "dirB", size = 5000L, etag = "HASH_DIFF")
+        val suspectedMissingHash = file("c4", "Poirot.S09E03.2003.mkv", "dirC", size = 5000L, etag = "")
+        val wrongSize = file("c5", "Poirot.S09E03.2003.mkv", "dirC", size = 9999L, etag = "HASH_SAME")
+        val folderB = file("dirB", "Backup", "0", isFolder = true)
+        val folderC = file("dirC", "Archive", "0", isFolder = true)
+
+        val backend = object : CloudFileBackend {
+            override suspend fun listAll(parentId: String, maxPages: Int, maxEntries: Int): List<PanFile> =
+                if (parentId == "dirA") listOf(target, exactSibling) else emptyList()
+
+            override suspend fun list(
+                parentId: String,
+                page: Int,
+                sortKey: SortKey,
+                ascending: Boolean,
+                filter: FileTypeFilter?,
+                keyword: String,
+            ): FilePage = FilePage(
+                files = if (page == 1) listOf(target, exactOther, diffHash, suspectedMissingHash, wrongSize) else emptyList(),
+                hasMore = false,
+                nextPage = 2,
+            )
+
+            override suspend fun info(fileId: String): PanFile? = when (fileId) {
+                "dirB" -> folderB
+                "dirC" -> folderC
+                else -> null
+            }
+
+            override suspend fun livePhotoLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun browseFolders(parentId: String, page: Int): FolderBrowser.Page = throw UnsupportedOperationException()
+            override suspend fun mkdir(parentId: String, name: String) = throw UnsupportedOperationException()
+            override suspend fun copyBatch(files: List<PanFile>, targetParentId: String) = throw UnsupportedOperationException()
+            override suspend fun rename(fileId: String, name: String) = throw UnsupportedOperationException()
+            override suspend fun trash(fileIds: List<String>) = throw UnsupportedOperationException()
+            override suspend fun move(fileIds: List<String>, targetParentId: String) = throw UnsupportedOperationException()
+            override suspend fun trashList(page: Int): FilePage = throw UnsupportedOperationException()
+            override suspend fun restore(fileIds: List<String>) = throw UnsupportedOperationException()
+            override suspend fun deleteForever(fileIds: List<String>, vCode: String) = throw UnsupportedOperationException()
+            override suspend fun clearTrash(vCode: String) = throw UnsupportedOperationException()
+            override suspend fun filesByIds(fileIds: List<String>): List<PanFile> = emptyList()
+            override suspend fun enableDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun disableDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun shortDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun folderStats(fileId: String): FolderStats = throw UnsupportedOperationException()
+            override suspend fun directDownloadUrls(file: PanFile): List<String> = emptyList()
+        }
+
+        val result = StorageCleanupScanner.findDuplicatesForFile(
+            backend = backend,
+            target = target,
+            currentLocation = "Season 9",
+            providerLabel = "123 云盘",
+            fingerprintLabel = "MD5",
+        )
+        assertEquals(listOf("c2", "c1"), result.exactMatches.map { it.file.id })
+        assertEquals("Backup/Poirot.S09E03.backup.mkv", result.exactMatches[0].path)
+        assertEquals("Season 9/renamed_copy.mkv", result.exactMatches[1].path)
+        assertEquals(listOf("c4"), result.suspectedMatches.map { it.file.id })
+        assertEquals("Archive/Poirot.S09E03.2003.mkv", result.suspectedMatches[0].path)
+    }
 }

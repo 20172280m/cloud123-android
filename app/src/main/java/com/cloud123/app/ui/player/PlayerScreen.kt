@@ -1536,6 +1536,7 @@ private fun PlayerRuntime(
                     sourceLabel = sourceLabel,
                     mediaTitle = mediaDisplayTitle,
                     fileName = file.name,
+                    fileSize = file.size,
                     mediaOverview = libraryItem?.overview.orEmpty(),
                 ),
                 episodes = episodes,
@@ -2201,7 +2202,68 @@ private fun buildPlayer(
         ) {
             ui.audioDecoderName = decoderName
         }
+
+        override fun onVideoInputFormatChanged(
+            eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
+        ) {
+            if (!format.codecs.isNullOrBlank() || !format.sampleMimeType.isNullOrBlank()) {
+                ui.videoCodec = (format.codecs ?: format.sampleMimeType).orEmpty()
+            }
+            if (!format.containerMimeType.isNullOrBlank()) {
+                ui.container = format.containerMimeType.orEmpty()
+            }
+            val kbps = extractVideoBitrateKbps(format.averageBitrate, format.bitrate, format.peakBitrate)
+            if (kbps > 0) ui.bitrateKbps = kbps
+            if (format.frameRate > 0f) ui.frameRate = format.frameRate
+            val hdr = hdrBadgesOf(
+                format.sampleMimeType,
+                format.codecs,
+                format.colorInfo?.colorTransfer ?: Format.NO_VALUE,
+            )
+            if (hdr.isNotEmpty()) ui.hdrFormats = hdr
+        }
     })
+    val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    val frameRateEstimator = FrameRateEstimator()
+    val lastPostedFpsMilli = java.util.concurrent.atomic.AtomicInteger(0)
+    val hasFormatFps = java.util.concurrent.atomic.AtomicBoolean(false)
+    engine.setVideoFrameMetadataListener { presentationTimeUs, _, format, mediaFormat ->
+        val mediaFormatFps = mediaFormat?.let { mf ->
+            if (mf.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) {
+                runCatching { mf.getFloat(android.media.MediaFormat.KEY_FRAME_RATE) }
+                    .getOrElse {
+                        runCatching { mf.getInteger(android.media.MediaFormat.KEY_FRAME_RATE).toFloat() }.getOrDefault(0f)
+                    }
+            } else {
+                0f
+            }
+        } ?: 0f
+        val authoritative = when {
+            mediaFormatFps > 0f -> mediaFormatFps
+            format.frameRate > 0f -> format.frameRate
+            else -> 0f
+        }
+        val prevFps = lastPostedFpsMilli.get() / 1000f
+        val detectedFps = when {
+            authoritative > 0f && kotlin.math.abs(authoritative - prevFps) >= 0.1f -> {
+                hasFormatFps.set(true)
+                authoritative
+            }
+            !hasFormatFps.get() -> frameRateEstimator.recordFrame(presentationTimeUs)
+            else -> null
+        }
+        if (detectedFps != null && detectedFps > 0f && kotlin.math.abs(detectedFps - prevFps) >= 0.1f) {
+            lastPostedFpsMilli.set((detectedFps * 1000f).toInt())
+            val isAuthoritative = authoritative > 0f
+            mainHandler.post {
+                if (ui.frameRate <= 0f || isAuthoritative) {
+                    ui.frameRate = detectedFps
+                }
+            }
+        }
+    }
     return BuiltPlayer(engine, assHandler)
     } catch (error: Throwable) {
         runCatching { engineForCleanup?.release() }
@@ -2334,8 +2396,9 @@ private fun applyTrackState(ui: PlayerUi, tracks: Tracks, external: List<PanFile
     activeVideoFormat?.let { fmt ->
         ui.videoCodec = (fmt.codecs ?: fmt.sampleMimeType).orEmpty()
         ui.container = fmt.containerMimeType.orEmpty()
-        ui.bitrateKbps = if (fmt.bitrate > 0) fmt.bitrate / 1000 else 0
-        ui.frameRate = if (fmt.frameRate > 0f) fmt.frameRate else 0f
+        val kbps = extractVideoBitrateKbps(fmt.averageBitrate, fmt.bitrate, fmt.peakBitrate)
+        if (kbps > 0) ui.bitrateKbps = kbps
+        if (fmt.frameRate > 0f) ui.frameRate = fmt.frameRate
         ui.hdrFormats = hdrBadgesOf(
             fmt.sampleMimeType,
             fmt.codecs,

@@ -290,6 +290,16 @@ class OnlineSubtitleServiceTest {
             assertEquals(1, result.items.size)
             assertEquals("Assrt Rescue", result.items[0].title)
             assertTrue(result.warnings.any { it.contains("迅雷") })
+
+            // Missing Assrt token while Thunder works should NOT emit a yellow warning banner
+            val thunderOnly = OnlineSubtitleService.searchAll(
+                query = "rescue",
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = true, assrtApiToken = ""),
+                thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
+                assrtBaseUrl = "http://127.0.0.1:$port/v1",
+                client = OkHttpClient(),
+            )
+            assertFalse(thunderOnly.warnings.any { it.contains("伪射手") })
         } finally {
             server.stop(0)
         }

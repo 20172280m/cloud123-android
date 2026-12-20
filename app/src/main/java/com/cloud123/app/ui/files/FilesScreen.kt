@@ -802,6 +802,7 @@ fun FilesScreen(
                     sheet = null
                     if (index >= 0) vm.jumpTo(index)
                 },
+                onFilesChanged = { vm.refreshSilently() },
                 directLinkBusy = directLinkBusy,
                 onToggleDirectLink = { target, enable ->
                     if (!remoteActionBusy()) {

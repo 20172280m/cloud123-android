@@ -93,6 +93,8 @@ import com.cloud123.app.model.SortKey
 import com.cloud123.app.ui.components.FileTypeIcon
 import com.cloud123.app.ui.components.FolderIcon
 import com.cloud123.app.data.LocalLibraryStore
+import com.cloud123.app.ui.cleanup.FileDuplicateCheckDialog
+import com.cloud123.app.ui.cleanup.StorageCleanupScreen
 import com.cloud123.app.ui.library.FileFavoriteCard
 import com.cloud123.app.ui.library.FileNoteSheet
 import com.cloud123.app.ui.library.NoteMarkdownContent
@@ -353,10 +355,14 @@ fun FileDetailSheet(
     onFastlink: (() -> Unit)? = null,
     onTransferTo123: (() -> Unit)? = null,
     onOpenLocation: (() -> Unit)? = null,
+    enableDuplicateCheck: Boolean = true,
+    onFilesChanged: (() -> Unit)? = null,
 ) {
     var showTags by remember { mutableStateOf(false) }
     var showNote by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
+    var showDuplicateCheck by remember { mutableStateOf(false) }
+    var deepScanTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var favoriteRevision by remember { mutableStateOf(0) }
     var detailFile by remember(file.id) { mutableStateOf(file) }
     var mediaMeta by remember(file.id) { mutableStateOf<MediaMeta?>(null) }
@@ -403,6 +409,17 @@ fun FileDetailSheet(
         if (onShare != null) add(DetailAction("分享", MiuixSymbols.share, false, onShare))
         if (onDelete != null) add(DetailAction("删除", MiuixSymbols.delete, true, onDelete))
         if (onFastlink != null) add(DetailAction("秒传", MiuixSymbols.rocket, false, onFastlink))
+        if (enableDuplicateCheck) {
+            add(
+                DetailAction("文件查重", MiuixSymbols.clear, false) {
+                    if (file.isFolder) {
+                        deepScanTarget = file.id to file.name
+                    } else {
+                        showDuplicateCheck = true
+                    }
+                },
+            )
+        }
         if (onTransferTo123 != null) add(DetailAction("秒传到 123", MiuixSymbols.uploadCloud, false, onTransferTo123))
         if (file.isFolder && (directState == 1 || directState == 2 || directState == 3) && onToggleDirectLink != null) {
             add(
@@ -455,6 +472,15 @@ fun FileDetailSheet(
             onOverflow = { showOverflow = it },
             onTags = { showTags = true },
             onNote = { showNote = true },
+            onDuplicateCheck = if (enableDuplicateCheck) {
+                {
+                    if (file.isFolder) {
+                        deepScanTarget = file.id to file.name
+                    } else {
+                        showDuplicateCheck = true
+                    }
+                }
+            } else null,
             favoriteCard = { FileFavoriteCard(detailFile) },
         )
     }
@@ -464,6 +490,29 @@ fun FileDetailSheet(
     }
     if (showNote) {
         FileNoteSheet(file, onDismiss = { showNote = false })
+    }
+    if (showDuplicateCheck) {
+        FileDuplicateCheckDialog(
+            target = detailFile,
+            currentLocation = location,
+            onDismiss = { showDuplicateCheck = false },
+            onOpenDeepScan = { rootId, rootName ->
+                showDuplicateCheck = false
+                deepScanTarget = rootId to rootName
+            },
+            onFilesChanged = { onFilesChanged?.invoke() },
+        )
+    }
+    deepScanTarget?.let { (rootId, rootName) ->
+        FullScreenLayer(onClose = { deepScanTarget = null }) {
+            StorageCleanupScreen(
+                onClose = { deepScanTarget = null },
+                onFilesChanged = { onFilesChanged?.invoke() },
+                initialRootId = rootId,
+                initialRootName = rootName,
+                autoStart = true,
+            )
+        }
     }
     // 读取 revision，保证收藏/标签/备注变更后立即重组。
     @Suppress("UNUSED_VARIABLE")
@@ -1476,6 +1525,7 @@ internal fun FileDetailContent(
     onOverflow: (Boolean) -> Unit,
     onTags: () -> Unit,
     onNote: () -> Unit,
+    onDuplicateCheck: (() -> Unit)? = null,
     favoriteCard: @Composable () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
@@ -1618,6 +1668,41 @@ internal fun FileDetailContent(
                     }
 
                     mediaMeta?.takeIf { it.kind != MediaMeta.Kind.IMAGE }?.let { TrackListCard(it) }
+
+                    // 文件查重卡
+                    if (onDuplicateCheck != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = Space.sm)
+                                .clip(RoundedCornerShape(Radius.lg))
+                                .background(MiuixTheme.colorScheme.surface)
+                                .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Radius.lg))
+                                .clickable(onClick = onDuplicateCheck)
+                                .padding(horizontal = Space.md, vertical = Space.xs),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("文件查重", fontSize = FontSize.headline, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
+                                    Text(
+                                        if (file.isFolder) "扫描此文件夹内的重复文件与空目录" else "检测同目录与全盘是否存在重复副本",
+                                        fontSize = FontSize.caption,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(Space.xs))
+                                TextButton(
+                                    text = "查重",
+                                    onClick = onDuplicateCheck,
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    minWidth = 0.dp,
+                                    minHeight = 32.dp,
+                                )
+                            }
+                        }
+                    }
 
                     // 标签卡
                     DetailSimpleCard(

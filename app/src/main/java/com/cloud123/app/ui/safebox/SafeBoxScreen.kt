@@ -255,7 +255,7 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
             onShare = null,
             moveLabel = "移出保险箱",
         )
-        is SafeBoxSheet.Detail -> FileDetailSheet(current.file, "保险箱", onDismiss = { sheet = null })
+        is SafeBoxSheet.Detail -> FileDetailSheet(current.file, "保险箱", onDismiss = { sheet = null }, enableDuplicateCheck = false)
         is SafeBoxSheet.Rename -> NameInputSheet(
             title = "重命名",
             initial = current.file.name,
