@@ -9,7 +9,9 @@ import com.cloud123.app.data.remote.JsonDeep
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -18,31 +20,29 @@ class GuangyaOfflineBackend(private val http: GuangyaHttpClient) : CloudOfflineB
     override suspend fun listAll(): List<OfflineTask> {
         val output = mutableListOf<OfflineTask>()
         val seenIds = mutableSetOf<String>()
-        var page = 0
+        val seenCursors = mutableSetOf<String>()
+        var cursor = ""
         val pageSize = 50
-        while (page < 100) {
+        repeat(200) {
             currentCoroutineContext().ensureActive()
-            val resp = http.apiPost(
-                "/nd.bizcloudcollection.s/v1/list_task",
-                buildJsonObject {
-                    put("page", page)
-                    put("pageSize", pageSize)
-                    put("status", JsonArray(listOf(0, 1, 3, 4).map { JsonPrimitive(it) }))
-                },
-            )
+            val body = buildJsonObject {
+                put("pageSize", pageSize)
+                put("status", JsonArray(ALL_STATUS_CODES.map { JsonPrimitive(it) }))
+                if (cursor.isNotEmpty()) put("cursor", cursor)
+            }
+            val resp = http.apiPost("/nd.bizcloudcollection.s/v1/list_task", body)
             val rows = GuangyaMappers.extractRows(resp)
-            var added = 0
             for (row in rows) {
                 val task = GuangyaMappers.toOfflineTask(row) ?: continue
                 if (seenIds.add(task.id)) {
                     output += task
-                    added++
                 }
             }
-            val total = JsonDeep.findLong(resp, listOf("total", "totalCount"))
-            val hasMore = rows.size >= pageSize && (total == null || (page + 1L) * pageSize < total)
-            if (!hasMore || added == 0) break
-            page++
+            val nextCursor = extractCursor(resp)
+            if (rows.isEmpty() || nextCursor.isEmpty() || !seenCursors.add(nextCursor)) {
+                return output
+            }
+            cursor = nextCursor
         }
         return output
     }
@@ -82,17 +82,69 @@ class GuangyaOfflineBackend(private val http: GuangyaHttpClient) : CloudOfflineB
         )
     }
 
-    override suspend fun abort(ids: List<String>): Unit =
-        throw ApiException("光鸭云盘协议暂不支持取消离线任务")
+    override suspend fun abort(ids: List<String>) {
+        val cleanIds = normalizeIds(ids)
+        if (cleanIds.isEmpty()) return
+        val body = buildJsonObject { put("taskIds", buildJsonArray { cleanIds.forEach { add(JsonPrimitive(it)) } }) }
+        try {
+            http.apiPost("/cloudcollection/v2/pause_task", body)
+        } catch (err: ApiException) {
+            // 光鸭云端对部分进行中任务会返回 410 / code 128（路径不允许访问）
+            if (err.code == 410 || err.code == 128) {
+                throw ApiException("光鸭云盘服务端暂不支持暂停该进行中任务", err.code)
+            }
+            throw err
+        }
+    }
 
-    override suspend fun retry(ids: List<String>): Unit =
-        throw ApiException("光鸭云盘协议暂不支持重试离线任务，请重新提交链接")
+    override suspend fun retry(ids: List<String>) {
+        val cleanIds = normalizeIds(ids)
+        if (cleanIds.isEmpty()) return
+        val body = buildJsonObject { put("taskIds", buildJsonArray { cleanIds.forEach { add(JsonPrimitive(it)) } }) }
+        postWithFallback("/cloudcollection/v2/retry_task", "/nd.bizcloudcollection.s/v2/retry_task", body)
+    }
 
-    override suspend fun remove(ids: List<String>): Unit =
-        throw ApiException("光鸭云盘协议暂不支持删除离线任务")
+    /**
+     * 仅删除离线任务记录（不传未在所有客户端一致验证的 deleteFile 参数）；
+     * 「同时删除云盘文件」统一由上层 OfflineTaskActions 调用 /nd.bizuserres.s/v1/file/delete_file 移入回收站。
+     */
+    override suspend fun remove(ids: List<String>) {
+        val cleanIds = normalizeIds(ids)
+        if (cleanIds.isEmpty()) return
+        val body = buildJsonObject { put("taskIds", buildJsonArray { cleanIds.forEach { add(JsonPrimitive(it)) } }) }
+        postWithFallback("/cloudcollection/v2/delete_task", "/nd.bizcloudcollection.s/v2/delete_task", body)
+    }
 
-    override suspend fun removeByStatus(statuses: List<Int>): Unit =
-        throw ApiException("光鸭云盘协议暂不支持清理离线任务")
+    override suspend fun removeByStatus(statuses: List<Int>) {
+        if (statuses.isEmpty()) return
+        val targetSet = statuses.toSet()
+        val ids = listAll().filter { it.status in targetSet }.map { it.id }
+        if (ids.isNotEmpty()) {
+            remove(ids)
+        }
+    }
 
     override fun clearPendingSubmit(resourceId: String): Boolean = false
+
+    private suspend fun postWithFallback(primary: String, fallback: String, body: JsonObject) {
+        try {
+            http.apiPost(primary, body)
+        } catch (err: ApiException) {
+            if (err.code == 404 || err.code == 405) {
+                http.apiPost(fallback, body)
+            } else {
+                throw err
+            }
+        }
+    }
+
+    companion object {
+        internal val ALL_STATUS_CODES = listOf(0, 1, 2, 3, 4, 5)
+
+        internal fun normalizeIds(ids: List<String>): List<String> =
+            ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+        internal fun extractCursor(resp: JsonObject): String =
+            JsonDeep.findString(resp, listOf("cursor", "nextCursor", "next_cursor")).orEmpty().trim()
+    }
 }

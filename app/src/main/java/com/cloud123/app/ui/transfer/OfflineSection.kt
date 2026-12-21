@@ -94,8 +94,8 @@ private val SwipeSecondaryActionColor = Color(0xFFE07A22)
 
 private data class PendingOfflineDelete(
     val tasks: List<OfflineTask>,
-    val deleteFiles: Boolean,
-    val isRecordSection: Boolean,
+    val initialDeleteFiles: Boolean,
+    val showDeleteFilesToggle: Boolean,
     val title: String,
     val description: String,
 )
@@ -116,6 +116,7 @@ fun OfflineList(
     providerOverride: CloudProvider? = null,
     initialOpenSwipeId: String? = null,
     initialSelectionIds: Set<String> = emptySet(),
+    initialShowBatchDeleteDialog: Boolean = false,
 ) {
     val provider = providerOverride ?: AppGraph.provider.current
     val isGuangya = provider == CloudProvider.GUANGYA
@@ -124,7 +125,25 @@ fun OfflineList(
 
     var openSwipeTaskId by remember { mutableStateOf(initialOpenSwipeId) }
     var selectedIds by remember { mutableStateOf(initialSelectionIds) }
-    var pendingDelete by remember { mutableStateOf<PendingOfflineDelete?>(null) }
+    var pendingDelete by remember {
+        mutableStateOf<PendingOfflineDelete?>(
+            if (initialShowBatchDeleteDialog && initialSelectionIds.isNotEmpty()) {
+                val initTargets = tasks.filter { it.id in initialSelectionIds }
+                if (initTargets.isNotEmpty()) {
+                    PendingOfflineDelete(
+                        tasks = initTargets,
+                        initialDeleteFiles = false,
+                        showDeleteFilesToggle = true,
+                        title = "删除选中的记录",
+                        description = "确定要删除选中的 ${initTargets.size} 个任务吗？",
+                    )
+                } else null
+            } else null,
+        )
+    }
+    var deleteFilesChecked by remember(pendingDelete) {
+        mutableStateOf(pendingDelete?.initialDeleteFiles == true)
+    }
     var showMovePicker by remember { mutableStateOf(false) }
     var localNotice by remember { mutableStateOf("") }
 
@@ -174,30 +193,36 @@ fun OfflineList(
         }
     }
 
-    val requestDelete: (List<OfflineTask>, Boolean, Boolean) -> Unit = { targetTasks, deleteFiles, isRecordSection ->
+    val requestDelete: (List<OfflineTask>, Boolean, Boolean, Boolean) -> Unit = { targetTasks, deleteFiles, isRecordSection, showToggle ->
         if (!busy && targetTasks.isNotEmpty()) {
             openSwipeTaskId = null
-            if (!deleteFiles && targetTasks.size == 1 && !targetTasks.first().active) {
+            if (!showToggle && !deleteFiles && targetTasks.size == 1 && !targetTasks.first().active) {
                 onDeleteTasks(targetTasks, false)
             } else {
                 val count = targetTasks.size
-                val noun = if (isRecordSection) "任务记录" else "任务"
+                val noun = when {
+                    showToggle && isRecordSection -> "记录"
+                    isRecordSection -> "任务记录"
+                    else -> "任务"
+                }
                 val title = when {
+                    showToggle && isRecordSection -> "删除选中的记录"
+                    showToggle -> "删除选中的任务"
                     deleteFiles && count == 1 -> "删除${noun}及文件"
                     deleteFiles -> "删除 $count 条${noun}及文件"
                     count == 1 -> "删除${noun}"
                     else -> "删除 $count 条${noun}"
                 }
-                val description = if (deleteFiles) {
-                    "将删除所选 $count 条${noun}，并尝试将唯一匹配的对应云盘文件移入回收站。" +
+                val description = when {
+                    showToggle -> "确定要删除选中的 $count 个${noun}吗？"
+                    deleteFiles -> "将删除所选 $count 条${noun}，并尝试将唯一匹配的对应云盘文件移入回收站。" +
                         "若服务端未返回文件 ID 或存在同名候选文件，将仅删除${noun}并提示结果。"
-                } else {
-                    "确认删除所选 $count 条${noun}？云盘中的对应文件不会被删除。"
+                    else -> "确认删除所选 $count 条${noun}？云盘中的对应文件不会被删除。"
                 }
                 pendingDelete = PendingOfflineDelete(
                     tasks = targetTasks,
-                    deleteFiles = deleteFiles,
-                    isRecordSection = isRecordSection,
+                    initialDeleteFiles = deleteFiles,
+                    showDeleteFilesToggle = showToggle,
                     title = title,
                     description = description,
                 )
@@ -206,6 +231,7 @@ fun OfflineList(
     }
 
     pendingDelete?.let { req ->
+        val effectiveDeleteFiles = if (req.showDeleteFilesToggle) deleteFilesChecked else req.initialDeleteFiles
         OverlayDialog(
             show = true,
             title = req.title,
@@ -215,8 +241,40 @@ fun OfflineList(
                 req.description,
                 fontSize = FontSize.sub,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.fillMaxWidth().padding(bottom = Space.md),
+                modifier = Modifier.fillMaxWidth().padding(bottom = if (req.showDeleteFilesToggle) Space.sm else Space.md),
             )
+            if (req.showDeleteFilesToggle) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radius.sm))
+                        .clickable { deleteFilesChecked = !deleteFilesChecked }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        state = ToggleableState(deleteFilesChecked),
+                        onClick = { deleteFilesChecked = !deleteFilesChecked },
+                    )
+                    Spacer(Modifier.width(Space.xs))
+                    Text(
+                        text = "同时删除云盘文件",
+                        fontSize = FontSize.callout,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                if (deleteFilesChecked) {
+                    Text(
+                        text = "仅会将唯一匹配的对应云盘文件移入回收站；若服务端未返回文件 ID 或存在同名候选，将仅删除任务记录并提示结果。",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = Space.md),
+                    )
+                } else {
+                    Spacer(Modifier.height(Space.sm))
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Space.sm),
@@ -231,15 +289,16 @@ fun OfflineList(
                     ),
                 )
                 TextButton(
-                    text = if (req.deleteFiles) "确认删除" else "删除",
+                    text = if (req.showDeleteFilesToggle) "确定" else if (effectiveDeleteFiles) "确认删除" else "删除",
                     onClick = {
+                        val chosenDeleteFiles = effectiveDeleteFiles
                         pendingDelete = null
                         selectedIds = emptySet()
-                        onDeleteTasks(req.tasks, req.deleteFiles)
+                        onDeleteTasks(req.tasks, chosenDeleteFiles)
                     },
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.textButtonColors(
-                        color = if (req.deleteFiles) MiuixTheme.colorScheme.error else SwipeSecondaryActionColor,
+                        color = if (effectiveDeleteFiles) MiuixTheme.colorScheme.error else SwipeSecondaryActionColor,
                         textColor = Color.White,
                     ),
                 )
@@ -281,7 +340,7 @@ fun OfflineList(
                 ) {
                     Text(
                         text = if (error.isBlank()) {
-                            if (isGuangya) "支持磁力、http(s) 及 .torrent · 长按多选搬运"
+                            if (isGuangya) "支持磁力、http(s) 及 .torrent · 左滑删除，长按多选"
                             else "左滑可删除，长按可多选搬运"
                         } else error.displayMessage("加载失败，请稍后重试"),
                         fontSize = FontSize.caption,
@@ -401,7 +460,7 @@ fun OfflineList(
                         OfflineSwipeRow(
                             task = task,
                             isRecordSection = false,
-                            swipeEnabled = !isGuangya && !selectionMode && !busy,
+                            swipeEnabled = !selectionMode && !busy,
                             isOpen = openSwipeTaskId == task.id,
                             selectionMode = selectionMode,
                             selected = task.id in selectedIds,
@@ -423,8 +482,8 @@ fun OfflineList(
                             },
                             onLongClick = { enterSelection(task) },
                             onRetry = { onRetry(task) },
-                            onDeleteOnly = { requestDelete(listOf(task), false, false) },
-                            onDeleteWithFiles = { requestDelete(listOf(task), true, false) },
+                            onDeleteOnly = { requestDelete(listOf(task), false, false, false) },
+                            onDeleteWithFiles = { requestDelete(listOf(task), true, false, false) },
                         )
                     }
                 }
@@ -437,11 +496,11 @@ fun OfflineList(
                         OfflineSwipeRow(
                             task = task,
                             isRecordSection = false,
-                            swipeEnabled = !isGuangya && !selectionMode && !busy,
+                            swipeEnabled = !selectionMode && !busy,
                             isOpen = openSwipeTaskId == task.id,
                             selectionMode = selectionMode,
                             selected = task.id in selectedIds,
-                            showRetry = !isGuangya && task.status == 1,
+                            showRetry = task.status == 1,
                             onOpenChange = { open ->
                                 openSwipeTaskId = if (open) task.id else openSwipeTaskId?.takeIf { it != task.id }
                             },
@@ -459,13 +518,13 @@ fun OfflineList(
                             },
                             onLongClick = { enterSelection(task) },
                             onRetry = { onRetry(task) },
-                            onDeleteOnly = { requestDelete(listOf(task), false, false) },
-                            onDeleteWithFiles = { requestDelete(listOf(task), true, false) },
+                            onDeleteOnly = { requestDelete(listOf(task), false, false, false) },
+                            onDeleteWithFiles = { requestDelete(listOf(task), true, false, false) },
                         )
                     }
                 }
                 if (done.isNotEmpty()) {
-                    val showClear = !isGuangya && !selectionMode
+                    val showClear = !selectionMode
                     item(key = "off_header_done", contentType = "header") {
                         OfflineGroupHeader("已完成 ${done.size}") {
                             if (showClear) {
@@ -488,7 +547,7 @@ fun OfflineList(
                         OfflineSwipeRow(
                             task = task,
                             isRecordSection = true,
-                            swipeEnabled = !isGuangya && !selectionMode && !busy,
+                            swipeEnabled = !selectionMode && !busy,
                             isOpen = openSwipeTaskId == task.id,
                             selectionMode = selectionMode,
                             selected = task.id in selectedIds,
@@ -510,8 +569,8 @@ fun OfflineList(
                             },
                             onLongClick = { enterSelection(task) },
                             onRetry = { onRetry(task) },
-                            onDeleteOnly = { requestDelete(listOf(task), false, true) },
-                            onDeleteWithFiles = { requestDelete(listOf(task), true, true) },
+                            onDeleteOnly = { requestDelete(listOf(task), false, true, false) },
+                            onDeleteWithFiles = { requestDelete(listOf(task), true, true, false) },
                         )
                     }
                 }
@@ -520,16 +579,9 @@ fun OfflineList(
 
         if (selectionMode) {
             val allDone = selectedTasks.isNotEmpty() && selectedTasks.all { it.success }
-            val allTop = selectedTasks.isNotEmpty() && selectedTasks.none { it.success }
-            val deleteLabel = when {
-                allDone -> "删除记录"
-                allTop -> "删除任务"
-                else -> "删除任务/记录"
-            }
             OfflineSelectionBottomBar(
-                canDelete = !isGuangya && !busy,
+                canDelete = !busy,
                 canMove = !busy,
-                deleteLabel = deleteLabel,
                 onMove = {
                     if (selectedTasks.none { it.success }) {
                         localNotice = "请先等待任务完成后再搬运云盘文件"
@@ -538,11 +590,8 @@ fun OfflineList(
                         showMovePicker = true
                     }
                 },
-                onDeleteOnly = {
-                    requestDelete(selectedTasks, false, allDone)
-                },
-                onDeleteWithFiles = {
-                    requestDelete(selectedTasks, true, allDone)
+                onDelete = {
+                    requestDelete(selectedTasks, false, allDone, true)
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -606,10 +655,8 @@ private fun OfflineSelectionHeader(
 private fun OfflineSelectionBottomBar(
     canDelete: Boolean,
     canMove: Boolean,
-    deleteLabel: String,
     onMove: () -> Unit,
-    onDeleteOnly: () -> Unit,
-    onDeleteWithFiles: () -> Unit,
+    onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.padding(horizontal = Space.md)) {
@@ -619,8 +666,8 @@ private fun OfflineSelectionBottomBar(
         ) {
             Row(
                 modifier = Modifier
-                    .width(if (canDelete) 304.dp else 132.dp)
-                    .height(62.dp)
+                    .width(220.dp)
+                    .height(60.dp)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -630,21 +677,13 @@ private fun OfflineSelectionBottomBar(
                     enabled = canMove,
                     onClick = onMove,
                 )
-                if (canDelete) {
-                    OfflineBarAction(
-                        icon = MiuixSymbols.clear,
-                        label = deleteLabel,
-                        enabled = true,
-                        onClick = onDeleteOnly,
-                    )
-                    OfflineBarAction(
-                        icon = MiuixSymbols.delete,
-                        label = "含文件删除",
-                        danger = true,
-                        enabled = true,
-                        onClick = onDeleteWithFiles,
-                    )
-                }
+                OfflineBarAction(
+                    icon = MiuixSymbols.delete,
+                    label = "删除",
+                    danger = true,
+                    enabled = canDelete,
+                    onClick = onDelete,
+                )
             }
         }
     }

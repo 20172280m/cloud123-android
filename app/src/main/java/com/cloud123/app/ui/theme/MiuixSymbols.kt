@@ -246,6 +246,44 @@ internal object MiuixSymbols {
             }
         }.build()
     }
+    val castScreen by lazy {
+        ImageVector.Builder("CastScreen", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(3f, 8.5f)
+                verticalLineTo(6.5f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 5f, 4.5f)
+                horizontalLineTo(19f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 21f, 6.5f)
+                verticalLineTo(16.5f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 19f, 18.5f)
+                horizontalLineTo(14f)
+                // Cast triangle / stand waves at bottom-left
+                moveTo(3f, 12.5f)
+                arcTo(6f, 6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 9f, 18.5f)
+                moveTo(3f, 15.5f)
+                arcTo(3f, 3f, 0f, isMoreThanHalf = false, isPositiveArc = true, 6f, 18.5f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(3f, 18.5f)
+                moveToRelative(-1.1f, 0f)
+                arcTo(1.1f, 1.1f, 0f, isMoreThanHalf = true, isPositiveArc = false, 4.1f, 18.5f)
+                arcTo(1.1f, 1.1f, 0f, isMoreThanHalf = true, isPositiveArc = false, 1.9f, 18.5f)
+                close()
+            }
+        }.build()
+    }
+    val aspectRatioCircle by lazy {
+        ImageVector.Builder("AspectRatioCircle", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 3f)
+                arcTo(9f, 9f, 0f, isMoreThanHalf = true, isPositiveArc = true, 11.99f, 3f)
+                close()
+                moveTo(8.5f, 8.5f); lineTo(15.5f, 15.5f)
+                moveTo(8.5f, 12f); verticalLineTo(8.5f); horizontalLineTo(12f)
+                moveTo(15.5f, 12f); verticalLineTo(15.5f); horizontalLineTo(12f)
+            }
+        }.build()
+    }
     val collapseDiagonal by lazy {
         ImageVector.Builder("CollapseDiagonal", 24.dp, 24.dp, 24f, 24f).apply {
             path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {

@@ -28,6 +28,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Rational
 import android.view.View
 import android.util.TypedValue
@@ -37,6 +38,9 @@ import androidx.core.util.Consumer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -69,7 +74,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +92,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cloud123.app.core.OnlineSubtitlePrefs
 import com.cloud123.app.core.OrganizePrefs
 import com.cloud123.app.data.CachedOnlineSubtitle
+import com.cloud123.app.data.DlnaCaster
+import com.cloud123.app.data.DlnaDevice
 import com.cloud123.app.data.ExtractedSubtitleEntry
 import com.cloud123.app.data.OnlineSubtitleCache
 import com.cloud123.app.data.OnlineSubtitleCandidate
@@ -249,6 +259,19 @@ private fun PlayerRuntime(
     var playMode by remember { mutableStateOf(PlayerSettings.playMode) }
     var fillMode by remember { mutableStateOf(PlayerSettings.fillMode) }
     var aspectRatio by remember { mutableStateOf(PlayerSettings.aspectRatio) }
+    var manualZoomEnabled by remember { mutableStateOf(false) }
+    var manualScale by remember(fileIdentity) { mutableFloatStateOf(1f) }
+    var manualOffsetX by remember(fileIdentity) { mutableFloatStateOf(0f) }
+    var manualOffsetY by remember(fileIdentity) { mutableFloatStateOf(0f) }
+    var castState by remember { mutableStateOf(CastPanelState()) }
+    var castScanJob by remember { mutableStateOf<Job?>(null) }
+    var castPollJob by remember { mutableStateOf<Job?>(null) }
+    DisposableEffect(fileIdentity) {
+        onDispose {
+            castScanJob?.cancel()
+            castPollJob?.cancel()
+        }
+    }
     var hwdec by remember { mutableStateOf(PlayerSettings.hwdec) }
     var ffmpegAudioPrefer by remember { mutableStateOf(PlayerSettings.ffmpegAudioPrefer) }
     var stereoDownmix by remember { mutableStateOf(PlayerSettings.stereoDownmix) }
@@ -778,10 +801,47 @@ private fun PlayerRuntime(
         if (hud.kind == "speed") hud = HudState()
     }
 
+    fun startCastScan() {
+        castScanJob?.cancel()
+        castState = castState.copy(scanning = true, error = "")
+        castScanJob = scope.launch {
+            runCatching { DlnaCaster.discoverDevices(context) }
+                .onSuccess { list ->
+                    castState = castState.copy(scanning = false, devices = list)
+                }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    castState = castState.copy(
+                        scanning = false,
+                        error = err.message ?: "搜索局域网设备失败",
+                    )
+                }
+        }
+    }
+
+    fun startCastPolling(device: DlnaDevice) {
+        castPollJob?.cancel()
+        castPollJob = scope.launch {
+            while (isActive && castState.activeDevice?.controlUrl == device.controlUrl) {
+                runCatching { DlnaCaster.getPositionInfo(device) }
+                    .onSuccess { pos ->
+                        castState = castState.copy(
+                            positionMs = pos.positionMs,
+                            durationMs = if (pos.durationMs > 0L) pos.durationMs else ui.durationMs,
+                        )
+                    }
+                delay(2000L)
+            }
+        }
+    }
+
     fun openMenu(target: PlayerMenu) {
         if (target == PlayerMenu.EPISODES && !hasEpisodes(episodes)) return
         menu = target
         controlsVisible = true
+        if (target == PlayerMenu.CAST && castState.activeDevice == null && !castState.scanning) {
+            startCastScan()
+        }
     }
 
     fun closeMenu() {
@@ -1175,7 +1235,21 @@ private fun PlayerRuntime(
                 Typeface.DEFAULT,
             )
         }
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .then(
+                    if (!audioOnly && manualZoomEnabled && !isInPipMode) {
+                        Modifier.graphicsLayer {
+                            scaleX = manualScale
+                            scaleY = manualScale
+                            translationX = manualOffsetX
+                            translationY = manualOffsetY
+                        }
+                    } else Modifier,
+                ),
+        ) {
             if (audioOnly) {
                 AudioArtwork(file.name)
             } else key(file.id) {
@@ -1200,13 +1274,34 @@ private fun PlayerRuntime(
                         setBottomPaddingFraction(0.03f + (subtitlePosition.coerceIn(0, 100) / 100f) * 0.62f)
                         setStyle(captionStyle)
                     }
-                    view.resizeMode = when (fillMode) {
-                        FillMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        FillMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        FillMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    val contentFrame = view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+                        ?: (view.getChildAt(0) as? AspectRatioFrameLayout)
+                    val liveSize = view.player?.videoSize
+                    val w = liveSize?.width?.takeIf { it > 0 } ?: ui.videoWidth
+                    val h = liveSize?.height?.takeIf { it > 0 } ?: ui.videoHeight
+                    val par = liveSize?.pixelWidthHeightRatio?.takeIf { it > 0f } ?: ui.videoPixelWidthHeightRatio
+                    val rot = if (liveSize != null && liveSize.width > 0) liveSize.unappliedRotationDegrees else ui.videoRotationDegrees
+                    val naturalRatio = computeNaturalAspectRatio(w, h, par, rot)
+                    val viewport = resolveVideoViewport(fillMode, aspectRatio, naturalRatio)
+                    val targetResizeMode = when (viewport.resizeKind) {
+                        VideoResizeKind.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        VideoResizeKind.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        VideoResizeKind.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                     }
-                    val ratio = aspectRatioOf(aspectRatio)
-                    (view.getChildAt(0) as? AspectRatioFrameLayout)?.setAspectRatio(ratio)
+                    val prevSpec = contentFrame?.tag as? Pair<*, *>
+                    val nextSpec = targetResizeMode to viewport.frameAspectRatio
+                    if (prevSpec != nextSpec) {
+                        view.resizeMode = targetResizeMode
+                        contentFrame?.setResizeMode(targetResizeMode)
+                        if (viewport.frameAspectRatio > 0f) {
+                            contentFrame?.setAspectRatio(viewport.frameAspectRatio)
+                        }
+                        contentFrame?.tag = nextSpec
+                        contentFrame?.requestLayout()
+                        view.videoSurfaceView?.requestLayout()
+                        view.requestLayout()
+                        view.invalidate()
+                    }
                 },
                 onRelease = { view ->
                     view.player = null
@@ -1229,6 +1324,37 @@ private fun PlayerRuntime(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (!audioOnly && manualZoomEnabled && !locked && !ui.completed && !isInPipMode) {
+                        Modifier.pointerInput(manualZoomEnabled, panAreaWidth, panAreaHeight) {
+                            awaitEachGesture {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val pressedCount = event.changes.count { it.pressed }
+                                    if (pressedCount == 0) break
+                                    if (pressedCount >= 2 || manualScale > 1.01f) {
+                                        val zoomChange = event.calculateZoom()
+                                        val panChange = event.calculatePan()
+                                        if (zoomChange != 1f || panChange.x != 0f || panChange.y != 0f) {
+                                            val nextScale = (manualScale * zoomChange).coerceIn(1f, 4f)
+                                            manualScale = nextScale
+                                            if (nextScale <= 1.01f) {
+                                                manualOffsetX = 0f
+                                                manualOffsetY = 0f
+                                            } else {
+                                                val maxX = (panAreaWidth * (nextScale - 1f)) / 2f
+                                                val maxY = (panAreaHeight * (nextScale - 1f)) / 2f
+                                                manualOffsetX = (manualOffsetX + panChange.x).coerceIn(-maxX, maxX)
+                                                manualOffsetY = (manualOffsetY + panChange.y).coerceIn(-maxY, maxY)
+                                            }
+                                            event.changes.forEach { if (it.pressed) it.consume() }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else Modifier,
+                )
                 .playerGestures(
                     gestureKey = ui,
                     onTap = { x, y -> onTapAt(x, y) },
@@ -1383,11 +1509,14 @@ private fun PlayerRuntime(
                     sourceLabel = sourceLabel,
                     hasEpisodes = hasEpisodes(episodes),
                     fillMode = fillMode,
+                    castActive = castState.activeDevice != null,
                     showActions = true,
                     onOpenMenu = { openMenu(it) },
                     onToggleFill = toggleFillModeAction,
                     onRotate = { toggleFullscreen() },
                     onPip = { enterPip() },
+                    onCast = { openMenu(PlayerMenu.CAST) },
+                    onScaleMenu = { openMenu(PlayerMenu.SCALE) },
                 )
             }
 
@@ -1558,6 +1687,7 @@ private fun PlayerRuntime(
                     audioBoost = audioBoost,
                     fillMode = fillMode,
                     aspectRatio = aspectRatio,
+                    manualZoomEnabled = manualZoomEnabled,
                     playMode = playMode,
                     sleepMinutes = sleepMinutes,
                     endAfterEpisode = sleepEndAfterEpisode,
@@ -1901,10 +2031,149 @@ private fun PlayerRuntime(
                         aspectRatio = ""
                         PlayerSettings.aspectRatio = ""
                     }
+                    manualScale = 1f
+                    manualOffsetX = 0f
+                    manualOffsetY = 0f
                 },
                 onAspectRatio = { ratio ->
                     aspectRatio = ratio
                     PlayerSettings.aspectRatio = ratio
+                    manualScale = 1f
+                    manualOffsetX = 0f
+                    manualOffsetY = 0f
+                },
+                onToggleManualZoom = {
+                    val next = !manualZoomEnabled
+                    manualZoomEnabled = next
+                    if (!next) {
+                        manualScale = 1f
+                        manualOffsetX = 0f
+                        manualOffsetY = 0f
+                    }
+                    showNotice(if (next) "已启用手动双指缩放" else "已禁用手动缩放")
+                },
+                onSelectScalePreset = { preset ->
+                    fillMode = preset.fillMode
+                    aspectRatio = preset.aspectRatio
+                    PlayerSettings.fillMode = preset.fillMode
+                    PlayerSettings.aspectRatio = preset.aspectRatio
+                    manualScale = 1f
+                    manualOffsetX = 0f
+                    manualOffsetY = 0f
+                    showNotice("画面：${preset.label}")
+                },
+                castState = castState,
+                onCastRefresh = { startCastScan() },
+                onCastDevice = { device ->
+                    val playUrl = source?.url.orEmpty()
+                    if (playUrl.isBlank()) {
+                        castState = castState.copy(error = "当前播放地址尚未就绪，请稍后重试")
+                    } else {
+                        castState = castState.copy(busy = true, error = "")
+                        scope.launch {
+                            runCatching {
+                                val mime = DlnaCaster.guessVideoMime(file.name, playUrl)
+                                DlnaCaster.castMedia(device, playUrl, mediaDisplayTitle, mime)
+                            }.onSuccess {
+                                player?.pause()
+                                castState = castState.copy(
+                                    busy = false,
+                                    activeDevice = device,
+                                    playing = true,
+                                    positionMs = ui.positionMs,
+                                    durationMs = ui.durationMs,
+                                    error = "",
+                                )
+                                startCastPolling(device)
+                                showNotice("已投屏至「${device.name}」")
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                castState = castState.copy(
+                                    busy = false,
+                                    error = err.message ?: "投屏失败，请重试",
+                                )
+                            }
+                        }
+                    }
+                },
+                onCastTogglePlay = {
+                    val active = castState.activeDevice ?: return@PlayerMenuOverlay
+                    val nextPlay = !castState.playing
+                    castState = castState.copy(busy = true, error = "")
+                    scope.launch {
+                        runCatching {
+                            if (nextPlay) DlnaCaster.play(active) else DlnaCaster.pause(active)
+                        }.onSuccess {
+                            castState = castState.copy(busy = false, playing = nextPlay)
+                        }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            castState = castState.copy(busy = false, error = err.message ?: "控制失败")
+                        }
+                    }
+                },
+                onCastSeekBy = { deltaMs ->
+                    val active = castState.activeDevice ?: return@PlayerMenuOverlay
+                    val maxDur = castState.durationMs.takeIf { it > 0L } ?: ui.durationMs
+                    val target = (castState.positionMs + deltaMs).coerceIn(0L, if (maxDur > 0L) maxDur else Long.MAX_VALUE)
+                    castState = castState.copy(busy = true, error = "")
+                    scope.launch {
+                        runCatching { DlnaCaster.seek(active, target) }
+                            .onSuccess {
+                                castState = castState.copy(busy = false, positionMs = target)
+                            }
+                            .onFailure { err ->
+                                if (err is CancellationException) throw err
+                                castState = castState.copy(busy = false, error = err.message ?: "跳转失败")
+                            }
+                    }
+                },
+                onCastStop = {
+                    val active = castState.activeDevice ?: return@PlayerMenuOverlay
+                    val resumeMs = castState.positionMs
+                    castPollJob?.cancel()
+                    castState = castState.copy(busy = true, error = "")
+                    scope.launch {
+                        runCatching { DlnaCaster.stop(active) }
+                        castState = castState.copy(
+                            busy = false,
+                            activeDevice = null,
+                            playing = false,
+                            positionMs = 0L,
+                            durationMs = 0L,
+                            error = "",
+                        )
+                        if (resumeMs > 0L) player?.seekTo(resumeMs)
+                        player?.play()
+                        showNotice("已退出投屏")
+                    }
+                },
+                onOpenSystemCast = {
+                    closeMenu()
+                    val opened = listOf(
+                        Intent(Settings.ACTION_CAST_SETTINGS),
+                        Intent("android.settings.WIFI_DISPLAY_SETTINGS"),
+                    ).any { intent ->
+                        runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                    }
+                    if (!opened) showNotice("当前系统不支持快捷打开无线投屏，请在系统设置中开启")
+                },
+                onOpenExternalPlayer = {
+                    val playUrl = source?.url.orEmpty()
+                    if (playUrl.isBlank()) {
+                        showNotice("当前播放地址尚未就绪")
+                    } else {
+                        closeMenu()
+                        player?.pause()
+                        val mime = DlnaCaster.guessVideoMime(file.name, playUrl)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(Uri.parse(playUrl), mime)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(intent, "选择外部播放器"))
+                        }.onFailure {
+                            showNotice("未找到可用的外部播放器")
+                        }
+                    }
                 },
                 onPlayMode = { mode ->
                     playMode = mode
@@ -2258,6 +2527,8 @@ private fun buildPlayer(
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             ui.videoWidth = videoSize.width
             ui.videoHeight = videoSize.height
+            ui.videoPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio.takeIf { it > 0f } ?: 1f
+            ui.videoRotationDegrees = videoSize.unappliedRotationDegrees
             onVideoSize(videoSize.width, videoSize.height)
         }
 
@@ -2841,16 +3112,6 @@ private fun codecLabel(codecs: String): String {
         value.startsWith("flac") -> "FLAC"
         else -> codecs.substringBefore('.').uppercase(Locale.ROOT).take(8)
     }
-}
-
-private fun aspectRatioOf(value: String): Float {
-    if (value.isEmpty()) return 0f
-    val parts = value.split(":")
-    if (parts.size != 2) return 0f
-    val left = parts[0].toFloatOrNull() ?: return 0f
-    val right = parts[1].toFloatOrNull() ?: return 0f
-    if (left <= 0 || right <= 0) return 0f
-    return left / right
 }
 
 private fun Context.findPlayerActivity(): Activity? {

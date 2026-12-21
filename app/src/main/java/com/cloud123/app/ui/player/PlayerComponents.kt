@@ -118,7 +118,7 @@ fun AudioArtwork(fileName: String) {
 private val HudPillFill = Color(0xA61C1D22)
 private val HudPillBorder = Color.White.copy(alpha = 0.14f)
 
-/** 顶部控制区：状态信息行 + 圆形关闭与标题 + 右上胶囊功能栏（旋转 / 画中画 / 铺满 / 片头片尾 / 设置 / 播放信息）。 */
+/** 顶部控制区：状态信息行 + 左侧（关闭 / 投屏 / 画面比例 / 旋转）+ 标题 + 右上功能栏（画中画 / 片头片尾 / 设置 / 播放信息）。 */
 @Composable
 fun PlayerTopBar(
     title: String,
@@ -133,102 +133,172 @@ fun PlayerTopBar(
     sourceLabel: String = "",
     hasEpisodes: Boolean = false,
     fillMode: FillMode = FillMode.FIT,
+    castActive: Boolean = false,
     showActions: Boolean = onToggle != null,
     onOpenMenu: (PlayerMenu) -> Unit = {},
     onToggleFill: () -> Unit = {},
     onRotate: () -> Unit = {},
     onPip: () -> Unit = {},
+    onCast: () -> Unit = { onOpenMenu(PlayerMenu.CAST) },
+    onScaleMenu: () -> Unit = { onOpenMenu(PlayerMenu.SCALE) },
 ) {
     val showSourceFallback = title.isBlank() && sourceLabel.isNotBlank()
     val effectiveTitle = if (title.isNotBlank()) title else if (showSourceFallback) sourceLabel else ""
-    Column(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .background(Brush.verticalGradient(listOf(MediaScrim.copy(alpha = 0.86f), Color.Transparent)))
             .statusBarsPadding()
             .padding(horizontal = Space.md, vertical = Space.xs),
     ) {
-        if (clockText.isNotEmpty() || bandwidth > 0 || batteryPercent >= 0) {
+        val compact = maxWidth < 520.dp
+        val leftBtnSize = if (compact) 36.dp else 40.dp
+        val leftIconSize = if (compact) 18.dp else 20.dp
+        Column(Modifier.fillMaxWidth()) {
+            if (clockText.isNotEmpty() || bandwidth > 0 || batteryPercent >= 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.xs, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (clockText.isNotEmpty()) {
+                        Text(clockText, color = MediaText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (bandwidth > 0) {
+                        Text(
+                            formatSpeed(bandwidth),
+                            color = MediaText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(end = Space.xs),
+                        )
+                    }
+                    if (batteryPercent >= 0) {
+                        PlayerBatteryGlyph(percent = batteryPercent, charging = batteryCharging)
+                        Text(
+                            text = "$batteryPercent%",
+                            color = MediaText,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 5.dp),
+                        )
+                    }
+                }
+            }
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.xs, vertical = 3.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (clockText.isNotEmpty()) {
-                    Text(clockText, color = MediaText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                HudCircleButton(
+                    icon = MiuixSymbols.close1,
+                    label = "关闭",
+                    size = leftBtnSize,
+                    iconSize = leftIconSize,
+                    onClick = onClose,
+                )
+                if (showActions) {
+                    Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
+                    Row(
+                        modifier = Modifier
+                            .height(leftBtnSize)
+                            .clip(CircleShape)
+                            .background(HudPillFill)
+                            .border(0.8.dp, HudPillBorder, CircleShape)
+                            .padding(horizontal = if (compact) 3.dp else 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 2.dp),
+                    ) {
+                        TopActionIcon(
+                            icon = MiuixSymbols.castScreen,
+                            label = if (castActive) "投屏中" else "投屏",
+                            tint = if (castActive) Color(0xFF4C9BFF) else MediaText,
+                            size = if (compact) 32.dp else 36.dp,
+                            iconSize = leftIconSize,
+                            onClick = onCast,
+                        )
+                        TopActionIcon(
+                            icon = MiuixSymbols.aspectRatioCircle,
+                            label = "画面比例",
+                            size = if (compact) 32.dp else 36.dp,
+                            iconSize = leftIconSize,
+                            onClick = onScaleMenu,
+                        )
+                        TopActionIcon(
+                            icon = MiuixSymbols.rotateScreen,
+                            label = "旋转屏幕",
+                            size = if (compact) 32.dp else 36.dp,
+                            iconSize = leftIconSize,
+                            onClick = onRotate,
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
-                if (bandwidth > 0) {
-                    Text(
-                        formatSpeed(bandwidth),
-                        color = MediaText,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(end = Space.xs),
-                    )
-                }
-                if (batteryPercent >= 0) {
-                    PlayerBatteryGlyph(percent = batteryPercent, charging = batteryCharging)
-                    Text(
-                        text = "$batteryPercent%",
-                        color = MediaText,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(start = 5.dp),
-                    )
-                }
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HudCircleButton(
-                icon = MiuixSymbols.close1,
-                label = "关闭",
-                size = 42.dp,
-                iconSize = 20.dp,
-                onClick = onClose,
-            )
-            Spacer(Modifier.width(12.dp))
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .then(if (onToggle != null) Modifier.clickable { onToggle() } else Modifier)
-                    .padding(end = Space.sm),
-            ) {
-                if (effectiveTitle.isNotBlank()) {
-                    Text(
-                        text = effectiveTitle,
-                        color = MediaText,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (showActions) {
-                Row(
+                Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
+                Box(
                     modifier = Modifier
-                        .height(42.dp)
-                        .clip(CircleShape)
-                        .background(HudPillFill)
-                        .border(0.8.dp, HudPillBorder, CircleShape)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        .weight(1f)
+                        .then(if (onToggle != null) Modifier.clickable { onToggle() } else Modifier)
+                        .padding(end = if (compact) 4.dp else Space.sm),
                 ) {
-                    TopActionIcon(MiuixSymbols.rotateScreen, "旋转屏幕", onRotate)
-                    TopActionIcon(MiuixSymbols.pictureInPicture, "画中画", onPip)
-                    TopActionIcon(
-                        icon = if (fillMode == FillMode.FIT) MiuixSymbols.expandDiagonal else MiuixSymbols.collapseDiagonal,
-                        label = if (fillMode == FillMode.FIT) "铺满全屏" else "适应画面",
-                        onClick = onToggleFill,
-                    )
-                    TopActionIcon(MiuixSymbols.skipBoltCircle, "片头片尾") { onOpenMenu(PlayerMenu.INTRO_OUTRO_QUICK) }
-                    TopActionIcon(MiuixSymbols.settings, "播放设置") { onOpenMenu(PlayerMenu.SETTINGS) }
-                    TopActionIcon(MiuixSymbols.info, "播放信息") { onOpenMenu(PlayerMenu.MEDIA_INFO) }
+                    if (!compact && effectiveTitle.isNotBlank()) {
+                        Text(
+                            text = effectiveTitle,
+                            color = MediaText,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
+                if (showActions) {
+                    Row(
+                        modifier = Modifier
+                            .height(leftBtnSize)
+                            .clip(CircleShape)
+                            .background(HudPillFill)
+                            .border(0.8.dp, HudPillBorder, CircleShape)
+                            .padding(horizontal = if (compact) 3.dp else 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 2.dp),
+                    ) {
+                        TopActionIcon(
+                            icon = MiuixSymbols.pictureInPicture,
+                            label = "画中画",
+                            size = if (compact) 32.dp else 36.dp,
+                            iconSize = leftIconSize,
+                            onClick = onPip,
+                        )
+                        TopActionIcon(
+                            icon = MiuixSymbols.skipBoltCircle,
+                            label = "片头片尾",
+                            size = if (compact) 32.dp else 36.dp,
+                            iconSize = leftIconSize,
+                        ) { onOpenMenu(PlayerMenu.INTRO_OUTRO_QUICK) }
+                        TopActionIcon(
+                            icon = MiuixSymbols.settings,
+                            label = "播放设置",
+                            size = if (compact) 32.dp else 36.dp,
+                            iconSize = leftIconSize,
+                        ) { onOpenMenu(PlayerMenu.SETTINGS) }
+                        TopActionIcon(
+                            icon = MiuixSymbols.info,
+                            label = "播放信息",
+                            size = if (compact) 32.dp else 36.dp,
+                            iconSize = leftIconSize,
+                        ) { onOpenMenu(PlayerMenu.MEDIA_INFO) }
+                    }
+                }
+            }
+            if (compact && effectiveTitle.isNotBlank()) {
+                Text(
+                    text = effectiveTitle,
+                    color = MediaText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp),
+                )
             }
         }
     }
@@ -257,9 +327,16 @@ private fun HudCircleButton(
 }
 
 @Composable
-private fun TopActionIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(38.dp)) {
-        Icon(icon, label, Modifier.size(20.dp), tint = MediaText)
+private fun TopActionIcon(
+    icon: ImageVector,
+    label: String,
+    tint: Color = MediaText,
+    size: androidx.compose.ui.unit.Dp = 38.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
+    onClick: () -> Unit,
+) {
+    IconButton(onClick = onClick, modifier = Modifier.size(size), minWidth = 0.dp) {
+        Icon(icon, label, Modifier.size(iconSize), tint = tint)
     }
 }
 

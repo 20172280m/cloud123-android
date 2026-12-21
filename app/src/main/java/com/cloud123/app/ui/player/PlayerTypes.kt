@@ -17,6 +17,7 @@ enum class PlayerMenu {
     EPISODES,
     DECODE,
     SCALE,
+    CAST,
     PLAY_MODE,
     SLEEP,
     INTRO_OUTRO_QUICK,
@@ -74,6 +75,8 @@ class PlayerUi {
     var speed by mutableStateOf(1f)
     var videoWidth by mutableStateOf(0)
     var videoHeight by mutableStateOf(0)
+    var videoPixelWidthHeightRatio by mutableStateOf(1f)
+    var videoRotationDegrees by mutableStateOf(0)
     var bitrateKbps by mutableStateOf(0)
     var frameRate by mutableStateOf(0f)
     var videoCodec by mutableStateOf("")
@@ -109,6 +112,8 @@ class PlayerUi {
         speed = 1f
         videoWidth = 0
         videoHeight = 0
+        videoPixelWidthHeightRatio = 1f
+        videoRotationDegrees = 0
         bitrateKbps = 0
         frameRate = 0f
         videoCodec = ""
@@ -485,5 +490,82 @@ internal fun decoderDisplayLabel(decoderName: String, hwdec: Boolean): String {
         decoderName.isNotBlank() -> "硬件解码 ($decoderName)"
         hwdec -> "硬件解码"
         else -> "FFmpeg 软解"
+    }
+}
+
+internal enum class VideoResizeKind { FIT, ZOOM, FILL }
+
+data class VideoScalePreset(
+    val id: String,
+    val label: String,
+    val fillMode: com.cloud123.app.core.FillMode,
+    val aspectRatio: String,
+)
+
+internal val VIDEO_SCALE_PRESETS: List<VideoScalePreset> = listOf(
+    VideoScalePreset("fit", "适应屏幕", com.cloud123.app.core.FillMode.FIT, ""),
+    VideoScalePreset("crop", "裁剪全屏", com.cloud123.app.core.FillMode.CROP, ""),
+    VideoScalePreset("stretch", "拉伸全屏", com.cloud123.app.core.FillMode.STRETCH, ""),
+    VideoScalePreset("4:3", "4:3", com.cloud123.app.core.FillMode.FIT, "4:3"),
+    VideoScalePreset("5:4", "5:4", com.cloud123.app.core.FillMode.FIT, "5:4"),
+    VideoScalePreset("16:9", "16:9", com.cloud123.app.core.FillMode.FIT, "16:9"),
+    VideoScalePreset("16:10", "16:10", com.cloud123.app.core.FillMode.FIT, "16:10"),
+)
+
+internal data class VideoViewportSpec(
+    val resizeKind: VideoResizeKind,
+    val frameAspectRatio: Float,
+)
+
+internal fun aspectRatioOf(value: String): Float {
+    if (value.isEmpty()) return 0f
+    val parts = value.split(":")
+    if (parts.size != 2) return 0f
+    val left = parts[0].toFloatOrNull() ?: return 0f
+    val right = parts[1].toFloatOrNull() ?: return 0f
+    if (left <= 0f || right <= 0f) return 0f
+    return left / right
+}
+
+internal fun computeNaturalAspectRatio(
+    width: Int,
+    height: Int,
+    pixelWidthHeightRatio: Float = 1f,
+    unappliedRotationDegrees: Int = 0,
+): Float {
+    if (width <= 0 || height <= 0) return 0f
+    val par = if (pixelWidthHeightRatio > 0f && pixelWidthHeightRatio.isFinite()) pixelWidthHeightRatio else 1f
+    val normalizedRotation = ((unappliedRotationDegrees % 360) + 360) % 360
+    return if (normalizedRotation == 90 || normalizedRotation == 270) {
+        height.toFloat() / (width.toFloat() * par)
+    } else {
+        (width.toFloat() * par) / height.toFloat()
+    }
+}
+
+internal fun resolveVideoViewport(
+    fillMode: com.cloud123.app.core.FillMode,
+    aspectRatio: String,
+    naturalRatio: Float,
+): VideoViewportSpec {
+    val locked = aspectRatioOf(aspectRatio)
+    if (locked > 0f) {
+        return VideoViewportSpec(VideoResizeKind.FIT, locked)
+    }
+    val resizeKind = when (fillMode) {
+        com.cloud123.app.core.FillMode.FIT -> VideoResizeKind.FIT
+        com.cloud123.app.core.FillMode.CROP -> VideoResizeKind.ZOOM
+        com.cloud123.app.core.FillMode.STRETCH -> VideoResizeKind.FILL
+    }
+    val restoredRatio = if (naturalRatio > 0f && naturalRatio.isFinite()) naturalRatio else 0f
+    return VideoViewportSpec(resizeKind, restoredRatio)
+}
+
+internal fun currentScalePresetLabel(fillMode: com.cloud123.app.core.FillMode, aspectRatio: String): String {
+    if (aspectRatio.isNotEmpty()) return aspectRatio
+    return when (fillMode) {
+        com.cloud123.app.core.FillMode.FIT -> "适应屏幕"
+        com.cloud123.app.core.FillMode.CROP -> "裁剪全屏"
+        com.cloud123.app.core.FillMode.STRETCH -> "拉伸全屏"
     }
 }

@@ -91,6 +91,12 @@ class GuangyaIntegrationTest {
 
     @Test
     fun offlineMapperHandlesStatusesAndResolvedMagnet() {
+        val waiting = GuangyaMappers.toOfflineTask(
+            json.parseToJsonElement("""{"taskId":"t0","fileName":"Queued.iso","totalSize":1000,"status":0}""") as JsonObject,
+        )!!
+        assertEquals(4, waiting.status)
+        assertTrue(waiting.active)
+
         val running = GuangyaMappers.toOfflineTask(
             json.parseToJsonElement(
                 """{"taskId":"t1","fileName":"Linux.iso","fileSize":1000,"downloadedSize":250,"progress":0.25,"status":1,"speed":1024}""",
@@ -101,16 +107,38 @@ class GuangyaIntegrationTest {
         assertEquals(1024L, running.speed)
 
         val done = GuangyaMappers.toOfflineTask(
-            json.parseToJsonElement("""{"id":"t2","name":"Done.mkv","size":500,"status":3}""") as JsonObject,
+            json.parseToJsonElement("""{"taskId":"t2","fileName":"Done.mkv","totalSize":500,"status":2,"fileId":"f-99"}""") as JsonObject,
         )!!
         assertEquals(2, done.status)
+        assertTrue(done.success)
         assertEquals(100, done.progress)
+        assertEquals(500L, done.downloaded)
+        assertEquals("f-99", done.fileId)
+
+        val partialDone = GuangyaMappers.toOfflineTask(
+            json.parseToJsonElement("""{"taskId":"t5","fileName":"Part.mkv","totalSize":800,"status":5}""") as JsonObject,
+        )!!
+        assertEquals(2, partialDone.status)
+        assertTrue(partialDone.success)
 
         val failed = GuangyaMappers.toOfflineTask(
-            json.parseToJsonElement("""{"id":"t3","name":"Bad","status":4,"failReason":"超时"}""") as JsonObject,
+            json.parseToJsonElement("""{"id":"t3","name":"Bad","status":3,"failReason":"超时"}""") as JsonObject,
         )!!
         assertEquals(1, failed.status)
         assertEquals("超时", failed.failReason)
+
+        val canceled = GuangyaMappers.toOfflineTask(
+            json.parseToJsonElement("""{"id":"t4","name":"Canceled","status":4}""") as JsonObject,
+        )!!
+        assertEquals(1, canceled.status)
+        assertEquals("任务已取消", canceled.failReason)
+
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), GuangyaOfflineBackend.ALL_STATUS_CODES)
+        assertEquals(
+            "next-cur",
+            GuangyaOfflineBackend.extractCursor(json.parseToJsonElement("""{"data":{"cursor":"next-cur"}}""") as JsonObject),
+        )
+        assertEquals(listOf("t1", "t2"), GuangyaOfflineBackend.normalizeIds(listOf(" t1 ", "", "t1", "t2")))
 
         val resolved = GuangyaMappers.toResolvedOffline(
             "magnet:?xt=urn:btih:1234&dn=Ubuntu%20LTS",

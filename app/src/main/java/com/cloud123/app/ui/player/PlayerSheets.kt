@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -53,6 +54,7 @@ import com.cloud123.app.core.FillMode
 import com.cloud123.app.core.PlayMode
 import com.cloud123.app.core.PlayerLanguage
 import com.cloud123.app.core.PlayerSettings
+import com.cloud123.app.data.DlnaDevice
 import com.cloud123.app.data.ExtractedSubtitleEntry
 import com.cloud123.app.data.OnlineSubtitleCandidate
 import com.cloud123.app.data.PlaybackRecord
@@ -75,6 +77,7 @@ data class PlayerSettingsSnapshot(
     val audioBoost: Int = 100,
     val fillMode: FillMode = FillMode.FIT,
     val aspectRatio: String = "",
+    val manualZoomEnabled: Boolean = false,
     val playMode: PlayMode = PlayMode.SEQUENCE,
     val sleepMinutes: Int = 0,
     val endAfterEpisode: Boolean = false,
@@ -103,6 +106,18 @@ data class PlayerSettingsSnapshot(
     val fileName: String = "",
     val fileSize: Long = 0L,
     val mediaOverview: String = "",
+)
+
+/** 局域网投屏弹窗状态。 */
+data class CastPanelState(
+    val scanning: Boolean = false,
+    val devices: List<DlnaDevice> = emptyList(),
+    val activeDevice: DlnaDevice? = null,
+    val playing: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val busy: Boolean = false,
+    val error: String = "",
 )
 
 private val PopoverSurface = Color(0xF8F7F8FA)
@@ -171,6 +186,19 @@ fun PlayerMenuOverlay(
     onHwdec: (Boolean) -> Unit,
     onFillMode: (FillMode) -> Unit,
     onAspectRatio: (String) -> Unit,
+    onToggleManualZoom: () -> Unit = {},
+    onSelectScalePreset: (VideoScalePreset) -> Unit = { preset ->
+        onFillMode(preset.fillMode)
+        if (preset.aspectRatio.isNotEmpty()) onAspectRatio(preset.aspectRatio)
+    },
+    castState: CastPanelState = CastPanelState(),
+    onCastRefresh: () -> Unit = {},
+    onCastDevice: (DlnaDevice) -> Unit = {},
+    onCastTogglePlay: () -> Unit = {},
+    onCastSeekBy: (Long) -> Unit = {},
+    onCastStop: () -> Unit = {},
+    onOpenSystemCast: () -> Unit = {},
+    onOpenExternalPlayer: () -> Unit = {},
     onPlayMode: (PlayMode) -> Unit,
     onSleepMinutes: (Int) -> Unit,
     onSleepAfterEpisode: () -> Unit,
@@ -289,11 +317,23 @@ fun PlayerMenuOverlay(
         PlayerMenu.SCALE -> ScaleCornerOverlay(
             fillMode = settings.fillMode,
             aspectRatio = settings.aspectRatio,
-            progressAlways = settings.progressAlways,
-            onFillMode = onFillMode,
-            onAspectRatio = onAspectRatio,
-            onToggleProgress = onToggleProgress,
-            onBack = { onOpenMenu(PlayerMenu.SETTINGS) },
+            manualZoomEnabled = settings.manualZoomEnabled,
+            onToggleManualZoom = onToggleManualZoom,
+            onSelectPreset = { preset ->
+                onSelectScalePreset(preset)
+                onClose()
+            },
+            onClose = onClose,
+        )
+        PlayerMenu.CAST -> CastCornerOverlay(
+            state = castState,
+            onRefresh = onCastRefresh,
+            onCastDevice = onCastDevice,
+            onTogglePlay = onCastTogglePlay,
+            onSeekBy = onCastSeekBy,
+            onStop = onCastStop,
+            onOpenSystemCast = onOpenSystemCast,
+            onOpenExternalPlayer = onOpenExternalPlayer,
             onClose = onClose,
         )
         PlayerMenu.PLAY_MODE -> CornerSubMenuScaffold("播放模式", onBack = { onOpenMenu(PlayerMenu.SETTINGS) }, onClose = onClose) { accent ->
@@ -1199,58 +1239,367 @@ private fun SettingsHubCornerOverlay(
 private fun ScaleCornerOverlay(
     fillMode: FillMode,
     aspectRatio: String,
-    progressAlways: Boolean,
-    onFillMode: (FillMode) -> Unit,
-    onAspectRatio: (String) -> Unit,
-    onToggleProgress: () -> Unit,
-    onBack: () -> Unit,
+    manualZoomEnabled: Boolean,
+    onToggleManualZoom: () -> Unit,
+    onSelectPreset: (VideoScalePreset) -> Unit,
     onClose: () -> Unit,
 ) {
-    val ratios = listOf("" to "跟随片源", "16:9" to "16:9", "4:3" to "4:3", "2.39:1" to "2.39:1", "21:9" to "21:9")
-    CornerSubMenuScaffold("画面缩放", onBack = onBack, onClose = onClose) { accentColor ->
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().wrapContentHeight(),
-            contentPadding = PaddingValues(vertical = 4.dp),
-        ) {
-            items(FillMode.entries.size) { index ->
-                val mode = FillMode.entries[index]
-                DarkCornerSelectRow(
-                    title = mode.label,
-                    detail = when (mode) {
-                        FillMode.FIT -> "完整显示画面"
-                        FillMode.CROP -> "裁切铺满全屏"
-                        FillMode.STRETCH -> "拉伸填满屏幕"
-                    },
-                    selected = fillMode == mode && aspectRatio.isEmpty(),
-                    accentColor = accentColor,
-                ) { onFillMode(mode) }
-                if (index < FillMode.entries.lastIndex) PopoverHairlineDivider()
-            }
-            item {
+    FloatingCardBackdrop(onDismiss = onClose) {
+        val compact = maxWidth < 520.dp
+        val startPad = if (compact) Space.md else 90.dp
+        val topPad = if (compact) 104.dp else 68.dp
+        FloatingPopoverCard(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = startPad, top = topPad)
+                .width(216.dp)
+                .wrapContentHeight()
+                .heightIn(max = (maxHeight - topPad - 20.dp).coerceAtLeast(220.dp)),
+        ) { accentColor ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleManualZoom() }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (manualZoomEnabled) "手动缩放 [启用]" else "手动缩放 [禁用]",
+                        color = if (manualZoomEnabled) accentColor else PopoverText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
                 PopoverHairlineDivider()
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("画面比例", color = PopoverTextSecondary, fontSize = 13.sp)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ratios.forEach { (value, label) ->
-                            val selected = aspectRatio == value
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                ) {
+                    VIDEO_SCALE_PRESETS.forEach { preset ->
+                        val selected = if (preset.aspectRatio.isNotEmpty()) {
+                            aspectRatio == preset.aspectRatio
+                        } else {
+                            aspectRatio.isEmpty() && fillMode == preset.fillMode
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (selected) PopoverSelectedBg else Color.Transparent)
+                                .clickable { onSelectPreset(preset) }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.width(20.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        MiuixSymbols.ok,
+                                        contentDescription = "已选中",
+                                        tint = accentColor,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
                             Text(
-                                text = label,
+                                text = preset.label,
                                 color = if (selected) accentColor else PopoverText,
-                                fontSize = 13.sp,
+                                fontSize = 14.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(Radius.pill))
-                                    .background(if (selected) accentColor.copy(alpha = 0.14f) else PopoverTagBg)
-                                    .clickable { onAspectRatio(value) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                maxLines = 1,
                             )
                         }
                     }
                 }
             }
-            item {
-                Box(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
-                    CompactCornerToggleRow("进度条常显", progressAlways, accentColor, onToggleProgress)
+        }
+    }
+}
+
+@Composable
+private fun CastCornerOverlay(
+    state: CastPanelState,
+    onRefresh: () -> Unit,
+    onCastDevice: (DlnaDevice) -> Unit,
+    onTogglePlay: () -> Unit,
+    onSeekBy: (Long) -> Unit,
+    onStop: () -> Unit,
+    onOpenSystemCast: () -> Unit,
+    onOpenExternalPlayer: () -> Unit,
+    onClose: () -> Unit,
+) {
+    FloatingCardBackdrop(onDismiss = onClose) {
+        val compact = maxWidth < 520.dp
+        val startPad = if (compact) Space.md else 48.dp
+        val topPad = if (compact) 118.dp else 76.dp
+        FloatingPopoverCard(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = startPad, top = topPad)
+                .width(if (compact) (maxWidth - 32.dp).coerceAtMost(320.dp) else 312.dp)
+                .wrapContentHeight()
+                .heightIn(max = (maxHeight - topPad - 24.dp).coerceAtLeast(220.dp)),
+        ) { accentColor ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(MiuixSymbols.castScreen, null, tint = PopoverText, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (state.activeDevice != null) "正在投屏" else "投屏到电视",
+                    color = PopoverText,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                )
+                if (state.activeDevice == null) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !state.scanning && !state.busy, onClick = onRefresh),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            MiuixSymbols.refresh,
+                            contentDescription = "重新搜索",
+                            tint = if (state.scanning) PopoverTextSecondary.copy(alpha = 0.4f) else PopoverTextSecondary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(MiuixSymbols.close1, "关闭", tint = PopoverTextSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(0.6.dp).background(PopoverDivider))
+
+            val active = state.activeDevice
+            if (active != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(MiuixSymbols.tv, null, tint = accentColor, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = active.name,
+                                color = PopoverText,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    append(if (state.playing) "播放中" else "已暂停")
+                                    if (state.durationMs > 0L || state.positionMs > 0L) {
+                                        append(" · ")
+                                        append(formatClock(state.positionMs))
+                                        if (state.durationMs > 0L) {
+                                            append(" / ")
+                                            append(formatClock(state.durationMs))
+                                        }
+                                    }
+                                },
+                                color = PopoverTextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (state.error.isNotBlank()) {
+                        Text(state.error, color = Color(0xFFD93025), fontSize = 12.sp, maxLines = 2)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            text = "-15s",
+                            onClick = { onSeekBy(-15_000L) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.textButtonColors(
+                                color = PopoverTagBg,
+                                textColor = PopoverText,
+                            ),
+                            minWidth = 0.dp,
+                            minHeight = 36.dp,
+                        )
+                        TextButton(
+                            text = if (state.playing) "暂停" else "播放",
+                            onClick = onTogglePlay,
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.textButtonColors(
+                                color = accentColor,
+                                textColor = Color.White,
+                            ),
+                            minWidth = 0.dp,
+                            minHeight = 36.dp,
+                        )
+                        TextButton(
+                            text = "+15s",
+                            onClick = { onSeekBy(15_000L) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.textButtonColors(
+                                color = PopoverTagBg,
+                                textColor = PopoverText,
+                            ),
+                            minWidth = 0.dp,
+                            minHeight = 36.dp,
+                        )
+                    }
+                    TextButton(
+                        text = "退出投屏",
+                        onClick = onStop,
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color(0x18D93025),
+                            textColor = Color(0xFFD93025),
+                        ),
+                        minHeight = 38.dp,
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                ) {
+                    if (state.error.isNotBlank()) {
+                        Text(
+                            text = state.error,
+                            color = Color(0xFFD93025),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            maxLines = 2,
+                        )
+                    }
+                    when {
+                        state.scanning && state.devices.isEmpty() -> {
+                            Text(
+                                text = "正在搜索同一 Wi-Fi 下的 DLNA 电视 / 盒子…",
+                                color = PopoverTextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            )
+                        }
+                        state.devices.isEmpty() -> {
+                            Text(
+                                text = "暂未发现局域网 DLNA 设备。\n请确认电视/盒子与手机连接同一 Wi-Fi，或改用下方系统无线投屏。",
+                                color = PopoverTextSecondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 180.dp),
+                            ) {
+                                itemsIndexed(state.devices, key = { _, d -> d.controlUrl }) { idx, device ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = !state.busy) { onCastDevice(device) }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(MiuixSymbols.tv, null, tint = accentColor, modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = device.name,
+                                                color = PopoverText,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            val subtitle = listOf(device.manufacturer, device.host)
+                                                .filter { it.isNotBlank() }
+                                                .joinToString(" · ")
+                                            if (subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = subtitle,
+                                                    color = PopoverTextSecondary,
+                                                    fontSize = 11.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (idx < state.devices.lastIndex) PopoverHairlineDivider()
+                                }
+                            }
+                        }
+                    }
+                    PopoverHairlineDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenSystemCast() }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "系统无线投屏（Miracast）",
+                            color = PopoverText,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(MiuixSymbols.chevronForward, null, tint = PopoverTextSecondary, modifier = Modifier.size(16.dp))
+                    }
+                    PopoverHairlineDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenExternalPlayer() }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "外部播放器打开",
+                            color = PopoverText,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(MiuixSymbols.chevronForward, null, tint = PopoverTextSecondary, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
         }

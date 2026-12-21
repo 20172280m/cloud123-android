@@ -169,23 +169,34 @@ internal object GuangyaMappers {
         val downloaded = (JsonDeep.findLong(json, listOf("downloaded", "downloadedSize", "finishedSize", "finishSize")) ?: 0L)
             .coerceAtLeast(0L)
         val rawStatus = JsonDeep.findInt(json, listOf("status", "taskStatus")) ?: 0
-        // 光鸭状态: 0=排队/等待, 1=下载中, 3=成功, 4=失败
-        // 应用内 Status: 0=进行中/等待, 1=失败, 2=已完成, 3=重试中
+        // 光鸭官方状态: 0=排队/等待, 1=下载中, 2=已完成, 3=失败, 4=已取消, 5=部分完成
+        // 应用内 Status: 0=下载中, 1=失败, 2=已完成, 3=重试中, 4=等待中
         val mappedStatus = when (rawStatus) {
-            3 -> 2
-            4 -> 1
-            else -> 0
+            1 -> 0
+            2, 5 -> 2
+            3, 4 -> 1
+            else -> 4
         }
         val rawProgress = JsonDeep.findDouble(json, listOf("progress", "percent", "process"))
         val progress = when {
             mappedStatus == 2 -> 100
-            rawProgress != null -> if (rawProgress in 0.0..1.0 && size > 0L) (rawProgress * 100).toInt() else rawProgress.toInt().coerceIn(0, 100)
+            rawProgress != null -> {
+                if (rawProgress > 0.0 && rawProgress < 1.0) (rawProgress * 100).toInt().coerceIn(0, 100)
+                else rawProgress.toInt().coerceIn(0, 100)
+            }
             size > 0L && downloaded > 0L -> ((downloaded * 100L) / size).toInt().coerceIn(0, 100)
             rawStatus == 1 -> 1
             else -> 0
         }
+        val effectiveDownloaded = if (mappedStatus == 2 && downloaded == 0L && size > 0L) size else downloaded
         val speed = (JsonDeep.findLong(json, listOf("speed", "downloadSpeed")) ?: 0L).coerceAtLeast(0L)
-        val errMsg = JsonDeep.findString(json, listOf("failReason", "errMsg", "errorMsg", "errorMessage", "message")).orEmpty()
+        val rawErr = JsonDeep.findString(json, listOf("failReason", "errMsg", "errorMsg", "errorMessage", "message")).orEmpty()
+        val failReason = when {
+            mappedStatus != 1 -> ""
+            rawErr.isNotBlank() -> rawErr
+            rawStatus == 4 -> "任务已取消"
+            else -> ""
+        }
         val createdAt = parseTimestampMillis(json, listOf("createTime", "createdAt", "ctime"))
         val finishedAt = if (mappedStatus == 2) {
             parseTimestampMillis(json, listOf("finishTime", "finishedAt", "updateTime", "utime"))
@@ -199,11 +210,11 @@ internal object GuangyaMappers {
             id = id,
             name = name,
             size = size,
-            downloaded = downloaded,
+            downloaded = effectiveDownloaded,
             progress = progress,
             speed = speed,
             status = mappedStatus,
-            failReason = if (mappedStatus == 1) errMsg else "",
+            failReason = failReason,
             createdAt = createdAt,
             finishedAt = finishedAt,
             type = 0,
