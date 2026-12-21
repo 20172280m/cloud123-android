@@ -54,6 +54,7 @@ import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.ResourceSiteParser
 import com.cloud123.app.core.ResourceSource
 import com.cloud123.app.core.ResourceSourcePrefs
+import com.cloud123.app.data.HgemeItem
 import com.cloud123.app.data.MikanBangumi
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
@@ -129,6 +130,7 @@ fun ResourceLibraryScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var showSourceSettings by remember { mutableStateOf(false) }
     var detailBangumi by remember { mutableStateOf<MikanBangumi?>(null) }
+    var detailHgeme by remember { mutableStateOf<HgemeItem?>(null) }
 
     var searching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
@@ -233,6 +235,7 @@ fun ResourceLibraryScreen(
                         bottomClearance = bottomClearance,
                         onPickItem = { pendingSaveItem = it },
                         onShowToast = { toast = it },
+                        onOpenDetail = { detailHgeme = it },
                     )
                 }
                 ResourceSectionTab.MAGNET -> {
@@ -291,11 +294,29 @@ fun ResourceLibraryScreen(
                 }
             }
         }
+        val openHgemeDetail = detailHgeme
         if (openDetail != null) {
             MikanDetailScreen(
                 baseUrl = mikanBaseUrl,
                 bangumi = openDetail,
                 onClose = { detailBangumi = null },
+                onPickItem = { pendingSaveItem = it },
+                onShowToast = { toast = it },
+            )
+            if (toast.isNotBlank()) {
+                PageMessage(
+                    message = toast,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = Space.md, vertical = Space.md),
+                )
+            }
+        } else if (openHgemeDetail != null) {
+            HgemeDetailScreen(
+                baseUrl = hgemeBaseUrl,
+                item = openHgemeDetail,
+                onClose = { detailHgeme = null },
                 onPickItem = { pendingSaveItem = it },
                 onShowToast = { toast = it },
             )

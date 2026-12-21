@@ -63,11 +63,11 @@ object ResourceSourcePrefs {
         "hgeme.com" to "https://www.hgeme.com/",
         "hgeme.net" to "https://www.hgeme.net/",
         "hgeme.org" to "https://www.hgeme.org/",
-        "教父.com" to "https://www.xn--wlr406i.com/",
-        "星际穿越.com" to "https://www.xn--6qqu33as30ab0q.com/",
-        "盗梦空间.com" to "https://www.xn--wrrw2a889bgj0b.com/",
-        "黑客帝国.com" to "https://www.xn--2qqw4j55m7r0a.com/",
-        "肖申克的救赎.com" to "https://www.xn--ehq79c3mfx0r69d9b7e.com/",
+        "教父.com" to "https://www.xn--wcv59z.com/",
+        "星际穿越.com" to "https://www.xn--kivn76b41nnhi.com/",
+        "盗梦空间.com" to "https://www.xn--10vr61a3xc5x3b.com/",
+        "黑客帝国.com" to "https://www.xn--vcsx1ip8b8w4i.com/",
+        "肖申克的救赎.com" to "https://www.xn--74qz10cqsltibh40akss.com/",
     )
 
     val DEFAULT_BUILT_INS: List<ResourceSource> = listOf(

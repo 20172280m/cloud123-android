@@ -1,374 +1,832 @@
 package com.cloud123.app.ui.resource
 
-import android.annotation.SuppressLint
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cloud123.app.core.ResourceSourcePrefs
+import com.cloud123.app.data.HgemeApi
+import com.cloud123.app.data.HgemeAuthRequiredException
+import com.cloud123.app.data.HgemeBanner
+import com.cloud123.app.data.HgemeHome
+import com.cloud123.app.data.HgemeItem
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.ui.components.AnchoredActionMenu
 import com.cloud123.app.ui.components.AnchoredActionMenuItem
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.net.URLDecoder
 
 /**
- * hgeme（www.xn--ykq321c.com / 挂了导航）独立板块：
- * - 以可见内嵌 WebView 呈现，用户可亲自登录账号并浏览站点封面/详情（会话 Cookie 自动持久化，不做任何反爬或 PoW 绕过）；
- * - 点击页面中的 `magnet:` / `ed2k://` 链接时自动拦截并弹出「保存到 123 / 光鸭云盘」面板；
- * - 提供镜像节点快速切换、前进/后退/刷新、粘贴磁力与外链浏览器打开。
+ * 挂了站点（hgeme / xn--ykq321c.com 镜像节点）独立板块：
+ * - 原生移植站点首页（轮播 + 分类海报墙）、电影/剧集/动漫列表、搜索与详情页；
+ * - 详情页提供磁力资源（支持清晰度/关键词筛选，点击保存到 123 / 光鸭云盘）、网盘资源（复制/打开）与在线播放线路；
+ * - 登录与浏览器安全验证完全交给可见 WebView：登录一次后复用会话 Cookie 走原生接口，不做任何验证绕过。
  */
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun HgemeSection(
     initialUrl: String,
     bottomClearance: Dp,
     onPickItem: (ResourceSearchItem) -> Unit,
     onShowToast: (String) -> Unit,
+    onOpenDetail: (HgemeItem) -> Unit,
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
 
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var pageTitle by remember { mutableStateOf("") }
-    var progress by remember { mutableIntStateOf(0) }
-    var canGoBack by remember { mutableStateOf(false) }
-    var canGoForward by remember { mutableStateOf(false) }
-    var mirrorMenuOpen by remember { mutableStateOf(false) }
-    var showPasteDialog by remember { mutableStateOf(false) }
-    var showTip by remember { mutableStateOf(true) }
+    var activeBase by remember(initialUrl) { mutableStateOf(initialUrl) }
+    var reloadKey by remember { mutableIntStateOf(0) }
 
-    fun handleOfflineLink(rawLink: String) {
-        val link = rawLink.trim()
-        if (link.isBlank()) return
-        val title = extractLinkDisplayName(link).ifBlank { pageTitle.ifBlank { "来自 hgeme 的资源" } }
-        onPickItem(
-            ResourceSearchItem(
-                id = "hgeme_${link.hashCode()}",
-                sourceId = "hgeme",
-                sourceName = "hgeme",
-                title = title,
-                magnet = link,
-                detailUrl = currentUrl,
-            ),
-        )
-    }
+    var webVisible by remember { mutableStateOf(false) }
+    var webStartUrl by remember { mutableStateOf(initialUrl) }
 
-    BackHandler(enabled = canGoBack) {
-        webViewRef?.goBack()
-    }
+    var nodeMenuOpen by remember { mutableStateOf(false) }
+    var homeData by remember { mutableStateOf<HgemeHome?>(null) }
+    var homeLoading by remember { mutableStateOf(false) }
+    var homeError by remember { mutableStateOf("") }
+    var authRequired by remember { mutableStateOf(false) }
+
+    var category by remember { mutableStateOf("home") }
+    var listItems by remember { mutableStateOf<List<HgemeItem>>(emptyList()) }
+    var listPage by remember { mutableIntStateOf(1) }
+    var listTotalPages by remember { mutableIntStateOf(1) }
+    var listLoading by remember { mutableStateOf(false) }
+    var listError by remember { mutableStateOf("") }
+    var listLoadingMore by remember { mutableStateOf(false) }
+
+    var query by remember { mutableStateOf("") }
+    var inSearchMode by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<HgemeItem>>(emptyList()) }
+    var searchError by remember { mutableStateOf("") }
+
+    var requestSeq by remember { mutableIntStateOf(0) }
+    var searchSeq by remember { mutableIntStateOf(0) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { CookieManager.getInstance().flush() }
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
-            webViewRef = null
+            loadJob?.cancel()
+            searchJob?.cancel()
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(bottom = bottomClearance),
-    ) {
-        // 紧凑浏览工具栏：节点切换 + 后退/前进/刷新 + 粘贴磁力 + 浏览器
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Space.md, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box {
-                val activeLabel = ResourceSourcePrefs.HGEME_MIRRORS
-                    .firstOrNull { currentUrl.startsWith(it.second.trimEnd('/'), ignoreCase = true) }
-                    ?.first
-                    ?.substringBefore(" (")
-                    ?: "切换节点"
-                Row(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(Radius.pill))
-                        .background(MiuixTheme.colorScheme.surface)
-                        .clickable { mirrorMenuOpen = true }
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = activeLabel,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text("▾", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 10.sp)
-                }
-                AnchoredActionMenu(
-                    expanded = mirrorMenuOpen,
-                    onDismissRequest = { mirrorMenuOpen = false },
-                    title = "切换站点节点",
-                ) {
-                    ResourceSourcePrefs.HGEME_MIRRORS.forEach { (label, url) ->
-                        AnchoredActionMenuItem(
-                            text = label,
-                            icon = MiuixSymbols.link,
-                            selected = currentUrl.startsWith(url.trimEnd('/'), ignoreCase = true),
-                            onClick = {
-                                mirrorMenuOpen = false
-                                ResourceSourcePrefs.saveHgemeBaseUrl(url)
-                                currentUrl = url
-                                webViewRef?.loadUrl(url)
-                            },
-                        )
-                    }
-                }
-            }
+    fun openExternal(url: String) {
+        if (!url.startsWith("http", ignoreCase = true)) return
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { onShowToast("未找到可用浏览器") }
+    }
 
-            ToolbarIcon(MiuixSymbols.chevronBackward, "后退", enabled = canGoBack) { webViewRef?.goBack() }
-            ToolbarIcon(MiuixSymbols.chevronForward, "前进", enabled = canGoForward) { webViewRef?.goForward() }
-            ToolbarIcon(MiuixSymbols.refresh, "刷新", enabled = true) { webViewRef?.reload() }
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = "保存磁力",
-                color = MiuixTheme.colorScheme.primary,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Radius.pill))
-                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
-                    .clickable {
-                        val clip = clipboard.getText()?.text?.trim().orEmpty()
-                        if (isOfflineProtocolLink(clip)) {
-                            handleOfflineLink(clip)
-                        } else {
-                            showPasteDialog = true
-                        }
-                    }
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
-            )
-            ToolbarIcon(MiuixSymbols.link, "外部浏览器打开", enabled = currentUrl.startsWith("http", ignoreCase = true)) {
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl))) }
-                    .onFailure { onShowToast("未找到可用浏览器") }
+    fun sameBase(a: String, b: String): Boolean =
+        a.trim().trimEnd('/').equals(b.trim().trimEnd('/'), ignoreCase = true)
+
+    fun resetContentStates() {
+        homeData = null
+        homeLoading = false
+        homeError = ""
+        authRequired = false
+        category = "home"
+        listItems = emptyList()
+        listPage = 1
+        listTotalPages = 1
+        listError = ""
+        listLoading = false
+        listLoadingMore = false
+        query = ""
+        inSearchMode = false
+        searching = false
+        searchResults = emptyList()
+        searchError = ""
+    }
+
+    fun selectNode(url: String) {
+        nodeMenuOpen = false
+        loadJob?.cancel()
+        searchJob?.cancel()
+        requestSeq += 1
+        searchSeq += 1
+        ResourceSourcePrefs.saveHgemeBaseUrl(url)
+        activeBase = url
+        resetContentStates()
+        reloadKey += 1
+    }
+
+    LaunchedEffect(activeBase, reloadKey) {
+        loadJob?.cancel()
+        searchJob?.cancel()
+        val base = activeBase
+        if (HgemeApi.isNavBase(base)) {
+            homeLoading = false
+            homeError = ""
+            authRequired = false
+            homeData = null
+            return@LaunchedEffect
+        }
+        val req = ++requestSeq
+        homeLoading = true
+        homeError = ""
+        authRequired = false
+        homeData = null
+        try {
+            val data = HgemeApi.fetchHome(base)
+            if (req != requestSeq) return@LaunchedEffect
+            homeData = data
+            category = "home"
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: HgemeAuthRequiredException) {
+            if (req == requestSeq) {
+                authRequired = true
+                homeError = err.message ?: "请先在网页登录挂了账号"
+            }
+        } catch (err: Exception) {
+            if (req == requestSeq) {
+                homeError = err.message ?: "加载挂了站点失败"
+            }
+        } finally {
+            if (req == requestSeq) homeLoading = false
+        }
+    }
+
+    fun loadCategory(dir: String, force: Boolean = false) {
+        if (dir == "home") {
+            category = "home"
+            inSearchMode = false
+            if (homeData == null) reloadKey += 1
+            return
+        }
+        if (!force && category == dir && listItems.isNotEmpty() && listError.isBlank()) return
+        loadJob?.cancel()
+        val req = ++requestSeq
+        val base = activeBase
+        category = dir
+        inSearchMode = false
+        listItems = emptyList()
+        listPage = 1
+        listTotalPages = 1
+        listError = ""
+        listLoading = true
+        authRequired = false
+        loadJob = scope.launch {
+            try {
+                val page = HgemeApi.fetchList(base, dir)
+                if (req != requestSeq) return@launch
+                listItems = page.items
+                listPage = page.page
+                listTotalPages = page.totalPages
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: HgemeAuthRequiredException) {
+                if (req == requestSeq) {
+                    authRequired = true
+                    homeError = err.message ?: "请先在网页登录挂了账号"
+                }
+            } catch (err: Exception) {
+                if (req == requestSeq) listError = err.message ?: "加载分类列表失败"
+            } finally {
+                if (req == requestSeq) listLoading = false
             }
         }
+    }
 
-        if (showTip) {
+    fun loadMore() {
+        if (listLoadingMore || category == "home" || listPage >= listTotalPages) return
+        val base = activeBase
+        val dir = category
+        val next = listPage + 1
+        val req = requestSeq
+        listLoadingMore = true
+        scope.launch {
+            try {
+                val more = HgemeApi.fetchMore(base, dir, next)
+                if (req == requestSeq) {
+                    listItems = listItems + more.items
+                    listPage = next
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: HgemeAuthRequiredException) {
+                if (req == requestSeq) {
+                    authRequired = true
+                    homeError = err.message ?: "请先在网页登录挂了账号"
+                }
+            } catch (err: Exception) {
+                if (req == requestSeq) onShowToast(err.message ?: "加载更多失败")
+            } finally {
+                if (req == requestSeq) listLoadingMore = false
+            }
+        }
+    }
+
+    fun exitSearch() {
+        searchJob?.cancel()
+        searchSeq += 1
+        query = ""
+        inSearchMode = false
+        searching = false
+        searchResults = emptyList()
+        searchError = ""
+    }
+
+    fun runSearch() {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            exitSearch()
+            return
+        }
+        searchJob?.cancel()
+        val req = ++searchSeq
+        inSearchMode = true
+        searching = true
+        searchResults = emptyList()
+        searchError = ""
+        authRequired = false
+        val base = activeBase
+        searchJob = scope.launch {
+            try {
+                val result = HgemeApi.fetchSearch(base, trimmed)
+                if (req != searchSeq) return@launch
+                searchResults = result
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: HgemeAuthRequiredException) {
+                if (req == searchSeq) {
+                    authRequired = true
+                    homeError = err.message ?: "请先在网页登录挂了账号"
+                }
+            } catch (err: Exception) {
+                if (req == searchSeq) searchError = err.message ?: "搜索挂了站点失败"
+            } finally {
+                if (req == searchSeq) searching = false
+            }
+        }
+    }
+
+    fun enterNativeFromWeb(url: String) {
+        val uri = runCatching { Uri.parse(url) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase().orEmpty()
+        val host = uri?.host.orEmpty()
+        if ((scheme != "http" && scheme != "https") || host.isBlank()) {
+            onShowToast("当前页面不是挂了镜像节点，请先点击节点并完成登录")
+            return
+        }
+        val port = if (uri?.port != null && uri!!.port > 0) ":${uri.port}" else ""
+        val origin = "$scheme://$host$port/"
+        if (HgemeApi.isNavBase(origin)) {
+            onShowToast("请先点击某个镜像节点并在网页中登录")
+            return
+        }
+        webVisible = false
+        if (!sameBase(origin, activeBase)) {
+            loadJob?.cancel()
+            searchJob?.cancel()
+            requestSeq += 1
+            searchSeq += 1
+            ResourceSourcePrefs.saveHgemeBaseUrl(origin)
+            activeBase = origin
+        }
+        resetContentStates()
+        reloadKey += 1
+    }
+
+    val navBase = HgemeApi.isNavBase(activeBase)
+    val activeNodeLabel = ResourceSourcePrefs.HGEME_MIRRORS
+        .firstOrNull { sameBase(it.second, activeBase) }
+        ?.first
+        ?.substringBefore(" (")
+        ?: runCatching { Uri.parse(activeBase).host }.getOrNull().orEmpty().ifBlank { "挂了站点" }
+
+    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+        Column(Modifier.fillMaxSize().padding(bottom = bottomClearance)) {
+            // 节点切换 / 登录状态 / 网页入口 / 刷新
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Space.md, vertical = 2.dp)
-                    .clip(RoundedCornerShape(Radius.md))
-                    .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.08f))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = Space.md, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "登录后记住会话；点磁力自动保存到 123 / 光鸭",
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 11.5.sp,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    MiuixSymbols.close1,
-                    contentDescription = "关闭提示",
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clickable { showTip = false },
-                )
-            }
-        }
-
-        if (progress in 1..99) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress / 100f)
-                        .height(2.dp)
-                        .background(MiuixTheme.colorScheme.primary),
-                )
-            }
-        } else {
-            Spacer(Modifier.height(2.dp))
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = Space.xs)
-                .clip(RoundedCornerShape(topStart = Radius.md, topEnd = Radius.md))
-                .background(MiuixTheme.colorScheme.surface),
-        ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            databaseEnabled = true
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                            builtInZoomControls = true
-                            displayZoomControls = false
-                            cacheMode = WebSettings.LOAD_DEFAULT
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            userAgentString = settings.userAgentString
-                        }
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                progress = newProgress
-                            }
-
-                            override fun onReceivedTitle(view: WebView?, title: String?) {
-                                pageTitle = title.orEmpty()
-                            }
-                        }
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                val raw = request?.url?.toString().orEmpty()
-                                return handleWebNavigation(raw)
-                            }
-
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                if (!url.isNullOrBlank()) currentUrl = url
-                                canGoBack = view?.canGoBack() == true
-                                canGoForward = view?.canGoForward() == true
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                if (!url.isNullOrBlank()) currentUrl = url
-                                canGoBack = view?.canGoBack() == true
-                                canGoForward = view?.canGoForward() == true
-                                runCatching { CookieManager.getInstance().flush() }
-                            }
-
-                            private fun handleWebNavigation(raw: String): Boolean {
-                                if (isOfflineProtocolLink(raw)) {
-                                    handleOfflineLink(raw)
-                                    return true
-                                }
-                                val lower = raw.lowercase()
-                                if (lower.startsWith("http://") || lower.startsWith("https://")) {
-                                    return false
-                                }
-                                // 阻止危险协议或第三方 App 强制拉起
-                                return true
-                            }
-                        }
-                        setDownloadListener { url, _, _, _, _ ->
-                            when {
-                                isOfflineProtocolLink(url) -> handleOfflineLink(url)
-                                url.startsWith("http", ignoreCase = true) -> {
-                                    onShowToast("已拦截文件下载，可在外部浏览器打开")
-                                }
-                            }
-                        }
-                        loadUrl(initialUrl)
-                        webViewRef = this
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(Radius.pill))
+                            .background(MiuixTheme.colorScheme.surface)
+                            .clickable { nodeMenuOpen = true }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = activeNodeLabel,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text("▾", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 10.sp)
                     }
-                },
-                update = { view ->
-                    webViewRef = view
-                },
-            )
-        }
-    }
+                    AnchoredActionMenu(
+                        expanded = nodeMenuOpen,
+                        onDismissRequest = { nodeMenuOpen = false },
+                        title = "切换挂了节点",
+                    ) {
+                        ResourceSourcePrefs.HGEME_MIRRORS.forEach { (label, url) ->
+                            AnchoredActionMenuItem(
+                                text = label,
+                                icon = MiuixSymbols.link,
+                                selected = sameBase(activeBase, url),
+                                onClick = { selectNode(url) },
+                            )
+                        }
+                    }
+                }
 
-    if (showPasteDialog) {
-        var manualLink by remember { mutableStateOf("") }
-        OverlayDialog(
-            show = true,
-            title = "粘贴磁力或离线链接",
-            onDismissRequest = { showPasteDialog = false },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                TextField(
-                    value = manualLink,
-                    onValueChange = { manualLink = it },
-                    label = "magnet:?xt=urn:btih:... 或 ed2k://...",
-                    useLabelAsPlaceholder = true,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    TextButton("取消", onClick = { showPasteDialog = false }, colors = ButtonDefaults.textButtonColors(), modifier = Modifier.weight(1f))
-                    TextButton(
-                        "去保存",
-                        enabled = manualLink.isNotBlank(),
-                        onClick = {
-                            val link = manualLink.trim()
-                            showPasteDialog = false
-                            handleOfflineLink(link)
-                        },
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                val nickname = homeData?.nickname.orEmpty()
+                if (nickname.isNotBlank()) {
+                    Text(
+                        text = "已登录 · $nickname",
+                        color = MiuixTheme.colorScheme.primary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+
+                Text(
+                    text = "网页",
+                    color = MiuixTheme.colorScheme.primary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                        .clickable {
+                            webStartUrl = activeBase
+                            webVisible = true
+                        }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(MiuixTheme.colorScheme.surface)
+                        .clickable {
+                            when {
+                                inSearchMode -> runSearch()
+                                category == "home" || authRequired -> reloadKey += 1
+                                else -> loadCategory(category, force = true)
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        MiuixSymbols.refresh,
+                        contentDescription = "刷新",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            if (webVisible) {
+                HgemeWebPageOverlay(
+                    startUrl = webStartUrl,
+                    bottomClearance = 0.dp,
+                    onClose = { webVisible = false },
+                    onPickItem = onPickItem,
+                    onShowToast = onShowToast,
+                    onEnterNative = { currentUrl -> enterNativeFromWeb(currentUrl) },
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(top = Space.xxs, bottom = Space.xxl),
+                ) {
+                    if (!navBase && !authRequired) {
+                        item(key = "search_bar") {
+                            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(Space.sm),
+                                    verticalArrangement = Arrangement.spacedBy(Space.xs),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                    ) {
+                                        TextField(
+                                            value = query,
+                                            onValueChange = { query = it },
+                                            label = "搜索挂了站点影视、剧集、动漫",
+                                            useLabelAsPlaceholder = true,
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                            keyboardActions = KeyboardActions(onSearch = { runSearch() }),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (inSearchMode) {
+                                            TextButton(
+                                                text = "返回",
+                                                colors = ButtonDefaults.textButtonColors(),
+                                                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                onClick = { exitSearch() },
+                                            )
+                                        }
+                                        TextButton(
+                                            text = if (searching) "搜…" else "搜索",
+                                            enabled = !searching,
+                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                            onClick = { runSearch() },
+                                        )
+                                    }
+                                    if (!inSearchMode) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            listOf(
+                                                "home" to "首页海报墙",
+                                                "mv" to "电影",
+                                                "tv" to "剧集",
+                                                "ac" to "动漫",
+                                            ).forEach { (key, label) ->
+                                                HgemeFilterChip(label, category == key) {
+                                                    loadCategory(key)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "挂了搜索 · 原生展示封面与详情资源",
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            fontSize = 11.5.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "top_spacer") { Spacer(Modifier.height(Space.sm)) }
+                    }
+
+                    when {
+                        navBase -> {
+                            item(key = "nav_intro") {
+                                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(Space.md),
+                                        verticalArrangement = Arrangement.spacedBy(Space.sm),
+                                    ) {
+                                        Text(
+                                            text = "挂了导航 · 请选择镜像节点登录",
+                                            color = MiuixTheme.colorScheme.onSurface,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "挂了站点的海报墙、磁力、网盘与在线播放现已原生呈现。首次使用或会话失效时，请先在应用内网页登录你的账号（登录态自动保存在本机 WebView），不会做任何验证绕过。",
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 18.sp,
+                                        )
+                                        TextButton(
+                                            text = "打开网页登录",
+                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                            onClick = {
+                                                webStartUrl = activeBase
+                                                webVisible = true
+                                            },
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(Space.xs))
+                            }
+                            val nodes = ResourceSourcePrefs.HGEME_MIRRORS.filterNot { HgemeApi.isNavBase(it.second) }
+                            itemsIndexed(
+                                items = nodes,
+                                key = { idx, pair -> "nav_node_${pair.first}_$idx" },
+                            ) { _, (label, url) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = Space.md, vertical = 3.dp)
+                                        .clip(RoundedCornerShape(Radius.md))
+                                        .background(MiuixTheme.colorScheme.surface)
+                                        .clickable {
+                                            selectNode(url)
+                                            webStartUrl = url
+                                            webVisible = true
+                                        }
+                                        .padding(horizontal = Space.md, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = label,
+                                            color = MiuixTheme.colorScheme.onSurface,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = runCatching { Uri.parse(url).host }.getOrNull().orEmpty(),
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    HgemeMetaPill(
+                                        "去登录",
+                                        MiuixTheme.colorScheme.primary,
+                                        MiuixTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    )
+                                }
+                            }
+                        }
+                        authRequired -> {
+                            item(key = "auth_card") {
+                                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(Space.md),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(Space.sm),
+                                    ) {
+                                        Icon(
+                                            MiuixSymbols.lock,
+                                            contentDescription = null,
+                                            tint = MiuixTheme.colorScheme.primary,
+                                            modifier = Modifier.size(34.dp),
+                                        )
+                                        Text(
+                                            text = "需要登录挂了账号",
+                                            color = MiuixTheme.colorScheme.onSurface,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = homeError.ifBlank { "当前节点需要先在应用内网页完成登录，之后即可原生浏览与保存磁力。" },
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 18.sp,
+                                        )
+                                        Text(
+                                            text = "当前节点：${runCatching { Uri.parse(activeBase).host }.getOrNull().orEmpty()}",
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            fontSize = 11.sp,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                                            TextButton(
+                                                text = "网页登录",
+                                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                onClick = {
+                                                    webStartUrl = activeBase
+                                                    webVisible = true
+                                                },
+                                            )
+                                            TextButton(
+                                                text = "切换节点",
+                                                colors = ButtonDefaults.textButtonColors(),
+                                                onClick = { nodeMenuOpen = true },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        inSearchMode -> {
+                            when {
+                                searching -> item(key = "search_loading") { HgemeLoadingCard("正在搜索挂了站点…") }
+                                searchError.isNotBlank() -> item(key = "search_error") {
+                                    HgemeErrorCard(
+                                        error = searchError,
+                                        onRetry = { runSearch() },
+                                        onOpenBrowser = { openExternal("${activeBase.trimEnd('/')}/search?q=${Uri.encode(query.trim())}") },
+                                    )
+                                }
+                                searchResults.isEmpty() -> item(key = "search_empty") {
+                                    HgemeEmptyCard("未找到相关影视内容", "可尝试更简短的关键词或切换节点")
+                                }
+                                else -> {
+                                    item(key = "search_caption") {
+                                        HgemeSectionCaption("搜索结果（${searchResults.size} 条 · 点击查看详情与资源）")
+                                    }
+                                    val rows = searchResults.chunked(3)
+                                    itemsIndexed(
+                                        items = rows,
+                                        key = { idx, row -> "search_row_${row.first().id}_$idx" },
+                                    ) { _, row ->
+                                        HgemePosterGridRow(row = row, onOpenDetail = onOpenDetail)
+                                    }
+                                    item(key = "search_bottom_space") { Spacer(Modifier.height(Space.xs)) }
+                                }
+                            }
+                        }
+                        category == "home" -> {
+                            when {
+                                homeLoading && homeData == null -> item(key = "home_loading") {
+                                    HgemeLoadingCard("正在加载挂了海报墙…")
+                                }
+                                homeError.isNotBlank() -> item(key = "home_error") {
+                                    HgemeErrorCard(
+                                        error = homeError,
+                                        onRetry = { reloadKey += 1 },
+                                        onOpenBrowser = { openExternal(activeBase) },
+                                    )
+                                }
+                                homeData == null -> item(key = "home_empty") {
+                                    HgemeEmptyCard("暂无数据", "点击右上角「网页」检查登录状态或切换节点")
+                                }
+                                else -> {
+                                    val data = homeData!!
+                                    if (data.banners.isNotEmpty()) {
+                                        item(key = "home_banners") {
+                                            LazyRow(
+                                                contentPadding = PaddingValues(horizontal = Space.md),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                itemsIndexed(
+                                                    items = data.banners,
+                                                    key = { idx, b -> "banner_${b.id}_$idx" },
+                                                ) { _, banner ->
+                                                    HgemeBannerCard(banner = banner) {
+                                                        onOpenDetail(
+                                                            HgemeItem(
+                                                                id = banner.id,
+                                                                dir = banner.dir,
+                                                                title = banner.title,
+                                                                metaText = listOf(banner.region, banner.category).filter { it.isNotBlank() }.joinToString(" / "),
+                                                                summary = banner.summary,
+                                                                coverUrl = banner.coverUrl,
+                                                                backdropUrl = banner.backdropUrl,
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Spacer(Modifier.height(Space.xs))
+                                        }
+                                    }
+                                    if (data.sections.isEmpty()) {
+                                        item(key = "home_sections_empty") {
+                                            HgemeEmptyCard("暂无推荐板块", "可在网页中查看完整站点")
+                                        }
+                                    } else {
+                                        data.sections.forEachIndexed { sectionIdx, section ->
+                                            item(key = "section_title_${section.dir}_$sectionIdx") {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = Space.md, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = section.title,
+                                                        color = MiuixTheme.colorScheme.onSurface,
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Text(
+                                                        text = "${section.items.size} 部",
+                                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                        fontSize = 12.sp,
+                                                    )
+                                                }
+                                            }
+                                            val rows = section.items.chunked(3)
+                                            itemsIndexed(
+                                                items = rows,
+                                                key = { idx, row -> "sec_${section.dir}_${sectionIdx}_${row.first().id}_$idx" },
+                                            ) { _, row ->
+                                                HgemePosterGridRow(row = row, onOpenDetail = onOpenDetail)
+                                            }
+                                            item(key = "section_space_$sectionIdx") { Spacer(Modifier.height(Space.xs)) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            when {
+                                listLoading -> item(key = "list_loading") {
+                                    HgemeLoadingCard("正在加载分类列表…")
+                                }
+                                listError.isNotBlank() -> item(key = "list_error") {
+                                    HgemeErrorCard(
+                                        error = listError,
+                                        onRetry = { loadCategory(category, force = true) },
+                                        onOpenBrowser = { openExternal("${activeBase.trimEnd('/')}/$category") },
+                                    )
+                                }
+                                listItems.isEmpty() -> item(key = "list_empty") {
+                                    HgemeEmptyCard("当前分类暂无内容", "可切换到其他分类或在网页中查看")
+                                }
+                                else -> {
+                                    item(key = "list_caption") {
+                                        HgemeSectionCaption("已加载 ${listItems.size} 部 · 第 $listPage / $listTotalPages 页")
+                                    }
+                                    val rows = listItems.chunked(3)
+                                    itemsIndexed(
+                                        items = rows,
+                                        key = { idx, row -> "list_${category}_${row.first().id}_$idx" },
+                                    ) { _, row ->
+                                        HgemePosterGridRow(row = row, onOpenDetail = onOpenDetail)
+                                    }
+                                    item(key = "list_more") {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (listPage < listTotalPages) {
+                                                TextButton(
+                                                    text = if (listLoadingMore) "加载中…" else "加载更多",
+                                                    enabled = !listLoadingMore,
+                                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                    onClick = { loadMore() },
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = "已加载全部分类内容",
+                                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                    fontSize = 12.sp,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -376,37 +834,107 @@ internal fun HgemeSection(
 }
 
 @Composable
-private fun ToolbarIcon(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    description: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
+private fun HgemePosterGridRow(
+    row: List<HgemeItem>,
+    onOpenDetail: (HgemeItem) -> Unit,
 ) {
-    Box(
+    Row(
         modifier = Modifier
-            .size(32.dp)
-            .clip(RoundedCornerShape(Radius.pill))
-            .background(MiuixTheme.colorScheme.surface)
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .padding(horizontal = Space.md, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            icon,
-            contentDescription = description,
-            tint = if (enabled) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.35f),
-            modifier = Modifier.size(16.dp),
-        )
+        row.forEach { item ->
+            HgemePosterCard(
+                item = item,
+                modifier = Modifier.weight(1f),
+                onClick = { onOpenDetail(item) },
+            )
+        }
+        repeat((3 - row.size).coerceAtLeast(0)) {
+            Spacer(Modifier.weight(1f))
+        }
     }
 }
 
-internal fun isOfflineProtocolLink(raw: String): Boolean {
-    val lower = raw.trim().lowercase()
-    return lower.startsWith("magnet:") || lower.startsWith("ed2k://") || lower.startsWith("thunder://")
-}
-
-internal fun extractLinkDisplayName(raw: String): String {
-    if (!raw.startsWith("magnet:", ignoreCase = true)) return ""
-    val match = Regex("[?&]dn=([^&]+)", RegexOption.IGNORE_CASE).find(raw) ?: return ""
-    return runCatching { URLDecoder.decode(match.groupValues[1], Charsets.UTF_8.name()).trim() }
-        .getOrDefault(match.groupValues[1].trim())
+@Composable
+private fun HgemeBannerCard(
+    banner: HgemeBanner,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val imageUrl = banner.backdropUrl.ifBlank { banner.coverUrl }
+    Box(
+        modifier = Modifier
+            .width(268.dp)
+            .height(148.dp)
+            .clip(RoundedCornerShape(Radius.md))
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+            .clickable(onClick = onClick),
+    ) {
+        if (imageUrl.isNotBlank()) {
+            AsyncImage(
+                model = remember(imageUrl) {
+                    ImageRequest.Builder(context)
+                        .data(imageUrl)
+                        .setHeader("User-Agent", HGEME_IMAGE_UA)
+                        .setHeader("Referer", "https://img.1234cdn.com/")
+                        .crossfade(true)
+                        .build()
+                },
+                contentDescription = banner.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.55f to Color.Black.copy(alpha = 0.25f),
+                        1f to Color.Black.copy(alpha = 0.82f),
+                    ),
+                ),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = banner.title,
+                color = Color.White,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val subtitle = listOf(banner.name, banner.category, banner.region)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (banner.summary.isNotBlank()) {
+                Text(
+                    text = banner.summary,
+                    color = Color.White.copy(alpha = 0.82f),
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
