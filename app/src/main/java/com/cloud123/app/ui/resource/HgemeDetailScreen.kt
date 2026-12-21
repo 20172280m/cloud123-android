@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -52,7 +51,6 @@ import com.cloud123.app.data.HgemeDetail
 import com.cloud123.app.data.HgemeDownloadData
 import com.cloud123.app.data.HgemeMagnet
 import com.cloud123.app.data.HgemePan
-import com.cloud123.app.data.HgemePlaylist
 import com.cloud123.app.data.HgemeQualityChoice
 import com.cloud123.app.data.HgemeItem
 import com.cloud123.app.data.ResourceSearchItem
@@ -76,8 +74,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 /**
  * 挂了站点原生详情页：
  * - 海报、标题、评分、简介、演职员信息；
- * - 「磁力资源 / 网盘资源 / 在线播放」三栏（对应站点 `/res/downurl/{dir}/{id}`）；
- * - 磁力点击直接弹出云盘保存面板，网盘复制/外部打开，在线播放使用站内网页播放器（共享登录会话）。
+ * - 「磁力资源 / 网盘资源」两栏（对应站点 `/res/downurl/{dir}/{id}`）；
+ * - 磁力点击直接弹出云盘保存面板，网盘复制/外部打开。
  */
 @Composable
 internal fun HgemeDetailScreen(
@@ -101,11 +99,9 @@ internal fun HgemeDetailScreen(
     var tab by remember(item.dir, item.id) { mutableIntStateOf(0) }
     var qualityKey by remember(item.dir, item.id) { mutableStateOf("") }
     var magnetQuery by remember(item.dir, item.id) { mutableStateOf("") }
-    var playlistIdx by remember(item.dir, item.id) { mutableIntStateOf(0) }
     var resolvingKey by remember(item.dir, item.id) { mutableStateOf("") }
-    var playUrl by remember(item.dir, item.id) { mutableStateOf<String?>(null) }
 
-    BackHandler(enabled = playUrl == null) { onClose() }
+    BackHandler { onClose() }
 
     LaunchedEffect(baseUrl, item.dir, item.id, reloadKey) {
         loading = true
@@ -397,7 +393,7 @@ internal fun HgemeDetailScreen(
                         Spacer(Modifier.height(Space.sm))
                     }
 
-                    if (item.magnetCount > 0 || item.panCount > 0 || item.playCount > 0) {
+                    if (item.magnetCount > 0 || item.panCount > 0) {
                         item(key = "resource_counts") {
                             Row(
                                 modifier = Modifier
@@ -408,7 +404,6 @@ internal fun HgemeDetailScreen(
                             ) {
                                 if (item.magnetCount > 0) HgemeMetaPill("磁力 ${item.magnetCount}")
                                 if (item.panCount > 0) HgemeMetaPill("网盘 ${item.panCount}")
-                                if (item.playCount > 0) HgemeMetaPill("在线 ${item.playCount}")
                             }
                             Spacer(Modifier.height(4.dp))
                         }
@@ -461,7 +456,6 @@ internal fun HgemeDetailScreen(
                         ) {
                             HgemeFilterChip("磁力资源 ${downloadData?.magnets?.size ?: 0}", tab == 0) { tab = 0 }
                             HgemeFilterChip("网盘资源 ${downloadData?.pans?.size ?: 0}", tab == 1) { tab = 1 }
-                            HgemeFilterChip("在线播放 ${downloadData?.playlists?.size ?: 0}", tab == 2) { tab = 2 }
                         }
                     }
 
@@ -470,7 +464,7 @@ internal fun HgemeDetailScreen(
                         error.isNotBlank() -> item(key = "detail_error") {
                             HgemeErrorCard(error = error, onRetry = { reloadKey += 1 }, onOpenBrowser = { openExternalBrowser() })
                         }
-                        downloadLoading -> item(key = "download_loading") { HgemeLoadingCard("正在获取磁力、网盘与在线播放资源…") }
+                        downloadLoading -> item(key = "download_loading") { HgemeLoadingCard("正在获取磁力与网盘资源…") }
                         downloadError.isNotBlank() -> item(key = "download_error") {
                             HgemeErrorCard(error = downloadError, onRetry = { reloadKey += 1 }, onOpenBrowser = { openExternalBrowser() })
                         }
@@ -508,7 +502,7 @@ internal fun HgemeDetailScreen(
                             }
                             if (downloadData?.magnets.isNullOrEmpty()) {
                                 item(key = "magnet_empty") {
-                                    HgemeEmptyCard("暂无磁力资源", "可切换到网盘资源、在线播放或在浏览器查看")
+                                    HgemeEmptyCard("暂无磁力资源", "可切换到网盘资源或在浏览器查看")
                                 }
                             } else if (filteredMagnets.isEmpty()) {
                                 item(key = "magnet_filtered_empty") {
@@ -533,11 +527,11 @@ internal fun HgemeDetailScreen(
                                 }
                             }
                         }
-                        tab == 1 -> {
+                        else -> {
                             val pans = downloadData?.pans.orEmpty()
                             if (pans.isEmpty()) {
                                 item(key = "pan_empty") {
-                                    HgemeEmptyCard("暂无网盘资源", "可切换磁力资源、在线播放或在浏览器查看")
+                                    HgemeEmptyCard("暂无网盘资源", "可切换磁力资源或在浏览器查看")
                                 }
                             } else {
                                 item(key = "pan_caption") {
@@ -565,85 +559,8 @@ internal fun HgemeDetailScreen(
                                 }
                             }
                         }
-                        else -> {
-                            val playlists = downloadData?.playlists.orEmpty()
-                            if (playlists.isEmpty()) {
-                                item(key = "play_empty") {
-                                    HgemeEmptyCard("暂无在线播放资源", "可切换磁力资源、网盘资源或在浏览器查看")
-                                }
-                            } else {
-                                val safeIdx = playlistIdx.coerceIn(0, playlists.lastIndex)
-                                item(key = "playlist_chips") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(horizontal = Space.md, vertical = 3.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        playlists.forEachIndexed { index, line ->
-                                            HgemeFilterChip(line.title, safeIdx == index) { playlistIdx = index }
-                                        }
-                                    }
-                                }
-                                val line: HgemePlaylist = playlists[safeIdx]
-                                item(key = "play_caption") {
-                                    HgemeSectionCaption("在线播放 · ${line.title}（共 ${line.episodes.size} 集 · 点击集数使用站内网页播放器）")
-                                }
-                                val episodeRows = line.episodes.withIndex().chunked(5)
-                                itemsIndexed(
-                                    items = episodeRows,
-                                    key = { idx, chunk -> "hg_ep_row_${line.id}_${chunk.firstOrNull()?.index ?: idx}_$idx" },
-                                ) { _, chunk ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = Space.md, vertical = 3.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        chunk.forEach { indexed ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(Radius.pill))
-                                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-                                                    .clickable {
-                                                        playUrl = "${baseUrl.trimEnd('/')}/py/${line.id}/${indexed.index + 1}"
-                                                    }
-                                                    .padding(vertical = 8.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = indexed.value,
-                                                    color = MiuixTheme.colorScheme.onSurface,
-                                                    fontSize = 11.5.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        repeat((5 - chunk.size).coerceAtLeast(0)) {
-                                            Spacer(Modifier.weight(1f))
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
-            }
-        }
-
-        val url = playUrl
-        if (url != null) {
-            Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background).statusBarsPadding()) {
-                HgemeWebPageOverlay(
-                    startUrl = url,
-                    bottomClearance = 0.dp,
-                    onClose = { playUrl = null },
-                    onPickItem = onPickItem,
-                    onShowToast = onShowToast,
-                )
             }
         }
     }

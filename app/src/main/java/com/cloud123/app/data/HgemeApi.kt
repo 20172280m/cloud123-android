@@ -127,24 +127,17 @@ data class HgemePan(
     val isPending: Boolean = false,
 )
 
-data class HgemePlaylist(
-    val id: String,
-    val title: String,
-    val episodes: List<String>,
-)
-
 data class HgemeDownloadData(
     val magnets: List<HgemeMagnet>,
     val qualityChoices: List<HgemeQualityChoice>,
     val pans: List<HgemePan>,
-    val playlists: List<HgemePlaylist>,
 )
 
 /**
  * 挂了站点原生接口：
  * - 复用应用内 WebView 的 Cookie 读取站点服务端渲染页面里的 `_obj.*` JSON 数据；
  * - 不破解、不绕过任何反爬/安全验证：需要登录或验证时抛出 [HgemeAuthRequiredException]，由界面引导到网页登录；
- * - 支持首页轮播+海报墙、电影/剧集/动漫列表、搜索、详情、磁力/网盘/在线播放资源。
+ * - 支持首页轮播+海报墙、电影/剧集/动漫列表、搜索、详情、磁力/网盘资源。
  */
 object HgemeApi {
     private const val BROWSER_UA =
@@ -552,29 +545,10 @@ object HgemeApi {
                 timeText = strAt(panTimes, i).trim(),
             )
         }
-        val playlistArr = root.optJSONArray("playlist")
-        val playlists = mutableListOf<HgemePlaylist>()
-        if (playlistArr != null) {
-            for (i in 0 until playlistArr.length()) {
-                val obj = playlistArr.optJSONObject(i) ?: continue
-                val pid = obj.optString("i").trim()
-                val name = obj.optString("t").trim().ifBlank { "线路 ${i + 1}" }
-                val eps = mutableListOf<String>()
-                val listArr = obj.optJSONArray("list")
-                if (listArr != null) for (j in 0 until listArr.length()) {
-                    val v = anyString(listArr.opt(j)).trim()
-                    if (v.isNotEmpty()) eps += v
-                }
-                if (pid.isNotBlank() && eps.isNotEmpty()) {
-                    playlists += HgemePlaylist(id = pid, title = name, episodes = eps)
-                }
-            }
-        }
         return HgemeDownloadData(
             magnets = magnets,
             qualityChoices = qualityChoices,
             pans = pans,
-            playlists = playlists,
         )
     }
 

@@ -51,8 +51,7 @@ import java.net.URLDecoder
 
 /**
  * 挂了站点的网页浮层：
- * - 用于首次/失效后的账号登录（保留 WebView 会话 Cookie，不做验证绕过）；
- * - 也用于打开站点自带在线播放页（`/py/{pid}/{ep}`），与原生磁力/网盘列表共用同一登录会话；
+ * - 用于首次/失效后的账号登录与网页回退浏览（保留 WebView 会话 Cookie，不做验证绕过）；
  * - 点击页面里的 `magnet:` / `ed2k://` / `thunder://` 链接时拦截并交给云盘保存面板。
  */
 @SuppressLint("SetJavaScriptEnabled")

@@ -130,7 +130,7 @@ class HgemeApiTest {
     }
 
     @Test
-    fun parsesDownloadMagnetsPansAndPlaylists() {
+    fun parsesDownloadMagnetsAndPans() {
         val json = """
             {"code":"200","downlist":{"type":{"a":["4K","1080P"],"b":["i12","i6"]},"hex":"HEX","list":{
               "m":["hash1","hash2"],"t":["奥德赛 4K 原盘","奥德赛 1080P"],"z":[1,0],"s":["82.59G","12.5G"],
@@ -165,10 +165,6 @@ class HgemeApiTest {
         assertEquals("迅雷网盘", pan.panName)
         assertEquals("abcd", pan.password)
         assertEquals("用户A", pan.user)
-
-        assertEquals(1, data.playlists.size)
-        assertEquals("NOO9ej", data.playlists[0].id)
-        assertEquals(listOf("第1集", "第2集"), data.playlists[0].episodes)
     }
 
     @Test

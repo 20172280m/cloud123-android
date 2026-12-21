@@ -75,7 +75,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 /**
  * 挂了站点（hgeme / xn--ykq321c.com 镜像节点）独立板块：
  * - 原生移植站点首页（轮播 + 分类海报墙）、电影/剧集/动漫列表、搜索与详情页；
- * - 详情页提供磁力资源（支持清晰度/关键词筛选，点击保存到 123 / 光鸭云盘）、网盘资源（复制/打开）与在线播放线路；
+ * - 详情页提供磁力资源（支持清晰度/关键词筛选，点击保存到 123 / 光鸭云盘）与网盘资源（复制/打开）；
  * - 登录与浏览器安全验证完全交给可见 WebView：登录一次后复用会话 Cookie 走原生接口，不做任何验证绕过。
  */
 @Composable
@@ -551,7 +551,7 @@ internal fun HgemeSection(
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                         Text(
-                                            text = "挂了站点的海报墙、磁力、网盘与在线播放现已原生呈现。首次使用或会话失效时，请先在应用内网页登录你的账号（登录态自动保存在本机 WebView），不会做任何验证绕过。",
+                                            text = "挂了站点的海报墙、磁力与网盘资源现已原生呈现。首次使用或会话失效时，请先在应用内网页登录你的账号（登录态自动保存在本机 WebView），不会做任何验证绕过。",
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                             fontSize = 12.5.sp,
                                             lineHeight = 18.sp,
