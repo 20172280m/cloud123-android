@@ -6,6 +6,7 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.Cache
@@ -69,16 +70,28 @@ object PlaybackCache {
             put("Accept", "*/*")
         })
 
-    private fun cacheFactory(context: Context, level: PlayerCacheLevel): CacheDataSource.Factory =
+    private fun cacheFactory(
+        context: Context,
+        level: PlayerCacheLevel,
+        upstreamFactory: DataSource.Factory = upstream(),
+    ): CacheDataSource.Factory =
         CacheDataSource.Factory().setCache(disk(context.applicationContext, level))
-            .setUpstreamDataSourceFactory(upstream())
+            .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-    fun factory(context: Context, level: PlayerCacheLevel): DataSource.Factory {
+    fun factory(
+        context: Context,
+        level: PlayerCacheLevel,
+        transferListener: TransferListener? = null,
+    ): DataSource.Factory {
+        val upstreamFactory = upstream()
+        if (transferListener != null) {
+            upstreamFactory.setTransferListener(transferListener)
+        }
         val base: DataSource.Factory = if (level == PlayerCacheLevel.DISABLED) {
-            upstream()
+            upstreamFactory
         } else {
-            cacheFactory(context, level)
+            cacheFactory(context, level, upstreamFactory)
         }
         return DefaultDataSource.Factory(context.applicationContext, base)
     }

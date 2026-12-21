@@ -80,6 +80,8 @@ data class OfflineTask(
     val createdAt: Long,
     val finishedAt: Long,
     val type: Int,
+    val fileId: String = "",
+    val parentFileId: String = "",
 ) {
     val active: Boolean get() = status == 0 || status == 3 || status == 4
     val success: Boolean get() = status == 2
@@ -305,6 +307,19 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
         private fun JsonObject.toTask(): OfflineTask {
             val status = intAny("status").takeIf { it in 0..4 } ?: 4
             val finish = parseDateTime(stringAny("finish_time"))
+            val fileId = stringAny("file_id", "fileId", "target_file_id", "result_file_id")
+                .trim()
+                .takeIf { it.isNotEmpty() && it != "0" }
+                .orEmpty()
+            val parentFileId = stringAny(
+                "parent_file_id",
+                "parentFileId",
+                "dir_id",
+                "dirId",
+                "upload_dir_id",
+                "save_dir_id",
+                "target_parent_id",
+            ).trim()
             return OfflineTask(
                 id = stringAny("task_id", "id"),
                 name = stringAny("name").ifBlank { "未命名任务" },
@@ -317,6 +332,8 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
                 createdAt = parseDateTime(stringAny("create_time")),
                 finishedAt = if (status == 2) finish else 0L,
                 type = intAny("type"),
+                fileId = fileId,
+                parentFileId = parentFileId,
             )
         }
 

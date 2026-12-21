@@ -190,6 +190,10 @@ internal object GuangyaMappers {
         val finishedAt = if (mappedStatus == 2) {
             parseTimestampMillis(json, listOf("finishTime", "finishedAt", "updateTime", "utime"))
         } else 0L
+        val fileId = JsonDeep.findString(json, listOf("fileId", "file_id", "resFileId", "targetFileId"))
+            ?.trim()?.takeIf { it.isNotEmpty() && it != "0" }.orEmpty()
+        val parentFileId = JsonDeep.findString(json, listOf("parentId", "parent_id", "parentFileId", "parent_file_id", "dirId"))
+            ?.trim().orEmpty()
 
         return OfflineTask(
             id = id,
@@ -203,6 +207,8 @@ internal object GuangyaMappers {
             createdAt = createdAt,
             finishedAt = finishedAt,
             type = 0,
+            fileId = fileId,
+            parentFileId = parentFileId,
         )
     }
 

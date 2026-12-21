@@ -1,44 +1,42 @@
 package com.cloud123.app.ui.transfer
 
-import com.cloud123.app.data.OfflineBatchRunner
-import com.cloud123.app.ui.theme.MiuixSymbols
-import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.Button
-import androidx.compose.ui.unit.Dp
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.compose.ui.graphics.Color
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import com.cloud123.app.ui.displayMessage
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,129 +44,644 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.formatShortDateTime
-import com.cloud123.app.core.formatSize
-import com.cloud123.app.core.formatSpeed
+import com.cloud123.app.data.OfflineBatchRunner
 import com.cloud123.app.data.OfflineTask
+import com.cloud123.app.data.OfflineTaskActions
 import com.cloud123.app.ui.components.FileTypeIcon
+import com.cloud123.app.ui.displayMessage
 import com.cloud123.app.ui.files.AppSheet
-import com.cloud123.app.ui.theme.Control
+import com.cloud123.app.ui.organize.OrganizeFolderPicker
 import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.FloatingToolbar
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.roundToInt
+
+private val SwipeSecondaryActionColor = Color(0xFFE07A22)
+
+private data class PendingOfflineDelete(
+    val tasks: List<OfflineTask>,
+    val deleteFiles: Boolean,
+    val isRecordSection: Boolean,
+    val title: String,
+    val description: String,
+)
 
 @Composable
 fun OfflineList(
     bottomClearance: Dp,
     tasks: List<OfflineTask>,
     error: String,
+    statusMessage: String = "",
+    busy: Boolean = false,
+    onDismissStatusMessage: () -> Unit = {},
     onAdd: () -> Unit,
-    onCancel: (OfflineTask) -> Unit,
     onRetry: (OfflineTask) -> Unit,
-    onRemove: (OfflineTask) -> Unit,
+    onDeleteTasks: (tasks: List<OfflineTask>, deleteFiles: Boolean) -> Unit,
+    onMoveTasks: (tasks: List<OfflineTask>, targetParentId: String, targetName: String) -> Unit,
     onClearFinished: () -> Unit,
+    providerOverride: CloudProvider? = null,
+    initialOpenSwipeId: String? = null,
+    initialSelectionIds: Set<String> = emptySet(),
 ) {
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
-            verticalAlignment = Alignment.CenterVertically,
+    val provider = providerOverride ?: AppGraph.provider.current
+    val isGuangya = provider == CloudProvider.GUANGYA
+    val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+
+    var openSwipeTaskId by remember { mutableStateOf(initialOpenSwipeId) }
+    var selectedIds by remember { mutableStateOf(initialSelectionIds) }
+    var pendingDelete by remember { mutableStateOf<PendingOfflineDelete?>(null) }
+    var showMovePicker by remember { mutableStateOf(false) }
+    var localNotice by remember { mutableStateOf("") }
+
+    // Keep selection coherent when tasks refresh or get deleted.
+    LaunchedEffect(tasks) {
+        if (selectedIds.isNotEmpty()) {
+            val existingIds = tasks.mapTo(hashSetOf()) { it.id }
+            val pruned = selectedIds.intersect(existingIds)
+            if (pruned != selectedIds) selectedIds = pruned
+        }
+        if (openSwipeTaskId != null && tasks.none { it.id == openSwipeTaskId }) {
+            openSwipeTaskId = null
+        }
+    }
+
+    // Close any open swipe drawer when scrolling vertically.
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && openSwipeTaskId != null) {
+            openSwipeTaskId = null
+        }
+    }
+
+    val selectionMode = selectedIds.isNotEmpty()
+    val selectedTasks = remember(tasks, selectedIds) {
+        tasks.filter { it.id in selectedIds }
+    }
+    val allSelected = tasks.isNotEmpty() && selectedIds.size == tasks.size
+
+    BackHandler(enabled = selectionMode) {
+        selectedIds = emptySet()
+    }
+
+    val enterSelection: (OfflineTask) -> Unit = { task ->
+        if (!busy) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            openSwipeTaskId = null
+            localNotice = ""
+            selectedIds = setOf(task.id)
+        }
+    }
+
+    val toggleSelection: (OfflineTask) -> Unit = { task ->
+        selectedIds = if (task.id in selectedIds) {
+            selectedIds - task.id
+        } else {
+            selectedIds + task.id
+        }
+    }
+
+    val requestDelete: (List<OfflineTask>, Boolean, Boolean) -> Unit = { targetTasks, deleteFiles, isRecordSection ->
+        if (!busy && targetTasks.isNotEmpty()) {
+            openSwipeTaskId = null
+            if (!deleteFiles && targetTasks.size == 1 && !targetTasks.first().active) {
+                onDeleteTasks(targetTasks, false)
+            } else {
+                val count = targetTasks.size
+                val noun = if (isRecordSection) "任务记录" else "任务"
+                val title = when {
+                    deleteFiles && count == 1 -> "删除${noun}及文件"
+                    deleteFiles -> "删除 $count 条${noun}及文件"
+                    count == 1 -> "删除${noun}"
+                    else -> "删除 $count 条${noun}"
+                }
+                val description = if (deleteFiles) {
+                    "将删除所选 $count 条${noun}，并尝试将唯一匹配的对应云盘文件移入回收站。" +
+                        "若服务端未返回文件 ID 或存在同名候选文件，将仅删除${noun}并提示结果。"
+                } else {
+                    "确认删除所选 $count 条${noun}？云盘中的对应文件不会被删除。"
+                }
+                pendingDelete = PendingOfflineDelete(
+                    tasks = targetTasks,
+                    deleteFiles = deleteFiles,
+                    isRecordSection = isRecordSection,
+                    title = title,
+                    description = description,
+                )
+            }
+        }
+    }
+
+    pendingDelete?.let { req ->
+        OverlayDialog(
+            show = true,
+            title = req.title,
+            onDismissRequest = { pendingDelete = null },
         ) {
             Text(
-                text = if (error.isBlank()) {
-                    if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA) "支持磁力链接、http(s) 及 .torrent 种子"
-                    else "支持磁力链接和直链"
-                } else error.displayMessage("加载失败，请稍后重试"),
-                fontSize = FontSize.caption,
-                color = if (error.isBlank()) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.error,
-                modifier = Modifier.weight(1f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                req.description,
+                fontSize = FontSize.sub,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.fillMaxWidth().padding(bottom = Space.md),
             )
-            Button(
-                onClick = onAdd,
-                colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.tertiaryContainer),
-                insideMargin = PaddingValues(horizontal = Space.sm, vertical = 6.dp),
-                minWidth = 0.dp,
-                minHeight = 32.dp,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Space.sm),
             ) {
-                Icon(MiuixSymbols.add, contentDescription = null, tint = MiuixTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("新建任务", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                TextButton(
+                    text = "取消",
+                    onClick = { pendingDelete = null },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColors(
+                        color = MiuixTheme.colorScheme.secondaryContainer,
+                        textColor = MiuixTheme.colorScheme.onSurface,
+                    ),
+                )
+                TextButton(
+                    text = if (req.deleteFiles) "确认删除" else "删除",
+                    onClick = {
+                        pendingDelete = null
+                        selectedIds = emptySet()
+                        onDeleteTasks(req.tasks, req.deleteFiles)
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColors(
+                        color = if (req.deleteFiles) MiuixTheme.colorScheme.error else SwipeSecondaryActionColor,
+                        textColor = Color.White,
+                    ),
+                )
             }
         }
-        if (tasks.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        MiuixSymbols.sort2,
-                        contentDescription = null,
-                        modifier = Modifier.size(56.dp),
-                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+    }
+
+    if (showMovePicker) {
+        OrganizeFolderPicker(
+            title = "选择搬运目标目录",
+            provider = provider,
+            onClose = { showMovePicker = false },
+            onPick = { targetId, targetName ->
+                showMovePicker = false
+                val moving = selectedTasks
+                selectedIds = emptySet()
+                onMoveTasks(moving, targetId, targetName)
+            },
+        )
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            if (selectionMode) {
+                OfflineSelectionHeader(
+                    selectedCount = selectedTasks.size,
+                    allSelected = allSelected,
+                    onCancel = { selectedIds = emptySet() },
+                    onToggleAll = {
+                        selectedIds = if (allSelected) emptySet() else tasks.mapTo(hashSetOf()) { it.id }
+                    },
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.md, vertical = Space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (error.isBlank()) {
+                            if (isGuangya) "支持磁力、http(s) 及 .torrent · 长按多选搬运"
+                            else "左滑可删除，长按可多选搬运"
+                        } else error.displayMessage("加载失败，请稍后重试"),
+                        fontSize = FontSize.caption,
+                        color = if (error.isBlank()) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(Space.sm))
-                    Text("暂无离线任务", fontSize = FontSize.callout, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    Spacer(Modifier.height(Space.xxs))
-                    Text("点右上角「新建任务」，粘贴磁力或直链开始离线下载", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantActions)
-                }
-            }
-            return@Column
-        }
-        val (active, failed, done) = remember(tasks) {
-            val (act, inact) = tasks.partition { it.active }
-            val (dn, fl) = inact.partition { it.success }
-            Triple(act, fl, dn)
-        }
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(start = Space.md, end = Space.md, bottom = bottomClearance),
-        ) {
-            if (active.isNotEmpty()) {
-                item(key = "off_header_active", contentType = "header") { OfflineGroupHeader("进行中 ${active.size}") }
-                items(active, key = { it.id }, contentType = { "offline" }) { task ->
-                    OfflineRow(task, onCancel, onRetry, onRemove)
-                }
-            }
-            if (failed.isNotEmpty()) {
-                item(key = "off_header_failed", contentType = "header") {
-                    val label = if (failed.all { it.status == 1 }) "下载失败" else "未完成"
-                    OfflineGroupHeader("$label ${failed.size}")
-                }
-                items(failed, key = { it.id }, contentType = { "offline" }) { task ->
-                    OfflineRow(task, onCancel, onRetry, onRemove)
-                }
-            }
-            if (done.isNotEmpty()) {
-                val showClear = AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA
-                item(key = "off_header_done", contentType = "header") {
-                    OfflineGroupHeader("已完成 ${done.size}") {
-                        if (showClear) {
-                            TextButton(
-                                text = "清空记录",
-                                onClick = onClearFinished,
-                                colors = ButtonDefaults.textButtonColors(
-                                    color = Color.Transparent,
-                                    textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    disabledColor = Color.Transparent,
-                                ),
-                                insideMargin = PaddingValues(horizontal = Space.xs, vertical = 4.dp),
-                                minWidth = 0.dp,
-                                minHeight = 34.dp,
-                            )
-                        }
+                    Spacer(Modifier.width(Space.xs))
+                    Button(
+                        onClick = onAdd,
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.tertiaryContainer),
+                        insideMargin = PaddingValues(horizontal = Space.sm, vertical = 6.dp),
+                        minWidth = 0.dp,
+                        minHeight = 32.dp,
+                    ) {
+                        Icon(
+                            MiuixSymbols.add,
+                            contentDescription = null,
+                            tint = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "新建任务",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
-                items(done, key = { it.id }, contentType = { "offline" }) { task ->
-                    OfflineRow(task, onCancel, onRetry, onRemove)
+            }
+
+            val bannerText = statusMessage.ifBlank { localNotice }
+            if (bannerText.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.md, vertical = Space.xxs)
+                        .clip(RoundedCornerShape(Radius.sm))
+                        .background(MiuixTheme.colorScheme.tertiaryContainer)
+                        .padding(start = Space.sm, end = Space.xxs, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = bannerText,
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    IconButton(
+                        onClick = {
+                            localNotice = ""
+                            onDismissStatusMessage()
+                        },
+                        modifier = Modifier.size(30.dp),
+                        minWidth = 0.dp,
+                    ) {
+                        Icon(
+                            MiuixSymbols.close1,
+                            contentDescription = "关闭提示",
+                            modifier = Modifier.size(14.dp),
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        )
+                    }
                 }
             }
+
+            if (tasks.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            MiuixSymbols.sort2,
+                            contentDescription = null,
+                            modifier = Modifier.size(56.dp),
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        )
+                        Spacer(Modifier.height(Space.sm))
+                        Text(
+                            "暂无离线任务",
+                            fontSize = FontSize.callout,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        Spacer(Modifier.height(Space.xxs))
+                        Text(
+                            "点右上角「新建任务」，粘贴磁力或直链开始离线下载",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        )
+                    }
+                }
+                return@Column
+            }
+
+            val (active, failed, done) = remember(tasks) {
+                val (act, inact) = tasks.partition { it.active }
+                val (dn, fl) = inact.partition { it.success }
+                Triple(act, fl, dn)
+            }
+
+            val listBottomPadding = if (selectionMode) bottomClearance + 76.dp else bottomClearance
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(start = Space.md, end = Space.md, bottom = listBottomPadding),
+            ) {
+                if (active.isNotEmpty()) {
+                    item(key = "off_header_active", contentType = "header") {
+                        OfflineGroupHeader("进行中 ${active.size}")
+                    }
+                    items(active, key = { it.id }, contentType = { "offline_active" }) { task ->
+                        OfflineSwipeRow(
+                            task = task,
+                            isRecordSection = false,
+                            swipeEnabled = !isGuangya && !selectionMode && !busy,
+                            isOpen = openSwipeTaskId == task.id,
+                            selectionMode = selectionMode,
+                            selected = task.id in selectedIds,
+                            showRetry = false,
+                            onOpenChange = { open ->
+                                openSwipeTaskId = if (open) task.id else openSwipeTaskId?.takeIf { it != task.id }
+                            },
+                            onStartDrag = {
+                                if (openSwipeTaskId != null && openSwipeTaskId != task.id) {
+                                    openSwipeTaskId = null
+                                }
+                            },
+                            onClick = {
+                                if (selectionMode) {
+                                    toggleSelection(task)
+                                } else if (openSwipeTaskId == task.id) {
+                                    openSwipeTaskId = null
+                                }
+                            },
+                            onLongClick = { enterSelection(task) },
+                            onRetry = { onRetry(task) },
+                            onDeleteOnly = { requestDelete(listOf(task), false, false) },
+                            onDeleteWithFiles = { requestDelete(listOf(task), true, false) },
+                        )
+                    }
+                }
+                if (failed.isNotEmpty()) {
+                    item(key = "off_header_failed", contentType = "header") {
+                        val label = if (failed.all { it.status == 1 }) "下载失败" else "未完成"
+                        OfflineGroupHeader("$label ${failed.size}")
+                    }
+                    items(failed, key = { it.id }, contentType = { "offline_failed" }) { task ->
+                        OfflineSwipeRow(
+                            task = task,
+                            isRecordSection = false,
+                            swipeEnabled = !isGuangya && !selectionMode && !busy,
+                            isOpen = openSwipeTaskId == task.id,
+                            selectionMode = selectionMode,
+                            selected = task.id in selectedIds,
+                            showRetry = !isGuangya && task.status == 1,
+                            onOpenChange = { open ->
+                                openSwipeTaskId = if (open) task.id else openSwipeTaskId?.takeIf { it != task.id }
+                            },
+                            onStartDrag = {
+                                if (openSwipeTaskId != null && openSwipeTaskId != task.id) {
+                                    openSwipeTaskId = null
+                                }
+                            },
+                            onClick = {
+                                if (selectionMode) {
+                                    toggleSelection(task)
+                                } else if (openSwipeTaskId == task.id) {
+                                    openSwipeTaskId = null
+                                }
+                            },
+                            onLongClick = { enterSelection(task) },
+                            onRetry = { onRetry(task) },
+                            onDeleteOnly = { requestDelete(listOf(task), false, false) },
+                            onDeleteWithFiles = { requestDelete(listOf(task), true, false) },
+                        )
+                    }
+                }
+                if (done.isNotEmpty()) {
+                    val showClear = !isGuangya && !selectionMode
+                    item(key = "off_header_done", contentType = "header") {
+                        OfflineGroupHeader("已完成 ${done.size}") {
+                            if (showClear) {
+                                TextButton(
+                                    text = "清空记录",
+                                    onClick = onClearFinished,
+                                    colors = ButtonDefaults.textButtonColors(
+                                        color = Color.Transparent,
+                                        textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        disabledColor = Color.Transparent,
+                                    ),
+                                    insideMargin = PaddingValues(horizontal = Space.xs, vertical = 4.dp),
+                                    minWidth = 0.dp,
+                                    minHeight = 34.dp,
+                                )
+                            }
+                        }
+                    }
+                    items(done, key = { it.id }, contentType = { "offline_done" }) { task ->
+                        OfflineSwipeRow(
+                            task = task,
+                            isRecordSection = true,
+                            swipeEnabled = !isGuangya && !selectionMode && !busy,
+                            isOpen = openSwipeTaskId == task.id,
+                            selectionMode = selectionMode,
+                            selected = task.id in selectedIds,
+                            showRetry = false,
+                            onOpenChange = { open ->
+                                openSwipeTaskId = if (open) task.id else openSwipeTaskId?.takeIf { it != task.id }
+                            },
+                            onStartDrag = {
+                                if (openSwipeTaskId != null && openSwipeTaskId != task.id) {
+                                    openSwipeTaskId = null
+                                }
+                            },
+                            onClick = {
+                                if (selectionMode) {
+                                    toggleSelection(task)
+                                } else if (openSwipeTaskId == task.id) {
+                                    openSwipeTaskId = null
+                                }
+                            },
+                            onLongClick = { enterSelection(task) },
+                            onRetry = { onRetry(task) },
+                            onDeleteOnly = { requestDelete(listOf(task), false, true) },
+                            onDeleteWithFiles = { requestDelete(listOf(task), true, true) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (selectionMode) {
+            val allDone = selectedTasks.isNotEmpty() && selectedTasks.all { it.success }
+            val allTop = selectedTasks.isNotEmpty() && selectedTasks.none { it.success }
+            val deleteLabel = when {
+                allDone -> "删除记录"
+                allTop -> "删除任务"
+                else -> "删除任务/记录"
+            }
+            OfflineSelectionBottomBar(
+                canDelete = !isGuangya && !busy,
+                canMove = !busy,
+                deleteLabel = deleteLabel,
+                onMove = {
+                    if (selectedTasks.none { it.success }) {
+                        localNotice = "请先等待任务完成后再搬运云盘文件"
+                    } else {
+                        localNotice = ""
+                        showMovePicker = true
+                    }
+                },
+                onDeleteOnly = {
+                    requestDelete(selectedTasks, false, allDone)
+                },
+                onDeleteWithFiles = {
+                    requestDelete(selectedTasks, true, allDone)
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomClearance + Space.xs),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OfflineSelectionHeader(
+    selectedCount: Int,
+    allSelected: Boolean,
+    onCancel: () -> Unit,
+    onToggleAll: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.md, vertical = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(
+            text = "取消",
+            onClick = onCancel,
+            colors = ButtonDefaults.textButtonColors(
+                color = Color.Transparent,
+                textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            ),
+            insideMargin = PaddingValues(horizontal = Space.xs, vertical = 4.dp),
+            minWidth = 0.dp,
+            minHeight = 32.dp,
+        )
+        Text(
+            text = "已选 $selectedCount 项",
+            fontSize = FontSize.callout,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = Space.xs),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        TextButton(
+            text = if (allSelected) "取消全选" else "全选",
+            onClick = onToggleAll,
+            colors = ButtonDefaults.textButtonColors(
+                color = Color.Transparent,
+                textColor = MiuixTheme.colorScheme.primary,
+            ),
+            insideMargin = PaddingValues(horizontal = Space.xs, vertical = 4.dp),
+            minWidth = 0.dp,
+            minHeight = 32.dp,
+        )
+    }
+}
+
+@Composable
+private fun OfflineSelectionBottomBar(
+    canDelete: Boolean,
+    canMove: Boolean,
+    deleteLabel: String,
+    onMove: () -> Unit,
+    onDeleteOnly: () -> Unit,
+    onDeleteWithFiles: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier.padding(horizontal = Space.md)) {
+        FloatingToolbar(
+            outSidePadding = PaddingValues(0.dp),
+            showDivider = true,
+        ) {
+            Row(
+                modifier = Modifier
+                    .width(if (canDelete) 304.dp else 132.dp)
+                    .height(62.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OfflineBarAction(
+                    icon = MiuixSymbols.moveFile,
+                    label = "搬运",
+                    enabled = canMove,
+                    onClick = onMove,
+                )
+                if (canDelete) {
+                    OfflineBarAction(
+                        icon = MiuixSymbols.clear,
+                        label = deleteLabel,
+                        enabled = true,
+                        onClick = onDeleteOnly,
+                    )
+                    OfflineBarAction(
+                        icon = MiuixSymbols.delete,
+                        label = "含文件删除",
+                        danger = true,
+                        enabled = true,
+                        onClick = onDeleteWithFiles,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.OfflineBarAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val color = when {
+        !enabled -> MiuixTheme.colorScheme.onSurfaceVariantActions
+        danger -> MiuixTheme.colorScheme.error
+        else -> MiuixTheme.colorScheme.onSurface
+    }
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .weight(1f)
+            .height(50.dp),
+        minWidth = 0.dp,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = color)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                label,
+                fontSize = 11.sp,
+                color = color,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -176,79 +689,216 @@ fun OfflineList(
 @Composable
 private fun OfflineGroupHeader(title: String, action: @Composable (() -> Unit)? = null) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = Space.sm, bottom = Space.xs),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = Space.sm, bottom = Space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, fontSize = FontSize.callout, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+        Text(
+            title,
+            fontSize = FontSize.callout,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
         Spacer(Modifier.weight(1f))
         action?.invoke()
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun OfflineRow(
+private fun OfflineSwipeRow(
     task: OfflineTask,
-    onCancel: (OfflineTask) -> Unit,
-    onRetry: (OfflineTask) -> Unit,
-    onRemove: (OfflineTask) -> Unit,
+    isRecordSection: Boolean,
+    swipeEnabled: Boolean,
+    isOpen: Boolean,
+    selectionMode: Boolean,
+    selected: Boolean,
+    showRetry: Boolean,
+    onOpenChange: (Boolean) -> Unit,
+    onStartDrag: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onRetry: () -> Unit,
+    onDeleteOnly: () -> Unit,
+    onDeleteWithFiles: () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth().padding(vertical = Space.xxs), insideMargin = PaddingValues(horizontal = Space.sm)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = Space.xs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FileTypeIcon(fileName = task.name, size = 44.dp)
-            Spacer(Modifier.width(Space.sm))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    task.name,
-                    fontSize = FontSize.callout,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val firstActionWidth = if (isRecordSection) 80.dp else 76.dp
+    val secondActionWidth = if (isRecordSection) 98.dp else 92.dp
+    val totalActionWidth = firstActionWidth + secondActionWidth
+    val maxSwipePx = with(density) { totalActionWidth.toPx() }
+    val offsetX = remember(task.id) { Animatable(if (isOpen && swipeEnabled) -maxSwipePx else 0f) }
+    var cardHeightPx by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isOpen, swipeEnabled, maxSwipePx) {
+        val target = if (isOpen && swipeEnabled) -maxSwipePx else 0f
+        if (offsetX.value != target) {
+            offsetX.animateTo(
+                targetValue = target,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            )
+        }
+    }
+
+    val draggableState = rememberDraggableState { delta ->
+        if (!swipeEnabled) return@rememberDraggableState
+        val next = (offsetX.value + delta).coerceIn(-maxSwipePx, 0f)
+        scope.launch { offsetX.snapTo(next) }
+    }
+
+    val cardShape = RoundedCornerShape(Radius.md)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Space.xxs)
+            .clip(cardShape),
+    ) {
+        if (swipeEnabled && offsetX.value < -0.5f) {
+            val actionHeight = if (cardHeightPx > 0) with(density) { cardHeightPx.toDp() } else 72.dp
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(totalActionWidth)
+                    .height(actionHeight),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SwipeActionButton(
+                    text = if (isRecordSection) "删除任务\n记录" else "删除任务",
+                    backgroundColor = SwipeSecondaryActionColor,
+                    modifier = Modifier
+                        .width(firstActionWidth)
+                        .fillMaxHeight(),
+                    onClick = onDeleteOnly,
                 )
-                Spacer(Modifier.height(3.dp))
-                val meta = when {
-                    task.status == 1 -> task.failReason.displayMessage("下载失败，请重试")
-                    task.success -> formatSize(task.size.takeIf { it > 0 } ?: task.downloaded)
-                    else -> buildString {
-                        append(statusLabel(task))
-                        if (task.status == 0 && task.speed > 0) append(" · ${formatSpeed(task.speed)}")
-                        append(" · ${formatSize(task.downloaded)}")
-                        if (task.size > 0) append(" / ${formatSize(task.size)}")
-                    }
-                }
-                Text(
-                    meta,
-                    fontSize = FontSize.caption,
-                    color = if (task.status == 1) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                SwipeActionButton(
+                    text = if (isRecordSection) "删除任务\n记录及文件" else "删除任务\n及文件",
+                    backgroundColor = MiuixTheme.colorScheme.error,
+                    modifier = Modifier
+                        .width(secondActionWidth)
+                        .fillMaxHeight(),
+                    onClick = onDeleteWithFiles,
                 )
-                if (task.active) {
-                    Spacer(Modifier.height(6.dp))
-                    val progress = task.progress.coerceIn(0, 100) / 100f
-                    LinearProgressIndicator(progress = progress, modifier = Modifier.fillMaxWidth(), height = 3.dp)
-                } else {
-                    val stamp = if (task.success) task.finishedAt else task.createdAt
-                    if (stamp > 0) {
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            formatShortDateTime(stamp),
-                            fontSize = FontSize.caption,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                        )
-                    }
-                }
             }
-            Spacer(Modifier.width(Space.sm))
-            if (AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA) {
-                when {
-                    task.status == 1 -> TextAction("重试") { onRetry(task) }
-                    task.active -> IconButton(onClick = { onCancel(task) }, modifier = Modifier.size(Control.touch)) {
-                        Icon(MiuixSymbols.close1, "取消任务", modifier = Modifier.size(18.dp), tint = MiuixTheme.colorScheme.onSurfaceVariantActions)
+        }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { cardHeightPx = it.height }
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .then(
+                    if (swipeEnabled) {
+                        Modifier.draggable(
+                            state = draggableState,
+                            orientation = Orientation.Horizontal,
+                            onDragStarted = { onStartDrag() },
+                            onDragStopped = { velocity ->
+                                val shouldOpen = velocity < -600f ||
+                                    (velocity <= 600f && offsetX.value < -maxSwipePx * 0.35f)
+                                val target = if (shouldOpen) -maxSwipePx else 0f
+                                onOpenChange(shouldOpen)
+                                scope.launch {
+                                    offsetX.animateTo(
+                                        targetValue = target,
+                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    )
+                                }
+                            },
+                        )
+                    } else Modifier,
+                )
+                .then(
+                    if (selected) Modifier.border(1.5.dp, MiuixTheme.colorScheme.primary, cardShape)
+                    else Modifier,
+                )
+                .clip(cardShape)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                ),
+            insideMargin = PaddingValues(horizontal = Space.sm, vertical = Space.xs),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selectionMode) {
+                    Checkbox(
+                        state = ToggleableState(selected),
+                        onClick = onClick,
+                        modifier = Modifier.padding(end = Space.xs),
+                    )
+                }
+                FileTypeIcon(fileName = task.name, size = 44.dp)
+                Spacer(Modifier.width(Space.sm))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = task.name,
+                        fontSize = FontSize.callout,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    val meta = OfflineTaskActions.metaLine(task).let { raw ->
+                        if (task.status == 1) raw.displayMessage("下载失败，请重试") else raw
                     }
-                    else -> TextAction("删除") { onRemove(task) }
+                    Text(
+                        text = meta,
+                        fontSize = FontSize.caption,
+                        color = if (task.status == 1) {
+                            MiuixTheme.colorScheme.error
+                        } else {
+                            MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        },
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (task.active) {
+                        Spacer(Modifier.height(6.dp))
+                        val progress = task.progress.coerceIn(0, 100) / 100f
+                        LinearProgressIndicator(
+                            progress = progress,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 3.dp,
+                        )
+                    } else {
+                        val stamp = if (task.success) task.finishedAt else task.createdAt
+                        if (stamp > 0) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = formatShortDateTime(stamp),
+                                fontSize = FontSize.caption,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+                if (showRetry && !selectionMode) {
+                    Spacer(Modifier.width(Space.xs))
+                    TextButton(
+                        text = "重试",
+                        onClick = onRetry,
+                        colors = ButtonDefaults.textButtonColors(
+                            color = MiuixTheme.colorScheme.tertiaryContainer,
+                            textColor = MiuixTheme.colorScheme.primary,
+                            disabledColor = Color.Transparent,
+                        ),
+                        insideMargin = PaddingValues(horizontal = Space.sm, vertical = 5.dp),
+                        minWidth = 0.dp,
+                        minHeight = 30.dp,
+                    )
                 }
             }
         }
@@ -256,25 +906,30 @@ private fun OfflineRow(
 }
 
 @Composable
-private fun TextAction(label: String, onClick: () -> Unit) {
-    TextButton(
-        text = label,
-        onClick = onClick,
-        colors = ButtonDefaults.textButtonColors(
-            color = Color.Transparent,
-            textColor = MiuixTheme.colorScheme.primary,
-            disabledColor = Color.Transparent,
-        ),
-        insideMargin = PaddingValues(horizontal = Space.xs, vertical = 6.dp),
-        minWidth = 0.dp,
-        minHeight = 34.dp,
-    )
-}
-
-private fun statusLabel(task: OfflineTask): String = when (task.status) {
-    0 -> if (task.progress > 0) "下载中" else "寻找资源中"
-    3 -> "重试中"
-    else -> "等待中"
+private fun SwipeActionButton(
+    text: String,
+    backgroundColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .background(backgroundColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable
@@ -282,7 +937,7 @@ fun OfflineAddSheet(onDismiss: () -> Unit, onFinished: () -> Unit) {
     val runner = AppGraph.offlineBatch
     val state by runner.state.collectAsState()
     val links = remember(state.text) { com.cloud123.app.data.OfflineBatchRules.links(state.text) }
-    val isGuangya = AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA
+    val isGuangya = AppGraph.provider.current == CloudProvider.GUANGYA
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var torrentStatus by remember { mutableStateOf("") }
@@ -384,8 +1039,8 @@ internal fun OfflineAddContent(
                 Column(Modifier.fillMaxWidth().padding(vertical = Space.xs)) {
                     Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurface)
                     Text(item.message, fontSize = FontSize.caption, color = when (item.phase) {
-                        com.cloud123.app.data.OfflineBatchRunner.Phase.OK, com.cloud123.app.data.OfflineBatchRunner.Phase.EXISTS -> MiuixTheme.colorScheme.primary
-                        com.cloud123.app.data.OfflineBatchRunner.Phase.FAILED, com.cloud123.app.data.OfflineBatchRunner.Phase.UNKNOWN -> MiuixTheme.colorScheme.error
+                        OfflineBatchRunner.Phase.OK, OfflineBatchRunner.Phase.EXISTS -> MiuixTheme.colorScheme.primary
+                        OfflineBatchRunner.Phase.FAILED, OfflineBatchRunner.Phase.UNKNOWN -> MiuixTheme.colorScheme.error
                         else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
                     })
                     if (item.phase == OfflineBatchRunner.Phase.UNKNOWN && item.resourceId.isNotBlank()) {
@@ -412,7 +1067,7 @@ internal fun OfflineAddContent(
         )
         TextButton(
             text = "重试失败",
-            enabled = !state.running && state.items.any { it.phase == com.cloud123.app.data.OfflineBatchRunner.Phase.FAILED },
+            enabled = !state.running && state.items.any { it.phase == OfflineBatchRunner.Phase.FAILED },
             onClick = retry,
             colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),

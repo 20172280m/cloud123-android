@@ -139,4 +139,36 @@ class PlayerDecoderAndAudioTest {
         }
         assertEquals(25f, fps25!!, 0.01f)
     }
+
+    @Test fun matchesTargetSubtitleByExactIdPrefixedIdOrExternalLabel() {
+        val exact = TrackOption("online-abcd1234", "SubA", "外挂字幕", C.TRACK_TYPE_TEXT, 2, 0, "zh", false, external = true)
+        val prefixed = TrackOption("1/online-ef012345", "SubB", "外挂字幕", C.TRACK_TYPE_TEXT, 3, 0, "zh", false, external = true)
+        val hashSub = TrackOption("text-4-0", "02DB221004D5E200057EA5F20F318A9A3036BBD", "外挂字幕", C.TRACK_TYPE_TEXT, 4, 0, "zh", false, external = true)
+        val options = listOf(exact, prefixed, hashSub)
+
+        assertEquals(exact, findTargetSubtitleTrack(options, "online-abcd1234", "Other"))
+        assertEquals(prefixed, findTargetSubtitleTrack(options, "online-ef012345", "Other"))
+        assertEquals(hashSub, findTargetSubtitleTrack(options, "online-99999999", "02DB221004D5E200057EA5F20F318A9A3036BBD"))
+    }
+
+    @Test fun realtimeSpeedMeterComputesBytesPerSecondAndDecaysToZeroWhenIdle() {
+        val meter = RealtimeSpeedMeter()
+        meter.addBytes(1024L)
+        assertEquals(0L, meter.sampleBytesPerSecond(1_000L))
+
+        meter.addBytes(2_000_000L)
+        meter.addBytes(500_000L)
+        assertEquals(2_500_000L, meter.sampleBytesPerSecond(2_000L))
+
+        // No traffic in next second decays cleanly to 0 instead of staying frozen
+        assertEquals(0L, meter.sampleBytesPerSecond(3_000L))
+
+        // 2-second interval scales accurately
+        meter.addBytes(4_000_000L)
+        assertEquals(2_000_000L, meter.sampleBytesPerSecond(5_000L))
+
+        meter.addBytes(999_999L)
+        meter.reset()
+        assertEquals(0L, meter.sampleBytesPerSecond(6_000L))
+    }
 }

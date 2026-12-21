@@ -101,6 +101,8 @@ fun TransferScreen(
     var snapshots by remember { mutableStateOf<List<DownloadSnapshot>>(emptyList()) }
     var offlineTasks by remember { mutableStateOf<List<OfflineTask>>(emptyList()) }
     var offlineError by remember { mutableStateOf("") }
+    var offlineStatusMessage by remember { mutableStateOf("") }
+    var offlineActionBusy by remember { mutableStateOf(false) }
     var offlineRefresh by remember { mutableStateOf(0) }
     var showOfflineAdd by remember { mutableStateOf(false) }
     var handledOfflineAdd by remember { mutableStateOf(0) }
@@ -319,34 +321,85 @@ fun TransferScreen(
                     bottomClearance = bottomClearance,
                     tasks = offlineTasks,
                     error = offlineError,
+                    statusMessage = offlineStatusMessage,
+                    busy = offlineActionBusy,
+                    onDismissStatusMessage = { offlineStatusMessage = "" },
                     onAdd = { showOfflineAdd = true },
-                    onCancel = { task ->
-                        scope.launch {
-                            runCatching { AppGraph.offline.abort(listOf(task.id)) }
-                                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; offlineError = it.message ?: "取消失败" }
-                            offlineRefresh++
-                        }
-                    },
                     onRetry = { task ->
                         scope.launch {
+                            offlineActionBusy = true
+                            offlineStatusMessage = ""
                             runCatching { AppGraph.offline.retry(listOf(task.id)) }
-                                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; offlineError = it.message ?: "重试失败" }
+                                .onSuccess { offlineError = "" }
+                                .onFailure {
+                                    if (it is kotlinx.coroutines.CancellationException) throw it
+                                    offlineError = it.message ?: "重试失败"
+                                }
+                            offlineActionBusy = false
                             offlineRefresh++
                         }
                     },
-                    onRemove = { task ->
+                    onDeleteTasks = { targets, deleteFiles ->
                         scope.launch {
-                            runCatching { AppGraph.offline.remove(listOf(task.id)) }
-                                .onSuccess { offlineTasks = offlineTasks.filterNot { it.id == task.id }; offlineError = "" }
-                                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; offlineError = it.message ?: "删除失败" }
+                            offlineActionBusy = true
+                            offlineStatusMessage = if (deleteFiles) "正在删除任务并匹配云盘文件…" else "正在删除…"
+                            val targetIds = targets.mapTo(hashSetOf()) { it.id }
+                            runCatching {
+                                com.cloud123.app.data.OfflineTaskActions.deleteTasks(
+                                    tasks = targets,
+                                    deleteFiles = deleteFiles,
+                                    offline = AppGraph.offline,
+                                    files = AppGraph.files,
+                                )
+                            }.onSuccess { outcome ->
+                                offlineTasks = offlineTasks.filterNot { it.id in targetIds }
+                                offlineError = ""
+                                offlineStatusMessage = outcome.summary()
+                            }.onFailure { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
+                                offlineError = err.message ?: "删除失败"
+                                offlineStatusMessage = ""
+                            }
+                            offlineActionBusy = false
                             offlineRefresh++
+                        }
+                    },
+                    onMoveTasks = { targets, targetParentId, targetName ->
+                        scope.launch {
+                            offlineActionBusy = true
+                            offlineStatusMessage = "正在匹配并搬运文件至「$targetName」…"
+                            runCatching {
+                                com.cloud123.app.data.OfflineTaskActions.moveTaskFiles(
+                                    tasks = targets,
+                                    targetParentId = targetParentId,
+                                    targetName = targetName,
+                                    files = AppGraph.files,
+                                )
+                            }.onSuccess { outcome ->
+                                offlineError = ""
+                                offlineStatusMessage = outcome.summary()
+                            }.onFailure { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
+                                offlineError = err.message ?: "搬运失败"
+                                offlineStatusMessage = ""
+                            }
+                            offlineActionBusy = false
                         }
                     },
                     onClearFinished = {
                         scope.launch {
+                            offlineActionBusy = true
                             runCatching { AppGraph.offline.removeByStatus(listOf(2)) }
-                                .onSuccess { offlineTasks = offlineTasks.filterNot { it.success }; offlineError = "" }
-                                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; offlineError = it.message ?: "清空失败" }
+                                .onSuccess {
+                                    offlineTasks = offlineTasks.filterNot { it.success }
+                                    offlineError = ""
+                                    offlineStatusMessage = "已清空已完成任务记录"
+                                }
+                                .onFailure {
+                                    if (it is kotlinx.coroutines.CancellationException) throw it
+                                    offlineError = it.message ?: "清空失败"
+                                }
+                            offlineActionBusy = false
                             offlineRefresh++
                         }
                     },

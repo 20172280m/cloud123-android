@@ -123,6 +123,7 @@ class PlayerUi {
         audioTracks = emptyList()
         subtitleTracks = emptyList()
         cues = emptyList()
+        bandwidth = 0L
     }
 }
 
@@ -326,6 +327,29 @@ internal fun formatExactFpsTag(frameRate: Float): String {
     else java.lang.String.format(java.util.Locale.US, "%.2f fps", frameRate)
 }
 
+/**
+ * 匹配待自动选中的外挂/在线字幕轨道：
+ * 先精确匹配 ID，再兼容 Media3 / 提取器加前缀的 ID（如 `1/online-xxx`、`0:online-xxx`），
+ * 最后回退到外挂标签名与普通标签名，防止仅依赖 ID 精确相等导致选轨失败。
+ */
+internal fun findTargetSubtitleTrack(
+    options: List<TrackOption>,
+    targetId: String?,
+    targetLabel: String? = null,
+): TrackOption? {
+    val cleanId = targetId?.trim().orEmpty()
+    val cleanLabel = targetLabel?.trim().orEmpty()
+    if (cleanId.isNotEmpty()) {
+        options.firstOrNull { it.id == cleanId }?.let { return it }
+        options.firstOrNull { it.id.endsWith("/$cleanId") || it.id.endsWith(":$cleanId") }?.let { return it }
+    }
+    if (cleanLabel.isNotEmpty()) {
+        options.firstOrNull { it.external && it.label == cleanLabel }?.let { return it }
+        options.firstOrNull { it.label == cleanLabel }?.let { return it }
+    }
+    return null
+}
+
 /** 从轨道的 averageBitrate / bitrate / peakBitrate 中提取有效视频码率（kbps）。 */
 internal fun extractVideoBitrateKbps(averageBitrate: Int, bitrate: Int, peakBitrate: Int): Int {
     val bps = when {
@@ -394,6 +418,37 @@ internal class FrameRateEstimator(private val maxSamples: Int = 18, private val 
         } else {
             null
         }
+    }
+}
+
+/**
+ * 实时网络下载速率计量器（单位：字节/秒 B/s）：
+ * 仅累计播放器上游 HTTP 连接实际收到的字节，按采样周期清零计算，
+ * 避免 ExoPlayer onBandwidthEstimate 的 bps 单位错误和缓冲满后数值永久卡死。
+ */
+internal class RealtimeSpeedMeter {
+    private val pendingBytes = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lastSampleMs = java.util.concurrent.atomic.AtomicLong(-1L)
+
+    fun reset() {
+        pendingBytes.set(0L)
+        lastSampleMs.set(-1L)
+    }
+
+    fun addBytes(bytes: Long) {
+        if (bytes > 0L) pendingBytes.addAndGet(bytes)
+    }
+
+    fun sampleBytesPerSecond(nowMs: Long): Long {
+        val prev = lastSampleMs.getAndSet(nowMs)
+        if (prev < 0L) {
+            pendingBytes.set(0L)
+            return 0L
+        }
+        val elapsedMs = nowMs - prev
+        if (elapsedMs <= 0L) return 0L
+        val drained = pendingBytes.getAndSet(0L)
+        return ((drained * 1000L) / elapsedMs).coerceAtLeast(0L)
     }
 }
 

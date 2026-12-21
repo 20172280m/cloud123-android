@@ -798,9 +798,24 @@ fun SubtitleOverlay(
     }
 }
 
-/** 手势 HUD：亮度 / 音量 / 进度 / 长按加速。 */
+/** 手势 HUD：亮度 / 音量 / 进度 / 长按加速（长按倍速使用顶部极简小胶囊，不遮挡画面）。 */
 @Composable
 fun HudCard(hud: HudState, modifier: Modifier = Modifier) {
+    if (hud.kind == "speed") {
+        Row(
+            modifier = modifier
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.52f))
+                .border(0.6.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(MiuixSymbols.playbackSpeed, null, tint = MediaText.copy(alpha = 0.92f), modifier = Modifier.size(14.dp))
+            Text(hud.text, color = MediaText.copy(alpha = 0.92f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        }
+        return
+    }
     Column(
         modifier = modifier
             .width(200.dp)

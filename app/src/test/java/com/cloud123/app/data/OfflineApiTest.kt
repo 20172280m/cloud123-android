@@ -123,4 +123,24 @@ class OfflineApiTest {
         )
         assertFalse(com.cloud123.app.core.OfflineLinkInbox.hasPending())
     }
+
+    @Test fun parsesOptionalFileAndParentIdsDefensively() {
+        val (tasks, _) = OfflineApi.parseListPage(
+            json(
+                """{"list":[
+                    {"task_id":"101","name":"movie.mkv","status":2,"size":1024,"file_id":"999","parent_file_id":"88"},
+                    {"task_id":"102","name":"zero.mkv","status":2,"file_id":"0","parent_file_id":"0"},
+                    {"task_id":"103","name":"camel.mkv","status":0,"fileId":555,"dirId":77}
+                ],"total":3}""",
+            ),
+            1,
+            100,
+        )
+        assertEquals("999", tasks[0].fileId)
+        assertEquals("88", tasks[0].parentFileId)
+        assertEquals("", tasks[1].fileId)
+        assertEquals("0", tasks[1].parentFileId)
+        assertEquals("555", tasks[2].fileId)
+        assertEquals("77", tasks[2].parentFileId)
+    }
 }

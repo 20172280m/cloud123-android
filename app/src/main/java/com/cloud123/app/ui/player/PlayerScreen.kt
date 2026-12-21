@@ -258,6 +258,7 @@ private fun PlayerRuntime(
     var onlineSubtitles by remember(fileIdentity) { mutableStateOf<List<PanFile>>(emptyList()) }
     var onlineCacheLoaded by remember(fileIdentity) { mutableStateOf(false) }
     var pendingSelectSubtitleId by remember(fileIdentity) { mutableStateOf<String?>(null) }
+    var pendingSelectSubtitleLabel by remember(fileIdentity) { mutableStateOf<String?>(null) }
     var isInPipMode by remember { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     var progressAlways by remember { mutableStateOf(PlayerSettings.progressAlways) }
     // 片头/片尾自动跳过分别生效，不再合并成一个开关。
@@ -270,6 +271,7 @@ private fun PlayerRuntime(
     var subtitlePosition by remember { mutableIntStateOf(PlayerSettings.subtitlePosition) }
     var subtitleDelay by remember { mutableIntStateOf(PlayerSettings.subtitleDelayMs) }
     val subtitleClock = remember { SubtitleClock(subtitleDelay) }
+    val speedMeter = remember(fileIdentity) { RealtimeSpeedMeter() }
     var subtitleBackdrop by remember { mutableStateOf(PlayerSettings.subtitleBackdrop) }
     var preferredSubtitleLang by remember { mutableStateOf(PlayerSettings.subtitleLang) }
     var rememberSubtitle by remember { mutableStateOf(PlayerSettings.rememberSubtitle) }
@@ -432,6 +434,7 @@ private fun PlayerRuntime(
                 cacheLevel = PlayerSettings.cacheLevel,
                 subtitles = extSubtitles,
                 subtitleClock = subtitleClock,
+                speedMeter = speedMeter,
                 onEnded = {
                     player?.let { saveProgress(it) }
                     autoNextCancelled = sleepEndAfterEpisode
@@ -448,17 +451,18 @@ private fun PlayerRuntime(
                     resolutionLabel = resolutionLabelOf(ui)
                     mediaChips = mediaChipsOf(ui, hwdec)
                     val targetSubId = pendingSelectSubtitleId
-                    if (targetSubId != null) {
-                        val importedMatch = ui.subtitleTracks.firstOrNull { it.id == targetSubId }
-                        if (importedMatch != null) {
+                    val targetSubLabel = pendingSelectSubtitleLabel
+                    if (targetSubId != null || targetSubLabel != null) {
+                        val importedMatch = findTargetSubtitleTrack(ui.subtitleTracks, targetSubId, targetSubLabel)
+                        if (importedMatch != null && selectTrack(player, importedMatch)) {
                             pendingSelectSubtitleId = null
+                            pendingSelectSubtitleLabel = null
                             subtitleInitialized = true
-                            selectTrack(player, importedMatch)
                         }
                     } else if (!subtitleInitialized && ui.subtitleTracks.isNotEmpty()) {
                         subtitleInitialized = true
                         if (disableSubtitleForFile) disableSubtitle(player)
-                        else autoSelectSubtitle(player, ui, currentExternals, preferredSubtitleLang, file.name)
+                        else autoSelectSubtitle(player, ui, currentExternals, preferredSubtitleLang, file.name, onlineSubtitles)
                     }
                     if (!audioInitialized && ui.audioTracks.isNotEmpty()) {
                         audioInitialized = true
@@ -466,7 +470,6 @@ private fun PlayerRuntime(
                     }
                 },
                 onCues = { lines -> ui.cues = lines },
-                onBandwidth = { bandwidth -> ui.bandwidth = bandwidth },
             )
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
@@ -479,7 +482,15 @@ private fun PlayerRuntime(
         try {
             assHandler = built.assHandler
             player = engine
-            val item = buildMediaItem(src, extSubtitles).buildUpon().setCustomCacheKey(file.etag.ifEmpty { file.id }).build()
+            val defaultSubId = if (!disableSubtitleForFile) onlineSubtitles.lastOrNull()?.id else null
+            val item = buildMediaItem(src, extSubtitles, defaultSubtitleId = defaultSubId)
+                .buildUpon().setCustomCacheKey(file.etag.ifEmpty { file.id }).build()
+            if (defaultSubId != null) {
+                engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .build()
+            }
             engine.setMediaItem(item, startMs)
             engine.prepare()
             engine.playWhenReady = true
@@ -503,10 +514,32 @@ private fun PlayerRuntime(
         }
     }
 
-    // 进度心跳
+    // 兜底监听：确保在线/本地字幕重新准备完成后，即使 onTracksChanged 时机早于状态更新也能立即选中。
+    LaunchedEffect(player, pendingSelectSubtitleId, pendingSelectSubtitleLabel, ui.subtitleTracks) {
+        val engine = player ?: return@LaunchedEffect
+        val targetId = pendingSelectSubtitleId
+        val targetLabel = pendingSelectSubtitleLabel
+        if (targetId == null && targetLabel == null) return@LaunchedEffect
+        val matched = findTargetSubtitleTrack(ui.subtitleTracks, targetId, targetLabel) ?: return@LaunchedEffect
+        if (selectTrack(engine, matched)) {
+            pendingSelectSubtitleId = null
+            pendingSelectSubtitleLabel = null
+        }
+    }
+
+    // 进度心跳 + 每秒采样一次真实网络吞吐（B/s）
     LaunchedEffect(player) {
         val engine = player ?: return@LaunchedEffect
+        speedMeter.reset()
+        ui.bandwidth = 0L
+        var lastSpeedSampleMs = android.os.SystemClock.elapsedRealtime()
+        speedMeter.sampleBytesPerSecond(lastSpeedSampleMs)
         while (isActive) {
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (nowMs - lastSpeedSampleMs >= 1000L) {
+                ui.bandwidth = speedMeter.sampleBytesPerSecond(nowMs)
+                lastSpeedSampleMs = nowMs
+            }
             val duration = engine.duration
             if (duration > 0) ui.durationMs = duration
             if (engine.playbackState == Player.STATE_READY || engine.isPlaying) {
@@ -732,8 +765,8 @@ private fun PlayerRuntime(
         speedBeforeHold = engine.playbackParameters.speed
         engine.setPlaybackSpeed(2f)
         ui.speed = 2f
-        hud = HudState(kind = "speed", value = 1f, text = "2x", detail = "长按加速中", direction = 1)
-        controlsVisible = true
+        hud = HudState(kind = "speed", value = 1f, text = "2x", detail = "", direction = 1)
+        controlsVisible = false
     }
 
     fun endLongPress() {
@@ -832,6 +865,7 @@ private fun PlayerRuntime(
         val updatedLocals = localSubtitles + newSub
         localSubtitles = updatedLocals
         pendingSelectSubtitleId = subId
+        pendingSelectSubtitleLabel = MediaSourceRepository.episodeDisplayName(resolvedName)
         disableSubtitleForFile = false
         record = record.copy(subtitlesDisabled = false)
         val engine = player
@@ -839,9 +873,13 @@ private fun PlayerRuntime(
         if (engine != null && src != null) {
             val resumePos = engine.currentPosition.coerceAtLeast(0L)
             val wasPlaying = engine.playWhenReady
-            val item = buildMediaItem(src, src.subtitles + updatedLocals + onlineSubtitles)
+            val item = buildMediaItem(src, src.subtitles + updatedLocals + onlineSubtitles, defaultSubtitleId = subId)
                 .buildUpon()
                 .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                .build()
+            engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .build()
             engine.setMediaItem(item, resumePos)
             engine.prepare()
@@ -1254,9 +1292,19 @@ private fun PlayerRuntime(
             )
         }
 
-        // 手势 HUD
+        // 手势 HUD：长按加速改为顶部极简小胶囊，避免遮挡画面中央。
         if (!isInPipMode && hud.kind.isNotEmpty()) {
-            HudCard(hud, Modifier.align(Alignment.Center))
+            if (hud.kind == "speed") {
+                HudCard(
+                    hud,
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 14.dp),
+                )
+            } else {
+                HudCard(hud, Modifier.align(Alignment.Center))
+            }
         }
 
         // 双击涟漪
@@ -1557,6 +1605,8 @@ private fun PlayerRuntime(
                 },
                 onDisableAudio = { disableAudio(player) },
                 onSelectSubtitle = { option ->
+                    pendingSelectSubtitleId = null
+                    pendingSelectSubtitleLabel = null
                     if (option == null) {
                         disableSubtitleForFile = true
                         record = record.copy(subtitlesDisabled = true)
@@ -1577,7 +1627,7 @@ private fun PlayerRuntime(
                 onDisableSubtitleForFile = { disabled ->
                     disableSubtitleForFile = disabled
                     record = record.copy(subtitlesDisabled = disabled)
-                    if (disabled) disableSubtitle(player) else autoSelectSubtitle(player, ui, allExternalSubtitles, preferredSubtitleLang, file.name)
+                    if (disabled) disableSubtitle(player) else autoSelectSubtitle(player, ui, allExternalSubtitles, preferredSubtitleLang, file.name, onlineSubtitles)
                 },
                 onSubtitleBackdrop = {
                     subtitleBackdrop = !subtitleBackdrop
@@ -1599,7 +1649,7 @@ private fun PlayerRuntime(
                 onPreferredSubtitleLang = { lang ->
                     preferredSubtitleLang = lang
                     PlayerSettings.subtitleLang = lang
-                    if (!disableSubtitleForFile) autoSelectSubtitle(player, ui, allExternalSubtitles, lang, file.name)
+                    if (!disableSubtitleForFile) autoSelectSubtitle(player, ui, allExternalSubtitles, lang, file.name, onlineSubtitles)
                 },
                 onRememberSubtitle = {
                     rememberSubtitle = !rememberSubtitle
@@ -1744,6 +1794,7 @@ private fun PlayerRuntime(
                                     val updatedOnline = onlineSubtitles.filterNot { it.id == savedPan.id } + savedPan
                                     onlineSubtitles = updatedOnline
                                     pendingSelectSubtitleId = savedPan.id
+                                    pendingSelectSubtitleLabel = MediaSourceRepository.episodeDisplayName(savedPan.name)
                                     disableSubtitleForFile = false
                                     record = record.copy(subtitlesDisabled = false)
                                     val engine = player
@@ -1751,9 +1802,17 @@ private fun PlayerRuntime(
                                     if (engine != null && src != null) {
                                         val resumePos = engine.currentPosition.coerceAtLeast(0L)
                                         val wasPlaying = engine.playWhenReady
-                                        val item = buildMediaItem(src, src.subtitles + localSubtitles + updatedOnline)
+                                        val item = buildMediaItem(
+                                            src,
+                                            src.subtitles + localSubtitles + updatedOnline,
+                                            defaultSubtitleId = savedPan.id,
+                                        )
                                             .buildUpon()
                                             .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                                            .build()
+                                        engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
+                                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                             .build()
                                         engine.setMediaItem(item, resumePos)
                                         engine.prepare()
@@ -1800,6 +1859,7 @@ private fun PlayerRuntime(
                             val updatedOnline = onlineSubtitles.filterNot { it.id == savedPan.id } + savedPan
                             onlineSubtitles = updatedOnline
                             pendingSelectSubtitleId = savedPan.id
+                            pendingSelectSubtitleLabel = MediaSourceRepository.episodeDisplayName(savedPan.name)
                             disableSubtitleForFile = false
                             record = record.copy(subtitlesDisabled = false)
                             val engine = player
@@ -1807,9 +1867,17 @@ private fun PlayerRuntime(
                             if (engine != null && src != null) {
                                 val resumePos = engine.currentPosition.coerceAtLeast(0L)
                                 val wasPlaying = engine.playWhenReady
-                                val item = buildMediaItem(src, src.subtitles + localSubtitles + updatedOnline)
+                                val item = buildMediaItem(
+                                    src,
+                                    src.subtitles + localSubtitles + updatedOnline,
+                                    defaultSubtitleId = savedPan.id,
+                                )
                                     .buildUpon()
                                     .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                                    .build()
+                                engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
+                                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                                     .build()
                                 engine.setMediaItem(item, resumePos)
                                 engine.prepare()
@@ -1966,13 +2034,43 @@ private fun buildPlayer(
     cacheLevel: PlayerCacheLevel,
     subtitles: List<PanFile>,
     subtitleClock: SubtitleClock,
+    speedMeter: RealtimeSpeedMeter,
     onEnded: () -> Unit,
     onVideoSize: (Int, Int) -> Unit,
     onTracksChanged: (Tracks) -> Unit,
     onCues: (List<CueLine>) -> Unit,
-    onBandwidth: (Long) -> Unit,
 ): BuiltPlayer {
-    val dataSourceFactory = com.cloud123.app.data.PlaybackCache.factory(context, cacheLevel)
+    val transferListener = object : androidx.media3.datasource.TransferListener {
+        override fun onTransferInitializing(
+            source: androidx.media3.datasource.DataSource,
+            dataSpec: androidx.media3.datasource.DataSpec,
+            isNetwork: Boolean,
+        ) = Unit
+
+        override fun onTransferStart(
+            source: androidx.media3.datasource.DataSource,
+            dataSpec: androidx.media3.datasource.DataSpec,
+            isNetwork: Boolean,
+        ) = Unit
+
+        override fun onBytesTransferred(
+            source: androidx.media3.datasource.DataSource,
+            dataSpec: androidx.media3.datasource.DataSpec,
+            isNetwork: Boolean,
+            bytesTransferred: Int,
+        ) {
+            if (isNetwork && bytesTransferred > 0) {
+                speedMeter.addBytes(bytesTransferred.toLong())
+            }
+        }
+
+        override fun onTransferEnd(
+            source: androidx.media3.datasource.DataSource,
+            dataSpec: androidx.media3.datasource.DataSpec,
+            isNetwork: Boolean,
+        ) = Unit
+    }
+    val dataSourceFactory = com.cloud123.app.data.PlaybackCache.factory(context, cacheLevel, transferListener)
     // GB 档位落盘缓存；解码前堆内存缓冲独立限制，避免大缓存导致 OOM。
     val maxBufferMs = (cacheLevel.readaheadSeconds * 1000).coerceIn(30_000, 60_000)
     val targetBytes = cacheLevel.maxBytes.coerceAtMost(128L * 1024 * 1024).toInt()
@@ -2176,15 +2274,6 @@ private fun buildPlayer(
 
     })
     engine.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
-        override fun onBandwidthEstimate(
-            eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
-            elapsedMs: Int,
-            bytes: Long,
-            bitrateEstimate: Long,
-        ) {
-            onBandwidth(bitrateEstimate)
-        }
-
         override fun onVideoDecoderInitialized(
             eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
             decoderName: String,
@@ -2273,17 +2362,22 @@ private fun buildPlayer(
 }
 
 @OptIn(UnstableApi::class)
-private fun buildMediaItem(source: MediaSource, subtitles: List<PanFile>): MediaItem {
+private fun buildMediaItem(
+    source: MediaSource,
+    subtitles: List<PanFile>,
+    defaultSubtitleId: String? = null,
+): MediaItem {
     val subtitlesConfig = subtitles.mapNotNull { subtitle ->
         val mime = subtitleMimeOf(subtitle.name) ?: return@mapNotNull null
         if (subtitle.downloadUrl.isEmpty()) return@mapNotNull null
+        val isDefault = defaultSubtitleId != null && subtitle.id == defaultSubtitleId
         runCatching {
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.downloadUrl))
                 .setMimeType(mime)
                 .setLanguage(languageOfSubtitle(subtitle.name))
                 .setLabel(MediaSourceRepository.episodeDisplayName(subtitle.name))
                 .setId(subtitle.id)
-                .setSelectionFlags(0)
+                .setSelectionFlags(if (isDefault) C.SELECTION_FLAG_DEFAULT else 0)
                 .build()
         }.getOrNull()
     }
@@ -2414,14 +2508,31 @@ private fun applyTrackState(ui: PlayerUi, tracks: Tracks, external: List<PanFile
 }
 
 @OptIn(UnstableApi::class)
-private fun selectTrack(player: ExoPlayer?, option: TrackOption) {
-    val engine = player ?: return
+private fun selectTrack(player: ExoPlayer?, option: TrackOption): Boolean {
+    val engine = player ?: return false
     val groups = engine.currentTracks.groups
-    val group = groups.getOrNull(option.groupIndex) ?: return
+    val indexed = groups.getOrNull(option.groupIndex)?.takeIf { it.type == option.type && option.trackIndex in 0 until it.length }
+    val group = indexed ?: groups.firstOrNull { g ->
+        if (g.type != option.type) return@firstOrNull false
+        (0 until g.length).any { idx ->
+            val f = g.getTrackFormat(idx)
+            f.id == option.id || (option.label.isNotEmpty() && f.label == option.label)
+        }
+    } ?: return false
+    val trackIdx = if (group === indexed) {
+        option.trackIndex
+    } else {
+        (0 until group.length).firstOrNull { idx ->
+            val f = group.getTrackFormat(idx)
+            f.id == option.id || (option.label.isNotEmpty() && f.label == option.label)
+        } ?: return false
+    }
+    if (option.type != C.TRACK_TYPE_AUDIO && !group.isTrackSupported(trackIdx)) return false
     engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
         .setTrackTypeDisabled(option.type, false)
-        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
+        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
         .build()
+    return true
 }
 
 @OptIn(UnstableApi::class)
@@ -2455,10 +2566,23 @@ private fun autoSelectSubtitle(
     subtitles: List<PanFile>,
     preferred: com.cloud123.app.core.PlayerLanguage,
     videoName: String,
+    onlineSubtitles: List<PanFile> = emptyList(),
 ) {
     val engine = player ?: return
     val options = ui.subtitleTracks
     if (options.isEmpty()) return
+    // 用户此前为当前视频下载并选择的在线字幕优先自动恢复（即使其文件名是哈希串）。
+    val recentOnline = onlineSubtitles.lastOrNull()
+    if (recentOnline != null) {
+        val onlineMatch = findTargetSubtitleTrack(
+            options = options,
+            targetId = recentOnline.id,
+            targetLabel = MediaSourceRepository.episodeDisplayName(recentOnline.name),
+        )
+        if (onlineMatch != null && selectTrack(engine, onlineMatch)) {
+            return
+        }
+    }
     // 同名外挂字幕优先：只有匹配分 >= 80 才自动挂载，避免把别的剧集字幕挂上来。
     val best = subtitles.maxByOrNull { MediaSourceRepository.subtitleMatchScore(videoName, it.name) }
         ?.takeIf { MediaSourceRepository.subtitleMatchScore(videoName, it.name) >= 80 }
