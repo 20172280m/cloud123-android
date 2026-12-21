@@ -126,6 +126,7 @@ fun MineScreen(
     onOpenPlaybackHistory: () -> Unit = {},
     onOpenMusic: () -> Unit = {},
     onOpenZy: () -> Unit = {},
+    onOpenCommunity: () -> Unit = {},
     modifier: Modifier = Modifier,
     active: Boolean = true,
 ) {
@@ -174,6 +175,7 @@ fun MineScreen(
         onOpenPlaybackHistory = onOpenPlaybackHistory,
         onOpenMusic = onOpenMusic,
         onOpenZy = onOpenZy,
+        onOpenCommunity = onOpenCommunity,
         scrollState = scrollState,
     )
 }
@@ -313,6 +315,7 @@ internal fun MineContent(
     onOpenPlaybackHistory: () -> Unit,
     onOpenMusic: () -> Unit,
     onOpenZy: () -> Unit,
+    onOpenCommunity: () -> Unit,
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
 ) {
     val profile = state.profile
@@ -517,6 +520,7 @@ internal fun MineContent(
                 PreferenceEntry(MiuixIcons.Symbol.Music2, "音乐库", onClick = onOpenMusic)
                 if (!isGuangya) {
                     PreferenceEntry(MiuixIcons.Symbol.CinematicEffect, "臻影站点", onClick = onOpenZy)
+                    PreferenceEntry(MiuixIcons.Symbol.MoreConnections, "社区搜索", onClick = onOpenCommunity)
                 }
                 PreferenceEntry(MiuixIcons.Symbol.Play, "播放记录", onClick = onOpenPlaybackHistory)
                 PreferenceEntry(MiuixIcons.Symbol.Settings, "播放设置", onClick = onOpenPlaybackSettings)

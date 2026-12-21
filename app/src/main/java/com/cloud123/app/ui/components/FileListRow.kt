@@ -92,7 +92,7 @@ fun FileListRow(
             endActions = {
                 if (file.isSystem) BadgeChip("系统")
                 if (showCheckbox && selected != null) {
-                    SelectionCheck(selected, onClick)
+                    SelectionCheck(selected, onClick = onClick)
                 } else if (onMore != null) {
                     // A long press on the overflow control also enters selection mode.
                     Card(
@@ -116,8 +116,13 @@ fun FileListRow(
 /** 圆形多选框：选中主色实心 + 对勾，未选中描边空心。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SelectionCheck(selected: Boolean, onClick: () -> Unit) {
-    Box(Modifier.size(Control.touch), contentAlignment = Alignment.Center) {
-        Checkbox(state = ToggleableState(selected), onClick = onClick)
+fun SelectionCheck(
+    selected: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(modifier.size(Control.touch), contentAlignment = Alignment.Center) {
+        Checkbox(state = ToggleableState(selected), onClick = onClick, enabled = enabled)
     }
 }

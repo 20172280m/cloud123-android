@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -19,6 +20,21 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+/** Movie returns `titles`, while TV returns `results`, under alternative_titles. */
+internal fun parseAlternativeTitles(root: JsonObject): List<String> {
+    val alternatives = root["alternative_titles"] as? JsonObject ?: return emptyList()
+    return sequenceOf(alternatives["titles"], alternatives["results"])
+        .filterIsInstance<JsonArray>()
+        .flatMap { array -> array.asSequence() }
+        .mapNotNull { element ->
+            val item = element as? JsonObject ?: return@mapNotNull null
+            ((item["title"] ?: item["name"]) as? JsonPrimitive)?.contentOrNull?.trim()
+                ?.takeIf(String::isNotBlank)
+        }
+        .distinct()
+        .toList()
+}
 
 /**
  * TMDB v3 检索：只做「按名称/年份找条目」。
@@ -69,6 +85,11 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
         val seasonCount: Int,
         val collectionName: String,
         val seasons: List<Season> = emptyList(),
+        /** TMDB alternative titles returned only when a caller requests them. */
+        val alternativeTitles: List<String> = emptyList(),
+        val status: String = "",
+        val director: String = "",
+        val cast: String = "",
     )
 
     suspend fun search(
@@ -120,11 +141,22 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
         }
 
     /** 详情：海报墙与详情页需要背景图、简介、评分、类型、时长、季数与合集名。 */
-    suspend fun details(apiKey: String, id: Int, mediaType: String): Details = withContext(Dispatchers.IO) {
+    suspend fun details(
+        apiKey: String,
+        id: Int,
+        mediaType: String,
+        includeAlternativeTitles: Boolean = false,
+        includeCredits: Boolean = false,
+    ): Details = withContext(Dispatchers.IO) {
         if (apiKey.isBlank() || id <= 0) throw ApiException("缺少 TMDB Key 或编号")
+        val appendToResponse = buildList {
+            add("translations")
+            if (includeAlternativeTitles) add("alternative_titles")
+            if (includeCredits) add("credits")
+        }.joinToString(",")
         val root = request(apiKey, "/$mediaType/$id") { builder ->
             builder.addQueryParameter("language", "zh-CN")
-                .addQueryParameter("append_to_response", "translations")
+                .addQueryParameter("append_to_response", appendToResponse)
         }
         val title = root["title"]?.jsonPrimitive?.contentOrNull
             ?: root["name"]?.jsonPrimitive?.contentOrNull
@@ -158,6 +190,15 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
         val productionCountries = (root["production_countries"] as? JsonArray).orEmpty()
             .mapNotNull { (it as? JsonObject)?.get("iso_3166_1")?.jsonPrimitive?.contentOrNull }
             .joinToString(",")
+        val credits = root["credits"] as? JsonObject
+        val director = (credits?.get("crew") as? JsonArray).orEmpty()
+            .mapNotNull { it as? JsonObject }
+            .firstOrNull { it["job"]?.jsonPrimitive?.contentOrNull?.equals("Director", ignoreCase = true) == true }
+            ?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val cast = (credits?.get("cast") as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }
+            .take(5)
+            .joinToString("、")
         val runtime = root["runtime"]?.jsonPrimitive?.intOrNull
             ?: (root["episode_run_time"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.intOrNull
             ?: 0
@@ -192,6 +233,10 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
             collectionName = (root["belongs_to_collection"] as? JsonObject)
                 ?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty(),
             seasons = seasons,
+            alternativeTitles = if (includeAlternativeTitles) parseAlternativeTitles(root) else emptyList(),
+            status = root["status"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            director = director,
+            cast = cast,
         )
     }
 
@@ -253,7 +298,7 @@ class TmdbApi(private val http: OkHttpClient = defaultClient) {
                         val message = runCatching {
                             json.parseToJsonElement(body).jsonObject["status_message"]?.jsonPrimitive?.contentOrNull
                         }.getOrNull()
-                        throw ApiException(message ?: "TMDB 请求失败（${response.code}）")
+                        throw ApiException(message ?: "TMDB 请求失败（${response.code}）", response.code)
                     }
                     runCatching { json.parseToJsonElement(body).jsonObject }.getOrElse {
                         throw ApiException("TMDB 返回内容无法解析")

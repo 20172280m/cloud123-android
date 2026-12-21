@@ -4,11 +4,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.activity.compose.BackHandler
 import com.cloud123.app.ui.theme.MiuixSymbols
-import androidx.compose.ui.state.ToggleableState
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Button
@@ -83,6 +81,7 @@ import com.cloud123.app.data.ShareExport
 import com.cloud123.app.data.ShareRecord
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.components.FileTypeIcon
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
@@ -553,33 +552,33 @@ fun ShareListScreen(
                     Text("确定取消「${record.shareName}」吗？取消后分享链接立即失效，该操作不可恢复。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
-                            text = "保留",
-                            onClick = { pending = null },
-                            enabled = !state.busy,
-                            colors = ButtonDefaults.textButtonColors(),
-                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            minWidth = 0.dp,
-                        )
-                    }
-                    Box(Modifier.weight(1f)) {
-                        Button(
-                            onClick = {
-                                vm.cancel(record) { result ->
-                                    if (result.isSuccess) {
-                                        pending = null
-                                        Toast.makeText(context, "已取消分享，链接立即失效", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(context, result.exceptionOrNull()?.message ?: "取消分享失败", Toast.LENGTH_SHORT).show()
-                                    }
+                    TextButton(
+                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                        text = "保留",
+                        onClick = { pending = null },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.textButtonColors(),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        minWidth = 0.dp,
+                        minHeight = Control.buttonHeight,
+                    )
+                    Button(
+                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                        onClick = {
+                            vm.cancel(record) { result ->
+                                if (result.isSuccess) {
+                                    pending = null
+                                    Toast.makeText(context, "已取消分享，链接立即失效", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, result.exceptionOrNull()?.message ?: "取消分享失败", Toast.LENGTH_SHORT).show()
                                 }
-                            },
-                            enabled = !state.busy,
-                            colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
-                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        ) { Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary) }
-                    }
+                            }
+                        },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
+                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        minHeight = Control.buttonHeight,
+                    ) { Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary) }
                 }
             }
         }
@@ -596,34 +595,34 @@ fun ShareListScreen(
                     Text("确定取消已选的 ${state.selectedIds.size} 个分享吗？取消后分享链接立即失效，该操作不可恢复。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
-                            text = "保留",
-                            onClick = { confirmBatch = false },
-                            enabled = !state.busy,
-                            colors = ButtonDefaults.textButtonColors(),
-                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            minWidth = 0.dp,
-                        )
-                    }
-                    Box(Modifier.weight(1f)) {
-                        Button(
-                            onClick = {
-                                vm.cancelSelected { cancelled, error ->
-                                    confirmBatch = false
-                                    val message = if (error == null) {
-                                        "已取消 $cancelled 个分享"
-                                    } else {
-                                        "已取消 $cancelled 个，随后失败：$error"
-                                    }
-                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    TextButton(
+                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                        text = "保留",
+                        onClick = { confirmBatch = false },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.textButtonColors(),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        minWidth = 0.dp,
+                        minHeight = Control.buttonHeight,
+                    )
+                    Button(
+                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                        onClick = {
+                            vm.cancelSelected { cancelled, error ->
+                                confirmBatch = false
+                                val message = if (error == null) {
+                                    "已取消 $cancelled 个分享"
+                                } else {
+                                    "已取消 $cancelled 个，随后失败：$error"
                                 }
-                            },
-                            enabled = !state.busy,
-                            colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
-                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        ) { Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary) }
-                    }
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
+                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        minHeight = Control.buttonHeight,
+                    ) { Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary) }
                 }
             }
         }
@@ -653,10 +652,6 @@ private fun ShareListRow(
             modifier = Modifier.fillMaxWidth().padding(vertical = Space.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selecting) {
-                Checkbox(state = ToggleableState(selected), onClick = { onClick() })
-                Spacer(Modifier.width(Space.sm))
-            }
             FileTypeIcon(file = shareFile(record), size = 44.dp)
             Spacer(Modifier.width(Space.sm))
             Column(Modifier.weight(1f)) {
@@ -736,7 +731,9 @@ private fun ShareListRow(
                     )
                 }
             }
-            if (!selecting) {
+            if (selecting) {
+                SelectionCheck(selected, onClick = { onClick() })
+            } else {
                 IconButton(
                     onClick = onCopyQuick,
                     modifier = Modifier.size(34.dp),
@@ -1253,7 +1250,8 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
                 modifier = Modifier.weight(1f).height(Control.buttonHeight),
                 enabled = !state.busy && state.selectedIds.isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
-                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                insideMargin = PaddingValues(horizontal = 12.dp),
+                minHeight = Control.buttonHeight,
             ) {
                 Text(if (state.busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary, fontSize = FontSize.body)
             }
@@ -1262,7 +1260,8 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
                 modifier = Modifier.weight(1f).height(Control.buttonHeight),
                 enabled = !state.busy && state.selectedIds.isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.tertiaryContainer),
-                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                insideMargin = PaddingValues(horizontal = 12.dp),
+                minHeight = Control.buttonHeight,
             ) {
                 Text("复制口令", color = MiuixTheme.colorScheme.primary, fontSize = FontSize.body)
             }
@@ -1317,9 +1316,13 @@ internal fun ShareDetailContent(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text("共 ${record.fileCount} 个文件", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                if (!record.expired && record.fileCount == 1 && record.fileIds.size == 1 &&
+                if (com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123 &&
+                    !record.expired && record.fileCount == 1 && record.fileIds.size == 1 &&
                     com.cloud123.app.data.zy.ZyDraft.tmdb(record.shareName).isNotEmpty()) {
-                    com.cloud123.app.ui.zy.SubmitEntry(record.fileIds.single(), record.url)
+                    Row {
+                        com.cloud123.app.ui.zy.SubmitEntry(record.fileIds.single(), record.url)
+                        com.cloud123.app.ui.community.CommunitySubmitEntry(record.fileIds.single(), record.url)
+                    }
                 }
             }
             Spacer(Modifier.height(Space.sm))
@@ -1389,7 +1392,8 @@ internal fun ShareDetailContent(
                     modifier = Modifier.weight(1f).height(Control.buttonHeight),
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.error),
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    insideMargin = PaddingValues(horizontal = 12.dp),
+                    minHeight = Control.buttonHeight,
                 ) {
                     Text(if (busy) "正在取消…" else "取消分享", color = MiuixTheme.colorScheme.onPrimary, fontSize = FontSize.body)
                 }
@@ -1398,7 +1402,8 @@ internal fun ShareDetailContent(
                     modifier = Modifier.weight(1f).height(Control.buttonHeight),
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColorsPrimary(),
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    insideMargin = PaddingValues(horizontal = 12.dp),
+                    minHeight = Control.buttonHeight,
                 ) {
                     Text("复制口令", color = MiuixTheme.colorScheme.onPrimary, fontSize = FontSize.body)
                 }

@@ -1018,14 +1018,15 @@ internal fun ColumnScope.FileActionsContent(
     Spacer(Modifier.height(Space.xxs))
 
     var submitting by remember(file.id) { mutableStateOf(false) }
+    var communitySubmitting by remember(file.id) { mutableStateOf(false) }
     val actions = buildList {
         add(MiuixSymbols.info to ("详情" to onDetail))
         if (!file.isFolder && onDownload != null) add(MiuixSymbols.download to ("下载" to onDownload))
-        if (onShare != null) {
-            add(MiuixSymbols.share to ("分享" to onShare))
-            if (com.cloud123.app.ui.zy.canSubmit(file)) {
-                add(MiuixSymbols.share to ("投稿到臻影" to { submitting = true }))
-            }
+        if (onShare != null) add(MiuixSymbols.share to ("分享" to onShare))
+        if (com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123 &&
+            com.cloud123.app.ui.zy.canSubmit(file)) {
+            add(MiuixSymbols.share to ("投稿到社区" to { communitySubmitting = true }))
+            if (onShare != null) add(MiuixSymbols.share to ("投稿到臻影" to { submitting = true }))
         }
         if (onCopy != null) add(MiuixSymbols.copy to ("复制到" to onCopy))
         if (onTransferTo123 != null) add(MiuixSymbols.uploadCloud to ("秒传到 123" to onTransferTo123))
@@ -1045,6 +1046,7 @@ internal fun ColumnScope.FileActionsContent(
     }
     FileActionGrid(actions.map { (icon, pair) -> FileGridAction(icon, pair.first, pair.second) })
     if (submitting) com.cloud123.app.ui.zy.ZySubmission(file.id, file, "") { submitting = false }
+    if (communitySubmitting) com.cloud123.app.ui.community.CommunitySubmission(file.id, file) { communitySubmitting = false }
     HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
     ActionRow(MiuixSymbols.delete, "删除", onDelete, danger = true)
 

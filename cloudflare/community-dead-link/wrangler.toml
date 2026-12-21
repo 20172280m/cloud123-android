@@ -1,0 +1,9 @@
+name = "community-dead-link"
+main = "src/index.js"
+compatibility_date = "2026-12-18"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "community-dead-link"
+database_id = "REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID"

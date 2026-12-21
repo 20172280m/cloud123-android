@@ -12,6 +12,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Phone
 import top.yukonga.miuix.kmp.icon.symbol.Profile
 import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
 import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.LogoutDialog
 import androidx.compose.ui.graphics.Color
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -244,40 +245,10 @@ fun AccountSecurityScreen(
     }
 
     if (logoutConfirm) {
-        OverlayDialog(
-            show = true,
-            title = "退出登录",
-            onDismissRequest = { logoutConfirm = false },
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    Text("退出将清除当前账号的上传和下载记录及未完成的断点。已保存的文件会保留。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = FontSize.sub)
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
-                            text = "取消",
-                            onClick = { logoutConfirm = false },
-                            colors = ButtonDefaults.textButtonColors(),
-                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            minWidth = 0.dp,
-                        )
-                    }
-                    Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
-                            text = "退出登录",
-                            onClick = {
-                            logoutConfirm = false
-                            onLogout()
-                        },
-                            colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
-                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            minWidth = 0.dp,
-                        )
-                    }
-                }
-            }
-        }
+        LogoutDialog(
+            onDismiss = { logoutConfirm = false },
+            onLogout = onLogout,
+        )
     }
 }
 

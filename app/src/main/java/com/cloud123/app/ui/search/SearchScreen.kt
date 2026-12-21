@@ -55,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +88,7 @@ import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.rootCrumb
 import com.cloud123.app.ui.components.FileListRow
+import com.cloud123.app.ui.community.CommunityScreen
 import com.cloud123.app.ui.files.BatchDeleteSheet
 import com.cloud123.app.ui.files.BatchMoreSheet
 import com.cloud123.app.ui.files.DeleteConfirmSheet
@@ -133,6 +135,9 @@ fun SearchScreen(
     onOpenFolder: (PanFile) -> Unit = {},
     onOrganize: (List<PanFile>) -> Unit = {},
     onOpenSharedLink: (String) -> Unit = {},
+    initialCommunityQuery: String? = null,
+    onOpenCommunityShare: ((String, String) -> Unit)? = null,
+    onCommunityQueryRestored: () -> Unit = {},
 ) {
     val vm: SearchViewModel = viewModel(
         factory = viewModelFactory {
@@ -141,6 +146,15 @@ fun SearchScreen(
     )
     val state = vm.state
     var zyQuery by remember { mutableStateOf<String?>(null) }
+    var communityQuery by rememberSaveable { mutableStateOf(initialCommunityQuery) }
+    var communitySearchQuery by rememberSaveable { mutableStateOf(initialCommunityQuery.orEmpty()) }
+    LaunchedEffect(initialCommunityQuery) {
+        if (initialCommunityQuery != null) {
+            communityQuery = initialCommunityQuery
+            communitySearchQuery = initialCommunityQuery
+            onCommunityQueryRestored()
+        }
+    }
     zyQuery?.let { keyword -> com.cloud123.app.ui.zy.ZySearch(keyword) { zyQuery = null } }
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -271,7 +285,8 @@ fun SearchScreen(
     }
 
     BackHandler {
-        if (confirmClearCorruptHistory) confirmClearCorruptHistory = false
+        if (communityQuery != null) communityQuery = null
+        else if (confirmClearCorruptHistory) confirmClearCorruptHistory = false
         else if (selectedIds.isNotEmpty()) selectedIds = emptySet() else onClose()
     }
 
@@ -289,6 +304,10 @@ fun SearchScreen(
             onSelection = { selectedIds = it },
             onActions = { sheet = SearchSheet.Actions(it) },
             onZy = { zyQuery = it },
+            onCommunity = {
+                communityQuery = it
+                communitySearchQuery = it
+            },
             onRemember = { vm.rememberTerm() },
             onSearch = { searchOrOpenShare(state.query) },
             onSearchTerm = { searchOrOpenShare(it) },
@@ -354,6 +373,23 @@ fun SearchScreen(
 
         if (toast.isNotEmpty()) {
             PageMessage(toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp))
+        }
+
+        communityQuery?.let { keyword ->
+            CommunityScreen(
+                onClose = { communityQuery = null },
+                onOpenTransfer = { link ->
+                    val openCommunityShare = onOpenCommunityShare
+                    if (openCommunityShare != null) {
+                        openCommunityShare(link, communitySearchQuery)
+                    } else {
+                        communityQuery = null
+                        onOpenSharedLink(link)
+                    }
+                },
+                initialQuery = keyword,
+                onQueryChanged = { communitySearchQuery = it },
+            )
         }
     }
 
@@ -948,6 +984,7 @@ internal fun SearchContent(
     onSelection: (Set<String>) -> Unit,
     onActions: (PanFile) -> Unit,
     onZy: (String) -> Unit,
+    onCommunity: (String) -> Unit,
     onRemember: () -> Unit,
     onSearch: () -> Unit,
     onSearchTerm: (String) -> Unit,
@@ -993,6 +1030,17 @@ internal fun SearchContent(
             onClick = {
                 onHideKeyboard()
                 onZy(state.query.trim())
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            minWidth = 0.dp,
+        )
+        TextButton(
+            text = if (state.query.isBlank()) "在社区搜索帖子" else "去社区搜「${state.query.take(25)}」",
+            onClick = {
+                onHideKeyboard()
+                onCommunity(state.query.trim())
             },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),

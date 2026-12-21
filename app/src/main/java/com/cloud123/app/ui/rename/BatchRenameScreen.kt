@@ -41,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +64,7 @@ import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.components.FileTypeIcon
 import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.PageScaffold
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.dockScrim
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.files.NameInputSheet
@@ -86,7 +86,6 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -777,7 +776,7 @@ private fun EffectPreviewCard(
             modifier = Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Checkbox(state = ToggleableState(!skipped), onClick = onToggleSkip)
+            SelectionCheck(!skipped, onClick = onToggleSkip)
             Spacer(Modifier.width(Space.xs))
             if (file != null) {
                 FileTypeIcon(file = file, size = 34.dp)

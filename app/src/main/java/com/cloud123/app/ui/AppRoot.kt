@@ -92,6 +92,7 @@ import com.cloud123.app.ui.login.LoginScreen
 import com.cloud123.app.ui.medialib.MediaLibraryScreen
 import com.cloud123.app.ui.mine.AccountSecurityScreen
 import com.cloud123.app.ui.mine.MineScreen
+import com.cloud123.app.ui.community.CommunityScreen
 import com.cloud123.app.ui.organize.OrganizeScreen
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.archive.ArchiveScreen
@@ -269,8 +270,10 @@ private fun MainScreen(
     // 切标签后重新计二次退出，避免跨标签的两次返回误退出。
     LaunchedEffect(tab) { lastExitPressAt = 0L }
     var overlay by rememberSaveable { mutableStateOf(initialOverlay) }
-    var pendingSharedLink by remember { mutableStateOf<String?>(null) }
+    var pendingSharedLink by rememberSaveable { mutableStateOf<String?>(null) }
     var sharedLinkReturnOverlay by rememberSaveable { mutableStateOf("") }
+    var pendingSearchCommunityQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCommunityQuery by rememberSaveable { mutableStateOf("") }
     var homeNavReturn by rememberSaveable { mutableStateOf("settings") }
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var tokenManagerReturn by rememberSaveable { mutableStateOf("") }
@@ -330,6 +333,7 @@ private fun MainScreen(
         val incoming = com.cloud123.app.core.SharedLinkInbox.consume() ?: return@LaunchedEffect
         pendingSharedLink = incoming
         sharedLinkReturnOverlay = ""
+        pendingSearchCommunityQuery = null
         overlay = "sharedLink"
     }
 
@@ -481,6 +485,7 @@ private fun MainScreen(
             tokenManagerReturn = ""
             tokenManagerProviderId = ""
         } else {
+            if (overlay == "community") pendingCommunityQuery = ""
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
                 "homeNavSettings" -> homeNavReturn
@@ -507,12 +512,27 @@ private fun MainScreen(
         ) {
             when (overlay) {
                 "zy" -> com.cloud123.app.ui.zy.ZySettings { overlay = zyReturn }
+                "community" -> CommunityScreen(
+                    onClose = {
+                        pendingCommunityQuery = ""
+                        overlay = ""
+                    },
+                    onOpenTransfer = { link ->
+                        pendingSharedLink = link
+                        sharedLinkReturnOverlay = "community"
+                        overlay = "sharedLink"
+                    },
+                    initialQuery = pendingCommunityQuery,
+                    onQueryChanged = { pendingCommunityQuery = it },
+                )
                 "music" -> com.cloud123.app.ui.music.MusicLibraryScreen { overlay = "" }
                 "trash" -> TrashScreen(onClose = {
                     overlay = ""
                     filesRefresh++
                 })
                 "search" -> SearchScreen(
+                    initialCommunityQuery = pendingSearchCommunityQuery,
+                    onCommunityQueryRestored = { pendingSearchCommunityQuery = null },
                     onClose = { overlay = "" },
                     onOpenFolder = { folder ->
                         pendingFolder = folder
@@ -524,6 +544,13 @@ private fun MainScreen(
                         overlay = "organize"
                     },
                     onOpenSharedLink = { link ->
+                        pendingSearchCommunityQuery = null
+                        pendingSharedLink = link
+                        sharedLinkReturnOverlay = overlay
+                        overlay = "sharedLink"
+                    },
+                    onOpenCommunityShare = { link, query ->
+                        pendingSearchCommunityQuery = query
                         pendingSharedLink = link
                         sharedLinkReturnOverlay = overlay
                         overlay = "sharedLink"
@@ -935,6 +962,7 @@ private fun MainScreen(
                         zyReturn = ""
                         overlay = "zy"
                     },
+                    onOpenCommunity = { overlay = "community" },
                     active = active,
                 )
             }

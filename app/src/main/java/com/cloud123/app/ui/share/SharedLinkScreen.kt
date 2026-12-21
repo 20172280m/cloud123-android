@@ -11,11 +11,11 @@ import com.cloud123.app.data.detectSharedLinkProvider
 import com.cloud123.app.data.parseSharedLinkForProvider
 import com.cloud123.app.data.guangya.GuangyaFastTransferEntry
 import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.components.TopBarProviderSwitcher
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
 import top.yukonga.miuix.kmp.basic.BreadcrumbItem
-import androidx.compose.ui.state.ToggleableState
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.basic.TextField
@@ -31,7 +31,6 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
-import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.PaddingValues
@@ -83,12 +82,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.ApiException
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.data.SharedLinkRef
 import com.cloud123.app.data.parseSharedLink
 import com.cloud123.app.data.parseFastlinkInput
+import com.cloud123.app.data.community.CommunityDeadLinkApi
+import com.cloud123.app.data.community.CommunityDeadLinkContext
+import com.cloud123.app.data.community.DeadLinkErrorType
+import com.cloud123.app.data.community.classifyDeadLinkError
+import com.cloud123.app.data.community.shareKeyHash
+import com.cloud123.app.data.community.shouldReportDeadLinkFromDirectory
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
@@ -118,6 +124,8 @@ fun SharedLinkScreen(
     var lastProvider by remember { mutableStateOf(activeProvider) }
     var input by remember { mutableStateOf("") }
     var ref by remember { mutableStateOf<SharedLinkRef?>(null) }
+    var communityTid by remember { mutableStateOf<String?>(null) }
+    var communityReplacedLinkHashes by remember { mutableStateOf<Set<String>>(emptySet()) }
     var info by remember { mutableStateOf<com.cloud123.app.data.SharedLinkInfo?>(null) }
     var pwdRequired by remember { mutableStateOf(false) }
     var pwdInput by remember { mutableStateOf("") }
@@ -159,6 +167,13 @@ fun SharedLinkScreen(
     var guangyaFastInput by remember { mutableStateOf("") }
     var requestVersion by remember { mutableStateOf(0) }
     var pickerVersion by remember { mutableStateOf(0) }
+    fun reportDeadIfDefinitive(target: SharedLinkRef, problem: Throwable) {
+        if (activeProvider != CloudProvider.CLOUD123) return
+        val tid = communityTid ?: return
+        val errorType = classifyDeadLinkError(problem.message, (problem as? ApiException)?.code ?: 0) ?: return
+        scope.launch { CommunityDeadLinkApi.reportDead(tid, target.shareKey, errorType) }
+    }
+
     fun load(target: SharedLinkRef, parentId: String) {
         val version = ++requestVersion
         files = emptyList()
@@ -166,7 +181,19 @@ fun SharedLinkScreen(
         error = ""
         scope.launch {
             runCatching { AppGraph.sharedLinks.listAll(target, parentId) }
-                .onSuccess { if (version == requestVersion) files = it }
+                .onSuccess {
+                    if (version == requestVersion) {
+                        files = it
+                        // 社区帖子的分享能打开但根目录是空的，资源等于没了，按失效上报。
+                        if (activeProvider == CloudProvider.CLOUD123 && it.isEmpty() && shouldReportDeadLinkFromDirectory(parentId.toLongOrNull() ?: -1L)) {
+                            communityTid?.let { tid ->
+                                scope.launch {
+                                    CommunityDeadLinkApi.reportDead(tid, target.shareKey, DeadLinkErrorType.DELETED)
+                                }
+                            }
+                        }
+                    }
+                }
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     if (version != requestVersion) return@onFailure
@@ -176,6 +203,9 @@ fun SharedLinkScreen(
                         pwdRequired = true
                         toast = it.message ?: "提取码错误"
                     } else {
+                        if (activeProvider == CloudProvider.CLOUD123 && shouldReportDeadLinkFromDirectory(parentId.toLongOrNull() ?: -1L)) {
+                            reportDeadIfDefinitive(target, it)
+                        }
                         error = it.message ?: "打开分享失败"
                     }
                 }
@@ -200,6 +230,10 @@ fun SharedLinkScreen(
             }
             return
         }
+        val currentHash = if (provider == CloudProvider.CLOUD123) runCatching { shareKeyHash(parsed.shareKey) }.getOrNull() else null
+        val transferContext = currentHash?.let(CommunityDeadLinkContext::consume)
+        communityTid = transferContext?.tid
+        communityReplacedLinkHashes = transferContext?.replacedLinkHashes.orEmpty()
         val version = ++requestVersion
         searchMode = false; searchQuery = ""; searchNext = "-1"
         files = emptyList()
@@ -220,6 +254,11 @@ fun SharedLinkScreen(
                     info = loaded
                     when {
                         loaded.expired -> {
+                            if (provider == CloudProvider.CLOUD123) {
+                                communityTid?.let { tid ->
+                                    scope.launch { CommunityDeadLinkApi.reportDead(tid, parsed.shareKey, DeadLinkErrorType.EXPIRED) }
+                                }
+                            }
                             error = "分享已过期"
                             loading = false
                         }
@@ -233,6 +272,7 @@ fun SharedLinkScreen(
                 .onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     if (version != requestVersion) return@onFailure
+                    reportDeadIfDefinitive(parsed, it)
                     error = it.message ?: "分享不存在或已失效"
                     loading = false
                 }
@@ -359,6 +399,16 @@ fun SharedLinkScreen(
                 toast = "已转存 ${picked.size} 项到我的云盘"
                 selected.clear()
                 saveOutcomeUnknown = false
+                if (activeProvider == CloudProvider.CLOUD123) {
+                    communityTid?.let { tid ->
+                        scope.launch {
+                            CommunityDeadLinkApi.reportAlive(tid, target.shareKey)
+                            communityReplacedLinkHashes.forEach { oldHash ->
+                                CommunityDeadLinkApi.reportAliveHash(tid, oldHash)
+                            }
+                        }
+                    }
+                }
             }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 if (requestAccepted || error is com.cloud123.app.data.SaveResultPending) {
@@ -913,7 +963,6 @@ private fun SharedFileRow(
         title = file.name,
         summary = if (file.isFolder) null else formatSharedSize(file.size),
         startAction = {
-            Checkbox(state = ToggleableState(checked), onClick = { onCheck() })
             Icon(
                 imageVector = if (file.isFolder) MiuixSymbols.folder else MiuixSymbols.file,
                 contentDescription = null,
@@ -921,6 +970,7 @@ private fun SharedFileRow(
                 tint = if (file.isFolder) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         },
+        endActions = { SelectionCheck(checked, onClick = onCheck) },
         onClick = { onOpen?.invoke() ?: onCheck() },
     )
 }

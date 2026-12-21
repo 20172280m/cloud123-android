@@ -18,6 +18,8 @@ internal data class ZyDraft(
     val resolutions: Set<String> = emptySet(), val channels: Set<String> = emptySet(),
     val languages: Set<String> = emptySet(), val types: Set<String> = emptySet(),
     val note: String = "", val kind: String = "", val warning: String = "",
+    val audioCodec: String = "", val audioChannels: Int = 0, val videoCodec: String = "", val videoProfile: String = "",
+    val sampleName: String = "",
 ) {
     companion object {
         val resolutionOptions = listOf("480P", "720P", "1080P", "2K", "4K", "4K HDR", "4K DoVi", "8K")
@@ -76,7 +78,8 @@ internal data class ZyDraft(
             }
             return ZyDraft(resolutions = setOf(resolution).filterTo(mutableSetOf()) { it.isNotBlank() },
                 channels = setOf(channel).filterTo(mutableSetOf()) { it.isNotBlank() }, languages = languages,
-                types = types, note = info, kind = kind)
+                types = types, note = info, kind = kind, audioCodec = meta?.audioCodec.orEmpty(),
+                audioChannels = meta?.channels ?: 0, videoCodec = meta?.videoCodec.orEmpty(), videoProfile = meta?.hdr.orEmpty())
         }
 
         suspend fun prepare(file: PanFile, prefs: ZyPreferences): ZyDraft = withContext(Dispatchers.IO) {
@@ -97,7 +100,7 @@ internal data class ZyDraft(
                 else "%.2fM".format(Locale.US, it / 1048576.0) }.orEmpty(),
                 points = prefs.points.toString(), status = if (draft.kind == "movie") "已完结" else prefs.status,
                 note = listOf(draft.note, prefs.note).filter { it.isNotBlank() }.joinToString("\n").take(2000),
-                warning = warnings.joinToString(" · "))
+                warning = warnings.joinToString(" · "), sampleName = video?.name.orEmpty())
         }
 
         private suspend fun <T> optional(block: suspend () -> T): T? = try { block() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }

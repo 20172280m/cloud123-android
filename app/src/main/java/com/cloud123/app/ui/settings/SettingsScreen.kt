@@ -1,6 +1,7 @@
 package com.cloud123.app.ui.settings
 
 import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.LogoutDialog
 import com.cloud123.app.ui.components.PreferenceGroup
 import com.cloud123.app.ui.components.PreferenceEntry
 import com.cloud123.app.ui.components.PreferenceIcon

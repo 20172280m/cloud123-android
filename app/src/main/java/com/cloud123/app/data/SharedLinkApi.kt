@@ -19,6 +19,7 @@ import kotlinx.serialization.json.put
 import okhttp3.Request
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.Locale
 
 /** 他人分享引用：shareKey 原样透传，提取码可空。 */
 data class SharedLinkRef(val shareKey: String, val sharePwd: String)
@@ -461,13 +462,52 @@ internal fun isDefinitiveShareLinkFailure(error: Throwable): Boolean =
         error.code != 0 && error.code !in 500..599 || error.message == "分享不存在或已失效"
     )
 
-private val SHARE_HOST = Regex(
-    "https?://(?:[A-Za-z0-9-]+\\.)*(?:123pan\\.(?:com|cn)|123912\\.com|123635\\.com|123865\\.com|123684\\.com)/(?:s|ps|123pan)/([0-9a-zA-Z]+(?:-[0-9a-zA-Z]+)*)(?:\\.html)?([^\\s]*)",
-    RegexOption.IGNORE_CASE,
+// 与 share-parser 仓库一致的分享码/提取码解析：不限域名，只认路径与裸码形态。
+private val SHARE_PATH = Regex("(?i)/(?:s|ps|123pan)/([A-Za-z0-9_-]{4,32})")
+private val SHARE_BARE = Regex("(?<![A-Za-z0-9_-])([A-Za-z0-9]{4,10}-[A-Za-z0-9]{3,10})(?![A-Za-z0-9_-])")
+private val SHARE_URL = Regex("""(?i)\bhttps?://[^\s<>"'()]+""")
+private val SHARE_DOMAIN_SUFFIX = Regex("(?i)^\\.[a-z]{2,}(?:\\.[a-z]{2,})*(?=$|[/:?#\\s),，。.;])")
+private val SHARE_QUERY_PARAM = Regex("[?&]([^=&#]+)=([^&#\\s]*)")
+private val SHARE_PASSWORD_PARAM_NAMES = setOf("pwd", "password", "passcode", "code", "secret", "p", "提取码")
+private val SHARE_BARE_PREFIX_CONTEXT = Regex("(?i)(?:分享链接|网盘链接|云盘链接|分享码|分享代码|网盘码|云盘码|share\\s+(?:link|code))\\s*[:：]?\\s*$")
+private val SHARE_BARE_SUFFIX_CONTEXT = Regex("(?i)^\\s*[,，:：]?\\s*(?:提取码|提取密码|访问码|密码|pwd|password)\\s*[:：=]")
+private val SHARE_NATURAL_TITLE_CODE = Regex("(?:[A-Z][a-z]+-(?:[A-Z][a-z]+|[A-Z]{2,}|\\d{2,4})|(?:19|20)\\d{2}-[A-Z][a-z]+|[a-z]+[A-Z][A-Za-z]*-[a-z]+|[A-Z]{2,}-[A-Z][a-z]+|[a-z]{4,}-[a-z]+[A-Z][A-Za-z]*)")
+private val SHARE_PWD_TEXT = Regex(
+    "(?i)(?:提取码|提取密码|访问码|密码|pwd|password)\\s*[:：=]\\s*([A-Za-z0-9]{1,8})",
 )
 
+private fun isShareCodeInsideUrl(match: MatchResult, text: String): Boolean =
+    SHARE_URL.findAll(text).any { url ->
+        match.range.first >= url.range.first && match.range.last <= url.range.last
+    }
+
+private fun shareKeyInUrl(url: MatchResult): String? = SHARE_PATH.find(url.value)?.groupValues?.get(1)
+
+private fun isPlausibleBareShareCode(match: MatchResult, text: String): Boolean {
+    val code = match.groupValues[1]
+    val hasNumber = code.any(Char::isDigit)
+    val hasMixedCase = code.any(Char::isUpperCase) && code.any(Char::isLowerCase)
+    val before = text.substring((match.range.first - 40).coerceAtLeast(0), match.range.first)
+    val after = text.substring(match.range.last + 1, (match.range.last + 1 + 40).coerceAtMost(text.length))
+    if (SHARE_BARE_PREFIX_CONTEXT.containsMatchIn(before)) return true
+    if (SHARE_NATURAL_TITLE_CODE.matches(code)) return false
+    if (SHARE_BARE_SUFFIX_CONTEXT.containsMatchIn(after)) return true
+    val standalone = text.trim().trim('"', '\'', '`', '(', ')', '[', ']', '{', '}', '，', '。', ';', '；', '、') == code
+    return standalone && (hasNumber || hasMixedCase)
+}
+
+private fun isBareShareCandidate(match: MatchResult, text: String): Boolean {
+    val parts = match.groupValues[1].split('-', limit = 2)
+    return parts.size == 2 && !(parts.all { part -> part.all(Char::isDigit) }) &&
+        isPlausibleBareShareCode(match, text) &&
+        !isShareCodeInsideUrl(match, text) &&
+        !SHARE_DOMAIN_SUFFIX.containsMatchIn(text.substring(match.range.last + 1))
+}
+
 /**
- * 从任意文本解析 123 或光鸭分享链接；提取码优先级：?pwd/p/code= > ?提取码= > 文案「提取码：」。
+ * 从任意文本解析 123 或光鸭分享链接；123 逻辑与 share-parser 一致：
+ * 分享码优先认 /s/<code>、/ps/<code>、/123pan/<code> 路径（不限域名），其次裸分享码；
+ * 提取码优先查询参数，其次正文标注。无分享码时返回 null。
  */
 fun parseSharedLink(text: String): SharedLinkRef? {
     com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(text)?.let { return it }
@@ -490,19 +530,60 @@ fun parseSharedLinkForProvider(text: String, provider: com.cloud123.app.core.Clo
 }
 
 private fun parse123SharedLink(text: String): SharedLinkRef? {
-    val match = SHARE_HOST.find(text) ?: return null
-    val key = match.groupValues[1]
-    val tail = match.groupValues[2]
-    val decodedTail = runCatching { URLDecoder.decode(tail, Charsets.UTF_8.name()) }.getOrDefault(tail)
-    val pwdPatterns = listOf(
-        Regex("[?&](?:pwd|p)=([0-9a-zA-Z]{1,16})", RegexOption.IGNORE_CASE),
-        Regex("提取码\\s*[:：=]\\s*([0-9a-zA-Z]{1,16})"),
-        Regex("提取码\\s*[:：=]?\\s*([0-9a-zA-Z]{4,8})"),
-    )
-    val pwd = pwdPatterns.firstNotNullOfOrNull { pattern ->
-        pattern.find(tail)?.groupValues?.get(1)
-            ?: pattern.find(decodedTail)?.groupValues?.get(1)
-            ?: pattern.find(text)?.groupValues?.get(1)
-    }.orEmpty()
+    val urls = SHARE_URL.findAll(text).toList()
+    val keyMatch = SHARE_PATH.findAll(text).firstOrNull { match ->
+        val ownerUrl = urls.firstOrNull { url ->
+            match.range.first >= url.range.first && match.range.last <= url.range.last
+        }
+        ownerUrl == null || com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(ownerUrl.value) == null
+    }
+        ?: SHARE_BARE.findAll(text).firstOrNull { match -> isBareShareCandidate(match, text) }
+        ?: return null
+    val key = keyMatch.groupValues[1].trim('/')
+    val shareUrlIndex = urls.indexOfFirst { url ->
+        keyMatch.range.first >= url.range.first && keyMatch.range.last <= url.range.last
+    }
+    val shareUrl = urls.getOrNull(shareUrlIndex)
+    val shareUrlKey = shareUrl?.let(::shareKeyInUrl)
+    val querySource = (shareUrl?.value?.replace("&amp;", "&", ignoreCase = true)
+        ?: text.substring(keyMatch.range.last + 1)
+            .takeWhile { !it.isWhitespace() && it !in "()<>" }).substringBefore('#')
+    val previousUrl = if (shareUrlIndex >= 0) {
+        urls.take(shareUrlIndex).lastOrNull { shareKeyInUrl(it) != shareUrlKey }
+    } else {
+        urls.lastOrNull { it.range.last < keyMatch.range.first }
+    }
+    val nextUrl = if (shareUrlIndex >= 0) {
+        urls.drop(shareUrlIndex + 1).firstOrNull { shareKeyInUrl(it) != shareUrlKey }
+    } else {
+        urls.firstOrNull { it.range.first > keyMatch.range.last }
+    }
+    val nextBareCode = SHARE_BARE.findAll(text).firstOrNull { match ->
+        match.range.first > keyMatch.range.last && isBareShareCandidate(match, text)
+    }
+    val contextStart = if (shareUrl != null && previousUrl != null) {
+        shareUrl.range.first
+    } else {
+        previousUrl?.range?.last?.plus(1) ?: (keyMatch.range.first - 100).coerceAtLeast(0)
+    }
+    val defaultContextEnd = if (shareUrl != null) {
+        (shareUrl.range.last + 1 + 100).coerceAtMost(text.length)
+    } else {
+        (keyMatch.range.last + 1 + 100).coerceAtMost(text.length)
+    }
+    val contextEnd = listOfNotNull(defaultContextEnd, nextUrl?.range?.first, nextBareCode?.range?.first).minOrNull()!!
+    val passwordContext = text.substring(contextStart, contextEnd).replace(SHARE_URL, " ")
+    val pwd = SHARE_QUERY_PARAM.findAll(querySource).firstNotNullOfOrNull { match ->
+        val name = runCatching { URLDecoder.decode(match.groupValues[1], Charsets.UTF_8.name()) }
+            .getOrDefault(match.groupValues[1])
+            .lowercase(Locale.ROOT)
+        if (name !in SHARE_PASSWORD_PARAM_NAMES) return@firstNotNullOfOrNull null
+        val rawValue = match.groupValues[2].trimEnd('.', ',', ';', ':', '!', '?', ']', '}', '。', '，', '；', '、', '】', '」', '』')
+        val value = runCatching { URLDecoder.decode(rawValue, Charsets.UTF_8.name()) }
+            .getOrDefault(rawValue)
+        value.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) }
+    }
+        ?: SHARE_PWD_TEXT.find(passwordContext)?.groupValues?.get(1)
+        ?: ""
     return SharedLinkRef(key, pwd)
 }
