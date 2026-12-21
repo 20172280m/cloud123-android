@@ -46,6 +46,29 @@ object ResourceSourcePrefs {
     private const val KEY_OVERRIDES = "overrides_json"
     private const val KEY_CUSTOM = "custom_sources_json"
     private const val KEY_SELECTED_ID = "selected_source_id"
+    private const val KEY_SECTION_ID = "selected_section_id"
+    private const val KEY_MIKAN_URL = "mikan_base_url"
+    private const val KEY_HGEME_URL = "hgeme_base_url"
+
+    const val DEFAULT_MIKAN_URL = "https://mikanani.me"
+    const val DEFAULT_HGEME_URL = "https://www.xn--ykq321c.com/"
+
+    val MIKAN_MIRRORS: List<Pair<String, String>> = listOf(
+        "蜜柑主站 (mikanani.me)" to "https://mikanani.me",
+        "蜜柑备用 (mikanime.tv)" to "https://mikanime.tv",
+    )
+
+    val HGEME_MIRRORS: List<Pair<String, String>> = listOf(
+        "挂了导航 (节点检测)" to "https://www.xn--ykq321c.com/",
+        "hgeme.com" to "https://www.hgeme.com/",
+        "hgeme.net" to "https://www.hgeme.net/",
+        "hgeme.org" to "https://www.hgeme.org/",
+        "教父.com" to "https://www.xn--wlr406i.com/",
+        "星际穿越.com" to "https://www.xn--6qqu33as30ab0q.com/",
+        "盗梦空间.com" to "https://www.xn--wrrw2a889bgj0b.com/",
+        "黑客帝国.com" to "https://www.xn--2qqw4j55m7r0a.com/",
+        "肖申克的救赎.com" to "https://www.xn--ehq79c3mfx0r69d9b7e.com/",
+    )
 
     val DEFAULT_BUILT_INS: List<ResourceSource> = listOf(
         ResourceSource("btsow", "BtSow", "https://btsow.lol", ResourceSiteParser.BTSOW_HTML),
@@ -93,6 +116,37 @@ object ResourceSourcePrefs {
         prefs.edit().putString(KEY_SELECTED_ID, id.trim()).apply()
     }
 
+    fun loadSelectedSectionId(): String =
+        if (!::prefs.isInitialized) "mikan"
+        else prefs.getString(KEY_SECTION_ID, "mikan").orEmpty().ifBlank { "mikan" }
+
+    fun saveSelectedSectionId(id: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_SECTION_ID, id.trim()).apply()
+    }
+
+    fun loadMikanBaseUrl(): String =
+        if (!::prefs.isInitialized) DEFAULT_MIKAN_URL
+        else prefs.getString(KEY_MIKAN_URL, DEFAULT_MIKAN_URL).orEmpty().trim().trimEnd('/').ifBlank { DEFAULT_MIKAN_URL }
+
+    fun saveMikanBaseUrl(url: String) {
+        if (!::prefs.isInitialized) return
+        val clean = url.trim().trimEnd('/').ifBlank { DEFAULT_MIKAN_URL }
+        prefs.edit().putString(KEY_MIKAN_URL, clean).apply()
+        revision += 1
+    }
+
+    fun loadHgemeBaseUrl(): String =
+        if (!::prefs.isInitialized) DEFAULT_HGEME_URL
+        else prefs.getString(KEY_HGEME_URL, DEFAULT_HGEME_URL).orEmpty().trim().ifBlank { DEFAULT_HGEME_URL }
+
+    fun saveHgemeBaseUrl(url: String) {
+        if (!::prefs.isInitialized) return
+        val clean = url.trim().ifBlank { DEFAULT_HGEME_URL }
+        prefs.edit().putString(KEY_HGEME_URL, clean).apply()
+        revision += 1
+    }
+
     fun updateBuiltIn(id: String, baseUrl: String, enabled: Boolean) {
         if (!::prefs.isInitialized) return
         val overrides = parseOverrides(prefs.getString(KEY_OVERRIDES, "").orEmpty()).toMutableMap()
@@ -121,7 +175,11 @@ object ResourceSourcePrefs {
 
     fun resetBuiltIns() {
         if (!::prefs.isInitialized) return
-        prefs.edit().remove(KEY_OVERRIDES).apply()
+        prefs.edit()
+            .remove(KEY_OVERRIDES)
+            .remove(KEY_MIKAN_URL)
+            .remove(KEY_HGEME_URL)
+            .apply()
         revision += 1
     }
 

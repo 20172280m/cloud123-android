@@ -54,6 +54,7 @@ import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.ResourceSiteParser
 import com.cloud123.app.core.ResourceSource
 import com.cloud123.app.core.ResourceSourcePrefs
+import com.cloud123.app.data.MikanBangumi
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
 import com.cloud123.app.ui.components.AnchoredActionMenu
@@ -84,10 +85,21 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.UUID
 
+enum class ResourceSectionTab(val id: String, val label: String) {
+    MIKAN("mikan", "蜜柑计划"),
+    HGEME("hgeme", "hgeme"),
+    MAGNET("magnet", "磁力搜索");
+
+    companion object {
+        fun fromId(id: String): ResourceSectionTab =
+            entries.firstOrNull { it.id == id } ?: MIKAN
+    }
+}
+
 /**
- * 在线资源库（底栏一级 Tab「资源」）：
- * - 对齐参考图的站源下拉 + 关键字搜索 + 翻页/复制/浏览器打开工具栏 + ⚙ 站源配置；
- * - 点击任意磁力条目即可弹出「保存磁力到云盘」，自由选择 123 云盘或光鸭云盘及指定保存目录。
+ * 在线资源库（底栏一级 Tab「资源库」）：
+ * - 顶部横向板块切换：蜜柑计划（封面海报墙/番剧搜索/详情字幕组）、hgeme（可见内嵌浏览与磁力拦截）、磁力搜索（多站聚合）；
+ * - 三个板块共享同一「保存磁力到云盘」面板，可自由选择 123 云盘或光鸭云盘及指定目录。
  */
 @Composable
 fun ResourceLibraryScreen(
@@ -99,7 +111,12 @@ fun ResourceLibraryScreen(
     val scope = rememberCoroutineScope()
 
     val sourceRevision = ResourceSourcePrefs.revision
+    val mikanBaseUrl = remember(sourceRevision) { ResourceSourcePrefs.loadMikanBaseUrl() }
+    val hgemeBaseUrl = remember(sourceRevision) { ResourceSourcePrefs.loadHgemeBaseUrl() }
     val sources = remember(sourceRevision) { ResourceSourcePrefs.loadEnabled() }
+    var activeSection by remember {
+        mutableStateOf(ResourceSectionTab.fromId(ResourceSourcePrefs.loadSelectedSectionId()))
+    }
     var selectedSourceId by remember(sourceRevision) {
         val saved = ResourceSourcePrefs.loadSelectedId()
         mutableStateOf(sources.firstOrNull { it.id == saved }?.id ?: sources.first().id)
@@ -111,6 +128,7 @@ fun ResourceLibraryScreen(
     var query by remember { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
     var showSourceSettings by remember { mutableStateOf(false) }
+    var detailBangumi by remember { mutableStateOf<MikanBangumi?>(null) }
 
     var searching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
@@ -176,58 +194,136 @@ fun ResourceLibraryScreen(
         return
     }
 
-    ResourceLibraryContent(
-        bottomClearance = bottomClearance,
-        sources = sources,
-        activeSource = activeSource,
-        menuOpen = menuOpen,
-        query = query,
-        searching = searching,
-        searchedOnce = searchedOnce,
-        page = page,
-        hasNext = hasNext,
-        pageUrl = pageUrl,
-        items = items,
-        warningText = warningText,
-        errorText = errorText,
-        toast = toast,
-        onToggleMenu = { menuOpen = it },
-        onSelectSource = { source ->
-            menuOpen = false
-            selectedSourceId = source.id
-            ResourceSourcePrefs.saveSelectedId(source.id)
-            if (query.isNotBlank()) runSearch(1, source)
-        },
-        onOpenSettings = { showSourceSettings = true },
-        onQueryChange = { query = it },
-        onSearch = { runSearch(1) },
-        onPrevPage = { if (page > 1) runSearch(page - 1) },
-        onNextPage = { if (hasNext) runSearch(page + 1) },
-        onRefresh = { runSearch(page) },
-        onCopyPageUrl = {
-            val url = pageUrl.ifBlank { ResourceSearchService.buildBrowserPageUrl(activeSource, query, page) }
-            if (url.isNotBlank()) {
-                clipboard.setText(AnnotatedString(url))
-                toast = "已复制当前页链接"
+    val openDetail = detailBangumi
+    val switcherBar: @Composable () -> Unit = {
+        ResourceSectionSwitcher(
+            active = activeSection,
+            onSelect = { tab ->
+                activeSection = tab
+                ResourceSourcePrefs.saveSelectedSectionId(tab.id)
+            },
+        )
+    }
+    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+        PageScaffold(
+            title = "资源库",
+            modifier = Modifier.fillMaxSize(),
+            compact = activeSection == ResourceSectionTab.HGEME,
+            actions = {
+                PageIconButton(onClick = { showSourceSettings = true }) {
+                    Icon(MiuixSymbols.settings, "站源设置")
+                }
+            },
+        ) {
+            when (activeSection) {
+                ResourceSectionTab.MIKAN -> {
+                    MikanSection(
+                        baseUrl = mikanBaseUrl,
+                        bottomClearance = bottomClearance,
+                        onPickItem = { pendingSaveItem = it },
+                        onShowToast = { toast = it },
+                        onOpenDetail = { detailBangumi = it },
+                        headerContent = switcherBar,
+                    )
+                }
+                ResourceSectionTab.HGEME -> {
+                    switcherBar()
+                    HgemeSection(
+                        initialUrl = hgemeBaseUrl,
+                        bottomClearance = bottomClearance,
+                        onPickItem = { pendingSaveItem = it },
+                        onShowToast = { toast = it },
+                    )
+                }
+                ResourceSectionTab.MAGNET -> {
+                    MagnetSearchListContent(
+                        bottomClearance = bottomClearance,
+                        headerContent = switcherBar,
+                        sources = sources,
+                        activeSource = activeSource,
+                        menuOpen = menuOpen,
+                        query = query,
+                        searching = searching,
+                        searchedOnce = searchedOnce,
+                        page = page,
+                        hasNext = hasNext,
+                        pageUrl = pageUrl,
+                        items = items,
+                        warningText = warningText,
+                        errorText = errorText,
+                        toast = toast,
+                        onToggleMenu = { menuOpen = it },
+                        onSelectSource = { source ->
+                            menuOpen = false
+                            selectedSourceId = source.id
+                            ResourceSourcePrefs.saveSelectedId(source.id)
+                            if (query.isNotBlank()) runSearch(1, source)
+                        },
+                        onQueryChange = { query = it },
+                        onSearch = { runSearch(1) },
+                        onPrevPage = { if (page > 1) runSearch(page - 1) },
+                        onNextPage = { if (hasNext) runSearch(page + 1) },
+                        onRefresh = { runSearch(page) },
+                        onCopyPageUrl = {
+                            val url = pageUrl.ifBlank { ResourceSearchService.buildBrowserPageUrl(activeSource, query, page) }
+                            if (url.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(url))
+                                toast = "已复制当前页链接"
+                            }
+                        },
+                        onOpenBrowser = {
+                            val url = pageUrl.ifBlank { ResourceSearchService.buildBrowserPageUrl(activeSource, query, page) }
+                            if (url.startsWith("http", ignoreCase = true)) {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                    .onFailure { toast = "未找到可用浏览器" }
+                            }
+                        },
+                        onCopyMagnet = { item ->
+                            if (item.magnet.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(item.magnet))
+                                toast = "已复制磁力链接"
+                            } else {
+                                toast = "请点击条目进入详情提取磁力"
+                            }
+                        },
+                        onPickItem = { pendingSaveItem = it },
+                    )
+                }
             }
-        },
-        onOpenBrowser = {
-            val url = pageUrl.ifBlank { ResourceSearchService.buildBrowserPageUrl(activeSource, query, page) }
-            if (url.startsWith("http", ignoreCase = true)) {
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                    .onFailure { toast = "未找到可用浏览器" }
+        }
+        if (openDetail != null) {
+            MikanDetailScreen(
+                baseUrl = mikanBaseUrl,
+                bangumi = openDetail,
+                onClose = { detailBangumi = null },
+                onPickItem = { pendingSaveItem = it },
+                onShowToast = { toast = it },
+            )
+            if (toast.isNotBlank()) {
+                PageMessage(
+                    message = toast,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = Space.md, vertical = Space.md),
+                )
             }
-        },
-        onCopyMagnet = { item ->
-            if (item.magnet.isNotBlank()) {
-                clipboard.setText(AnnotatedString(item.magnet))
-                toast = "已复制磁力链接"
-            } else {
-                toast = "请点击条目进入详情提取磁力"
-            }
-        },
-        onPickItem = { pendingSaveItem = it },
-    )
+        } else if (toast.isNotBlank() && activeSection != ResourceSectionTab.MAGNET) {
+            PageMessage(
+                message = toast,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = Space.md, vertical = bottomClearance + Space.sm),
+            )
+        }
+    }
+
+    LaunchedEffect(toast) {
+        if (toast.isNotBlank()) {
+            kotlinx.coroutines.delay(2400)
+            toast = ""
+        }
+    }
 
     val saveTarget = pendingSaveItem
     if (saveTarget != null) {
@@ -241,6 +337,44 @@ fun ResourceLibraryScreen(
             },
         )
     }
+}
+
+@Composable
+internal fun ResourceSectionSwitcher(
+    active: ResourceSectionTab,
+    onSelect: (ResourceSectionTab) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.md, vertical = Space.xxs)
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        ResourceSectionTab.entries.forEach { tab ->
+            val selected = tab == active
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(Radius.pill))
+                    .background(if (selected) MiuixTheme.colorScheme.surface else Color.Transparent)
+                    .clickable { onSelect(tab) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = tab.label,
+                    color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(Space.xs))
 }
 
 @Composable
@@ -272,16 +406,9 @@ internal fun ResourceLibraryContent(
     onCopyMagnet: (ResourceSearchItem) -> Unit,
     onPickItem: (ResourceSearchItem) -> Unit,
 ) {
-    val listState = rememberLazyListState()
-    LaunchedEffect(pageUrl, page, activeSource.id) {
-        if (searchedOnce && listState.firstVisibleItemIndex > 0) {
-            listState.scrollToItem(0)
-        }
-    }
-
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
-            title = "资源搜索",
+            title = "资源库",
             modifier = Modifier.fillMaxSize(),
             actions = {
                 PageIconButton(onClick = onOpenSettings) {
@@ -289,13 +416,84 @@ internal fun ResourceLibraryContent(
                 }
             },
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(top = Space.xxs, bottom = bottomClearance + Space.xxl),
-            ) {
-                // 搜索卡：站点下拉 + 关键字输入框 + 搜索按钮 + 快捷操作栏
-                item(key = "search_card") {
+            MagnetSearchListContent(
+                bottomClearance = bottomClearance,
+                headerContent = { ResourceSectionSwitcher(ResourceSectionTab.MAGNET) {} },
+                sources = sources,
+                activeSource = activeSource,
+                menuOpen = menuOpen,
+                query = query,
+                searching = searching,
+                searchedOnce = searchedOnce,
+                page = page,
+                hasNext = hasNext,
+                pageUrl = pageUrl,
+                items = items,
+                warningText = warningText,
+                errorText = errorText,
+                toast = toast,
+                onToggleMenu = onToggleMenu,
+                onSelectSource = onSelectSource,
+                onQueryChange = onQueryChange,
+                onSearch = onSearch,
+                onPrevPage = onPrevPage,
+                onNextPage = onNextPage,
+                onRefresh = onRefresh,
+                onCopyPageUrl = onCopyPageUrl,
+                onOpenBrowser = onOpenBrowser,
+                onCopyMagnet = onCopyMagnet,
+                onPickItem = onPickItem,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MagnetSearchListContent(
+    bottomClearance: Dp,
+    headerContent: @Composable () -> Unit = {},
+    sources: List<ResourceSource>,
+    activeSource: ResourceSource,
+    menuOpen: Boolean,
+    query: String,
+    searching: Boolean,
+    searchedOnce: Boolean,
+    page: Int,
+    hasNext: Boolean,
+    pageUrl: String,
+    items: List<ResourceSearchItem>,
+    warningText: String,
+    errorText: String,
+    toast: String,
+    onToggleMenu: (Boolean) -> Unit,
+    onSelectSource: (ResourceSource) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onRefresh: () -> Unit,
+    onCopyPageUrl: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onCopyMagnet: (ResourceSearchItem) -> Unit,
+    onPickItem: (ResourceSearchItem) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(pageUrl, page, activeSource.id) {
+        if (searchedOnce && listState.firstVisibleItemIndex > 0) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = Space.xxs, bottom = bottomClearance + Space.xxl),
+    ) {
+        item(key = "section_header") {
+            headerContent()
+        }
+        // 搜索卡：站点下拉 + 关键字输入框 + 搜索按钮 + 快捷操作栏
+        item(key = "search_card") {
                     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(Space.sm),
@@ -523,8 +721,6 @@ internal fun ResourceLibraryContent(
                         }
                     }
                 }
-            }
-        }
     }
 }
 
@@ -602,7 +798,7 @@ private fun ToolbarPill(text: String, enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MetaPill(text: String, fg: Color, bg: Color) {
+internal fun MetaPill(text: String, fg: Color, bg: Color) {
     Text(
         text = text,
         color = fg,
@@ -621,7 +817,10 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
     BackHandler { onClose() }
     val revision = ResourceSourcePrefs.revision
     val sources = remember(revision) { ResourceSourcePrefs.loadAll() }
+    val mikanBaseUrl = remember(revision) { ResourceSourcePrefs.loadMikanBaseUrl() }
+    val hgemeBaseUrl = remember(revision) { ResourceSourcePrefs.loadHgemeBaseUrl() }
     var editingSource by remember { mutableStateOf<ResourceSource?>(null) }
+    var editingPortal by remember { mutableStateOf<String?>(null) }
     var addingCustom by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
@@ -641,7 +840,36 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
-            PreferenceGroup("内置站点（可点击修改镜像域名）") {
+            PreferenceGroup("独立板块域名（点击可切换镜像）") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { editingPortal = "mikan" }
+                        .padding(horizontal = Space.md, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("蜜柑计划", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("番剧封面墙", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
+                    }
+                    Text(mikanBaseUrl, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { editingPortal = "hgeme" }
+                        .padding(horizontal = Space.md, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("hgeme（挂了导航）", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("内嵌浏览", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
+                    }
+                    Text(hgemeBaseUrl, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            PreferenceGroup("磁力搜索内置站点（可点击修改镜像域名）") {
                 sources.filter { it.builtIn }.forEach { src ->
                     Column(
                         modifier = Modifier
@@ -725,6 +953,59 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                 modifier = Modifier.padding(horizontal = Space.md),
             )
             Spacer(Modifier.height(Space.md))
+            }
+        }
+    }
+
+    val portal = editingPortal
+    if (portal != null) {
+        val isMikan = portal == "mikan"
+        val presets = if (isMikan) ResourceSourcePrefs.MIKAN_MIRRORS else ResourceSourcePrefs.HGEME_MIRRORS
+        var url by remember(portal) { mutableStateOf(if (isMikan) mikanBaseUrl else hgemeBaseUrl) }
+        val trimmedUrl = url.trim()
+        val isValidHttpUrl = trimmedUrl.startsWith("http://", ignoreCase = true) ||
+            trimmedUrl.startsWith("https://", ignoreCase = true)
+        OverlayDialog(
+            show = true,
+            title = if (isMikan) "蜜柑计划域名设置" else "hgeme 默认节点设置",
+            onDismissRequest = { editingPortal = null },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                TextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = "https://...",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("快捷节点", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 11.5.sp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        presets.forEach { (label, presetUrl) ->
+                            ToolbarPill(label.substringBefore(" ("), enabled = true) { url = presetUrl }
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    TextButton("取消", onClick = { editingPortal = null }, colors = ButtonDefaults.textButtonColors(), modifier = Modifier.weight(1f))
+                    TextButton(
+                        "保存",
+                        enabled = isValidHttpUrl,
+                        onClick = {
+                            if (isMikan) ResourceSourcePrefs.saveMikanBaseUrl(trimmedUrl)
+                            else ResourceSourcePrefs.saveHgemeBaseUrl(trimmedUrl)
+                            editingPortal = null
+                        },
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
