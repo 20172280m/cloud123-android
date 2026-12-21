@@ -25,6 +25,7 @@ import com.cloud123.app.data.CleanupReport
 import com.cloud123.app.data.CleanupScanner
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Text
@@ -52,10 +53,15 @@ fun CleanupSheet(
     var pickDup by remember { mutableStateOf(false) }
 
     LaunchedEffect(rootId) {
-        runCatching { CleanupScanner(AppGraph.files).scan(rootId) { scanned = it } }
-            .onSuccess { report = it }
-            .onFailure { error = it.message ?: "扫描失败" }
-        scanning = false
+        try {
+            report = CleanupScanner(AppGraph.files).scan(rootId) { scanned = it }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: Exception) {
+            error = err.message ?: "扫描失败"
+        } finally {
+            scanning = false
+        }
     }
 
     AppSheet(onDismiss = { if (!busy) onDismiss() }, scrollable = true) {
@@ -114,9 +120,14 @@ fun CleanupSheet(
                                     var ok = 0
                                     var fail = 0
                                     targets.chunked(500).forEach { chunk ->
-                                        runCatching { AppGraph.files.trash(chunk.map { it.id }) }
-                                            .onSuccess { ok += chunk.size }
-                                            .onFailure { fail += chunk.size }
+                                        try {
+                                            AppGraph.files.trash(chunk.map { it.id })
+                                            ok += chunk.size
+                                        } catch (cancel: CancellationException) {
+                                            throw cancel
+                                        } catch (_: Exception) {
+                                            fail += chunk.size
+                                        }
                                     }
                                     busy = false
                                     onDone(if (fail == 0) "已移入回收站 $ok 项" else "移入回收站 $ok 项，失败 $fail 项")

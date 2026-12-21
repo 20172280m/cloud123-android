@@ -81,6 +81,11 @@ fun CommunityLoginDialog(
     var zoomPercent by remember(domain) { mutableIntStateOf(100) }
     var pageLoadFailed by remember(domain) { mutableStateOf(false) }
     val handler = remember { Handler(Looper.getMainLooper()) }
+    var pendingVerify by remember(domain) { mutableStateOf<Runnable?>(null) }
+    val cancelPendingVerify: () -> Unit = {
+        pendingVerify?.let(handler::removeCallbacks)
+        pendingVerify = null
+    }
     val scope = rememberCoroutineScope()
     var checking by remember(domain) { mutableStateOf(false) }
     val verifyCookies: () -> Unit = {
@@ -88,7 +93,7 @@ fun CommunityLoginDialog(
             checking = true
             hint = "正在向社区服务器验证登录状态…"
             val cookieHeader = runCatching {
-                CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()
+                CommunitySessionStore.readWebViewCookieHeader(domain)
             }.getOrDefault("")
             val candidate = CommunitySessionStore.webViewCredentialsFromCookieHeader(cookieHeader)
             when (val result = verifyAndSaveCommunityLogin(
@@ -296,6 +301,7 @@ fun CommunityLoginDialog(
                                 override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                     super.onPageStarted(view, url, favicon)
                                     if (webView !== view) return
+                                    cancelPendingVerify()
                                     if (shouldBlockCommunityWebViewNavigation(isMainFrame = true, url = url)) {
                                         loading = false
                                         loadProgress = 0
@@ -323,19 +329,29 @@ fun CommunityLoginDialog(
                                     canGoBack = view.canGoBack()
                                     canGoForward = view.canGoForward()
                                     if (!isAllowedCommunityWebViewUrl(url)) {
+                                        cancelPendingVerify()
                                         hint = "已拦截非社区域名跳转"
                                         return
                                     }
+                                    CookieManager.getInstance().flush()
+                                    val isLoginUrl = url.orEmpty().contains("user-login", ignoreCase = true)
                                     if (!pageLoadFailed) {
                                         view.evaluateJavascript(COMMUNITY_FORM_NAVIGATION_GUARD_SCRIPT, null)
-                                        if (url.orEmpty().contains("user-login", ignoreCase = true)) {
+                                        if (isLoginUrl) {
                                             // 登录页左侧是装饰图、右侧才是表单，手机上把装饰图藏掉并铺满表单。
                                             view.evaluateJavascript(LOGIN_PAGE_FIX_SCRIPT, null)
+                                            hint = "请在网页中自行完成验证码和登录"
+                                        } else {
+                                            hint = "检测到登录跳转，正在验证登录状态…"
+                                            cancelPendingVerify()
+                                            val task = Runnable {
+                                                pendingVerify = null
+                                                verifyCookies()
+                                            }
+                                            pendingVerify = task
+                                            handler.postDelayed(task, 350)
                                         }
-                                        hint = "请在网页中自行完成验证码和登录"
                                     }
-                                    CookieManager.getInstance().flush()
-                                    handler.postDelayed({ verifyCookies() }, 350)
                                 }
 
                                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -356,6 +372,7 @@ fun CommunityLoginDialog(
                                     error: WebResourceError,
                                 ) {
                                     if (webView === view && request.isForMainFrame) {
+                                        cancelPendingVerify()
                                         pageLoadFailed = true
                                         loading = false
                                         loadProgress = 0
@@ -398,6 +415,7 @@ fun CommunityLoginDialog(
     }
     DisposableEffect(domain) {
         onDispose {
+            cancelPendingVerify()
             handler.removeCallbacksAndMessages(null)
             webView?.let { view ->
                 runCatching { CookieManager.getInstance().flush() }

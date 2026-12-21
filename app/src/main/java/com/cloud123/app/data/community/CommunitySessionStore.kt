@@ -27,13 +27,30 @@ object CommunitySessionStore {
         check(prefs.edit().putBoolean(DEAD_LINK_SHARING_ENABLED_KEY, enabled).commit()) { "失效标记设置保存失败" }
     }
 
+    internal data class ThreadCreateReservation(
+        val waitMillis: Long,
+        val reservedAt: Long = 0L,
+        val previousAt: Long = 0L,
+    )
+
     /** Atomically reserves the shared forum-wide post cooldown before a create-thread request. */
-    fun reserveThreadCreate(nowMillis: Long = System.currentTimeMillis()): Long? = synchronized(lock) {
-        val lastPostMillis = prefs.getLong(LAST_THREAD_CREATE_AT_KEY, 0L)
-        val waitMillis = communityThreadCreateCooldownRemaining(lastPostMillis, nowMillis)
-        if (waitMillis > 0L) return@synchronized waitMillis
-        if (!prefs.edit().putLong(LAST_THREAD_CREATE_AT_KEY, nowMillis).commit()) return@synchronized null
-        0L
+    fun reserveThreadCreate(nowMillis: Long = System.currentTimeMillis()): Long? =
+        reserveThreadCreateWithRollback(nowMillis)?.waitMillis
+
+    internal fun reserveThreadCreateWithRollback(nowMillis: Long = System.currentTimeMillis()): ThreadCreateReservation? =
+        synchronized(lock) {
+            val lastPostMillis = prefs.getLong(LAST_THREAD_CREATE_AT_KEY, 0L)
+            val waitMillis = communityThreadCreateCooldownRemaining(lastPostMillis, nowMillis)
+            if (waitMillis > 0L) return@synchronized ThreadCreateReservation(waitMillis = waitMillis)
+            if (!prefs.edit().putLong(LAST_THREAD_CREATE_AT_KEY, nowMillis).commit()) return@synchronized null
+            ThreadCreateReservation(waitMillis = 0L, reservedAt = nowMillis, previousAt = lastPostMillis)
+        }
+
+    internal fun rollbackThreadCreate(reservedAt: Long, previousAt: Long): Boolean = synchronized(lock) {
+        if (prefs.getLong(LAST_THREAD_CREATE_AT_KEY, 0L) != reservedAt) return@synchronized true
+        val editor = prefs.edit()
+        if (previousAt > 0L) editor.putLong(LAST_THREAD_CREATE_AT_KEY, previousAt) else editor.remove(LAST_THREAD_CREATE_AT_KEY)
+        editor.commit()
     }
 
     fun credentials(domain: String): CommunityCredentials? {
@@ -57,16 +74,24 @@ object CommunitySessionStore {
         return credentials
     }
 
+    internal fun readWebViewCookieHeader(domain: String): String {
+        CommunitySite.requireDomain(domain)
+        val manager = CookieManager.getInstance()
+        val bare = manager.getCookie(CommunitySite.baseUrl(domain)).orEmpty()
+        if (webViewCredentialsFromCookieHeader(bare) != null) return bare
+        val www = manager.getCookie("https://www.$domain").orEmpty()
+        if (webViewCredentialsFromCookieHeader(www) != null) return www
+        return listOf(bare, www).filter { it.isNotBlank() }.joinToString("; ")
+    }
+
     fun captureWebViewCookies(domain: String): CommunityCredentials? {
         CommunitySite.requireDomain(domain)
-        val cookie = CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()
-        return saveWebViewCookies(domain, cookie)
+        return saveWebViewCookies(domain, readWebViewCookieHeader(domain))
     }
 
     fun webViewCredentials(domain: String): CommunityCredentials? {
         CommunitySite.requireDomain(domain)
-        val cookie = CookieManager.getInstance().getCookie(CommunitySite.baseUrl(domain)).orEmpty()
-        return webViewCredentialsFromCookieHeader(cookie)
+        return webViewCredentialsFromCookieHeader(readWebViewCookieHeader(domain))
     }
 
     internal fun webViewCredentialsFromCookieHeader(cookieHeader: String): CommunityCredentials? {
@@ -79,11 +104,15 @@ object CommunitySessionStore {
     fun clear(domain: String) {
         CommunitySite.requireDomain(domain)
         check(prefs.edit().remove("sid:$domain").remove("token:$domain").commit()) { "清除社区登录状态失败" }
-        // Also remove only the two forum session cookies from WebView storage for this host.
+        // Also remove only the two forum session cookies from WebView storage for this host and its www subdomain.
         val manager = CookieManager.getInstance()
+        val origins = listOf(CommunitySite.baseUrl(domain), "https://www.$domain")
         listOf("bbs_sid", "bbs_token").forEach { name ->
-            manager.setCookie(CommunitySite.baseUrl(domain), "$name=; Max-Age=0; path=/")
-            manager.setCookie(CommunitySite.baseUrl(domain), "$name=; Max-Age=0; path=/; domain=.$domain")
+            origins.forEach { origin ->
+                manager.setCookie(origin, "$name=; Max-Age=0; path=/")
+                manager.setCookie(origin, "$name=; Max-Age=0; path=/; domain=.$domain")
+            }
+            manager.setCookie("https://www.$domain", "$name=; Max-Age=0; path=/; domain=www.$domain")
         }
         manager.flush()
     }
@@ -97,7 +126,7 @@ object CommunitySessionStore {
             val key = "reply_attempts"
             val attempted = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
             if (tid in attempted) return -1L
-            if (attempted.size >= 10_000) return null
+            if (attempted.size >= 10_000) return -3L
             val timestampKey = "reply_timestamps"
             val timestamps = prefs.getStringSet(timestampKey, emptySet()).orEmpty()
                 .mapNotNull { it.toLongOrNull()?.takeIf { time -> time > 0L } }.toSet()

@@ -6,7 +6,9 @@ const STATUS_RATE_LIMIT_PER_MINUTE = 120;
 const MUTATION_RATE_LIMIT_PER_MINUTE = 30;
 const REPORT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const ALIVE_CONFIRMATION_WINDOW_MS = 60 * 60 * 1000;
+const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 const MIN_ALIVE_CONFIRMATIONS = 2;
+const lastCleanupByDb = new WeakMap();
 const TID_PATTERN = /^[0-9]{1,20}$/;
 const LINK_HASH_PATTERN = /^[a-f0-9]{64}$/;
 const LINK_HASH_PREFIX_PATTERN = /^[a-f0-9]{16}$/;
@@ -109,6 +111,13 @@ async function cleanupExpiredRows(db, now) {
   await db.prepare('DELETE FROM alive_confirmations WHERE created_at < ?')
     .bind(now - ALIVE_CONFIRMATION_WINDOW_MS).run();
   await db.prepare('DELETE FROM rate_limits WHERE minute_bucket < ?').bind(oldMinute).run();
+}
+
+async function maybeCleanupExpiredRows(db, now) {
+  const lastCleanupAt = lastCleanupByDb.get(db) ?? 0;
+  if (lastCleanupAt > 0 && now - lastCleanupAt < CLEANUP_INTERVAL_MS) return;
+  await cleanupExpiredRows(db, now);
+  lastCleanupByDb.set(db, now);
 }
 
 async function status(db, tids, now) {
@@ -227,7 +236,7 @@ export default {
       if (!await checkRateLimit(env.DB, ipHash, rateLimitScope, rateLimit, now)) {
         return jsonResponse({ error: 'rate_limited' }, 429, { 'Retry-After': '60' });
       }
-      await cleanupExpiredRows(env.DB, now);
+      await maybeCleanupExpiredRows(env.DB, now);
       if (path === '/v1/status') return jsonResponse(await status(env.DB, body.tids, now));
       if (path === '/v1/report') return jsonResponse(await report(env.DB, ipHash, body, now));
       return jsonResponse(await alive(env.DB, ipHash, body, now));

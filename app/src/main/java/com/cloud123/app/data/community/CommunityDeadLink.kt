@@ -45,7 +45,7 @@ enum class DeadLinkErrorType(val wireValue: String) {
 
 /** Hashes only the share key; passwords, query parameters, paths, and host names are excluded. */
 fun shareKeyHash(shareKey: String): String {
-    require(shareKey.matches(Regex("[A-Za-z0-9-]{1,128}"))) { "分享标识无效" }
+    require(shareKey.matches(Regex("[A-Za-z0-9_-]{1,128}"))) { "分享标识无效" }
     return MessageDigest.getInstance("SHA-256")
         .digest(shareKey.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it.toInt() and 0xff) }
@@ -142,6 +142,12 @@ object CommunityDeadLinkApi {
             .build()
     }
 
+    private sealed interface WorkerPostResult {
+        data class Success(val body: JsonObject) : WorkerPostResult
+        data class ClientRejected(val status: Int) : WorkerPostResult
+        data object TransientFailure : WorkerPostResult
+    }
+
     suspend fun queryStatuses(tids: List<String>): List<CommunityDeadLinkStatus> {
         if (!CommunitySessionStore.deadLinkSharingEnabled()) return emptyList()
         val validated = try { normalizeCommunityDeadLinkTids(tids) }
@@ -149,7 +155,12 @@ object CommunityDeadLinkApi {
         catch (_: Exception) { return emptyList() }
         if (validated.isEmpty()) return emptyList()
         val payload = buildJsonObject { put("tids", JsonArray(validated.map { kotlinx.serialization.json.JsonPrimitive(it) })) }
-        val response = post("/v1/status", payload) ?: post("/v1/status", payload) ?: return emptyList()
+        val response = when (val first = post("/v1/status", payload)) {
+            is WorkerPostResult.Success -> first.body
+            is WorkerPostResult.ClientRejected -> return emptyList()
+            WorkerPostResult.TransientFailure ->
+                (post("/v1/status", payload) as? WorkerPostResult.Success)?.body ?: return emptyList()
+        }
         return parseCommunityDeadLinkStatuses(response.toString(), validated.toSet())
     }
 
@@ -167,7 +178,7 @@ object CommunityDeadLinkApi {
             put("errorType", errorType.wireValue)
             put("appVersion", BuildConfig.VERSION_NAME)
         }
-        val response = post("/v1/report", payload) ?: return null
+        val response = (post("/v1/report", payload) as? WorkerPostResult.Success)?.body ?: return null
         return response.stringValue("reports")?.toIntOrNull()
     }
 
@@ -185,20 +196,20 @@ object CommunityDeadLinkApi {
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { return false }
         if (!linkHashPrefix.matches(Regex("[a-f0-9]{16}"))) return false
-        val response = post("/v1/alive", buildJsonObject {
+        val response = (post("/v1/alive", buildJsonObject {
             put("tid", validTid)
             put("linkHashPrefix", linkHashPrefix)
-        }) ?: return false
+        }) as? WorkerPostResult.Success)?.body ?: return false
         return response.stringValue("ok") == "true" && response.stringValue("cleared") == "true"
     }
 
     suspend fun reportAliveHash(tid: String, linkHash: String): Boolean =
         reportAliveHashPrefix(tid, if (linkHash.length == 64) communityLinkHashPrefix(linkHash) else linkHash)
 
-    private suspend fun post(path: String, payload: JsonObject): JsonObject? {
+    private suspend fun post(path: String, payload: JsonObject): WorkerPostResult {
         if (COMMUNITY_DEAD_LINK_WORKER_URL.isBlank()) {
             currentCoroutineContext().ensureActive()
-            return null
+            return WorkerPostResult.ClientRejected(0)
         }
         return try {
             val request = Request.Builder()
@@ -210,14 +221,20 @@ object CommunityDeadLinkApi {
                 val body = response.body?.byteStream()?.use { input ->
                     BoundedInput.read(input, MAX_WORKER_RESPONSE_BYTES) { job.ensureActive() }.toString(Charsets.UTF_8)
                 }.orEmpty()
-                if (!response.isSuccessful) null
-                else runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+                when {
+                    response.isSuccessful -> {
+                        val parsed = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+                        if (parsed != null) WorkerPostResult.Success(parsed) else WorkerPostResult.TransientFailure
+                    }
+                    response.code in 400..499 && response.code != 408 -> WorkerPostResult.ClientRejected(response.code)
+                    else -> WorkerPostResult.TransientFailure
+                }
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
-            null
+            WorkerPostResult.TransientFailure
         }
     }
 }

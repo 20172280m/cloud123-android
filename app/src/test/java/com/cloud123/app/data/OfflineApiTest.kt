@@ -143,4 +143,11 @@ class OfflineApiTest {
         assertEquals("555", tasks[2].fileId)
         assertEquals("77", tasks[2].parentFileId)
     }
+
+    @Test fun parsePageResultKeepsHasMoreTrueWhenServerReturnsFewerRowsThanPageSize() {
+        val rows = (51..100).joinToString(",") { """{"task_id":"$it","name":"t-$it","status":2}""" }
+        val page2 = OfflineApi.parsePageResult(json("""{"list":[$rows],"total":120}"""), page = 2, pageSize = 100)
+        assertEquals(50, page2.tasks.size)
+        assertTrue(page2.hasMore)
+    }
 }

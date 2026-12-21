@@ -1,6 +1,7 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CancellableHttp
 import com.cloud123.app.core.OnlineSubtitleConfig
 import com.cloud123.app.data.guangya.GuangyaHashes
 import kotlinx.coroutines.CancellationException
@@ -81,9 +82,11 @@ object OnlineSubtitleService {
     private const val MAX_ARCHIVE_ENTRIES = 60
     private const val MAX_ARCHIVE_TOTAL_BYTES = 16 * 1024 * 1024
     private const val MAX_SINGLE_SUB_BYTES = 4 * 1024 * 1024
+    private const val MAX_JSON_BYTES = 2 * 1024 * 1024
     private const val MAX_REDIRECTS = 6
 
     private val SUPPORTED_FORMATS = setOf("srt", "ass", "ssa", "vtt")
+    private val FORMAT_TOKEN_REGEX = Regex("(?<![a-z0-9])(ass|ssa|vtt|srt)(?![a-z0-9])", RegexOption.IGNORE_CASE)
     private val GB18030: Charset by lazy { Charset.forName("GB18030") }
 
     /** 提取更干净的默认搜索词（去扩展名）。 */
@@ -103,14 +106,15 @@ object OnlineSubtitleService {
     fun extractFormat(text: String?): String? {
         if (text.isNullOrBlank()) return null
         val lower = text.lowercase(Locale.ROOT)
-        // 先匹配结尾扩展名，再做包含兜底（对齐 MeiamSubtitles AssrtProvider.ExtractFormat）
+        // 先匹配结尾扩展名，再按词边界匹配格式标识，避免将 Glass / Classic 误判为 ass
         val dotExt = lower.substringAfterLast('.', "").takeIf { it in SUPPORTED_FORMATS }
         if (dotExt != null) return dotExt
+        val tokens = FORMAT_TOKEN_REGEX.findAll(lower).map { it.groupValues[1] }.toSet()
         return when {
-            "ass" in lower -> "ass"
-            "ssa" in lower -> "ssa"
-            "vtt" in lower -> "vtt"
-            "srt" in lower -> "srt"
+            "ass" in tokens -> "ass"
+            "ssa" in tokens -> "ssa"
+            "vtt" in tokens -> "vtt"
+            "srt" in tokens -> "srt"
             else -> null
         }
     }
@@ -145,18 +149,17 @@ object OnlineSubtitleService {
 
         coroutineScope {
             val cidDeferred = if (runThunder) {
-                async { computeVideoCid(videoUrl, fileSize, client) }
+                async { computeVideoCidCancellable(videoUrl, fileSize, client) }
             } else null
 
             val thunderDeferred = if (runThunder) {
                 async {
                     try {
-                        val cid = cidDeferred?.await().orEmpty()
-                        searchThunder(trimmedQuery, cid, thunderSearchUrl, client) to null
+                        searchThunderEntries(trimmedQuery, thunderSearchUrl, client) to null
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (err: Exception) {
-                        emptyList<OnlineSubtitleCandidate>() to "迅雷搜索失败：${err.message ?: "网络异常"}"
+                        emptyList<Pair<OnlineSubtitleCandidate, String>>() to "迅雷搜索失败：${err.message ?: "网络异常"}"
                     }
                 }
             } else null
@@ -179,8 +182,19 @@ object OnlineSubtitleService {
             thunderPair?.second?.let { warnings += it }
             assrtPair?.second?.let { warnings += it }
 
+            val thunderItems = thunderPair?.first.orEmpty()
+                .map { (candidate, itemCid) ->
+                    val hashMatch = computedCid.isNotEmpty() && itemCid.equals(computedCid, ignoreCase = true)
+                    if (hashMatch) candidate.copy(isHashMatch = true) else candidate
+                }
+                .sortedWith(
+                    compareByDescending<OnlineSubtitleCandidate> { it.isHashMatch }
+                        .thenByDescending { it.language.contains("简体") },
+                )
+                .take(20)
+
             val combined = buildList {
-                addAll(thunderPair?.first.orEmpty())
+                addAll(thunderItems)
                 addAll(assrtPair?.first.orEmpty())
             }.sortedWith(
                 compareByDescending<OnlineSubtitleCandidate> { it.isHashMatch }
@@ -195,6 +209,62 @@ object OnlineSubtitleService {
                 warnings = warnings,
             )
         }
+    }
+
+    private suspend fun computeVideoCidCancellable(
+        videoUrl: String,
+        fileSize: Long,
+        client: OkHttpClient,
+    ): String {
+        val url = videoUrl.trim()
+        if (url.isEmpty()) return ""
+        return try {
+            when {
+                url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> {
+                    if (fileSize <= 0L) "" else computeRemoteCidCancellable(url, fileSize, client)
+                }
+                url.startsWith("file://", ignoreCase = true) -> {
+                    val file = File(URI(url))
+                    if (!file.isFile) "" else computeLocalFileCid(file)
+                }
+                else -> ""
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private suspend fun computeRemoteCidCancellable(videoUrl: String, fileSize: Long, client: OkHttpClient): String {
+        val ranges = GuangyaHashes.cidRangesFor(fileSize)
+        if (ranges.isEmpty()) return ""
+        val buffers = ArrayList<ByteArray>(ranges.size)
+        for (range in ranges) {
+            val start = range.first
+            val endInclusive = range.last
+            val req = Request.Builder()
+                .url(videoUrl)
+                .header("Range", "bytes=$start-$endInclusive")
+                .build()
+            val expectedLen = (endInclusive - start + 1).toInt()
+            val chunk = CancellableHttp.use(client.newCall(req)) { res, _ ->
+                if (res.code == 206) {
+                    val bytes = readBoundedStream(res.body?.byteStream(), expectedLen + 1)
+                    if (bytes.size != expectedLen) error("Range 字节数不符")
+                    bytes
+                } else if (res.code == 200 && start == 0L && fileSize < 61_440L) {
+                    val bytes = readBoundedStream(res.body?.byteStream(), expectedLen + 1)
+                    if (bytes.size != expectedLen) error("文件字节数不符")
+                    bytes
+                } else {
+                    error("服务端不支持 Range（HTTP ${res.code}）")
+                }
+            }
+            buffers += chunk
+        }
+        var cursor = 0
+        return GuangyaHashes.computeCidFromRanges(fileSize) { _, _ -> buffers[cursor++] }
     }
 
     /** 迅雷 CID 采样（与 GuangyaHashes.computeCidFromRanges 完全相同：首/中/尾各 20KB）。 */
@@ -260,7 +330,24 @@ object OnlineSubtitleService {
         }
     }
 
-    internal fun searchThunder(
+    private suspend fun searchThunderEntries(
+        query: String,
+        baseUrl: String = THUNDER_SEARCH_URL,
+        client: OkHttpClient = AppGraph.http,
+    ): List<Pair<OnlineSubtitleCandidate, String>> {
+        val encoded = URLEncoder.encode(query, Charsets.UTF_8.name())
+        val req = Request.Builder()
+            .url("$baseUrl?name=$encoded")
+            .header("User-Agent", BROWSER_UA)
+            .build()
+        return CancellableHttp.use(client.newCall(req)) { res, _ ->
+            if (!res.isSuccessful) error("HTTP ${res.code}")
+            val body = String(readBoundedStream(res.body?.byteStream(), MAX_JSON_BYTES), Charsets.UTF_8)
+            parseThunderEntries(body)
+        }
+    }
+
+    internal suspend fun searchThunder(
         query: String,
         cid: String,
         baseUrl: String = THUNDER_SEARCH_URL,
@@ -271,18 +358,18 @@ object OnlineSubtitleService {
             .url("$baseUrl?name=$encoded")
             .header("User-Agent", BROWSER_UA)
             .build()
-        client.newCall(req).execute().use { res ->
+        return CancellableHttp.use(client.newCall(req)) { res, _ ->
             if (!res.isSuccessful) error("HTTP ${res.code}")
-            val body = res.body?.string().orEmpty()
-            return parseThunderResponse(body, cid)
+            val body = String(readBoundedStream(res.body?.byteStream(), MAX_JSON_BYTES), Charsets.UTF_8)
+            parseThunderResponse(body, cid)
         }
     }
 
-    internal fun parseThunderResponse(json: String, cid: String): List<OnlineSubtitleCandidate> {
+    private fun parseThunderEntries(json: String): List<Pair<OnlineSubtitleCandidate, String>> {
         val root = JSONObject(json)
         val data = root.optJSONArray("data") ?: return emptyList()
         val seenUrls = HashSet<String>()
-        val results = mutableListOf<OnlineSubtitleCandidate>()
+        val results = mutableListOf<Pair<OnlineSubtitleCandidate, String>>()
         for (i in 0 until data.length()) {
             val item = data.optJSONObject(i) ?: continue
             val name = item.optString("name").trim()
@@ -292,7 +379,6 @@ object OnlineSubtitleService {
             if (!seenUrls.add(url.lowercase(Locale.ROOT))) continue
 
             val itemCid = item.optString("cid").trim()
-            val isHashMatch = cid.isNotEmpty() && itemCid.equals(cid, ignoreCase = true)
             val langsArray = item.optJSONArray("languages")
             val languages = buildList {
                 if (langsArray != null) {
@@ -310,20 +396,30 @@ object OnlineSubtitleService {
                 title = name,
                 format = format,
                 language = langLabel,
-                isHashMatch = isHashMatch,
+                isHashMatch = false,
                 detailText = detail,
                 downloadUrl = url,
-            )
+            ) to itemCid
         }
         return results
+    }
+
+    internal fun parseThunderResponse(json: String, cid: String): List<OnlineSubtitleCandidate> =
+        parseThunderEntries(json)
+            .map { (candidate, itemCid) ->
+                if (cid.isNotEmpty() && itemCid.equals(cid, ignoreCase = true)) {
+                    candidate.copy(isHashMatch = true)
+                } else {
+                    candidate
+                }
+            }
             .sortedWith(
                 compareByDescending<OnlineSubtitleCandidate> { it.isHashMatch }
                     .thenByDescending { it.language.contains("简体") },
             )
             .take(20)
-    }
 
-    internal fun searchAssrt(
+    internal suspend fun searchAssrt(
         query: String,
         token: String,
         baseUrl: String = ASSRT_BASE_URL,
@@ -338,10 +434,10 @@ object OnlineSubtitleService {
             .url(url)
             .header("User-Agent", BROWSER_UA)
             .build()
-        client.newCall(req).execute().use { res ->
+        return CancellableHttp.use(client.newCall(req)) { res, _ ->
             if (!res.isSuccessful) error("HTTP ${res.code}")
-            val body = res.body?.string().orEmpty()
-            return parseAssrtSearchResponse(body)
+            val body = String(readBoundedStream(res.body?.byteStream(), MAX_JSON_BYTES), Charsets.UTF_8)
+            parseAssrtSearchResponse(body)
         }
     }
 
@@ -357,11 +453,13 @@ object OnlineSubtitleService {
             error(errmsg.ifBlank { "接口错误（status=$status）" })
         }
         val list = root.optJSONObject("sub")?.optJSONArray("subs") ?: return emptyList()
+        val seenIds = HashSet<String>()
         val out = mutableListOf<OnlineSubtitleCandidate>()
         for (i in 0 until list.length()) {
             val item = list.optJSONObject(i) ?: continue
             val rawId = item.opt("id")?.toString()?.trim().orEmpty()
             if (rawId.isEmpty() || rawId == "null") continue
+            if (!seenIds.add(rawId)) continue
             val nativeName = item.optString("native_name").trim()
             val videoName = item.optString("videoname").trim()
             val subtype = item.optString("subtype").trim()
@@ -393,9 +491,9 @@ object OnlineSubtitleService {
         val encToken = URLEncoder.encode(trimmed, Charsets.UTF_8.name())
         val url = "${baseUrl.trimEnd('/')}/sub/search?token=$encToken&q=hello&cnt=1"
         val req = Request.Builder().url(url).header("User-Agent", BROWSER_UA).build()
-        client.newCall(req).execute().use { res ->
+        CancellableHttp.use(client.newCall(req)) { res, _ ->
             if (!res.isSuccessful) error("HTTP ${res.code}")
-            val body = res.body?.string().orEmpty()
+            val body = String(readBoundedStream(res.body?.byteStream(), MAX_JSON_BYTES), Charsets.UTF_8)
             val root = JSONObject(body)
             val status = root.optInt("status", -1)
             if (status != 0) {
@@ -419,7 +517,7 @@ object OnlineSubtitleService {
                     .url(candidate.downloadUrl)
                     .header("User-Agent", BROWSER_UA)
                     .build()
-                client.newCall(req).execute().use { res ->
+                CancellableHttp.use(client.newCall(req)) { res, _ ->
                     if (!res.isSuccessful) error("下载字幕失败（HTTP ${res.code}）")
                     val bytes = readBoundedStream(res.body?.byteStream(), MAX_DOWNLOAD_BYTES)
                     val format = normalizeFormat(candidate.format) ?: "srt"
@@ -435,9 +533,10 @@ object OnlineSubtitleService {
                 val encId = URLEncoder.encode(candidate.assrtId, Charsets.UTF_8.name())
                 val detailUrl = "${assrtBaseUrl.trimEnd('/')}/sub/detail?token=$encToken&id=$encId"
                 val detailReq = Request.Builder().url(detailUrl).header("User-Agent", BROWSER_UA).build()
-                val (downloadUrl, remoteFileName) = client.newCall(detailReq).execute().use { res ->
+                val (downloadUrl, remoteFileName) = CancellableHttp.use(client.newCall(detailReq)) { res, _ ->
                     if (!res.isSuccessful) error("获取字幕详情失败（HTTP ${res.code}）")
-                    parseAssrtDetailResponse(res.body?.string().orEmpty())
+                    val body = String(readBoundedStream(res.body?.byteStream(), MAX_JSON_BYTES), Charsets.UTF_8)
+                    parseAssrtDetailResponse(body)
                 }
                 val (payload, contentType) = downloadWithManualRedirects(downloadUrl, client)
                 val directFormat = extractFormat(remoteFileName)
@@ -496,7 +595,7 @@ object OnlineSubtitleService {
         return url to filename
     }
 
-    private fun downloadWithManualRedirects(startUrl: String, client: OkHttpClient): Pair<ByteArray, String?> {
+    private suspend fun downloadWithManualRedirects(startUrl: String, client: OkHttpClient): Pair<ByteArray, String?> {
         val noRedirectClient = client.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
@@ -509,17 +608,19 @@ object OnlineSubtitleService {
                 .header("User-Agent", BROWSER_UA)
                 .header("Referer", ASSRT_REFERER)
                 .build()
-            noRedirectClient.newCall(req).execute().use { res ->
+            val outcome = CancellableHttp.use(noRedirectClient.newCall(req)) { res, _ ->
                 if (res.code in setOf(301, 302, 303, 307, 308)) {
                     val location = res.header("Location")?.trim()
                         ?: error("字幕下载重定向缺少 Location")
-                    currentUrl = URI(currentUrl).resolve(location).toString()
-                    return@repeat
+                    URI(currentUrl).resolve(location).toString() to null
+                } else {
+                    if (!res.isSuccessful) error("下载字幕文件失败（HTTP ${res.code}）")
+                    val bytes = readBoundedStream(res.body?.byteStream(), MAX_DOWNLOAD_BYTES)
+                    null to (bytes to res.header("Content-Type"))
                 }
-                if (!res.isSuccessful) error("下载字幕文件失败（HTTP ${res.code}）")
-                val bytes = readBoundedStream(res.body?.byteStream(), MAX_DOWNLOAD_BYTES)
-                return bytes to res.header("Content-Type")
             }
+            if (outcome.second != null) return outcome.second!!
+            currentUrl = outcome.first!!
         }
         error("字幕下载重定向次数过多")
     }

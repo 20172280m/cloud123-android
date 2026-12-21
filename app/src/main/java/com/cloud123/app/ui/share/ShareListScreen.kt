@@ -49,6 +49,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -249,7 +250,7 @@ class ShareListViewModel(private val api: com.cloud123.app.data.CloudShareBacken
 
     fun setFilter(filter: ShareStatusFilter) {
         if (filter == state.filter) return
-        state = state.copy(filter = filter)
+        state = state.copy(filter = filter, selecting = false, selectedIds = emptySet())
     }
 
     fun setSort(sort: ShareSortMode) {
@@ -356,16 +357,20 @@ class ShareListViewModel(private val api: com.cloud123.app.data.CloudShareBacken
         state = state.copy(selectedIds = next, selecting = next.isNotEmpty())
     }
 
+    private fun visibleRecords(): List<ShareRecord> =
+        filterAndSortShares(state.records, state.filter, state.sort)
+
     fun selectAll() {
-        if (state.selectedIds.size >= state.records.size) {
+        val visible = visibleRecords()
+        if (visible.isNotEmpty() && visible.all { it.shareId in state.selectedIds }) {
             exitSelect()
         } else {
-            val ids = state.records.map { it.shareId }.toSet()
+            val ids = visible.map { it.shareId }.toSet()
             state = state.copy(selectedIds = ids, selecting = ids.isNotEmpty())
         }
     }
 
-    fun selectedCopyText(): String = state.records
+    fun selectedCopyText(): String = visibleRecords()
         .filter { state.selectedIds.contains(it.shareId) }
         .joinToString("\n") { ShareApi.copyText(it.shareName, it.url) }
 
@@ -1048,8 +1053,10 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
                     modifier = Modifier.weight(1f),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
+                val allVisibleSelected = visibleRecords.isNotEmpty() &&
+                    visibleRecords.all { state.selectedIds.contains(it.shareId) }
                 TextButton(
-                    text = if (state.selectedIds.size >= state.records.size) "取消全选" else "全选",
+                    text = if (allVisibleSelected) "取消全选" else "全选",
                     onClick = onSelectAll,
                     colors = ButtonDefaults.textButtonColors(
                         color = Color.Transparent,
@@ -1296,6 +1303,12 @@ internal fun ShareDetailContent(
                     minWidth = 0.dp,
                 )
             }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
             Spacer(Modifier.height(Space.sm))
             Column(
                 modifier = Modifier
@@ -1318,7 +1331,7 @@ internal fun ShareDetailContent(
                 Text("共 ${record.fileCount} 个文件", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 if (com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123 &&
                     !record.expired && record.fileCount == 1 && record.fileIds.size == 1 &&
-                    com.cloud123.app.data.zy.ZyDraft.tmdb(record.shareName).isNotEmpty()) {
+                    com.cloud123.app.data.zy.ZyDraft.tmdb(record.shareName).toIntOrNull() != null) {
                     Row {
                         com.cloud123.app.ui.zy.SubmitEntry(record.fileIds.single(), record.url)
                         com.cloud123.app.ui.community.CommunitySubmitEntry(record.fileIds.single(), record.url)
@@ -1384,6 +1397,7 @@ internal fun ShareDetailContent(
                         )
                     }
                 }
+            }
             }
             Spacer(Modifier.height(Space.md))
             Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {

@@ -1,10 +1,14 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CancellableHttp
 import com.cloud123.app.core.ResourceSiteParser
 import com.cloud123.app.core.ResourceSource
 import com.cloud123.app.core.formatSize
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -152,7 +156,7 @@ object ResourceSearchService {
         error("未在详情页提取到磁力链接，可尝试在浏览器中打开查看")
     }
 
-    private fun searchBangumiMoe(
+    private suspend fun searchBangumiMoe(
         source: ResourceSource,
         query: String,
         page: Int,
@@ -170,13 +174,18 @@ object ResourceSearchService {
             .header("User-Agent", BROWSER_UA)
             .header("Accept", "application/json")
             .build()
-        val apiResult = runCatching {
-            client.newCall(req).execute().use { res ->
-                val body = res.body?.string().orEmpty()
+        val apiResult = try {
+            val parsed = CancellableHttp.use(client.newCall(req)) { res, job ->
+                val body = readBoundedBody(res, job)
                 if (isAntiBotResponse(res.code, body)) error(ANTI_BOT_MESSAGE)
                 if (!res.isSuccessful) error("HTTP ${res.code}")
                 parseBangumiMoeJson(body, source, page, apiUrl)
             }
+            Result.success(parsed)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            Result.failure(error)
         }
         if (apiResult.isSuccess) return apiResult.getOrThrow()
         val primaryErr = apiResult.exceptionOrNull()
@@ -450,18 +459,30 @@ object ResourceSearchService {
         return ""
     }
 
-    private fun fetchText(url: String, client: OkHttpClient): String {
+    private suspend fun fetchText(url: String, client: OkHttpClient): String {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_UA)
             .header("Accept", "text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
             .build()
-        client.newCall(req).execute().use { res ->
-            val body = res.body?.string().orEmpty()
+        return CancellableHttp.use(client.newCall(req)) { res, job ->
+            val body = readBoundedBody(res, job)
             if (isAntiBotResponse(res.code, body)) error(ANTI_BOT_MESSAGE)
             if (!res.isSuccessful) error("HTTP ${res.code}（可尝试更换镜像域名）")
-            return body
+            body
+        }
+    }
+
+    private fun readBoundedBody(res: okhttp3.Response, job: Job): String {
+        val stream = res.body?.byteStream() ?: return ""
+        return stream.use { input ->
+            try {
+                BoundedInput.read(input, MAX_RESPONSE_BYTES) { job.ensureActive() }
+                    .toString(Charsets.UTF_8)
+            } catch (_: IllegalArgumentException) {
+                error("响应内容超过 4 MB 上限，请尝试更换镜像域名或点击「浏览器打开」")
+            }
         }
     }
 
@@ -488,5 +509,6 @@ object ResourceSearchService {
         require(scheme == "http" || scheme == "https") { "站点地址仅支持 http:// 或 https://" }
     }
 
+    private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
     private const val ANTI_BOT_MESSAGE = "该站点触发了人机验证/访问拦截，请在右上角站源设置中更换可用镜像域名或点击「浏览器打开」"
 }

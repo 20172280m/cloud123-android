@@ -264,7 +264,7 @@ class GuangyaAuthRepository(
 
     init {
         http.tokenProvider = { credentials.accessToken }
-        http.refreshTokenHandler = { refreshAccessToken() }
+        http.refreshTokenHandler = { failedToken -> refreshAccessToken(failedToken) }
         http.onSessionExpired = { logout() }
     }
 
@@ -441,22 +441,39 @@ class GuangyaAuthRepository(
         )
     }
 
-    internal suspend fun refreshAccessToken(): String? = sessionLock.withLock {
+    internal suspend fun refreshAccessToken(failedToken: String? = null): String? = sessionLock.withLock {
+        val currentToken = credentials.accessToken
+        if (!failedToken.isNullOrBlank() && currentToken.isNotBlank() && currentToken != failedToken) {
+            return@withLock currentToken
+        }
         val currentRefresh = credentials.refreshToken
         if (currentRefresh.isBlank()) {
             endSessionLocked()
             return@withLock null
         }
         return@withLock try {
-            val updated = requestRefreshLocked(currentRefresh)
+            val updated = requestRefreshLocked(currentRefresh).let { base ->
+                if (base.loginUuid.isBlank()) base.copy(loginUuid = UUID.randomUUID().toString()) else base
+            }
             credentials = updated
+            exposedToken = updated.accessToken
             _credentialsState.value = updated
             withContext(Dispatchers.IO) { store.save(updated) }
+            _state.value = AuthState.LoggedIn(updated.toSession())
             updated.accessToken
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (error: com.cloud123.app.data.remote.GuangyaAccountException) {
+            val oauthCode = error.oauthError.lowercase()
+            val explicitAuthFailure = error.httpStatus == 400 ||
+                error.httpStatus == 401 ||
+                oauthCode in setOf("invalid_grant", "invalid_token", "invalid_client", "unauthorized_client", "access_denied")
+            if (explicitAuthFailure) {
+                endSessionLocked()
+            }
+            null
         } catch (_: Exception) {
-            endSessionLocked()
+            // Preserve session on transient network / 5xx failures.
             null
         }
     }
@@ -608,10 +625,10 @@ class GuangyaAuthRepository(
 
     override suspend fun invalidate(expectedToken: String) {
         if (exposedToken != expectedToken) return
-        val renewed = refreshAccessToken()
+        val renewed = refreshAccessToken(expectedToken)
         if (renewed == null) {
             sessionLock.withLock {
-                if (exposedToken == expectedToken) endSessionLocked()
+                if (exposedToken == expectedToken && credentials.refreshToken.isBlank()) endSessionLocked()
             }
         }
     }
@@ -620,7 +637,7 @@ class GuangyaAuthRepository(
         while (credentials.hasLogin() && exposedToken == expected.token) {
             val now = System.currentTimeMillis()
             if (!expected.isValid(now)) {
-                val renewed = refreshAccessToken()
+                val renewed = refreshAccessToken(expected.token)
                 if (renewed == null) return
             }
             kotlinx.coroutines.delay(60_000L)

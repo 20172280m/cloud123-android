@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.OrganizePrefs
 import com.cloud123.app.data.community.CommunityApi
 import com.cloud123.app.data.community.CommunityLoginDialog
@@ -60,6 +61,7 @@ import java.util.Locale
 
 @Composable
 internal fun CommunitySubmitEntry(fileId: String, link: String, file: PanFile? = null) {
+    if (AppGraph.provider.current != CloudProvider.CLOUD123) return
     var show by remember(fileId, link) { mutableStateOf(false) }
     TextButton(
         text = "投稿到社区",
@@ -103,6 +105,11 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
                 loggedIn = CommunityApi.isLoggedIn(domain, session)
             } catch (cancel: CancellationException) {
                 throw cancel
+            } catch (failure: CommunityLoginRequiredException) {
+                runCatching { CommunitySessionStore.clear(domain) }
+                credentials = null
+                loggedIn = false
+                message = "社区登录已失效，请重新登录"
             } catch (failure: Exception) {
                 loggedIn = true
                 message = "暂时无法确认登录状态；可尝试发布，若会话失效会提示重新登录"
@@ -117,6 +124,7 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
         videoInfo = null
         mediaType = null
         try {
+            require(AppGraph.provider.current == CloudProvider.CLOUD123) { "社区投稿仅支持 123 云盘" }
             val target = original ?: AppGraph.files.filesByIds(listOf(fileId)).singleOrNull { it.id == fileId }
                 ?: error("文件夹已失效或无法访问")
             require(canSubmit(target)) { "仅支持名称含 TMDB 编号的普通文件夹" }
@@ -333,14 +341,16 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
                 val info = currentVideoInfo ?: return@ZyChoice
                 videoInfo = info.copy(resolution = if (info.resolution == it) "" else it)
             }
+            val normalizedSource = if (currentVideoInfo.source == "WEBRip") "WEB-DL" else currentVideoInfo.source
             ZyChoice(
                 "资源渠道",
                 ZyDraft.channelOptions,
-                ZyDraft.channelOptions.filter { communitySourceLabel("", it) == currentVideoInfo.source },
+                ZyDraft.channelOptions.filter { communitySourceLabel("", it) == normalizedSource },
             ) {
                 val info = currentVideoInfo ?: return@ZyChoice
                 val source = communitySourceLabel("", it)
-                videoInfo = info.copy(source = if (info.source == source) "" else source)
+                val same = info.source == source || (source == "WEB-DL" && info.source == "WEBRip")
+                videoInfo = info.copy(source = if (same) "" else source)
             }
             HorizontalDivider()
             Text("版块：${currentType.forumLabel}（fid ${currentType.fid}）", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
@@ -394,6 +404,7 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
                                             return@TextButton
                                         }
                                         runStep("正在发布帖子…") {
+                                            require(AppGraph.provider.current == CloudProvider.CLOUD123) { "社区投稿仅支持 123 云盘" }
                                             posting = true
                                             try {
                                                 message = CommunityApi.createThreadFromMetadata(

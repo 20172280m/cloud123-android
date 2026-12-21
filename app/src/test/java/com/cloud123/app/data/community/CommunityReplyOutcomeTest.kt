@@ -70,4 +70,17 @@ class CommunityReplyOutcomeTest {
         assertEquals(ReplyOutcome.UNCONFIRMED, classifyReplyOutcome(503, null, ""))
         assertEquals(ReplyOutcome.UNCONFIRMED, classifyReplyOutcome(200, null, ""))
     }
+
+    @Test fun successBusinessCodeWinsOverLoginHtmlInReplyResponse() {
+        assertEquals(
+            ReplyOutcome.SUCCESS,
+            classifyCommunityReplyResponse(
+                200,
+                null,
+                """<form action="?user-login.htm"></form>""",
+                0,
+                "回复成功，登录后查看",
+            ),
+        )
+    }
 }

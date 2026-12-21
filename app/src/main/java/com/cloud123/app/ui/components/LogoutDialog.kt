@@ -16,6 +16,7 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun LogoutDialog(
@@ -50,7 +51,10 @@ internal fun LogoutDialog(
                         modifier = Modifier.fillMaxWidth(),
                         text = "退出登录",
                         onClick = { onDismiss(); onLogout() },
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        colors = ButtonDefaults.textButtonColors(
+                            color = MiuixTheme.colorScheme.error,
+                            textColor = MiuixTheme.colorScheme.onPrimary,
+                        ),
                         insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         minWidth = 0.dp,
                     )

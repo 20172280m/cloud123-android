@@ -3,11 +3,14 @@ package com.cloud123.app.data
 import android.content.Context
 import android.net.Uri
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CancellableHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -77,7 +80,13 @@ object AiSubtitleCache {
             map.forEach { (k, v) -> obj.put(k, v) }
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(obj.toString(), Charsets.UTF_8)
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) {
+                val replaced = file.delete() && tmp.renameTo(file)
+                if (!replaced) {
+                    tmp.delete()
+                    error("写入 AI 字幕缓存失败")
+                }
+            }
         }
     }
 
@@ -87,26 +96,44 @@ object AiSubtitleCache {
         val bytes = if (trimmed.startsWith("content://") || trimmed.startsWith("file://")) {
             val uri = Uri.parse(trimmed)
             context.contentResolver.openInputStream(uri)?.use { input ->
-                readBounded(input.readBytes())
+                readBoundedStream(input)
             } ?: ByteArray(0)
         } else {
             val req = Request.Builder().url(trimmed).build()
-            AppGraph.http.newCall(req).execute().use { res ->
+            CancellableHttp.use(AppGraph.http.newCall(req)) { res, _ ->
                 if (!res.isSuccessful) error("下载字幕失败（HTTP ${res.code}）")
                 val body = res.body ?: return@use ByteArray(0)
-                readBounded(body.bytes())
+                body.byteStream().use { readBoundedStream(it) }
             }
         }
         decodeTextWithFallback(bytes)
     }
 
-    private fun readBounded(bytes: ByteArray): ByteArray {
-        if (bytes.size > MAX_SUBTITLE_BYTES) error("字幕文件超过 4MB 上限")
-        return bytes
+    private fun readBoundedStream(input: InputStream, maxBytes: Int = MAX_SUBTITLE_BYTES): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            if (out.size() + read > maxBytes) error("字幕文件超过 4MB 上限")
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
     }
 
     internal fun decodeTextWithFallback(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
+        if (bytes.size >= 2) {
+            if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            }
+            if (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            }
+        }
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
         return runCatching {
             Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)

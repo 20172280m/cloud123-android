@@ -248,7 +248,13 @@ class GuangyaFileBackend(private val http: GuangyaHttpClient) : CloudFileBackend
         fileIds.filter { it.isNotBlank() && it != "0" }.distinct().map { id ->
             async {
                 gate.withPermit {
-                    runCatching { info(id) }.getOrNull()
+                    try {
+                        info(id)
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
             }
         }.awaitAll().filterNotNull()
@@ -287,7 +293,13 @@ class GuangyaFileBackend(private val http: GuangyaHttpClient) : CloudFileBackend
         var lastError: Exception? = null
         if (fileCategoryOf(file.name) == FileCategory.VIDEO) {
             val gcid = file.etag.ifBlank {
-                runCatching { info(file.id)?.etag.orEmpty() }.getOrDefault("")
+                try {
+                    info(file.id)?.etag.orEmpty()
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    ""
+                }
             }
             if (gcid.isNotBlank()) {
                 try {

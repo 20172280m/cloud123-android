@@ -5,6 +5,8 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CloudProvider
 import java.io.File
 
 /**
@@ -13,13 +15,21 @@ import java.io.File
  */
 object ShareExport {
     const val FILE_NAME = "123pan_my_shares.csv"
+    const val GUANGYA_FILE_NAME = "guangya_my_shares.csv"
 
-    fun writeToDownloads(context: Context, content: String): String {
+    fun fileNameFor(provider: CloudProvider): String =
+        if (provider == CloudProvider.GUANGYA) GUANGYA_FILE_NAME else FILE_NAME
+
+    fun writeToDownloads(
+        context: Context,
+        content: String,
+        fileName: String = fileNameFor(AppGraph.provider.current),
+    ): String {
         val bytes = content.toByteArray(Charsets.UTF_8)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, FILE_NAME)
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.MIME_TYPE, "text/csv")
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             }
@@ -27,12 +37,12 @@ object ShareExport {
                 ?: throw IllegalStateException("无法创建下载文件")
             resolver.openOutputStream(uri)?.use { output -> output.write(bytes) }
                 ?: throw IllegalStateException("无法写入下载文件")
-            return "下载/$FILE_NAME"
+            return "下载/$fileName"
         }
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: context.filesDir
         if (!dir.exists()) dir.mkdirs()
-        val file = File(dir, FILE_NAME)
+        val file = File(dir, fileName)
         file.writeBytes(bytes)
         return file.absolutePath
     }

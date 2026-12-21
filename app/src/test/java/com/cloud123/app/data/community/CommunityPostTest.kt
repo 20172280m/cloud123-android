@@ -211,4 +211,28 @@ class CommunityPostTest {
         assertEquals("其他 电影 <片名> (2024) 1080P WEB-DL", draft.subject)
         assertEquals(listOf(48, 1, 259, 9), draft.tagIds)
     }
+
+    @Test fun blurayEncodeMapsSpecificallyBeforeBlurayAndHdrFromResolutionIsIncluded() {
+        assertEquals(219, communitySourceTag("BluRayEncode", CommunityMediaType.TV))
+        assertEquals(258, communitySourceTag("BluRayEncode", CommunityMediaType.MOVIE))
+        assertEquals("HDR", communityHdrLabel(CommunityVideoInfo(resolution = "4K HDR")))
+        assertEquals("DOLBY VISION", communityHdrLabel(CommunityVideoInfo(resolution = "4K DoVi")))
+    }
+
+    @Test fun threadCreateSuccessCodeBeatsAuthWordingAndLoginMarkupAndCooldownClamps() {
+        assertEquals(
+            CommunityThreadCreateOutcome.SUCCESS,
+            classifyCommunityThreadCreateResponse(
+                200,
+                null,
+                0,
+                "发帖成功，登录后可见",
+                body = "<form action='?user-login.htm'></form>",
+            ),
+        )
+        assertEquals(
+            COMMUNITY_THREAD_CREATE_COOLDOWN_MILLIS,
+            communityThreadCreateCooldownRemaining(200_000L, 100_000L),
+        )
+    }
 }

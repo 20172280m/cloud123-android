@@ -256,10 +256,12 @@ internal fun ColumnScope.ShareSheetContent(
                         }
                     }
                     Spacer(Modifier.height(2.dp))
-                    files.firstOrNull { it.id == item.fileId && com.cloud123.app.ui.zy.canSubmit(it) }?.let { folder ->
-                        androidx.compose.foundation.layout.Row {
-                            com.cloud123.app.ui.zy.SubmitEntry(folder.id, item.url, folder)
-                            com.cloud123.app.ui.community.CommunitySubmitEntry(folder.id, item.url, folder)
+                    if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123) {
+                        files.firstOrNull { it.id == item.fileId && com.cloud123.app.ui.zy.canSubmit(it) }?.let { folder ->
+                            androidx.compose.foundation.layout.Row {
+                                com.cloud123.app.ui.zy.SubmitEntry(folder.id, item.url, folder)
+                                com.cloud123.app.ui.community.CommunitySubmitEntry(folder.id, item.url, folder)
+                            }
                         }
                     }
                     SelectionContainer {
@@ -327,7 +329,7 @@ internal fun ColumnScope.ShareSheetContent(
     }
     Spacer(Modifier.height(Space.xs))
     Text(
-        text = "123云盘 · 分享",
+        text = "${AppGraph.provider.current.displayName} · 分享",
         fontSize = 11.sp,
         color = MiuixTheme.colorScheme.onSurfaceVariantActions,
         modifier = Modifier.align(Alignment.CenterHorizontally),

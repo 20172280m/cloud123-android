@@ -47,7 +47,7 @@ class GuangyaHttpClient(
     var tokenProvider: () -> String = { "" }
 
     @Volatile
-    var refreshTokenHandler: (suspend () -> String?)? = null
+    var refreshTokenHandler: (suspend (failedToken: String) -> String?)? = null
 
     @Volatile
     var onSessionExpired: (suspend () -> Unit)? = null
@@ -111,7 +111,7 @@ class GuangyaHttpClient(
         if (firstToken.isBlank()) throw AuthExpiredException("请先登录光鸭云盘")
         var (status, raw) = send(firstToken)
         if (status == 401) {
-            val renewed = refreshLocked() ?: throw AuthExpiredException("光鸭登录已过期，请重新登录")
+            val renewed = refreshLocked(firstToken) ?: throw AuthExpiredException("光鸭登录已过期，请重新登录")
             val retried = send(renewed)
             status = retried.first
             raw = retried.second
@@ -180,7 +180,7 @@ class GuangyaHttpClient(
         val initialToken = if (authenticated) tokenProvider() else null
         var (status, raw) = send(initialToken)
         if (status == 401 && authenticated && !isAuthExemptPath(path)) {
-            val renewed = refreshLocked() ?: throw AuthExpiredException("光鸭登录已过期，请重新登录")
+            val renewed = refreshLocked(initialToken.orEmpty()) ?: throw AuthExpiredException("光鸭登录已过期，请重新登录")
             val retried = send(renewed)
             status = retried.first
             raw = retried.second
@@ -255,7 +255,7 @@ class GuangyaHttpClient(
 
         var (status, raw) = send(initialToken)
         if (status == 401 && authenticated && !isAuthExemptPath(path)) {
-            val renewed = refreshLocked() ?: throw AuthExpiredException("光鸭登录已过期，请重新登录")
+            val renewed = refreshLocked(initialToken.orEmpty()) ?: throw AuthExpiredException("光鸭登录已过期，请重新登录")
             val retried = send(renewed)
             status = retried.first
             raw = retried.second
@@ -287,9 +287,13 @@ class GuangyaHttpClient(
         throw ApiException(message, code)
     }
 
-    private suspend fun refreshLocked(): String? = refreshLock.withLock {
+    private suspend fun refreshLocked(failedToken: String): String? = refreshLock.withLock {
+        val current = tokenProvider()
+        if (current.isNotBlank() && current != failedToken) {
+            return@withLock current
+        }
         val handler = refreshTokenHandler ?: return@withLock null
-        handler.invoke()
+        handler.invoke(failedToken)
     }
 
     private fun isAuthExemptPath(path: String): Boolean =

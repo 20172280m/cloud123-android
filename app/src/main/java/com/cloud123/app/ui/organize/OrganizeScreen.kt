@@ -383,7 +383,7 @@ fun OrganizeScreen(
                         val episodeMajority = hasTvEpisodeMajority(group.size, explicitEpisodeCount)
                         val anime = forceTv || group.any { looksLikeAnime(it.file.name) }
                         val bareEpisodesInTrustedParent = inferTvFromBareEpisodes(
-                            bareEpisodeCount = group.count { parseBareEpisodeNumber(it.file.name) != null },
+                            bareEpisodeCount = group.count { parseBareEpisodeNumber(recognizedFileName(it.file.name, config)) != null },
                             hasTrustedTitleFolder = !isWeakOrganizeTitle(parentTitle),
                             forceMovie = forceMovie,
                         )
@@ -673,9 +673,20 @@ fun OrganizeScreen(
                     } else directoryYear
                     val parentTitle = if (isWeakOrganizeTitle(query)) rootParentTitle else query
                     val parentYear = year.ifBlank { rootParentYear }
+                    val collectedFolderVideos = mutableListOf<PanFile>()
                     val folderEpisodes = if (entry.isFolder && forceTv) {
-                        loadEpisodes(entry.id, entry.name, config)
+                        loadEpisodes(entry.id, entry.name, config, collectedFolderVideos)
                     } else listOfNotNull(singleEpisode)
+                    suspend fun resolveSplitVideos(): List<PanFile> {
+                        val extraVideos = if (!forceTv && folderChildren.any { it.isFolder }) {
+                            loadFolderVideos(entry.id, entry.name, config)
+                        } else {
+                            emptyList()
+                        }
+                        ensureCurrentScan()
+                        return (collectedFolderVideos + folderEpisodes.map { it.file } + folderVideos + extraVideos)
+                            .distinctBy { it.id }
+                    }
                     ensureCurrentScan()
                     val hintedExistingType = when {
                         forceMovie -> "movie"
@@ -737,20 +748,23 @@ fun OrganizeScreen(
                             resultType = existingType,
                             titles = listOf(directoryDetails.title, directoryDetails.originalTitle, directoryDetails.englishTitle) + directoryDetails.alternativeTitles,
                         ) >= ORGANIZE_DIRECTORY_TITLE_THRESHOLD
-                    if (existingId > 0 && !directoryTitleValidated && entry.isFolder && folderVideos.isNotEmpty()) {
+                    if (existingId > 0 && !directoryTitleValidated && entry.isFolder) {
                         // A directory TMDB tag that fails exact title validation is not authoritative.
                         // Split its videos into normal candidates so sequels and mixed folders survive.
-                        appendVideoCandidates(
-                            folderVideos,
-                            forceTv = forceTv,
-                            forceMovie = forceMovie,
-                            companionFiles = extras.companions[entry.id].orEmpty(),
-                            knownEpisodes = folderEpisodes,
-                            parentTitle = parentTitle,
-                            parentYear = parentYear,
-                        )
-                        progress = "正在识别 ${index + 1}/${entries.size}"
-                        return@forEachIndexed
+                        val splitVideos = resolveSplitVideos()
+                        if (splitVideos.isNotEmpty()) {
+                            appendVideoCandidates(
+                                splitVideos,
+                                forceTv = forceTv,
+                                forceMovie = forceMovie,
+                                companionFiles = extras.companions[entry.id].orEmpty(),
+                                knownEpisodes = folderEpisodes,
+                                parentTitle = parentTitle,
+                                parentYear = parentYear,
+                            )
+                            progress = "正在识别 ${index + 1}/${entries.size}"
+                            return@forEachIndexed
+                        }
                     }
                     if (existingId > 0 && directoryTitleValidated) {
                         val existingCollection = if (config.collectionFolder) existingDetails?.collectionName.orEmpty() else ""
@@ -811,21 +825,24 @@ fun OrganizeScreen(
                     val matchedDirectoryExactly = matchedDirectory != null &&
                         matchedDirectory.score >= ORGANIZE_DIRECTORY_TITLE_THRESHOLD &&
                         matchedDirectory.detailsAvailable && matchedDirectory.exactTitleMatch
-                    if (entry.isFolder && folderVideos.isNotEmpty() && !matchedDirectoryExactly) {
+                    if (entry.isFolder && !matchedDirectoryExactly) {
                         // Trust a directory as one title only after an exact TMDB title check.
                         // Otherwise identify its video files separately.
-                        items.removeAt(items.lastIndex)
-                        appendVideoCandidates(
-                            folderVideos,
-                            forceTv = forceTv,
-                            forceMovie = forceMovie,
-                            companionFiles = extras.companions[entry.id].orEmpty(),
-                            knownEpisodes = folderEpisodes,
-                            parentTitle = parentTitle,
-                            parentYear = parentYear,
-                        )
-                        progress = "正在识别 ${index + 1}/${entries.size}"
-                        return@forEachIndexed
+                        val splitVideos = resolveSplitVideos()
+                        if (splitVideos.isNotEmpty()) {
+                            items.removeAt(items.lastIndex)
+                            appendVideoCandidates(
+                                splitVideos,
+                                forceTv = forceTv,
+                                forceMovie = forceMovie,
+                                companionFiles = extras.companions[entry.id].orEmpty(),
+                                knownEpisodes = folderEpisodes,
+                                parentTitle = parentTitle,
+                                parentYear = parentYear,
+                            )
+                            progress = "正在识别 ${index + 1}/${entries.size}"
+                            return@forEachIndexed
+                        }
                     }
                     val current = items.last()
                     items[items.lastIndex] = if (match.isSuccess) {
@@ -958,6 +975,14 @@ fun OrganizeScreen(
         for (item in chosen) {
             val mediaPath = organizeMediaPath(item, config)
             val targets = mutableListOf<Triple<String, String, String>>()
+            if (item.file.isFolder && item.episodes.isEmpty()) {
+                val folderParent = if (config.archiveMode && !item.isRoot) {
+                    mediaPath.substringBeforeLast('/')
+                } else {
+                    "id:${item.file.parentId}"
+                }
+                targets += Triple(folderParent, organizeFolderName(item, config), item.file.id)
+            }
             if (!item.file.isFolder && item.episodes.isEmpty()) targets += Triple(if (config.archiveMode) mediaPath else "id:${item.file.parentId}", item.outputName, item.file.id)
             if (item.mediaType != "tv") item.innerVideos.forEachIndexed { i, video ->
                 val name = item.innerOutputs.getOrNull(i) ?: return@forEachIndexed
@@ -1412,79 +1437,94 @@ fun OrganizeScreen(
             val requestId = manualEpisodeReloadSequence
             manualEpisodeReloadRequests = manualEpisodeReloadRequests + (targetFile.id to requestId)
             scope.launch {
-                val videos = mutableListOf<PanFile>()
-                val loadedResult = organizeAttempt { loadEpisodes(targetFile.id, targetFile.name, sourceConfig, videos) }
-                if (!isOrganizeManualReloadCurrent(
-                        scanGeneration,
-                        generation,
-                        manualEpisodeReloadRequests[targetFile.id],
-                        requestId,
-                    )
-                ) return@launch
-                val currentIndex = items.indexOfFirst { it.file.id == targetFile.id }
-                if (currentIndex < 0) return@launch
-                if (items[currentIndex] != candidateSnapshot) return@launch
-                val loaded = loadedResult.getOrNull()
-                if (loaded == null) {
-                    toast = loadedResult.exceptionOrNull()?.message ?: "读取剧集文件失败"
-                    return@launch
-                }
-                if (videos.isEmpty()) {
-                    toast = "这个文件夹里没找到视频文件"
-                    return@launch
-                }
-                val recognizedById = loaded.associateBy { it.file.id }
-                val fullyRecognized = videos.size == recognizedById.size && videos.all { it.id in recognizedById }
-                val naturalOrder = videos.sortedWith { left, right -> compareOrganizeFileNamesNaturally(left.name, right.name) }
-                val recognizedOrder = loaded.sortedWith(compareBy({ it.season }, { it.episode }, { it.file.name }))
-                    .map { it.file.id }
-                val orderedIds = mergeOrganizeRecognizedOrder(naturalOrder.map { it.id }, recognizedOrder)
-                val videosById = videos.associateBy { it.id }
-                val ordered = orderedIds.map { videosById.getValue(it) }
-                val plan = com.cloud123.app.core.manualEpisodePlan(
-                    ordered.map { file ->
-                        val recognized = recognizedById[file.id]
-                        StrategyEpisode(
-                            file.id,
-                            recognized?.season ?: seasonNo,
-                            recognized?.episode ?: startNo,
-                            span = recognized?.span ?: 1,
+                try {
+                    val videos = mutableListOf<PanFile>()
+                    val loadedResult = organizeAttempt { loadEpisodes(targetFile.id, targetFile.name, sourceConfig, videos) }
+                    if (!isOrganizeManualReloadCurrent(
+                            scanGeneration,
+                            generation,
+                            manualEpisodeReloadRequests[targetFile.id],
+                            requestId,
                         )
-                    },
-                    seasonNo,
-                    startNo,
-                )
-                if (plan.assignments.size != ordered.size) {
-                    toast = plan.warnings.firstOrNull() ?: "手工季集输入无效"
-                    return@launch
+                    ) return@launch
+                    val currentIndex = items.indexOfFirst { it.file.id == targetFile.id }
+                    if (currentIndex < 0) return@launch
+                    if (items[currentIndex] != candidateSnapshot) return@launch
+                    val loaded = loadedResult.getOrNull()
+                    if (loaded == null) {
+                        toast = loadedResult.exceptionOrNull()?.message ?: "读取剧集文件失败"
+                        return@launch
+                    }
+                    if (videos.isEmpty()) {
+                        toast = "这个文件夹里没找到视频文件"
+                        return@launch
+                    }
+                    val recognizedById = loaded.associateBy { it.file.id }
+                    val fullyRecognized = videos.size == recognizedById.size && videos.all { it.id in recognizedById }
+                    val naturalOrder = videos.sortedWith { left, right -> compareOrganizeFileNamesNaturally(left.name, right.name) }
+                    val recognizedOrder = loaded.sortedWith(compareBy({ it.season }, { it.episode }, { it.file.name }))
+                        .map { it.file.id }
+                    val orderedIds = mergeOrganizeRecognizedOrder(naturalOrder.map { it.id }, recognizedOrder)
+                    val videosById = videos.associateBy { it.id }
+                    val ordered = orderedIds.map { videosById.getValue(it) }
+                    val plan = com.cloud123.app.core.manualEpisodePlan(
+                        ordered.map { file ->
+                            val recognized = recognizedById[file.id]
+                            StrategyEpisode(
+                                file.id,
+                                recognized?.season ?: seasonNo,
+                                recognized?.episode ?: startNo,
+                                span = recognized?.span ?: 1,
+                            )
+                        },
+                        seasonNo,
+                        startNo,
+                    )
+                    if (plan.assignments.size != ordered.size) {
+                        toast = plan.warnings.firstOrNull() ?: "手工季集输入无效"
+                        return@launch
+                    }
+                    val eps = ordered.map { file ->
+                        val assignment = plan.assignments.getValue(file.id)
+                        recognizedById[file.id]?.copy(
+                            season = assignment.season,
+                            episode = assignment.episode,
+                        ) ?: OrganizeEpisode(file, assignment.season, assignment.episode)
+                    }
+                    val current = items[currentIndex]
+                    val sameTmdbId = cleanId == current.tmdbId
+                    val orderedInnerVideos = eps.map { it.file }
+                    items[currentIndex] = applyOutputNames(
+                        current.copy(
+                            title = title.trim(),
+                            englishTitle = if (sameTmdbId) current.englishTitle else "",
+                            year = year.trim(),
+                            tmdbId = cleanId,
+                            mediaType = "tv",
+                            score = if (cleanId > 0) 1.0 else current.score,
+                            posterPath = if (sameTmdbId) current.posterPath else "",
+                            seasonCounts = if (sameTmdbId) current.seasonCounts else emptyMap(),
+                            seasonDates = if (sameTmdbId) current.seasonDates else emptyMap(),
+                            collectionName = if (sameTmdbId) current.collectionName else "",
+                            genreIds = if (sameTmdbId) current.genreIds else "",
+                            originalLanguage = if (sameTmdbId) current.originalLanguage else "",
+                            originCountries = if (sameTmdbId) current.originCountries else "",
+                            productionCountries = if (sameTmdbId) current.productionCountries else "",
+                            status = "手动修改",
+                            selected = cleanId > 0,
+                            needsConfirmation = false,
+                            episodes = eps,
+                            innerVideos = orderedInnerVideos,
+                        ),
+                        sourceConfig,
+                    )
+                    val orderSource = if (fullyRecognized) "识别集号顺序" else "文件名顺序（含未识别文件）"
+                    toast = "已读到 ${eps.size} 个视频，按${orderSource}从第 $seasonNo 季第 $startNo 集起编号"
+                } finally {
+                    if (manualEpisodeReloadRequests[targetFile.id] == requestId) {
+                        manualEpisodeReloadRequests = manualEpisodeReloadRequests - targetFile.id
+                    }
                 }
-                val eps = ordered.map { file ->
-                    val assignment = plan.assignments.getValue(file.id)
-                    recognizedById[file.id]?.copy(
-                        season = assignment.season,
-                        episode = assignment.episode,
-                    ) ?: OrganizeEpisode(file, assignment.season, assignment.episode)
-                }
-                val current = items[currentIndex]
-                val orderedInnerVideos = eps.map { it.file }
-                items[currentIndex] = applyOutputNames(
-                    current.copy(
-                        title = title.trim(),
-                        year = year.trim(),
-                        tmdbId = cleanId,
-                        mediaType = "tv",
-                        score = if (cleanId > 0) 1.0 else current.score,
-                        status = "手动修改",
-                        selected = cleanId > 0,
-                        needsConfirmation = false,
-                        episodes = eps,
-                        innerVideos = orderedInnerVideos,
-                    ),
-                    sourceConfig,
-                )
-                manualEpisodeReloadRequests = manualEpisodeReloadRequests - targetFile.id
-                val orderSource = if (fullyRecognized) "识别集号顺序" else "文件名顺序（含未识别文件）"
-                toast = "已读到 ${eps.size} 个视频，按${orderSource}从第 $seasonNo 季第 $startNo 集起编号"
             }
             return
         }
@@ -1510,15 +1550,23 @@ fun OrganizeScreen(
             cleanId > 0 -> "movie"
             else -> item.mediaType
         }
+        val sameTmdbId = cleanId == item.tmdbId
         items[index] = applyOutputNames(
             item.copy(
                 title = title.trim(),
-                englishTitle = if (cleanId == item.tmdbId) item.englishTitle else "",
+                englishTitle = if (sameTmdbId) item.englishTitle else "",
                 year = year.trim(),
                 tmdbId = cleanId,
                 mediaType = type,
                 score = if (cleanId > 0) 1.0 else item.score,
-                posterPath = if (cleanId == item.tmdbId) item.posterPath else "",
+                posterPath = if (sameTmdbId) item.posterPath else "",
+                seasonCounts = if (sameTmdbId) item.seasonCounts else emptyMap(),
+                seasonDates = if (sameTmdbId) item.seasonDates else emptyMap(),
+                collectionName = if (sameTmdbId) item.collectionName else "",
+                genreIds = if (sameTmdbId) item.genreIds else "",
+                originalLanguage = if (sameTmdbId) item.originalLanguage else "",
+                originCountries = if (sameTmdbId) item.originCountries else "",
+                productionCountries = if (sameTmdbId) item.productionCountries else "",
                 status = if (cleanId > 0) "手动修改" else item.status,
                 selected = cleanId > 0,
                 needsConfirmation = false,
@@ -1789,12 +1837,21 @@ fun OrganizeScreen(
             config = config,
             apiDraft = apiDraft,
             onApiDraftChange = { apiDraft = it; testMessage = "" },
+            tmdbBaseDraft = tmdbBaseDraft,
+            onTmdbBaseDraftChange = { tmdbBaseDraft = it; testMessage = "" },
+            onClearTmdbBase = {
+                tmdbBaseDraft = ""
+                if (persist(config.copy(tmdbBaseUrl = ""))) {
+                    testOk = true
+                    testMessage = "已清空替代源"
+                }
+            },
             testing = testing,
             testMessage = testMessage,
             testOk = testOk,
             onTest = { runTest(apiDraft) },
             onSave = {
-                if (!persist(config.copy(apiKey = apiDraft.trim()))) return@OrganizeSettingsOverview
+                if (!persist(config.copy(apiKey = apiDraft.trim(), tmdbBaseUrl = tmdbBaseDraft.trim()))) return@OrganizeSettingsOverview
                 testOk = true
                 testMessage = "已保存"
             },
@@ -2054,6 +2111,28 @@ fun OrganizeScreen(
                             if (expandedApi) {
                                 Column(Modifier.padding(horizontal = Space.md)) {
                                 OrganizeTextField(apiDraft, { apiDraft = it; testMessage = "" }, "粘贴 TMDB v3 API Key", KeyboardType.Password, password = true)
+                                Spacer(Modifier.height(Space.sm))
+                                OrganizeTextField(tmdbBaseDraft, { tmdbBaseDraft = it; testMessage = "" }, "TMDB 替代源地址（可选，如 https://example.com/3）", KeyboardType.Uri)
+                                if (tmdbBaseDraft.isNotEmpty() || config.tmdbBaseUrl.isNotEmpty()) {
+                                    TextButton(
+                                        text = "清空替代源",
+                                        onClick = {
+                                            tmdbBaseDraft = ""
+                                            if (persist(config.copy(tmdbBaseUrl = ""))) {
+                                                testOk = true
+                                                testMessage = "已清空替代源"
+                                            }
+                                        },
+                                        colors = ButtonDefaults.textButtonColors(
+                                            color = Color.Transparent,
+                                            textColor = MiuixTheme.colorScheme.error,
+                                            disabledColor = Color.Transparent,
+                                        ),
+                                        insideMargin = PaddingValues(horizontal = Space.xs, vertical = 4.dp),
+                                        minWidth = 0.dp,
+                                        minHeight = 30.dp,
+                                    )
+                                }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(
                                         text = if (testing) "检测中…" else "测试连接",
@@ -2071,7 +2150,11 @@ fun OrganizeScreen(
                                     Spacer(Modifier.weight(1f))
                                     TextButton(
                                         text = "保存",
-                                        onClick = { persist(config.copy(apiKey = apiDraft.trim())) },
+                                        onClick = {
+                                            if (!persist(config.copy(apiKey = apiDraft.trim(), tmdbBaseUrl = tmdbBaseDraft.trim()))) return@TextButton
+                                            testOk = true
+                                            testMessage = "已保存"
+                                        },
                                         colors = ButtonDefaults.textButtonColorsPrimary(),
                                         insideMargin = PaddingValues(horizontal = Space.lg, vertical = 8.dp),
                                         minWidth = 0.dp,
@@ -2418,6 +2501,9 @@ fun OrganizeScreen(
                     onApplyStrategy = { kind, targetSeason, episodeStart, seasonOffset, episodeOffset ->
                         if (!strategyBusy && item.episodes.isNotEmpty()) {
                             strategyBusy = true
+                            val targetGeneration = scanGeneration
+                            val targetKey = item.candidateKey
+                            val sourceConfig = config
                             scope.launch {
                                 try {
                                     organizeAttempt {
@@ -2425,25 +2511,30 @@ fun OrganizeScreen(
                                             val eps = item.episodes.map {
                                                 it.copy(season = it.originalSeason, episode = it.originalEpisode)
                                             }
-                                            items[index] = applyOutputNames(
-                                                item.copy(
-                                                    episodes = if (namingFieldEnabled("tv", "episodeTitle", config.namingRules)) {
-                                                        loadEpisodeTitles(config.apiKey, item.tmdbId, eps)
-                                                    } else eps,
+                                            val titledEps = if (namingFieldEnabled("tv", "episodeTitle", sourceConfig.namingRules)) {
+                                                loadEpisodeTitles(sourceConfig.apiKey, item.tmdbId, eps)
+                                            } else eps
+                                            if (!isOrganizeScanGenerationCurrent(scanGeneration, targetGeneration)) return@organizeAttempt
+                                            val currentIndex = items.indexOfFirst { it.candidateKey == targetKey }
+                                            if (currentIndex < 0) return@organizeAttempt
+                                            val current = items[currentIndex]
+                                            items[currentIndex] = applyOutputNames(
+                                                current.copy(
+                                                    episodes = titledEps,
                                                     strategyKind = kind.name,
                                                     strategyLabel = "",
                                                     targetSeason = 0,
                                                     episodeStart = 0,
                                                     seasonOffset = 0,
                                                     episodeOffset = 0,
-                                                strategyWarnings = emptyList(),
+                                                    strategyWarnings = emptyList(),
                                                 ),
-                                                config,
+                                                sourceConfig,
                                             )
                                             toast = "已重置为识别季集"
                                         } else {
                                             if (item.tmdbId <= 0) error("请先匹配 TMDB 条目")
-                                            val details = AppGraph.tmdb.details(config.apiKey, item.tmdbId, "tv")
+                                            val details = AppGraph.tmdb.details(sourceConfig.apiKey, item.tmdbId, "tv")
                                             val structure = AppGraph.strategySources.resolve(
                                                 tmdbId = item.tmdbId,
                                                 title = item.title,
@@ -2486,11 +2577,16 @@ fun OrganizeScreen(
                                                 if (match == null) ep
                                                 else ep.copy(season = match.season, episode = match.episode, selected = true)
                                             }
-                                            items[index] = applyOutputNames(
-                                                item.copy(
-                                                    episodes = if (namingFieldEnabled("tv", "episodeTitle", config.namingRules)) {
-                                                        loadEpisodeTitles(config.apiKey, item.tmdbId, eps)
-                                                    } else eps,
+                                            val titledEps = if (namingFieldEnabled("tv", "episodeTitle", sourceConfig.namingRules)) {
+                                                loadEpisodeTitles(sourceConfig.apiKey, item.tmdbId, eps)
+                                            } else eps
+                                            if (!isOrganizeScanGenerationCurrent(scanGeneration, targetGeneration)) return@organizeAttempt
+                                            val currentIndex = items.indexOfFirst { it.candidateKey == targetKey }
+                                            if (currentIndex < 0) return@organizeAttempt
+                                            val current = items[currentIndex]
+                                            items[currentIndex] = applyOutputNames(
+                                                current.copy(
+                                                    episodes = titledEps,
                                                     strategyKind = kind.name,
                                                     strategyLabel = kind.label,
                                                     targetSeason = targetSeason,
@@ -2500,7 +2596,7 @@ fun OrganizeScreen(
                                                     strategyWarnings = plan.warnings,
                                                     selected = true,
                                                 ),
-                                                config,
+                                                sourceConfig,
                                             )
                                             toast = if (plan.warnings.isEmpty()) {
                                                 "已应用：${kind.label}"
@@ -2522,6 +2618,9 @@ fun OrganizeScreen(
                                 toast = "本组没有可识别元数据的视频文件"
                             } else {
                                 strategyBusy = true
+                                val targetGeneration = scanGeneration
+                                val targetKey = item.candidateKey
+                                val sourceConfig = config
                                 scope.launch {
                                     try {
                                         organizeAttempt {
@@ -2529,12 +2628,16 @@ fun OrganizeScreen(
                                                 ?: error("读取不到视频元数据")
                                             val fields = probedFieldsOf(meta)
                                             if (fields.isEmpty()) error("没有读到可用的视频规格")
-                                            items[index] = applyOutputNames(
-                                                item.copy(
-                                                    probed = item.probed + fields,
+                                            if (!isOrganizeScanGenerationCurrent(scanGeneration, targetGeneration)) return@organizeAttempt
+                                            val currentIndex = items.indexOfFirst { it.candidateKey == targetKey }
+                                            if (currentIndex < 0) return@organizeAttempt
+                                            val current = items[currentIndex]
+                                            items[currentIndex] = applyOutputNames(
+                                                current.copy(
+                                                    probed = current.probed + fields,
                                                     status = "已识别元数据",
                                                 ),
-                                                config,
+                                                sourceConfig,
                                             )
                                             toast = "已识别：" + listOf(
                                                 fields["videoFormat"],
@@ -2553,11 +2656,14 @@ fun OrganizeScreen(
                     onCalibrate = { targetSeason, episodeStart ->
                         if (!strategyBusy && item.episodes.isNotEmpty()) {
                             strategyBusy = true
+                            val targetGeneration = scanGeneration
+                            val targetKey = item.candidateKey
+                            val sourceConfig = config
                             scope.launch {
                                 try {
                                     organizeAttempt {
                                         if (item.tmdbId <= 0) error("请先匹配 TMDB 条目")
-                                        val details = AppGraph.tmdb.details(config.apiKey, item.tmdbId, "tv")
+                                        val details = AppGraph.tmdb.details(sourceConfig.apiKey, item.tmdbId, "tv")
                                         val structure = AppGraph.strategySources.resolve(
                                             tmdbId = item.tmdbId,
                                             title = item.title,
@@ -2570,7 +2676,7 @@ fun OrganizeScreen(
                                             val result = mutableMapOf<String, Pair<Int, Int>>()
                                             structure.seasons.filter { it.season >= 0 && it.count > 0 }.forEach { capacity ->
                                                 organizeAttempt {
-                                                    AppGraph.tmdb.seasonEpisodes(config.apiKey, item.tmdbId, capacity.season)
+                                                    AppGraph.tmdb.seasonEpisodes(sourceConfig.apiKey, item.tmdbId, capacity.season)
                                                 }.getOrDefault(emptyList()).forEach { meta ->
                                                     if (meta.airDate.isNotBlank()) {
                                                         result[meta.airDate] = capacity.season to meta.episode
@@ -2611,11 +2717,16 @@ fun OrganizeScreen(
                                             if (match == null) ep
                                             else ep.copy(season = match.season, episode = match.episode, selected = true)
                                         }
-                                        items[index] = applyOutputNames(
-                                            item.copy(
-                                                episodes = if (namingFieldEnabled("tv", "episodeTitle", config.namingRules)) {
-                                                    loadEpisodeTitles(config.apiKey, item.tmdbId, eps)
-                                                } else eps,
+                                        val titledEps = if (namingFieldEnabled("tv", "episodeTitle", sourceConfig.namingRules)) {
+                                            loadEpisodeTitles(sourceConfig.apiKey, item.tmdbId, eps)
+                                        } else eps
+                                        if (!isOrganizeScanGenerationCurrent(scanGeneration, targetGeneration)) return@organizeAttempt
+                                        val currentIndex = items.indexOfFirst { it.candidateKey == targetKey }
+                                        if (currentIndex < 0) return@organizeAttempt
+                                        val current = items[currentIndex]
+                                        items[currentIndex] = applyOutputNames(
+                                            current.copy(
+                                                episodes = titledEps,
                                                 strategyKind = SeasonStrategyKind.Default.name,
                                                 strategyLabel = "TMDB 校准",
                                                 targetSeason = targetSeason,
@@ -2625,7 +2736,7 @@ fun OrganizeScreen(
                                                 strategyWarnings = plan.warnings,
                                                 selected = true,
                                             ),
-                                            config,
+                                            sourceConfig,
                                         )
                                         toast = if (plan.warnings.isEmpty()) {
                                             "已按 ${structure.sourceLabel} 校准季集"
@@ -2854,129 +2965,160 @@ fun OrganizeScreen(
                     onApply = { match ->
                         if (!searchBusy) {
                             searchBusy = true
+                            val targetGeneration = scanGeneration
+                            val targetKey = item.candidateKey
+                            val targetFileId = searchFileId
+                            val sourceConfig = config
+                            val requestedType = searchType
                             scope.launch {
-                                organizeAttempt {
-                                    AppGraph.tmdb.details(config.apiKey, match.id, searchType)
-                                }
-                                    .onSuccess { details ->
-                                        val current = items.getOrNull(index) ?: return@onSuccess
-                                        val targetFileId = searchFileId
-                                        if (targetFileId != null) {
-                                            // 单文件改判：只重建目标文件，原组里其余集保持不动；新条目独立成组。
-                                            val episode = current.episodes.firstOrNull { it.file.id == targetFileId }
-                                            val file = episode?.file
-                                                ?: current.file.takeIf { it.id == targetFileId && !it.isFolder }
-                                            if (file == null) {
-                                                searchError = "这个文件已不在当前组，请返回重试"
-                                                return@onSuccess
-                                            }
-                                            val parsed = parseEpisode(recognizedFileName(file.name, config), 1) ?: (1 to 1)
-                                            var freshEpisodes = if (details.mediaType == "tv") {
-                                                listOf(
-                                                    OrganizeEpisode(
-                                                        file = file,
-                                                        season = parsed.first,
-                                                        episode = parsed.second,
-                                                        originalSeason = parsed.first,
-                                                        originalEpisode = parsed.second,
-                                                    ),
-                                                )
-                                            } else {
-                                                emptyList()
-                                            }
-                                            var fresh = OrganizeCandidate(
-                                                file = file,
-                                                companionFiles = current.companionFiles.filter { it.parentId == file.parentId },
-                                                title = details.title.ifBlank { match.title },
-                                                englishTitle = details.englishTitle,
-                                                year = details.year,
-                                                tmdbId = details.id,
-                                                mediaType = details.mediaType,
-                                                episodes = freshEpisodes,
-                                                seasonCounts = details.seasons.associate { it.number to it.episodeCount },
-                                                seasonDates = details.seasons.associate { it.number to it.airDate },
-                                                score = 1.0,
-                                                posterPath = details.posterPath,
-                                                collectionName = details.collectionName,
-                                                genreIds = details.genreIds,
-                                                originalLanguage = details.originalLanguage,
-                                                originCountries = details.originCountries,
-                                                productionCountries = details.productionCountries,
-                                                status = "手动修改（单文件）",
-                                                selected = true,
-                                                needsConfirmation = false,
-                                                targetSeason = if (details.mediaType == "tv") parsed.first else 0,
-                                                fileFieldOverrides = current.fileFieldOverrides
-                                                    .filterKeys { it == targetFileId },
-                                                categoryOverride = current.categoryOverride,
-                                            )
-                                            if (freshEpisodes.isNotEmpty() &&
-                                                namingFieldEnabled("tv", "episodeTitle", config.namingRules)
-                                            ) {
-                                                freshEpisodes = loadEpisodeTitles(config.apiKey, details.id, freshEpisodes)
-                                                fresh = fresh.copy(episodes = freshEpisodes)
-                                            }
-                                            val remaining = if (episode != null) {
-                                                current.episodes.filterNot { it.file.id == targetFileId }
-                                            } else {
-                                                emptyList()
-                                            }
-                                            val insertAt: Int
-                                            if (remaining.isEmpty()) {
-                                                items.removeAt(index)
-                                                insertAt = index
-                                            } else {
-                                                items[index] = applyOutputNames(current.copy(episodes = remaining), config)
-                                                insertAt = index + 1
-                                            }
-                                            val freshCandidate = applyOutputNames(fresh, config)
-                                            items.add(insertAt.coerceIn(0, items.size), freshCandidate)
-                                            detailIndex = items.indexOfFirst { it.candidateKey == freshCandidate.candidateKey }.takeIf { it >= 0 }
-                                            detailVersion += 1
-                                            searchIndex = null
-                                            searchFileId = null
-                                            toast = "已按${if (details.mediaType == "tv") "剧集" else "电影"}重建这个文件，并从原组拆出"
-                                        } else {
-                                            var updated = current.copy(
-                                                title = details.title.ifBlank { match.title },
-                                                englishTitle = details.englishTitle,
-                                                year = details.year,
-                                                tmdbId = details.id,
-                                                mediaType = details.mediaType,
-                                                score = 1.0,
-                                                posterPath = details.posterPath,
-                                                collectionName = details.collectionName,
-                                                genreIds = details.genreIds,
-                                                originalLanguage = details.originalLanguage,
-                                                originCountries = details.originCountries,
-                                                productionCountries = details.productionCountries,
-                                                status = "手动修改",
-                                                selected = true,
-                                                needsConfirmation = false,
-                                                seasonCounts = details.seasons
-                                                    .associate { it.number to it.episodeCount },
-                                                seasonDates = details.seasons
-                                                    .associate { it.number to it.airDate },
-                                            )
-                                            // 换条目后按新剧集总数重排；原集数顺序保留，季号沿用当前值。
-                                            if (updated.episodes.isNotEmpty()) {
-                                                val season = updated.episodes.first().season
-                                                val eps = updated.episodes.mapIndexed { i, ep ->
-                                                    ep.copy(season = season, episode = i + 1)
-                                                }
-                                                // 集标题也必须换成新条目的 TMDB 分集标题，不能沿用旧剧。
-                                                updated = updated.copy(
-                                                    episodes = loadEpisodeTitles(config.apiKey, details.id, eps),
-                                                )
-                                            }
-                                            items[index] = applyOutputNames(updated, config)
-                                            detailVersion += 1
-                                            searchIndex = null
-                                            toast = "已改用 ${details.title}"
-                                        }
+                                try {
+                                    organizeAttempt {
+                                        AppGraph.tmdb.details(sourceConfig.apiKey, match.id, requestedType)
                                     }
-                                    .onFailure { searchError = it.message ?: "读取条目失败" }
-                                searchBusy = false
+                                        .onSuccess { details ->
+                                            if (!isOrganizeScanGenerationCurrent(scanGeneration, targetGeneration)) return@onSuccess
+                                            val initialIndex = items.indexOfFirst { it.candidateKey == targetKey }
+                                            if (initialIndex < 0) return@onSuccess
+                                            val initialCurrent = items[initialIndex]
+                                            if (targetFileId != null) {
+                                                // 单文件改判：只重建目标文件，原组里其余集保持不动；新条目独立成组。
+                                                val episode = initialCurrent.episodes.firstOrNull { it.file.id == targetFileId }
+                                                val file = episode?.file
+                                                    ?: initialCurrent.file.takeIf { it.id == targetFileId && !it.isFolder }
+                                                if (file == null) {
+                                                    searchError = "这个文件已不在当前组，请返回重试"
+                                                    return@onSuccess
+                                                }
+                                                val parsed = parseEpisode(recognizedFileName(file.name, sourceConfig), 1) ?: (1 to 1)
+                                                var freshEpisodes = if (details.mediaType == "tv") {
+                                                    listOf(
+                                                        OrganizeEpisode(
+                                                            file = file,
+                                                            season = parsed.first,
+                                                            episode = parsed.second,
+                                                            originalSeason = parsed.first,
+                                                            originalEpisode = parsed.second,
+                                                        ),
+                                                    )
+                                                } else {
+                                                    emptyList()
+                                                }
+                                                if (freshEpisodes.isNotEmpty() &&
+                                                    namingFieldEnabled("tv", "episodeTitle", sourceConfig.namingRules)
+                                                ) {
+                                                    freshEpisodes = loadEpisodeTitles(sourceConfig.apiKey, details.id, freshEpisodes)
+                                                }
+                                                if (!isOrganizeScanGenerationCurrent(scanGeneration, targetGeneration)) return@onSuccess
+                                                val currentIndex = items.indexOfFirst { it.candidateKey == targetKey }
+                                                if (currentIndex < 0) return@onSuccess
+                                                val current = items[currentIndex]
+                                                val currentEpisode = current.episodes.firstOrNull { it.file.id == targetFileId }
+                                                val fresh = OrganizeCandidate(
+                                                    file = file,
+                                                    companionFiles = current.companionFiles.filter { it.parentId == file.parentId },
+                                                    title = details.title.ifBlank { match.title },
+                                                    englishTitle = details.englishTitle,
+                                                    year = details.year,
+                                                    tmdbId = details.id,
+                                                    mediaType = details.mediaType,
+                                                    episodes = freshEpisodes,
+                                                    seasonCounts = details.seasons.associate { it.number to it.episodeCount },
+                                                    seasonDates = details.seasons.associate { it.number to it.airDate },
+                                                    score = 1.0,
+                                                    posterPath = details.posterPath,
+                                                    collectionName = details.collectionName,
+                                                    genreIds = details.genreIds,
+                                                    originalLanguage = details.originalLanguage,
+                                                    originCountries = details.originCountries,
+                                                    productionCountries = details.productionCountries,
+                                                    status = "手动修改（单文件）",
+                                                    selected = true,
+                                                    needsConfirmation = false,
+                                                    targetSeason = if (details.mediaType == "tv") parsed.first else 0,
+                                                    fileFieldOverrides = current.fileFieldOverrides
+                                                        .filterKeys { it == targetFileId },
+                                                    categoryOverride = current.categoryOverride,
+                                                )
+                                                val remaining = if (currentEpisode != null) {
+                                                    current.episodes.filterNot { it.file.id == targetFileId }
+                                                } else {
+                                                    emptyList()
+                                                }
+                                                val insertAt: Int
+                                                if (remaining.isEmpty()) {
+                                                    items.removeAt(currentIndex)
+                                                    insertAt = currentIndex
+                                                } else {
+                                                    items[currentIndex] = applyOutputNames(current.copy(episodes = remaining), sourceConfig)
+                                                    insertAt = currentIndex + 1
+                                                }
+                                                val freshCandidate = applyOutputNames(fresh, sourceConfig)
+                                                items.add(insertAt.coerceIn(0, items.size), freshCandidate)
+                                                detailIndex = items.indexOfFirst { it.candidateKey == freshCandidate.candidateKey }.takeIf { it >= 0 }
+                                                detailVersion += 1
+                                                searchIndex = null
+                                                searchFileId = null
+                                                toast = "已按${if (details.mediaType == "tv") "剧集" else "电影"}重建这个文件，并从原组拆出"
+                                            } else {
+                                                // 换条目为电影时清空分集；为剧集且含多季时保留原季集分组，并仅在启用集标题时拉取。
+                                                val nextEpisodes = when {
+                                                    details.mediaType == "movie" -> emptyList()
+                                                    initialCurrent.episodes.isNotEmpty() -> {
+                                                        val distinctSeasons = initialCurrent.episodes.map { it.season }.distinct()
+                                                        val baseEps = if (distinctSeasons.size > 1) {
+                                                            initialCurrent.episodes.map { ep ->
+                                                                ep.copy(season = ep.originalSeason, episode = ep.originalEpisode)
+                                                            }
+                                                        } else {
+                                                            val season = initialCurrent.episodes.first().season
+                                                            initialCurrent.episodes.mapIndexed { i, ep ->
+                                                                ep.copy(season = season, episode = i + 1)
+                                                            }
+                                                        }
+                                                        if (namingFieldEnabled("tv", "episodeTitle", sourceConfig.namingRules)) {
+                                                            loadEpisodeTitles(sourceConfig.apiKey, details.id, baseEps)
+                                                        } else {
+                                                            baseEps.map { it.copy(episodeTitle = "", airDate = "") }
+                                                        }
+                                                    }
+                                                    else -> emptyList()
+                                                }
+                                                if (!isOrganizeScanGenerationCurrent(scanGeneration, targetGeneration)) return@onSuccess
+                                                val currentIndex = items.indexOfFirst { it.candidateKey == targetKey }
+                                                if (currentIndex < 0) return@onSuccess
+                                                val current = items[currentIndex]
+                                                val updated = current.copy(
+                                                    title = details.title.ifBlank { match.title },
+                                                    englishTitle = details.englishTitle,
+                                                    year = details.year,
+                                                    tmdbId = details.id,
+                                                    mediaType = details.mediaType,
+                                                    score = 1.0,
+                                                    posterPath = details.posterPath,
+                                                    collectionName = details.collectionName,
+                                                    genreIds = details.genreIds,
+                                                    originalLanguage = details.originalLanguage,
+                                                    originCountries = details.originCountries,
+                                                    productionCountries = details.productionCountries,
+                                                    status = "手动修改",
+                                                    selected = true,
+                                                    needsConfirmation = false,
+                                                    seasonCounts = details.seasons
+                                                        .associate { it.number to it.episodeCount },
+                                                    seasonDates = details.seasons
+                                                        .associate { it.number to it.airDate },
+                                                    episodes = nextEpisodes,
+                                                )
+                                                items[currentIndex] = applyOutputNames(updated, sourceConfig)
+                                                detailVersion += 1
+                                                searchIndex = null
+                                                toast = "已改用 ${details.title}"
+                                            }
+                                        }
+                                        .onFailure { searchError = it.message ?: "读取条目失败" }
+                                } finally {
+                                    searchBusy = false
+                                }
                             }
                         }
                     },
@@ -3067,6 +3209,9 @@ internal fun OrganizeSettingsOverview(
     config: OrganizePrefs.Config,
     apiDraft: String,
     onApiDraftChange: (String) -> Unit,
+    tmdbBaseDraft: String = config.tmdbBaseUrl,
+    onTmdbBaseDraftChange: (String) -> Unit = {},
+    onClearTmdbBase: () -> Unit = {},
     testing: Boolean,
     testMessage: String,
     testOk: Boolean,
@@ -3205,11 +3350,33 @@ internal fun OrganizeSettingsOverview(
                             password = true,
                         )
                         Spacer(Modifier.height(Space.sm))
+                        OrganizeTextField(
+                            tmdbBaseDraft,
+                            onTmdbBaseDraftChange,
+                            "TMDB 替代源地址（可选，如 https://example.com/3）",
+                            KeyboardType.Uri,
+                        )
+                        if (tmdbBaseDraft.isNotEmpty() || config.tmdbBaseUrl.isNotEmpty()) {
+                            TextButton(
+                                text = "清空替代源",
+                                onClick = onClearTmdbBase,
+                                enabled = !testing,
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = Color.Transparent,
+                                    textColor = MiuixTheme.colorScheme.error,
+                                    disabledColor = Color.Transparent,
+                                ),
+                                insideMargin = PaddingValues(horizontal = Space.xs, vertical = 4.dp),
+                                minWidth = 0.dp,
+                                minHeight = 30.dp,
+                            )
+                        }
+                        Spacer(Modifier.height(Space.sm))
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                             SettingsActionButton(
                                 text = "保存",
                                 primary = false,
-                                enabled = !testing && apiDraft.trim() != config.apiKey,
+                                enabled = !testing && (apiDraft.trim() != config.apiKey || tmdbBaseDraft.trim() != config.tmdbBaseUrl),
                                 modifier = Modifier.weight(1f),
                                 onClick = onSave,
                             )
@@ -6447,7 +6614,7 @@ private suspend fun loadFolderVideos(
 }
 
 internal fun seasonOfFolder(name: String): Int? =
-    Regex("(?i)(?:^|[ ._-])(?:s|season[ ._-]*)(\\d{1,2})(?:$|[ ._-])").find(name)
+    Regex("(?i)(?:^|[ ._\\-\\[【(（])(?:s|season[ ._-]*)(\\d{1,2})(?:$|[ ._\\-\\]】)）])").find(name)
         ?.groupValues?.getOrNull(1)?.toIntOrNull()
         ?: Regex("第\\s*(\\d+)\\s*季").find(name)?.groupValues?.getOrNull(1)?.toIntOrNull()
         ?: Regex("第\\s*([一二三四五六七八九十]+)\\s*季").find(name)?.groupValues?.getOrNull(1)
@@ -6702,10 +6869,16 @@ internal suspend fun matchTmdb(
     if (bestSearchScore() < 0.93 && query.any { it.code < 128 && it.isLetter() }) {
         for (type in types) {
             for (candidateQuery in queries) {
-                val matches = organizeAttempt {
+                val primary = organizeAttempt {
                     lookup.search(candidateQuery, year.takeIf { it.isNotBlank() }, type, "en-US")
                 }.getOrDefault(emptyList())
-                consider(matches, candidateQuery, englishSearch = true)
+                val hasExactYearMatch = primary.any { candidate ->
+                    similarity(candidateQuery, candidate.title, candidate.originalTitle, year, candidate.year, expectedType, candidate.mediaType) >= 0.98
+                }
+                val relaxed = if (year.isNotBlank() && !hasExactYearMatch) {
+                    organizeAttempt { lookup.search(candidateQuery, null, type, "en-US") }.getOrDefault(emptyList())
+                } else emptyList()
+                consider(primary + relaxed, candidateQuery, englishSearch = true)
                 if (bestSearchScore() >= 0.93) break
             }
             if (bestSearchScore() >= 0.93 && expectedType != null) break

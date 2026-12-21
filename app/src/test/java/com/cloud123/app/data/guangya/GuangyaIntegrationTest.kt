@@ -12,6 +12,8 @@ import com.cloud123.app.core.Session
 import com.cloud123.app.core.VerifiedAccountBinding
 import com.cloud123.app.core.validCloudFileId
 import com.cloud123.app.data.remote.GuangyaHttpClient
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -87,6 +89,12 @@ class GuangyaIntegrationTest {
         assertEquals("SVIP", profile.vipLabel)
         assertEquals(1099511627776L, profile.spaceTotal)
         assertEquals(1073741824L, profile.spaceUsed)
+
+        val missingUidProfile = GuangyaMappers.toUserProfile(
+            json.parseToJsonElement("""{"nickName":"无ID用户"}""") as JsonObject,
+            json.parseToJsonElement("""{}""") as JsonObject,
+        )
+        assertEquals("", missingUidProfile.rawUid)
     }
 
     @Test
@@ -116,10 +124,13 @@ class GuangyaIntegrationTest {
         assertEquals("f-99", done.fileId)
 
         val partialDone = GuangyaMappers.toOfflineTask(
-            json.parseToJsonElement("""{"taskId":"t5","fileName":"Part.mkv","totalSize":800,"status":5}""") as JsonObject,
+            json.parseToJsonElement("""{"taskId":"t5","fileName":"Part.mkv","totalSize":800,"downloadedSize":300,"progress":1.0,"status":5}""") as JsonObject,
         )!!
-        assertEquals(2, partialDone.status)
-        assertTrue(partialDone.success)
+        assertEquals(1, partialDone.status)
+        assertFalse(partialDone.success)
+        assertEquals("部分完成", partialDone.failReason)
+        assertEquals(300L, partialDone.downloaded)
+        assertNotEquals(100, partialDone.progress)
 
         val failed = GuangyaMappers.toOfflineTask(
             json.parseToJsonElement("""{"id":"t3","name":"Bad","status":3,"failReason":"超时"}""") as JsonObject,
@@ -137,6 +148,12 @@ class GuangyaIntegrationTest {
         assertEquals(
             "next-cur",
             GuangyaOfflineBackend.extractCursor(json.parseToJsonElement("""{"data":{"cursor":"next-cur"}}""") as JsonObject),
+        )
+        assertEquals(
+            "",
+            GuangyaOfflineBackend.extractCursor(
+                json.parseToJsonElement("""{"data":{"list":[{"taskId":"t1","cursor":"nested-not-cursor"}]}}""") as JsonObject,
+            ),
         )
         assertEquals(listOf("t1", "t2"), GuangyaOfflineBackend.normalizeIds(listOf(" t1 ", "", "t1", "t2")))
 
@@ -227,7 +244,124 @@ class GuangyaIntegrationTest {
         assertEquals("share99", fromText!!.shareKey)
         assertEquals("Z8k1", fromText.sharePwd)
 
+        val htmlEncodedQuery = GuangyaMappers.parseShareLink("https://www.guangyapan.com/s/abCD_12?foo=1&amp;code=7b3K")
+        assertNotNull(htmlEncodedQuery)
+        assertEquals("7b3K", htmlEncodedQuery!!.sharePwd)
+
+        assertNull(GuangyaMappers.parseShareLink("https://evil.example/?r=https://guangyapan.com/s/abCD_12?code=9x7Y"))
+        assertNull(GuangyaMappers.parseShareLink("https://evil.example/redirect/https://guangyapan.com/s/abCD_12"))
+
+        val mixedWith123 = GuangyaMappers.parseShareLink(
+            "光鸭 https://www.guangyapan.com/s/gyOnly123 123云盘 https://www.123pan.com/s/oec7Vv-CIYWh 提取码: abcd",
+        )
+        assertNotNull(mixedWith123)
+        assertEquals("gyOnly123", mixedWith123!!.shareKey)
+        assertEquals("", mixedWith123.sharePwd)
+
         assertNull(GuangyaMappers.parseShareLink("https://www.123pan.com/s/abcdef"))
+    }
+
+    @Test
+    fun shareBackendKeywordFilterLoopsAcrossEmptyFilteredPages() = runBlocking {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        server.createContext("/nd.bizuserres.s/v1/get_share_list") { ex ->
+            val req = json.parseToJsonElement(ex.requestBody.readBytes().toString(Charsets.UTF_8)) as JsonObject
+            val page = req["page"]!!.jsonPrimitive.content.toInt()
+            val pageSize = req["pageSize"]!!.jsonPrimitive.content.toInt()
+            val total = pageSize + 1
+            val body = if (page == 0) {
+                val filler = (1..pageSize).joinToString(",") { """{"id":"$it","shareId":"s$it","title":"Other$it"}""" }
+                """{"code":0,"data":{"total":$total,"list":[$filler]}}"""
+            } else {
+                """{"code":0,"data":{"total":$total,"list":[{"id":"target","shareId":"s-target","title":"TargetShow"}]}}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val client = GuangyaHttpClient(apiBase = baseUrl, accountBase = baseUrl) { "dev-1" }.apply {
+                tokenProvider = { "tok" }
+            }
+            val backend = GuangyaShareBackend(client)
+            val page = backend.list(cursor = "0", keyword = "Target", limit = 2)
+            assertEquals(listOf("target"), page.records.map { it.shareId })
+            assertFalse(page.hasMore)
+
+            val all = backend.listAll(keyword = "Target")
+            assertEquals(listOf("target"), all.records.map { it.shareId })
+            assertTrue(all.complete)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun sharedLinkSaveReturnsPendingOn5xxAndHttpClientDeduplicatesConcurrentRefresh() = runBlocking {
+        val refreshCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val currentToken = java.util.concurrent.atomic.AtomicReference("stale-token")
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        server.createContext("/") { ex ->
+            val path = ex.requestURI.path
+            val auth = ex.requestHeaders.getFirst("Authorization").orEmpty()
+            val (code, body) = when (path) {
+                "/nd.bizuserres.s/v1/get_share_access_token" -> 200 to """{"code":0,"data":{"accessToken":"share-tok"}}"""
+                "/nd.bizuserres.s/v1/restore_share" -> 503 to """{"code":503,"msg":"busy"}"""
+                "/check-auth" -> {
+                    if (auth == "Bearer stale-token") 401 to """{"code":401}"""
+                    else 200 to """{"code":0,"ok":true}"""
+                }
+                else -> 404 to """{"code":404}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(code, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val client = GuangyaHttpClient(apiBase = baseUrl, accountBase = baseUrl) { "dev-1" }.apply {
+                tokenProvider = { currentToken.get() }
+                refreshTokenHandler = { failed ->
+                    assertEquals("stale-token", failed)
+                    refreshCalls.incrementAndGet()
+                    kotlinx.coroutines.delay(50)
+                    currentToken.set("fresh-token")
+                    "fresh-token"
+                }
+            }
+            val shared = GuangyaSharedLinkBackend(client)
+            var pendingThrown = false
+            try {
+                shared.save(
+                    com.cloud123.app.data.SharedLinkRef("sk-1", ""),
+                    listOf(com.cloud123.app.data.SharedLinkFile("f1", "a.mkv", false, 10L, "")),
+                    targetParentId = "0",
+                    account = "acc-1",
+                )
+            } catch (_: com.cloud123.app.data.SaveResultPending) {
+                pendingThrown = true
+            }
+            assertTrue(pendingThrown)
+            assertTrue(shared.isSavePending("sk-1", "acc-1"))
+            assertTrue(shared.clearSavePending("sk-1", "acc-1"))
+
+            coroutineScope {
+                val j1 = async { client.apiGet("/check-auth") }
+                val j2 = async { client.apiGet("/check-auth") }
+                j1.await()
+                j2.await()
+            }
+            assertEquals(1, refreshCalls.get())
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

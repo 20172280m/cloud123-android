@@ -46,4 +46,20 @@ class CleanupClassifierTest {
             CleanupClassifier.classify(entries, truncated = true).emptyFolders.map { it.name },
         )
     }
+
+    @Test
+    fun excludesSystemFoldersAndTheirAncestorsFromEmptyFolders() {
+        val sysDir = file("保险箱", folder = true).copy(isSystem = true)
+        val sysParent = file("父目录", folder = true)
+        val normalEmpty = file("普通空目录", folder = true)
+        val report = CleanupClassifier.classify(
+            listOf(
+                sysParent to "父目录",
+                sysDir to "父目录/保险箱",
+                normalEmpty to "普通空目录",
+            ),
+        )
+        assertEquals(listOf("普通空目录"), report.emptyFolders.map { it.name })
+        assertEquals(2, report.scannedFolders)
+    }
 }

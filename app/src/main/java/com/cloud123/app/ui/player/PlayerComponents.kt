@@ -532,63 +532,93 @@ fun PlayerControlBar(
             onSeekTap = onSeekTap,
             onOpenMarks = onLongPressProgress,
         )
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = Space.md, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
+            val compactBar = maxWidth <= 400.dp
+            val chipGap = if (compactBar) 5.dp else 8.dp
+            val chipPadH = if (compactBar) 10.dp else 16.dp
+            val chipFontSize = if (compactBar) 12.sp else 13.5.sp
+            val chipHeight = if (compactBar) 32.dp else 36.dp
+            val pillHeight = if (compactBar) 38.dp else 42.dp
+            val pillPadH = if (compactBar) 4.dp else 8.dp
+            val iconBtnSize = if (compactBar) 34.dp else 38.dp
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                BottomPillChip("简介") { onOpenMenu(PlayerMenu.MEDIA_INFO) }
-                if (episodes.size > 1) {
-                    BottomPillChip("选集") { onOpenMenu(PlayerMenu.EPISODES) }
-                    val nextEnabled = episodeIndex >= 0 && episodeIndex + 1 < episodes.size
-                    if (nextEnabled) {
-                        BottomPillChip("下一集") { onStepEpisode(1) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(chipGap),
+                ) {
+                    BottomPillChip("简介", height = chipHeight, horizontalPadding = chipPadH, fontSize = chipFontSize) {
+                        onOpenMenu(PlayerMenu.MEDIA_INFO)
+                    }
+                    if (episodes.size > 1) {
+                        BottomPillChip("选集", height = chipHeight, horizontalPadding = chipPadH, fontSize = chipFontSize) {
+                            onOpenMenu(PlayerMenu.EPISODES)
+                        }
+                        val nextEnabled = episodeIndex >= 0 && episodeIndex + 1 < episodes.size
+                        if (nextEnabled) {
+                            if (compactBar) {
+                                HudCircleButton(
+                                    icon = MiuixSymbols.nextEpisode,
+                                    label = "下一集",
+                                    size = chipHeight,
+                                    iconSize = 16.dp,
+                                    onClick = { onStepEpisode(1) },
+                                )
+                            } else {
+                                BottomPillChip("下一集", height = chipHeight, horizontalPadding = chipPadH, fontSize = chipFontSize) {
+                                    onStepEpisode(1)
+                                }
+                            }
+                        }
                     }
                 }
-            }
-            Spacer(Modifier.weight(1f))
-            Row(
-                modifier = Modifier
-                    .height(42.dp)
-                    .clip(CircleShape)
-                    .background(HudPillFill)
-                    .border(0.8.dp, HudPillBorder, CircleShape)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (showTrackButtons) {
-                    ControlIcon(icon = MiuixSymbols.subtitleCard, label = "字幕") { onOpenMenu(PlayerMenu.SUBTITLE) }
-                    ControlIcon(icon = MiuixSymbols.audioWaveCircle, label = "音轨") { onOpenMenu(PlayerMenu.AUDIO) }
-                }
+                Spacer(Modifier.weight(1f))
                 Row(
                     modifier = Modifier
-                        .height(38.dp)
+                        .height(pillHeight)
                         .clip(CircleShape)
-                        .clickable { onOpenMenu(PlayerMenu.SPEED) }
-                        .semantics { contentDescription = "播放倍速 ${speedChipLabel(speed)}" }
-                        .padding(horizontal = 8.dp),
+                        .background(HudPillFill)
+                        .border(0.8.dp, HudPillBorder, CircleShape)
+                        .padding(horizontal = pillPadH),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactBar) 1.dp else 4.dp),
                 ) {
-                    Icon(
-                        imageVector = MiuixSymbols.speedGauge,
-                        contentDescription = null,
-                        tint = MediaText,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    if (speed != 1f) {
-                        Text(
-                            text = "${formatSpeedValue(speed)}x",
-                            color = MediaText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                    if (showTrackButtons) {
+                        ControlIcon(icon = MiuixSymbols.subtitleCard, label = "字幕", size = iconBtnSize) { onOpenMenu(PlayerMenu.SUBTITLE) }
+                        ControlIcon(icon = MiuixSymbols.audioWaveCircle, label = "音轨", size = iconBtnSize) { onOpenMenu(PlayerMenu.AUDIO) }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(iconBtnSize)
+                            .clip(CircleShape)
+                            .clickable { onOpenMenu(PlayerMenu.SPEED) }
+                            .semantics { contentDescription = "播放倍速 ${speedChipLabel(speed)}" }
+                            .padding(horizontal = if (compactBar) 5.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = MiuixSymbols.speedGauge,
+                            contentDescription = null,
+                            tint = MediaText,
+                            modifier = Modifier.size(if (compactBar) 18.dp else 20.dp),
                         )
+                        if (speed != 1f) {
+                            Text(
+                                text = "${formatSpeedValue(speed)}x",
+                                color = MediaText,
+                                fontSize = if (compactBar) 11.sp else 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
@@ -597,22 +627,30 @@ fun PlayerControlBar(
 }
 
 @Composable
-private fun BottomPillChip(text: String, onClick: () -> Unit) {
+private fun BottomPillChip(
+    text: String,
+    height: androidx.compose.ui.unit.Dp = 36.dp,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    fontSize: androidx.compose.ui.unit.TextUnit = 13.5.sp,
+    onClick: () -> Unit,
+) {
     Box(
         modifier = Modifier
-            .height(36.dp)
+            .height(height)
             .clip(CircleShape)
             .background(HudPillFill)
             .border(0.8.dp, HudPillBorder, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = horizontalPadding),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             color = MediaText,
-            fontSize = 13.5.sp,
+            fontSize = fontSize,
             fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -622,10 +660,11 @@ private fun ControlIcon(
     icon: ImageVector,
     label: String,
     enabled: Boolean = true,
+    size: androidx.compose.ui.unit.Dp = 38.dp,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(38.dp)) {
-        Icon(icon, label, Modifier.size(21.dp), tint = if (enabled) MediaText else MediaText.copy(alpha = 0.38f))
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(size)) {
+        Icon(icon, label, Modifier.size(if (size < 36.dp) 19.dp else 21.dp), tint = if (enabled) MediaText else MediaText.copy(alpha = 0.38f))
     }
 }
 

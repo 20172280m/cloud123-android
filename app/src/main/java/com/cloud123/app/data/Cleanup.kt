@@ -1,6 +1,8 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.model.PanFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** 文件清理扫描结果：分类给出可删项，删除只进回收站。 */
 data class CleanupReport(
@@ -18,12 +20,15 @@ object CleanupClassifier {
     fun classify(entries: List<Pair<PanFile, String>>, truncated: Boolean = false): CleanupReport {
         val files = entries.filter { !it.first.isFolder }
         val folders = entries.filter { it.first.isFolder }
-        // 空目录：其路径下没有任何文件；只报最上层，子空目录随父级一起进回收站，
+        // 空目录：其路径下没有任何文件或系统目录；只报最上层，子空目录随父级一起进回收站，
         // 避免父子同批删除时服务端因父级已删而整批报错
         val filePaths = files.map { it.second }
+        val systemFolderPaths = folders.filter { it.first.isSystem }.map { it.second }
         // 扫描被截断时文件清单不全，空目录判定不可靠，宁可不报也不能误删
-        val emptyPaths = if (truncated) emptyList() else folders.filter { (_, path) ->
-            filePaths.none { it.startsWith("$path/") }
+        val emptyPaths = if (truncated) emptyList() else folders.filter { (folder, path) ->
+            !folder.isSystem &&
+                filePaths.none { it.startsWith("$path/") } &&
+                systemFolderPaths.none { it == path || it.startsWith("$path/") }
         }
         val emptyPathSet = emptyPaths.map { it.second }
         val emptyFolders = emptyPaths.filter { (_, path) ->
@@ -39,7 +44,7 @@ object CleanupClassifier {
         val zeroByte = files.filter { it.first.size == 0L }.map { it.first }
         return CleanupReport(
             scannedFiles = files.size,
-            scannedFolders = folders.size,
+            scannedFolders = folders.count { !it.first.isSystem },
             totalSize = files.sumOf { it.first.size },
             emptyFolders = emptyFolders,
             duplicateExtras = duplicateExtras,
@@ -50,8 +55,9 @@ object CleanupClassifier {
 }
 
 class CleanupScanner(private val files: CloudFileBackend) {
-    suspend fun scan(rootId: String, onProgress: (Int) -> Unit = {}): CleanupReport {
+    suspend fun scan(rootId: String, onProgress: (Int) -> Unit = {}): CleanupReport = withContext(Dispatchers.IO) {
         val entries = mutableListOf<Pair<PanFile, String>>()
+        val visited = HashSet<String>().apply { add(rootId) }
         var truncated = false
         suspend fun walk(parentId: String, prefix: String, depth: Int) {
             if (depth > 24 || entries.size >= MAX_ENTRIES) {
@@ -66,12 +72,19 @@ class CleanupScanner(private val files: CloudFileBackend) {
                 val path = if (prefix.isEmpty()) item.name else "$prefix/${item.name}"
                 entries += item to path
                 if (entries.size % 200 == 0) onProgress(entries.size)
-                if (item.isFolder) walk(item.id, path, depth + 1)
+                if (item.isFolder) {
+                    if (item.isSystem) continue
+                    if (!visited.add(item.id)) {
+                        truncated = true
+                        continue
+                    }
+                    walk(item.id, path, depth + 1)
+                }
             }
         }
         walk(rootId, "", 0)
         onProgress(entries.size)
-        return CleanupClassifier.classify(entries, truncated)
+        CleanupClassifier.classify(entries, truncated)
     }
 
     companion object {

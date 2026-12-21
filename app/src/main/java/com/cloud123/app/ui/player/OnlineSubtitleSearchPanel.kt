@@ -193,7 +193,7 @@ internal fun OnlineSubtitleSearchOverlay(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onPickArchiveEntry(entry) }
+                                    .clickable(enabled = state.downloadingId.isEmpty()) { onPickArchiveEntry(entry) }
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -329,6 +329,16 @@ internal fun OnlineSubtitleSearchOverlay(
                         Text(
                             text = state.error,
                             color = Color(0xFFDC2626),
+                            fontSize = 11.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                        )
+                    }
+                    if (state.warnings.isNotEmpty() && filteredItems.isNotEmpty()) {
+                        Text(
+                            text = state.warnings.joinToString(" · "),
+                            color = Color(0xFFB45309),
                             fontSize = 11.5.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,

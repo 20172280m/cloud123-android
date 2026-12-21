@@ -82,8 +82,10 @@ import com.cloud123.app.core.SearchHistoryStore
 import com.cloud123.app.data.LocalLibraryStore
 import com.cloud123.app.data.TagRecord
 import com.cloud123.app.data.ShareApi
-import com.cloud123.app.data.parseSharedLink
+import com.cloud123.app.data.detectSharedLinkProvider
+import com.cloud123.app.data.parseSharedLinkForProvider
 import com.cloud123.app.data.isDefinitiveShareLinkFailure
+import com.cloud123.app.core.GuangyaConfig
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.rootCrumb
@@ -170,9 +172,9 @@ fun SearchScreen(
     var transferTo123Targets by remember { mutableStateOf<List<PanFile>?>(null) }
     var batchBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val attemptedShareLinks = remember { mutableSetOf<Pair<String, String>>() }
-    val validShareLinks = remember { mutableSetOf<Pair<String, String>>() }
-    val failedShareLinks = remember { mutableSetOf<Pair<String, String>>() }
+    val attemptedShareLinks = remember { mutableSetOf<Triple<CloudProvider, String, String>>() }
+    val validShareLinks = remember { mutableSetOf<Triple<CloudProvider, String, String>>() }
+    val failedShareLinks = remember { mutableSetOf<Triple<CloudProvider, String, String>>() }
     val selectedFiles = state.results.filter { it.id in selectedIds }
     val tags = LocalLibraryStore.tags().take(10)
     var batchRenameFiles by remember { mutableStateOf<List<PanFile>?>(null) }
@@ -181,16 +183,28 @@ fun SearchScreen(
     var safeBoxError by remember { mutableStateOf("") }
 
     fun searchOrOpenShare(text: String, alreadyDebounced: Boolean = false) {
-        val ref = parseSharedLink(text)
+        val detected = detectSharedLinkProvider(text)
+        if (detected != null && detected != activeProvider) {
+            // Cross-provider link: never query or rewrite it with the wrong provider's URL.
+            vm.search(text)
+            return
+        }
+        val ref = parseSharedLinkForProvider(text, activeProvider)
         if (ref == null) {
             vm.search(text)
             return
         }
-        val key = ref.shareKey to ref.sharePwd
+        val provider = activeProvider
+        val shareUrl = if (provider == CloudProvider.GUANGYA) {
+            GuangyaConfig.shareUrl(ref.shareKey, ref.sharePwd)
+        } else {
+            ShareApi.shareUrl(ref.shareKey, ref.sharePwd)
+        }
+        val key = Triple(provider, ref.shareKey, ref.sharePwd)
         when {
             key in validShareLinks -> {
                 vm.setQuery("")
-                onOpenSharedLink(ShareApi.shareUrl(ref.shareKey, ref.sharePwd))
+                onOpenSharedLink(shareUrl)
                 return
             }
             key in failedShareLinks -> {
@@ -201,21 +215,21 @@ fun SearchScreen(
         }
         scope.launch {
             if (!alreadyDebounced) delay(400)
-            if (vm.state.query != text) {
+            if (vm.state.query != text || activeProvider != provider) {
                 attemptedShareLinks.remove(key)
                 return@launch
             }
             var cacheFailure = false
             try {
                 val info = AppGraph.sharedLinks.info(ref)
-                if (vm.state.query != text) {
+                if (vm.state.query != text || activeProvider != provider) {
                     attemptedShareLinks.remove(key)
                     return@launch
                 }
                 if (!info.expired) {
                     validShareLinks += key
                     vm.setQuery("")
-                    onOpenSharedLink(ShareApi.shareUrl(ref.shareKey, ref.sharePwd))
+                    onOpenSharedLink(shareUrl)
                     return@launch
                 }
                 cacheFailure = true
@@ -227,8 +241,8 @@ fun SearchScreen(
                 cacheFailure = isDefinitiveShareLinkFailure(error)
             }
             attemptedShareLinks.remove(key)
-            if (cacheFailure && vm.state.query == text) failedShareLinks += key
-            if (vm.state.query == text) vm.search(text)
+            if (cacheFailure && vm.state.query == text && activeProvider == provider) failedShareLinks += key
+            if (vm.state.query == text && activeProvider == provider) vm.search(text)
         }
     }
 
@@ -298,6 +312,7 @@ fun SearchScreen(
             history = vm.history,
             historyError = vm.historyError,
             historyRecoveryAvailable = vm.historyRecoveryAvailable,
+            showCloud123Portals = activeProvider == CloudProvider.CLOUD123,
             listState = listState,
             onClose = onClose,
             onOpenFolder = onOpenFolder,
@@ -978,6 +993,7 @@ internal fun SearchContent(
     history: List<String>,
     historyError: String = "",
     historyRecoveryAvailable: Boolean = false,
+    showCloud123Portals: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
     onClose: () -> Unit,
     onOpenFolder: (PanFile) -> Unit,
@@ -1025,28 +1041,30 @@ internal fun SearchContent(
             )
         }
 
-        TextButton(
-            text = if (state.query.isBlank()) "在臻影搜索影片" else "去臻影搜「${state.query.take(25)}」",
-            onClick = {
-                onHideKeyboard()
-                onZy(state.query.trim())
-            },
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            minWidth = 0.dp,
-        )
-        TextButton(
-            text = if (state.query.isBlank()) "在社区搜索帖子" else "去社区搜「${state.query.take(25)}」",
-            onClick = {
-                onHideKeyboard()
-                onCommunity(state.query.trim())
-            },
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            minWidth = 0.dp,
-        )
+        if (showCloud123Portals) {
+            TextButton(
+                text = if (state.query.isBlank()) "在臻影搜索影片" else "去臻影搜「${state.query.take(25)}」",
+                onClick = {
+                    onHideKeyboard()
+                    onZy(state.query.trim())
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                minWidth = 0.dp,
+            )
+            TextButton(
+                text = if (state.query.isBlank()) "在社区搜索帖子" else "去社区搜「${state.query.take(25)}」",
+                onClick = {
+                    onHideKeyboard()
+                    onCommunity(state.query.trim())
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                minWidth = 0.dp,
+            )
+        }
         if (state.query.isBlank() && state.fileTypeFilter == null) {
             SearchHistory(
                 selectedType = state.fileTypeFilter,

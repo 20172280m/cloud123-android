@@ -1,13 +1,18 @@
 package com.cloud123.app.data.guangya
 
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.data.CloudSharedLinkBackend
+import com.cloud123.app.data.SaveResultPending
 import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.data.SharedLinkInfo
 import com.cloud123.app.data.SharedLinkPage
 import com.cloud123.app.data.SharedLinkRef
 import com.cloud123.app.data.remote.GuangyaHttpClient
 import com.cloud123.app.data.remote.JsonDeep
+import com.cloud123.app.data.sharedSavePendingKey
+import com.cloud123.app.data.sharedSaveRequestOutcomeUnknown
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
@@ -18,12 +23,15 @@ import java.util.concurrent.ConcurrentHashMap
 
 class GuangyaSharedLinkBackend(private val http: GuangyaHttpClient) : CloudSharedLinkBackend {
     private val accessTokens = ConcurrentHashMap<String, String>()
+    private val pendingSaves = ConcurrentHashMap.newKeySet<Pair<String, String>>()
 
     private fun tokenCacheKey(ref: SharedLinkRef): String = "${ref.shareKey}|${ref.sharePwd}"
 
-    override fun isSavePending(shareKey: String, account: String): Boolean = false
+    override fun isSavePending(shareKey: String, account: String): Boolean =
+        (account to sharedSavePendingKey(shareKey)) in pendingSaves
 
-    override fun clearSavePending(shareKey: String, account: String): Boolean = false
+    override fun clearSavePending(shareKey: String, account: String): Boolean =
+        pendingSaves.remove(account to sharedSavePendingKey(shareKey))
 
     private suspend fun ensureAccessToken(ref: SharedLinkRef): String {
         val key = tokenCacheKey(ref)
@@ -131,15 +139,38 @@ class GuangyaSharedLinkBackend(private val http: GuangyaHttpClient) : CloudShare
     ): String {
         val cleanIds = items.map { it.id }.filter { it.isNotBlank() }.distinct()
         require(cleanIds.isNotEmpty()) { "请选择至少一个要转存的项目" }
+        val pendingPair = account to sharedSavePendingKey(ref.shareKey)
+        if (pendingPair in pendingSaves) {
+            throw SaveResultPending("未知", ApiException("上次转存结果尚未核对"))
+        }
         val accessToken = ensureAccessToken(ref)
-        http.apiPost(
-            "/nd.bizuserres.s/v1/restore_share",
-            buildJsonObject {
-                put("accessToken", accessToken)
-                put("fileIds", JsonArray(cleanIds.map { JsonPrimitive(it) }))
-                put("parentId", GuangyaMappers.toApiParentId(targetParentId))
-            },
-        )
+        pendingSaves.add(pendingPair)
+        try {
+            http.apiPost(
+                "/nd.bizuserres.s/v1/restore_share",
+                buildJsonObject {
+                    put("accessToken", accessToken)
+                    put("fileIds", JsonArray(cleanIds.map { JsonPrimitive(it) }))
+                    put("parentId", GuangyaMappers.toApiParentId(targetParentId))
+                },
+            )
+            pendingSaves.remove(pendingPair)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (pending: SaveResultPending) {
+            throw pending
+        } catch (expired: AuthExpiredException) {
+            pendingSaves.remove(pendingPair)
+            throw expired
+        } catch (error: ApiException) {
+            if (sharedSaveRequestOutcomeUnknown(error)) {
+                throw SaveResultPending("未知", error)
+            }
+            pendingSaves.remove(pendingPair)
+            throw error
+        } catch (error: Exception) {
+            throw SaveResultPending("未知", error)
+        }
         return ""
     }
 

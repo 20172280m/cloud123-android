@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -64,6 +65,7 @@ import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -139,6 +141,44 @@ fun StorageCleanupScreen(
         else onClose()
     }
 
+    fun displayedDupGroupsFor(
+        scanResult: StorageCleanupResult?,
+        minBytes: Long,
+        withSuspected: Boolean,
+    ): List<DuplicateGroup> {
+        val r = scanResult ?: return emptyList()
+        return buildList {
+            addAll(StorageCleanupScanner.filterDuplicateGroups(r.exactDuplicates, minBytes))
+            if (withSuspected) {
+                addAll(StorageCleanupScanner.filterDuplicateGroups(r.suspectedDuplicates, minBytes))
+            }
+        }
+    }
+
+    fun visibleDupIdsFor(
+        scanResult: StorageCleanupResult?,
+        minBytes: Long,
+        withSuspected: Boolean,
+    ): Set<String> = displayedDupGroupsFor(scanResult, minBytes, withSuspected)
+        .flatMap { it.items }
+        .mapTo(LinkedHashSet()) { it.file.id }
+
+    fun resetScanStateForRoot(newRootId: String, newRootName: String) {
+        if (newRootId != scanRootId) {
+            scanJob?.cancel()
+            scanJob = null
+            scanning = false
+            progress = null
+            result = null
+            errorText = ""
+            toast = ""
+            selectedDupIds = emptySet()
+            selectedFolderIds = emptySet()
+        }
+        scanRootId = newRootId
+        scanRootName = newRootName
+    }
+
     fun startScan() {
         scanJob?.cancel()
         scanning = true
@@ -151,7 +191,8 @@ fun StorageCleanupScreen(
         val targetProvider = provider
         val rootIdSnap = scanRootId
         val rootNameSnap = scanRootName
-        scanJob = scope.launch {
+        val job = scope.launch {
+            val currentJob = currentCoroutineContext()[Job]
             try {
                 val scanned = StorageCleanupScanner.scan(
                     backend = backend,
@@ -159,8 +200,11 @@ fun StorageCleanupScreen(
                     rootName = if (rootIdSnap == "0") "根目录" else rootNameSnap,
                     providerLabel = targetProvider.displayName,
                     fingerprintLabel = if (targetProvider == CloudProvider.GUANGYA) "GCID" else "MD5",
-                    onProgress = { progress = it },
+                    onProgress = {
+                        if (scanJob === currentJob) progress = it
+                    },
                 )
+                if (scanJob !== currentJob) return@launch
                 result = scanned
                 selectedDupIds = StorageCleanupScanner.smartSelectDuplicates(
                     scanned.exactDuplicates,
@@ -168,14 +212,15 @@ fun StorageCleanupScreen(
                 )
                 selectedTab = if (scanned.exactDuplicates.isEmpty() && scanned.emptyFolders.isNotEmpty()) 1 else 0
             } catch (cancel: CancellationException) {
-                toast = "已取消扫描"
+                if (scanJob === currentJob) toast = "已取消扫描"
                 throw cancel
             } catch (err: Exception) {
-                errorText = err.message ?: "扫描失败"
+                if (scanJob === currentJob) errorText = err.message ?: "扫描失败"
             } finally {
-                scanning = false
+                if (scanJob === currentJob) scanning = false
             }
         }
+        scanJob = job
     }
 
     LaunchedEffect(autoStart, provider, initialRootId) {
@@ -187,7 +232,7 @@ fun StorageCleanupScreen(
     fun executeTrash() {
         val current = result ?: return
         val idsToTrash = if (selectedTab == 0) {
-            selectedDupIds.toList()
+            selectedDupIds.intersect(visibleDupIdsFor(current, minSizeBytes, includeSuspected)).toList()
         } else {
             StorageCleanupScanner.effectiveFoldersToTrash(current.emptyFolders, selectedFolderIds)
                 .map { it.file.id }
@@ -201,10 +246,10 @@ fun StorageCleanupScreen(
             try {
                 val outcome = StorageCleanupScanner.trashInBatches(AppGraph.files, idsToTrash)
                 showConfirmTrash = false
-                if (outcome.trashedCount > 0) {
+                if (outcome.trashedIds.isNotEmpty()) {
                     onFilesChanged()
                     if (selectedTab == 0) {
-                        val removed = selectedDupIds
+                        val removed = outcome.trashedIds
                         val nextExact = current.exactDuplicates.mapNotNull { g ->
                             val left = g.items.filter { it.file.id !in removed }
                             if (left.size >= 2) g.copy(items = left) else null
@@ -217,12 +262,23 @@ fun StorageCleanupScreen(
                             exactDuplicates = nextExact,
                             suspectedDuplicates = nextSuspected,
                         )
-                        selectedDupIds = emptySet()
+                        selectedDupIds = selectedDupIds - removed
                     } else {
-                        val removedSet = selectedFolderIds
+                        val trashedTopIds = outcome.trashedIds
+                        val byId = current.emptyFolders.associateBy { it.file.id }
+                        val removedSet = current.emptyFolders.filter { entry ->
+                            if (entry.file.id in trashedTopIds) return@filter true
+                            var parentId = entry.file.parentId
+                            val seen = HashSet<String>()
+                            while (parentId.isNotBlank() && parentId != "0" && seen.add(parentId)) {
+                                if (parentId in trashedTopIds) return@filter true
+                                parentId = byId[parentId]?.file?.parentId.orEmpty()
+                            }
+                            false
+                        }.mapTo(HashSet()) { it.file.id }
                         val nextEmpty = current.emptyFolders.filter { it.file.id !in removedSet }
                         result = current.copy(emptyFolders = nextEmpty)
-                        selectedFolderIds = emptySet()
+                        selectedFolderIds = selectedFolderIds - removedSet
                     }
                 }
                 toast = when {
@@ -242,8 +298,9 @@ fun StorageCleanupScreen(
             selectedId = scanRootId,
             onClose = { showFolderPicker = false },
             onPick = { id, name ->
-                scanRootId = id.ifBlank { "0" }
-                scanRootName = if (scanRootId == "0") "全盘（根目录）" else name.ifBlank { id }
+                val cleanId = id.ifBlank { "0" }
+                val cleanName = if (cleanId == "0") "全盘（根目录）" else name.ifBlank { id }
+                resetScanStateForRoot(cleanId, cleanName)
                 showFolderPicker = false
             },
         )
@@ -269,15 +326,21 @@ fun StorageCleanupScreen(
         showConfirmTrash = showConfirmTrash,
         onBack = onClose,
         onSelectAllDrive = {
-            scanRootId = "0"
-            scanRootName = "全盘（根目录）"
+            resetScanStateForRoot("0", "全盘（根目录）")
         },
         onPickFolder = { showFolderPicker = true },
         onStartScan = ::startScan,
         onCancelScan = { scanJob?.cancel() },
         onTabChange = { selectedTab = it },
-        onMinSizeChange = { minSizeBytes = it },
-        onToggleSuspected = { includeSuspected = !includeSuspected },
+        onMinSizeChange = { nextMin ->
+            minSizeBytes = nextMin
+            selectedDupIds = selectedDupIds.intersect(visibleDupIdsFor(result, nextMin, includeSuspected))
+        },
+        onToggleSuspected = {
+            val nextInclude = !includeSuspected
+            includeSuspected = nextInclude
+            selectedDupIds = selectedDupIds.intersect(visibleDupIdsFor(result, minSizeBytes, nextInclude))
+        },
         onSmartSelect = { strategy ->
             val current = result ?: return@StorageCleanupContent
             val pool = buildList {
@@ -362,18 +425,21 @@ internal fun StorageCleanupContent(
     val allDisplayedDupItems = remember(displayedDupGroups) {
         displayedDupGroups.flatMap { it.items }.associateBy { it.file.id }
     }
-    val selectedDupBytes = remember(selectedDupIds, allDisplayedDupItems) {
-        selectedDupIds.sumOf { allDisplayedDupItems[it]?.file?.size ?: 0L }
+    val effectiveSelectedDupIds = remember(selectedDupIds, allDisplayedDupItems) {
+        selectedDupIds.intersect(allDisplayedDupItems.keys)
     }
-    val wipedGroupsCount = remember(displayedDupGroups, selectedDupIds) {
-        displayedDupGroups.count { g -> g.items.isNotEmpty() && g.items.all { it.file.id in selectedDupIds } }
+    val selectedDupBytes = remember(effectiveSelectedDupIds, allDisplayedDupItems) {
+        effectiveSelectedDupIds.sumOf { allDisplayedDupItems[it]?.file?.size ?: 0L }
+    }
+    val wipedGroupsCount = remember(displayedDupGroups, effectiveSelectedDupIds) {
+        displayedDupGroups.count { g -> g.items.isNotEmpty() && g.items.all { it.file.id in effectiveSelectedDupIds } }
     }
     val effectiveTrashFolders = remember(result, selectedFolderIds) {
         val r = result ?: return@remember emptyList()
         StorageCleanupScanner.effectiveFoldersToTrash(r.emptyFolders, selectedFolderIds)
     }
 
-    val activeSelectedCount = if (selectedTab == 0) selectedDupIds.size else selectedFolderIds.size
+    val activeSelectedCount = if (selectedTab == 0) effectiveSelectedDupIds.size else selectedFolderIds.size
     val showBottomBar = activeSelectedCount > 0 && !scanning
 
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
@@ -394,259 +460,297 @@ internal fun StorageCleanupContent(
                 )
             },
         ) {
-            // 顶部扫描配置卡
-            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(Space.md),
-                    verticalArrangement = Arrangement.spacedBy(Space.sm),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                    ) {
-                        Text(
-                            text = "扫描范围",
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            fontSize = FontSize.caption,
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        ScopeChip("全盘", selected = scanRootId == "0", onClick = onSelectAllDrive)
-                        ScopeChip(
-                            if (scanRootId == "0") "指定目录" else scanRootName,
-                            selected = scanRootId != "0",
-                            onClick = onPickFolder,
-                        )
-                    }
-
-                    Text(
-                        text = "盘内按 $fingerprintLabel + 文件大小精确查重，一次遍历同时检测嵌套空文件夹；所有清理默认移入回收站（可还原）。",
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Space.sm),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(
-                            text = if (scanning) "取消扫描" else if (result == null) "开始扫描" else "重新扫描",
-                            colors = if (scanning) ButtonDefaults.textButtonColors() else ButtonDefaults.textButtonColorsPrimary(),
-                            insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
-                            modifier = Modifier.weight(1f),
-                            onClick = { if (scanning) onCancelScan() else onStartScan() },
-                        )
-                    }
-
-                    if (scanning && progress != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = if (showBottomBar) 96.dp else Space.xxl),
+            ) {
+                // 顶部扫描配置卡
+                item(key = "config_card") {
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(Space.md),
+                            verticalArrangement = Arrangement.spacedBy(Space.sm),
                         ) {
-                            CircularProgressIndicator(size = 16.dp, strokeWidth = 2.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                            ) {
+                                Text(
+                                    text = "扫描范围",
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = FontSize.caption,
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                ScopeChip("全盘", selected = scanRootId == "0", onClick = onSelectAllDrive)
+                                ScopeChip(
+                                    if (scanRootId == "0") "指定目录" else scanRootName,
+                                    selected = scanRootId != "0",
+                                    onClick = onPickFolder,
+                                )
+                            }
+
                             Text(
-                                text = "已扫 ${progress.scannedFolders} 目录 · ${progress.scannedFiles} 文件" +
-                                    if (progress.incompleteFolders > 0) " · 异常 ${progress.incompleteFolders}" else "",
-                                color = MiuixTheme.colorScheme.onSurface,
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (progress.currentPath.isNotBlank()) {
-                            Text(
-                                text = progress.currentPath,
+                                text = "盘内按 $fingerprintLabel + 文件大小精确查重，一次遍历同时检测嵌套空文件夹；所有清理默认移入回收站（可还原）。",
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
                             )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(
+                                    text = if (scanning) "取消扫描" else if (result == null) "开始扫描" else "重新扫描",
+                                    colors = if (scanning) ButtonDefaults.textButtonColors() else ButtonDefaults.textButtonColorsPrimary(),
+                                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { if (scanning) onCancelScan() else onStartScan() },
+                                )
+                            }
+
+                            if (scanning && progress != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                ) {
+                                    CircularProgressIndicator(size = 16.dp, strokeWidth = 2.dp)
+                                    Text(
+                                        text = "已扫 ${progress.scannedFolders} 目录 · ${progress.scannedFiles} 文件" +
+                                            if (progress.incompleteFolders > 0) " · 异常 ${progress.incompleteFolders}" else "",
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (progress.currentPath.isNotBlank()) {
+                                    Text(
+                                        text = progress.currentPath,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            if (errorText.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(Radius.md))
+                                        .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
+                                        .padding(horizontal = Space.sm, vertical = Space.xs),
+                                ) {
+                                    Text(errorText, color = MiuixTheme.colorScheme.error, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (toast.isNotBlank()) {
+                    item(key = "toast") {
+                        Spacer(Modifier.height(Space.xs))
+                        PageMessage(message = toast, modifier = Modifier.padding(horizontal = Space.md))
+                    }
+                }
+
+                if (result != null) {
+                    item(key = "stats") {
+                        Spacer(Modifier.height(Space.sm))
+                        // 统计与不完整扫描警告
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
+                            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "共扫 ${result.scannedFolders} 目录 · ${result.scannedFiles} 文件",
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                fontSize = 12.sp,
+                            )
+                            if (result.skippedSystemFolders > 0) {
+                                Text(
+                                    text = "· 已跳过 ${result.skippedSystemFolders} 系统目录",
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = 12.sp,
+                                )
+                            }
                         }
                     }
 
-                    if (errorText.isNotBlank()) {
-                        Box(
+                    if (result.incompleteFolders.isNotEmpty()) {
+                        item(key = "incomplete_warn") {
+                            Spacer(Modifier.height(Space.xs))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = Space.md)
+                                    .clip(RoundedCornerShape(Radius.md))
+                                    .background(WarnAmberBg)
+                                    .padding(horizontal = Space.sm, vertical = Space.xs),
+                            ) {
+                                Text(
+                                    text = "有 ${result.incompleteFolders.size} 个目录未完整读取（已自动排除出空文件夹候选，避免误删）",
+                                    color = WarnAmber,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "tabs") {
+                        Spacer(Modifier.height(Space.sm))
+                        // 两个 Tab
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(horizontal = Space.md)
                                 .clip(RoundedCornerShape(Radius.md))
-                                .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
-                                .padding(horizontal = Space.sm, vertical = Space.xs),
+                                .background(MiuixTheme.colorScheme.surfaceContainer)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(errorText, color = MiuixTheme.colorScheme.error, fontSize = 12.sp)
+                            val dupTabLabel = "重复文件 (${displayedDupGroups.size} 组)"
+                            val emptyTabLabel = "空文件夹 (${result.emptyFolders.size} 个)"
+                            listOf(0 to dupTabLabel, 1 to emptyTabLabel).forEach { (idx, label) ->
+                                val active = selectedTab == idx
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(Radius.sm))
+                                        .background(if (active) MiuixTheme.colorScheme.surface else Color.Transparent)
+                                        .clickable { onTabChange(idx) }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (active) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
-                    }
-                }
-            }
-
-            if (toast.isNotBlank()) {
-                Spacer(Modifier.height(Space.xs))
-                PageMessage(message = toast, modifier = Modifier.padding(horizontal = Space.md))
-            }
-
-            if (result != null) {
-                Spacer(Modifier.height(Space.sm))
-
-                // 统计与不完整扫描警告
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
-                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "共扫 ${result.scannedFolders} 目录 · ${result.scannedFiles} 文件",
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
-                    )
-                    if (result.skippedSystemFolders > 0) {
-                        Text(
-                            text = "· 已跳过 ${result.skippedSystemFolders} 系统目录",
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-
-                if (result.incompleteFolders.isNotEmpty()) {
-                    Spacer(Modifier.height(Space.xs))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Space.md)
-                            .clip(RoundedCornerShape(Radius.md))
-                            .background(WarnAmberBg)
-                            .padding(horizontal = Space.sm, vertical = Space.xs),
-                    ) {
-                        Text(
-                            text = "有 ${result.incompleteFolders.size} 个目录未完整读取（已自动排除出空文件夹候选，避免误删）",
-                            color = WarnAmber,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(Space.sm))
-
-                // 两个 Tab
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Space.md)
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    val dupTabLabel = "重复文件 (${displayedDupGroups.size} 组)"
-                    val emptyTabLabel = "空文件夹 (${result.emptyFolders.size} 个)"
-                    listOf(0 to dupTabLabel, 1 to emptyTabLabel).forEach { (idx, label) ->
-                        val active = selectedTab == idx
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(Radius.sm))
-                                .background(if (active) MiuixTheme.colorScheme.surface else Color.Transparent)
-                                .clickable { onTabChange(idx) }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (active) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontSize = 13.5.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(Space.sm))
-
-                if (selectedTab == 0) {
-                    // 体积过滤 & 疑似重复开关
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = Space.md),
-                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MIN_SIZE_OPTIONS.forEach { (threshold, label) ->
-                            ScopeChip(label, selected = minSizeBytes == threshold) { onMinSizeChange(threshold) }
-                        }
-                        if (result.suspectedDuplicates.isNotEmpty()) {
-                            ScopeChip(
-                                "含疑似 (${result.suspectedDuplicates.size})",
-                                selected = includeSuspected,
-                                onClick = onToggleSuspected,
-                            )
-                        }
+                        Spacer(Modifier.height(Space.sm))
                     }
 
-                    Spacer(Modifier.height(Space.xs))
+                    if (selectedTab == 0) {
+                        item(key = "dup_controls") {
+                            // 体积过滤 & 疑似重复开关
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = Space.md),
+                                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MIN_SIZE_OPTIONS.forEach { (threshold, label) ->
+                                    ScopeChip(label, selected = minSizeBytes == threshold) { onMinSizeChange(threshold) }
+                                }
+                                if (result.suspectedDuplicates.isNotEmpty()) {
+                                    ScopeChip(
+                                        "含疑似 (${result.suspectedDuplicates.size})",
+                                        selected = includeSuspected,
+                                        onClick = onToggleSuspected,
+                                    )
+                                }
+                            }
 
-                    // 智能勾选行
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
-                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                        verticalArrangement = Arrangement.spacedBy(Space.xs),
-                    ) {
-                        KeepStrategy.entries.forEach { strategy ->
-                            ActionChip(strategy.label) { onSmartSelect(strategy) }
+                            Spacer(Modifier.height(Space.xs))
+
+                            // 智能勾选行
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
+                                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                verticalArrangement = Arrangement.spacedBy(Space.xs),
+                            ) {
+                                KeepStrategy.entries.forEach { strategy ->
+                                    ActionChip(strategy.label) { onSmartSelect(strategy) }
+                                }
+                                if (effectiveSelectedDupIds.isNotEmpty()) {
+                                    ActionChip("清空勾选", onClick = onClearDupSelection)
+                                }
+                            }
+
+                            Spacer(Modifier.height(Space.sm))
                         }
-                        if (selectedDupIds.isNotEmpty()) {
-                            ActionChip("清空勾选", onClick = onClearDupSelection)
+
+                        if (displayedDupGroups.isEmpty()) {
+                            item(key = "dup_empty") {
+                                EmptyResultCard("未发现符合条件的重复文件")
+                            }
+                        } else {
+                            items(
+                                items = displayedDupGroups,
+                                key = { it.key },
+                            ) { group ->
+                                DuplicateGroupCard(
+                                    group = group,
+                                    selectedIds = effectiveSelectedDupIds,
+                                    onToggleFile = onToggleDupFile,
+                                    modifier = Modifier.padding(horizontal = Space.md, vertical = 5.dp),
+                                )
+                            }
                         }
-                    }
-
-                    Spacer(Modifier.height(Space.sm))
-
-                    if (displayedDupGroups.isEmpty()) {
-                        EmptyResultCard("未发现符合条件的重复文件")
                     } else {
-                        displayedDupGroups.forEach { group ->
-                            DuplicateGroupCard(
-                                group = group,
-                                selectedIds = selectedDupIds,
-                                onToggleFile = onToggleDupFile,
-                                modifier = Modifier.padding(horizontal = Space.md, vertical = 5.dp),
-                            )
-                        }
-                    }
-                } else {
-                    // 空文件夹快捷操作
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
-                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                        verticalArrangement = Arrangement.spacedBy(Space.xs),
-                    ) {
-                        ActionChip("全选", onClick = onSelectAllEmpty)
-                        ActionChip("仅选末级空目录", onClick = onSelectLeafEmpty)
-                        if (selectedFolderIds.isNotEmpty()) {
-                            ActionChip("清空勾选", onClick = onClearEmptySelection)
-                        }
-                    }
+                        item(key = "empty_controls") {
+                            // 空文件夹快捷操作
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
+                                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                verticalArrangement = Arrangement.spacedBy(Space.xs),
+                            ) {
+                                ActionChip("全选", onClick = onSelectAllEmpty)
+                                ActionChip("仅选末级空目录", onClick = onSelectLeafEmpty)
+                                if (selectedFolderIds.isNotEmpty()) {
+                                    ActionChip("清空勾选", onClick = onClearEmptySelection)
+                                }
+                            }
 
-                    Spacer(Modifier.height(Space.sm))
+                            Spacer(Modifier.height(Space.sm))
+                        }
 
-                    if (result.emptyFolders.isEmpty()) {
-                        EmptyResultCard("太干净了，没有发现空文件夹")
-                    } else {
-                        Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                result.emptyFolders.forEachIndexed { idx, entry ->
+                        if (result.emptyFolders.isEmpty()) {
+                            item(key = "empty_none") {
+                                EmptyResultCard("太干净了，没有发现空文件夹")
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = result.emptyFolders,
+                                key = { _, entry -> entry.file.id },
+                            ) { idx, entry ->
+                                val isFirst = idx == 0
+                                val isLast = idx == result.emptyFolders.lastIndex
+                                val shape = RoundedCornerShape(
+                                    topStart = if (isFirst) Radius.lg else 0.dp,
+                                    topEnd = if (isFirst) Radius.lg else 0.dp,
+                                    bottomStart = if (isLast) Radius.lg else 0.dp,
+                                    bottomEnd = if (isLast) Radius.lg else 0.dp,
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = Space.md)
+                                        .clip(shape)
+                                        .background(MiuixTheme.colorScheme.surface),
+                                ) {
                                     EmptyFolderRow(
                                         entry = entry,
                                         selected = entry.file.id in selectedFolderIds,
                                         onToggle = { onToggleEmptyFolder(entry.file.id) },
                                     )
-                                    if (idx < result.emptyFolders.lastIndex) {
+                                    if (!isLast) {
                                         Box(
                                             Modifier
                                                 .fillMaxWidth()
@@ -660,8 +764,6 @@ internal fun StorageCleanupContent(
                         }
                     }
                 }
-
-                Spacer(Modifier.height(if (showBottomBar) 96.dp else Space.xxl))
             }
         }
 
@@ -684,7 +786,7 @@ internal fun StorageCleanupContent(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (selectedTab == 0) {
-                                "已选 ${selectedDupIds.size} 份 · 可释放 ${formatSize(selectedDupBytes)}"
+                                "已选 ${effectiveSelectedDupIds.size} 份 · 可释放 ${formatSize(selectedDupBytes)}"
                             } else {
                                 "已选 ${selectedFolderIds.size} 个（合并提交 ${effectiveTrashFolders.size} 个顶层目录）"
                             },
@@ -721,12 +823,12 @@ internal fun StorageCleanupContent(
         if (showConfirmTrash) {
             OverlayDialog(
                 show = true,
-                title = if (selectedTab == 0) "移入回收站（${selectedDupIds.size} 份文件）？" else "移入回收站（${selectedFolderIds.size} 个空文件夹）？",
+                title = if (selectedTab == 0) "移入回收站（${effectiveSelectedDupIds.size} 份文件）？" else "移入回收站（${selectedFolderIds.size} 个空文件夹）？",
                 onDismissRequest = onDismissTrash,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
                     val body = if (selectedTab == 0) {
-                        "将把已勾选的 ${selectedDupIds.size} 份重复文件（预计释放 ${formatSize(selectedDupBytes)}）移入回收站，可在回收站还原。" +
+                        "将把已勾选的 ${effectiveSelectedDupIds.size} 份重复文件（预计释放 ${formatSize(selectedDupBytes)}）移入回收站，可在回收站还原。" +
                             if (wipedGroupsCount > 0) "\n\n注意：当前有 $wipedGroupsCount 组重复文件被全部选中，确认后这些组将不保留副本。" else ""
                     } else {
                         "将把已勾选的空文件夹（自动合并为 ${effectiveTrashFolders.size} 个顶层空目录）移入回收站，可在回收站还原。"

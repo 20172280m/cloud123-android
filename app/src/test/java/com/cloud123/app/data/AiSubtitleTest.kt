@@ -106,7 +106,13 @@ class AiSubtitleTest {
         )
 
         assertTrue(AiSubtitleConfig("http://127.0.0.1:11434/v1", "", "qwen2.5:7b").isConfigured)
+        assertTrue(AiSubtitleConfig("http://[::1]:11434/v1", "", "qwen2.5:7b").isConfigured)
+        assertTrue(AiSubtitleConfig("http://192.168.31.10:8000/v1", "", "qwen2.5:7b").isConfigured)
+        assertTrue(AiSubtitleConfig("http://172.20.0.5:8000/v1", "", "qwen2.5:7b").isConfigured)
         assertFalse(AiSubtitleConfig("https://api.openai.com/v1", "", "gpt-4o-mini").isConfigured)
+        assertFalse(AiSubtitleConfig("https://api.evil.com/v1?ref=localhost", "", "demo").isConfigured)
+        assertFalse(AiSubtitleConfig("https://127.0.0.1.evil.com/v1", "", "demo").isConfigured)
+        assertFalse(AiSubtitleConfig("https://evil.com/192.168.1.1/v1", "", "demo").isConfigured)
         assertTrue(AiSubtitleConfig("https://api.openai.com/v1", "sk-test", "gpt-4o-mini").isConfigured)
     }
 
@@ -187,9 +193,12 @@ class AiSubtitleTest {
         Unit
     }
 
-    @Test fun cacheDecoderHandlesUtf8AndGb18030Fallback() {
+    @Test fun cacheDecoderHandlesUtf8Utf16BomAndGb18030Fallback() {
         val sample = "你好，字幕测试！"
         assertEquals(sample, AiSubtitleCache.decodeTextWithFallback(sample.toByteArray(Charsets.UTF_8)))
+        assertEquals(sample, AiSubtitleCache.decodeTextWithFallback(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + sample.toByteArray(Charsets.UTF_8)))
+        assertEquals(sample, AiSubtitleCache.decodeTextWithFallback(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + sample.toByteArray(Charsets.UTF_16LE)))
+        assertEquals(sample, AiSubtitleCache.decodeTextWithFallback(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + sample.toByteArray(Charsets.UTF_16BE)))
         assertEquals(sample, AiSubtitleCache.decodeTextWithFallback(sample.toByteArray(Charset.forName("GB18030"))))
     }
 }

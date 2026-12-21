@@ -75,6 +75,7 @@ internal fun classifyCommunityReplyResponse(
     message: String,
 ): ReplyOutcome = when {
     isCommunityLoginRedirect(httpStatus, location) -> ReplyOutcome.LOGIN_REQUIRED
+    httpStatus in 200..299 && businessCode == 0 -> ReplyOutcome.SUCCESS
     httpStatus in 200..299 && isCommunityLoginHtml(body) -> ReplyOutcome.LOGIN_REQUIRED
     else -> classifyReplyOutcome(httpStatus, businessCode, message)
 }

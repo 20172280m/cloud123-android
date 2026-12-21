@@ -119,5 +119,26 @@ class DlnaAndScaleTest {
         assertEquals(6_000_000L, pos.durationMs)
 
         assertEquals("Media format unsupported", DlnaCaster.parseSoapFault("<errorDescription>Media format unsupported</errorDescription>"))
+        assertEquals("PAUSED_PLAYBACK", DlnaCaster.parseTransportState("<CurrentTransportState>paused_playback</CurrentTransportState>"))
+        assertEquals("", DlnaCaster.parseTransportState("<OtherTag>PLAYING</OtherTag>"))
+    }
+
+    @Test
+    fun dlnaRejectsNonLanAndNonHttpUrls() {
+        assertTrue(DlnaCaster.isSafeLanUrl("http://192.168.1.50:49152/desc.xml"))
+        assertTrue(DlnaCaster.isSafeLanUrl("http://10.0.0.12:8080/ctrl"))
+        assertTrue(DlnaCaster.isSafeLanUrl("http://172.16.5.4/ctrl"))
+        assertTrue(DlnaCaster.isSafeLanUrl("https://169.254.10.20/ctrl"))
+        assertTrue(DlnaCaster.isSafeLanUrl("http://[fe80::1]:8080/ctrl"))
+        assertTrue(DlnaCaster.isSafeLanUrl("http://[fd12:3456:789a::1]/ctrl"))
+
+        assertTrue(!DlnaCaster.isSafeLanUrl("http://127.0.0.1:8080/ctrl"))
+        assertTrue(!DlnaCaster.isSafeLanUrl("http://[::1]:8080/ctrl"))
+        assertTrue(!DlnaCaster.isSafeLanUrl("http://[::ffff:127.0.0.1]:8080/ctrl"))
+        assertTrue(!DlnaCaster.isSafeLanUrl("http://8.8.8.8/ctrl"))
+        assertTrue(!DlnaCaster.isSafeLanUrl("http://localhost:8080/ctrl"))
+        assertTrue(!DlnaCaster.isSafeLanUrl("http://192.168.1.1.evil.com/ctrl"))
+        assertTrue(!DlnaCaster.isSafeLanUrl("file:///etc/passwd"))
+        assertTrue(!DlnaCaster.isSafeLanUrl("ftp://192.168.1.5/file"))
     }
 }

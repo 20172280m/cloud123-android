@@ -87,7 +87,6 @@ import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.data.SharedLinkRef
-import com.cloud123.app.data.parseSharedLink
 import com.cloud123.app.data.parseFastlinkInput
 import com.cloud123.app.data.community.CommunityDeadLinkApi
 import com.cloud123.app.data.community.CommunityDeadLinkContext
@@ -117,6 +116,7 @@ fun SharedLinkScreen(
     onClose: () -> Unit,
     initialLink: String? = null,
     onBeforeProviderSwitch: (CloudProvider) -> Unit = {},
+    onSwitchProviderWithLink: (CloudProvider, String) -> Unit = { _, _ -> },
 ) {
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -231,7 +231,13 @@ fun SharedLinkScreen(
             return
         }
         val currentHash = if (provider == CloudProvider.CLOUD123) runCatching { shareKeyHash(parsed.shareKey) }.getOrNull() else null
-        val transferContext = currentHash?.let(CommunityDeadLinkContext::consume)
+        val transferContext = if (currentHash != null) {
+            CommunityDeadLinkContext.consume(currentHash)
+        } else {
+            // Always clear any stale hand-off even when hash validation fails or provider differs.
+            CommunityDeadLinkContext.consume("")
+            null
+        }
         communityTid = transferContext?.tid
         communityReplacedLinkHashes = transferContext?.replacedLinkHashes.orEmpty()
         val version = ++requestVersion
@@ -284,6 +290,8 @@ fun SharedLinkScreen(
             lastProvider = activeProvider
             requestVersion++
             ref = null
+            communityTid = null
+            communityReplacedLinkHashes = emptySet()
             info = null
             files = emptyList()
             selected.clear()
@@ -310,8 +318,7 @@ fun SharedLinkScreen(
         input = link
         val detected = detectSharedLinkProvider(link)
         if (detected != null && detected != activeProvider && AppGraph.verifiedNamespace(detected) != null) {
-            com.cloud123.app.core.SharedLinkInbox.offer(link)
-            AppGraph.switchProvider(detected)
+            onSwitchProviderWithLink(detected, link)
         } else {
             openLink(link, activeProvider)
         }
@@ -629,15 +636,17 @@ fun SharedLinkScreen(
             onGuangyaFastInput = { guangyaFastInput = it },
             onShowToast = { toast = it },
             onSwitchMismatchProvider = { target ->
-                scope.launch {
-                    val savedText = input
-                    com.cloud123.app.core.SharedLinkInbox.offer(savedText)
-                    AppGraph.switchProvider(target)
-                }
+                onSwitchProviderWithLink(target, input)
             },
             onBeforeProviderSwitch = onBeforeProviderSwitch,
             onClose = onClose,
-            onRefresh = { ref?.let { load(it, crumbs.last().first) } },
+            onRefresh = {
+                if (searchMode && searchQuery.isNotBlank()) {
+                    enterSearch(searchQuery)
+                } else {
+                    ref?.let { load(it, crumbs.last().first) }
+                }
+            },
             onInput = {
                 input = it
                 if (mismatchProvider != null) mismatchProvider = null
@@ -1222,10 +1231,14 @@ internal fun SharedLinkContent(
                     Box(Modifier.weight(1f)) {
                         CloudSearch(searchQuery, onSearchQuery, "搜索分享内容", onSearch = onSearch)
                     }
-                    if (searchMode || searchQuery.isNotEmpty()) {
+                    if (searchMode) {
                         TextButton(text = "取消", onClick = onExitSearch)
                     } else {
-                        TextButton(text = "搜索", onClick = { onSearch(searchQuery) })
+                        TextButton(
+                            text = "搜索",
+                            onClick = { onSearch(searchQuery) },
+                            enabled = searchQuery.isNotBlank() && !loading,
+                        )
                     }
                 }
             }
@@ -1307,43 +1320,45 @@ internal fun SharedLinkContent(
                     )
                 }
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .background(MiuixTheme.colorScheme.surface)
-                    .padding(horizontal = Space.md, vertical = Space.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    text = if (selected.isEmpty()) "全选" else "已选 ${selected.size} 项",
-                    onClick = onSelectAll,
-                    colors = ButtonDefaults.textButtonColors(
-                        color = Color.Transparent,
-                        textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        disabledColor = Color.Transparent,
-                    ),
-                    insideMargin = PaddingValues(6.dp),
-                    minWidth = 0.dp,
-                    minHeight = 34.dp,
-                )
-                Spacer(Modifier.weight(1f))
-                Button(
-                    onClick = onGenerateFastlink,
-                    enabled = !generating && !saving && (selected.isNotEmpty() || (!searchMode && files.isNotEmpty())),
-                    colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.secondaryContainer),
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            if (!pwdRequired && !loading && error.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .background(MiuixTheme.colorScheme.surface)
+                        .padding(horizontal = Space.md, vertical = Space.sm),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(if (generating) "生成中…" else "生成秒传", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onSurface)
-                }
-                Spacer(Modifier.width(Space.sm))
-                Button(
-                    onClick = onSave,
-                    enabled = !saving && !saveOutcomeUnknown && selected.isNotEmpty(),
-                    colors = ButtonDefaults.buttonColorsPrimary(),
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(if (saving) "正在转存…" else "转存", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onPrimary)
+                    TextButton(
+                        text = if (selected.isEmpty()) "全选" else "已选 ${selected.size} 项",
+                        onClick = onSelectAll,
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color.Transparent,
+                            textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            disabledColor = Color.Transparent,
+                        ),
+                        insideMargin = PaddingValues(6.dp),
+                        minWidth = 0.dp,
+                        minHeight = 34.dp,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = onGenerateFastlink,
+                        enabled = !generating && !saving && (selected.isNotEmpty() || (!searchMode && files.isNotEmpty())),
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.secondaryContainer),
+                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(if (generating) "生成中…" else "生成秒传", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onSurface)
+                    }
+                    Spacer(Modifier.width(Space.sm))
+                    Button(
+                        onClick = onSave,
+                        enabled = !saving && !saveOutcomeUnknown && selected.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColorsPrimary(),
+                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(if (saving) "正在转存…" else "转存", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onPrimary)
+                    }
                 }
             }
         }

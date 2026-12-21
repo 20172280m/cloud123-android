@@ -355,30 +355,51 @@ class GuangyaFastTransferBackend(
         if (file.size == 0L) return GuangyaHashes.EMPTY_SHA1_HEX_UPPER
         val url = files.directDownloadUrls(file).firstOrNull()
             ?: throw IOException("无法获取光鸭文件直链")
-        return withContext(Dispatchers.IO) {
-            GuangyaHashes.computeCidFromRanges(file.size) { start, endInclusive ->
-                fetchRangeBytes(url, start, endInclusive)
+        val ranges = GuangyaHashes.cidRangesFor(file.size)
+        if (ranges.isEmpty()) return GuangyaHashes.EMPTY_SHA1_HEX_UPPER
+        val digest = java.security.MessageDigest.getInstance("SHA-1")
+        for (range in ranges) {
+            val expectedLen = (range.last - range.first + 1).toInt()
+            val bytes = fetchRangeBytes(url, range.first, range.last)
+            require(bytes.size == expectedLen) {
+                "Range ${range.first}-${range.last} 返回字节数不匹配：期望 $expectedLen，实际 ${bytes.size}"
             }
+            digest.update(bytes)
         }
+        return digest.digest().joinToString("") { "%02X".format(it) }
     }
 
-    private fun fetchRangeBytes(url: String, start: Long, endInclusive: Long): ByteArray {
+    private suspend fun fetchRangeBytes(url: String, start: Long, endInclusive: Long): ByteArray {
+        val expected = (endInclusive - start + 1).toInt()
+        require(start >= 0L && expected > 0) { "Range 范围无效" }
         val request = Request.Builder()
             .url(url)
             .header("Range", "bytes=$start-$endInclusive")
             .get()
             .build()
-        Http.client.newCall(request).execute().use { response ->
+        return CancellableHttp.use(Http.client.newCall(request)) { response, job ->
             if (!response.isSuccessful) throw IOException("直链请求失败（HTTP ${response.code}）")
-            val bodyBytes = response.body?.bytes() ?: throw IOException("响应内容为空")
-            val expected = (endInclusive - start + 1).toInt()
-            if (response.code == 200 && bodyBytes.size > expected && start == 0L) {
-                return bodyBytes.copyOfRange(0, expected)
+            if (start > 0L && response.code == 200) {
+                throw IOException("服务端不支持 Range 请求（返回 HTTP 200）")
             }
-            if (bodyBytes.size != expected) {
-                throw IOException("Range 字节数不一致：期望 $expected，实际 ${bodyBytes.size}")
+            val stream = response.body?.byteStream() ?: throw IOException("响应内容为空")
+            stream.use { input ->
+                val out = ByteArray(expected)
+                var offset = 0
+                while (offset < expected) {
+                    job.ensureActive()
+                    val n = input.read(out, offset, expected - offset)
+                    if (n < 0) break
+                    offset += n
+                }
+                if (offset != expected) {
+                    throw IOException("Range 字节数不一致：期望 $expected，实际 $offset")
+                }
+                if (response.code == 206 && input.read() >= 0) {
+                    throw IOException("Range 响应长度超出预期")
+                }
+                out
             }
-            return bodyBytes
         }
     }
 
@@ -737,13 +758,15 @@ class GuangyaFastTransferBackend(
             return FastlinkImportItemResult(fastEntry, FastlinkImportStatus.MISS, missReason)
         } finally {
             if (!committed && taskId.isNotBlank()) {
-                runCatching {
-                    http.apiPost(
-                        "/nd.bizuserres.s/v1/file/delete_upload_task",
-                        buildJsonObject {
-                            put("taskIds", buildJsonArray { add(JsonPrimitive(taskId)) })
-                        },
-                    )
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching {
+                        http.apiPost(
+                            "/nd.bizuserres.s/v1/file/delete_upload_task",
+                            buildJsonObject {
+                                put("taskIds", buildJsonArray { add(JsonPrimitive(taskId)) })
+                            },
+                        )
+                    }
                 }
             }
         }

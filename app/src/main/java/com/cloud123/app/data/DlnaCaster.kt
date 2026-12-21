@@ -3,6 +3,7 @@ package com.cloud123.app.data
 import android.content.Context
 import android.net.wifi.WifiManager
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.CancellableHttp
 import com.cloud123.app.core.Http
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -14,8 +15,11 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
+import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URI
@@ -48,11 +52,16 @@ object DlnaCaster {
     private const val MEDIA_RENDERER_DEVICE = "urn:schemas-upnp-org:device:MediaRenderer:1"
     private val SOAP_MEDIA_TYPE = "text/xml; charset=\"utf-8\"".toMediaType()
 
+    private const val MAX_RESPONSE_BYTES = 1 * 1024 * 1024
+    private val IPV4_LITERAL_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+
     private val dlnaHttp by lazy {
         Http.client.newBuilder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .writeTimeout(4, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -91,9 +100,7 @@ object DlnaCaster {
                             socket.receive(packet)
                             val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
                             parseSsdpLocation(text)?.let { loc ->
-                                if (loc.startsWith("http://", ignoreCase = true) ||
-                                    loc.startsWith("https://", ignoreCase = true)
-                                ) {
+                                if (isSafeLanUrl(loc)) {
                                     locations += loc
                                 }
                             }
@@ -128,13 +135,14 @@ object DlnaCaster {
             }
         }
 
-    private fun fetchDeviceDescription(location: String): DlnaDevice? {
+    private suspend fun fetchDeviceDescription(location: String): DlnaDevice? {
+        if (!isSafeLanUrl(location)) return null
         val req = Request.Builder().url(location).get().build()
-        dlnaHttp.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return null
-            val xml = res.body?.string().orEmpty()
-            if (xml.isBlank()) return null
-            return parseDeviceDescription(xml, location)
+        return CancellableHttp.use(dlnaHttp.newCall(req)) { res, _ ->
+            if (!res.isSuccessful) return@use null
+            val xml = readBoundedText(res.body)
+            if (xml.isBlank()) return@use null
+            parseDeviceDescription(xml, location)
         }
     }
 
@@ -173,23 +181,85 @@ object DlnaCaster {
         return parsePositionInfo(xml)
     }
 
-    private suspend fun sendSoap(device: DlnaDevice, action: String, bodyXml: String): String =
-        withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url(device.controlUrl)
-                .header("SOAPACTION", "\"$AV_TRANSPORT_SERVICE#$action\"")
-                .header("Content-Type", "text/xml; charset=\"utf-8\"")
-                .post(bodyXml.toRequestBody(SOAP_MEDIA_TYPE))
-                .build()
-            dlnaHttp.newCall(req).execute().use { res ->
-                val text = res.body?.string().orEmpty()
-                if (!res.isSuccessful) {
-                    val fault = parseSoapFault(text)
-                    throw ApiException(fault ?: "投屏设备响应异常（HTTP ${res.code}）", res.code)
+    suspend fun getTransportInfo(device: DlnaDevice): String {
+        val xml = sendSoap(device, "GetTransportInfo", buildSimpleSoap("GetTransportInfo"))
+        return parseTransportState(xml)
+    }
+
+    private suspend fun sendSoap(device: DlnaDevice, action: String, bodyXml: String): String {
+        if (!isSafeLanUrl(device.controlUrl)) {
+            throw ApiException("无效的投屏设备控制地址")
+        }
+        val req = Request.Builder()
+            .url(device.controlUrl)
+            .header("SOAPACTION", "\"$AV_TRANSPORT_SERVICE#$action\"")
+            .header("Content-Type", "text/xml; charset=\"utf-8\"")
+            .post(bodyXml.toRequestBody(SOAP_MEDIA_TYPE))
+            .build()
+        return CancellableHttp.use(dlnaHttp.newCall(req)) { res, _ ->
+            val text = readBoundedText(res.body)
+            if (!res.isSuccessful) {
+                val fault = parseSoapFault(text)
+                throw ApiException(fault ?: "投屏设备响应异常（HTTP ${res.code}）", res.code)
+            }
+            text
+        }
+    }
+
+    private fun readBoundedText(body: ResponseBody?, maxBytes: Int = MAX_RESPONSE_BYTES): String {
+        val stream = body?.byteStream() ?: return ""
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        stream.use {
+            while (true) {
+                val read = it.read(buf)
+                if (read <= 0) break
+                if (out.size() + read > maxBytes) {
+                    throw ApiException("投屏设备响应过大，已拒绝读取")
                 }
-                text
+                out.write(buf, 0, read)
             }
         }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    internal fun isSafeLanUrl(rawUrl: String): Boolean {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val rawHost = uri.host?.trim()?.trim('[', ']')?.substringBefore('%') ?: return false
+        if (rawHost.isEmpty()) return false
+        val ipv4Match = IPV4_LITERAL_REGEX.matchEntire(rawHost)
+        if (ipv4Match != null) {
+            val octets = (1..4).map { ipv4Match.groupValues[it].toIntOrNull() ?: return false }
+            return isLanIpv4(octets[0], octets[1], octets[2], octets[3])
+        }
+        if (':' !in rawHost) return false
+        val addr = runCatching { InetAddress.getByName(rawHost) }.getOrNull() as? Inet6Address ?: return false
+        if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) return false
+        val bytes = addr.address
+        if (bytes.size == 16 &&
+            (0 until 10).all { bytes[it].toInt() == 0 } &&
+            bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
+        ) {
+            return isLanIpv4(
+                bytes[12].toInt() and 0xFF,
+                bytes[13].toInt() and 0xFF,
+                bytes[14].toInt() and 0xFF,
+                bytes[15].toInt() and 0xFF,
+            )
+        }
+        val isUla = (bytes[0].toInt() and 0xFE) == 0xFC
+        return addr.isLinkLocalAddress || addr.isSiteLocalAddress || isUla
+    }
+
+    private fun isLanIpv4(a: Int, b: Int, c: Int, d: Int): Boolean {
+        if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+        return a == 10 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 169 && b == 254)
+    }
 
     internal fun buildMSearchRequest(searchTarget: String): String =
         "M-SEARCH * HTTP/1.1\r\n" +
@@ -220,6 +290,7 @@ object DlnaCaster {
         } catch (_: Exception) {
             return null
         }
+        if (!isSafeLanUrl(resolvedControl)) return null
 
         val name = extractTag(xml, "friendlyName")?.trim().orEmpty().ifBlank { "未知投屏设备" }
         val manufacturer = extractTag(xml, "manufacturer")?.trim().orEmpty()
@@ -271,6 +342,9 @@ object DlnaCaster {
         val dur = parseDlnaTime(extractTag(xml, "TrackDuration").orEmpty())
         return DlnaPositionInfo(positionMs = rel, durationMs = dur)
     }
+
+    internal fun parseTransportState(xml: String): String =
+        extractTag(xml, "CurrentTransportState")?.trim()?.uppercase(Locale.ROOT).orEmpty()
 
     internal fun parseSoapFault(xml: String): String? =
         extractTag(xml, "errorDescription")?.trim()?.takeIf { it.isNotEmpty() }

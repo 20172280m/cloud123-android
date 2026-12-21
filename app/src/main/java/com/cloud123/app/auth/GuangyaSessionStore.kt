@@ -113,8 +113,8 @@ class GuangyaSessionStore(private val context: Context) : GuangyaSessionPersiste
             prefs[expiresKey] = credentials.accessExpiresAt
             prefs[uuidKey] = credentials.loginUuid.ifBlank { UUID.randomUUID().toString() }
             if (credentials.deviceId.isNotBlank()) prefs[deviceIdKey] = credentials.deviceId
-            if (credentials.cachedUserId.isNotBlank()) prefs[userIdKey] = credentials.cachedUserId
-            if (credentials.cachedPhone.isNotBlank()) prefs[phoneKey] = credentials.cachedPhone
+            if (credentials.cachedUserId.isNotBlank()) prefs[userIdKey] = credentials.cachedUserId else prefs.remove(userIdKey)
+            if (credentials.cachedPhone.isNotBlank()) prefs[phoneKey] = credentials.cachedPhone else prefs.remove(phoneKey)
         }
         check(revokedPrefs.edit().remove(revokedKey).commit()) { "无法更新光鸭本机登录状态" }
     }

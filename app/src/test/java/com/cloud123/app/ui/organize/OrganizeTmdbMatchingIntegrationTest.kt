@@ -142,4 +142,39 @@ class OrganizeTmdbMatchingIntegrationTest {
         assertEquals("2022", found?.year)
         assertTrue(found?.autoSelectable == true)
     }
+
+    @Test
+    fun englishSearchFallsBackWithoutYearWhenYearMismatches() = runBlocking {
+        val lookup = object : OrganizeTmdbLookup {
+            val calls = mutableListOf<Triple<String, String?, String>>()
+            override suspend fun search(
+                query: String,
+                year: String?,
+                mediaType: String,
+                language: String,
+            ): List<TmdbApi.Match> {
+                calls += Triple(query, year, language)
+                return if (language == "en-US" && year == null) {
+                    listOf(match(99, "Kokuho", "movie", "2025"))
+                } else {
+                    emptyList()
+                }
+            }
+
+            override suspend fun details(id: Int, mediaType: String): TmdbApi.Details =
+                details(id, "Kokuho", mediaType, "2025")
+        }
+
+        val found = matchTmdb(
+            apiKey = "test",
+            query = "Kokuho",
+            year = "2024",
+            expectedType = "movie",
+            lookup = lookup,
+        )
+
+        assertTrue(lookup.calls.any { it.third == "en-US" && it.second == "2024" })
+        assertTrue(lookup.calls.any { it.third == "en-US" && it.second == null })
+        assertEquals(99, found?.id)
+    }
 }

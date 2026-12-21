@@ -99,6 +99,13 @@ class OnlineSubtitleServiceTest {
                     "videoname": "Fallback Video Name",
                     "subtype": "srt",
                     "lang": { "desc": "简体" }
+                  },
+                  {
+                    "id": "12345",
+                    "native_name": "Duplicate Entry",
+                    "videoname": "Fallback Video Name",
+                    "subtype": "srt",
+                    "lang": { "desc": "简体" }
                   }
                 ]
               }
@@ -303,6 +310,16 @@ class OnlineSubtitleServiceTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun extractFormatUsesExtensionAndWordBoundaries() {
+        assertEquals("ass", OnlineSubtitleService.extractFormat("ASS/SRT"))
+        assertEquals("srt", OnlineSubtitleService.extractFormat("Glass.2019.srt"))
+        assertEquals("vtt", OnlineSubtitleService.extractFormat("Movie (VTT)"))
+        assertEquals(null, OnlineSubtitleService.extractFormat("Glass"))
+        assertEquals(null, OnlineSubtitleService.extractFormat("Classic.2010.mkv"))
+        assertEquals(null, OnlineSubtitleService.extractFormat("Message.from.Mars"))
     }
 
     private fun buildZip(entries: Map<String, String>): ByteArray {

@@ -129,6 +129,9 @@ class PlayerUi {
         subtitleTracks = emptyList()
         cues = emptyList()
         bandwidth = 0L
+        videoTrackCount = 0
+        audioTrackCount = 0
+        subtitleTrackCount = 0
     }
 }
 
@@ -492,6 +495,13 @@ internal fun decoderDisplayLabel(decoderName: String, hwdec: Boolean): String {
         else -> "FFmpeg 软解"
     }
 }
+
+internal fun audioDecoderDisplayLabel(decoderName: String, ffmpegPrefer: Boolean): String =
+    if (decoderName.isBlank()) {
+        if (ffmpegPrefer) "FFmpeg 软解" else "系统解码"
+    } else {
+        decoderDisplayLabel(decoderName, hwdec = !ffmpegPrefer)
+    }
 
 internal enum class VideoResizeKind { FIT, ZOOM, FILL }
 

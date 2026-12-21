@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   PRIMARY KEY (ip_hash, scope, minute_bucket)
 );
 
+CREATE INDEX IF NOT EXISTS idx_rate_limits_bucket ON rate_limits(minute_bucket);
+
 CREATE TABLE IF NOT EXISTS alive_confirmations (
   tid TEXT NOT NULL CHECK(length(tid) BETWEEN 1 AND 20),
   link_hash TEXT NOT NULL CHECK(length(link_hash) = 16),

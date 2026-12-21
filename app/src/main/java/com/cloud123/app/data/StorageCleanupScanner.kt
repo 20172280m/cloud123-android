@@ -68,6 +68,7 @@ data class BatchTrashResult(
     val trashedCount: Int,
     val failedCount: Int,
     val errorMessage: String = "",
+    val trashedIds: Set<String> = emptySet(),
 )
 
 data class SingleFileDuplicateResult(
@@ -272,11 +273,13 @@ object StorageCleanupScanner {
             }
             .sortedWith(compareByDescending<DuplicateGroup> { it.reclaimableBytes }.thenByDescending { it.sizeBytes })
 
-        // 2. 自底向上判定空文件夹（含只包含空子目录的嵌套空目录）
+        // 2. 自底向上判定空文件夹（含只包含空子目录的嵌套空目录），memoize 避免 DAG 重复发射
         val emptyList = mutableListOf<EmptyFolderEntry>()
+        val emptyCache = HashMap<String, Boolean>()
         val evalStack = HashSet<String>()
 
         fun evaluateEmpty(folderId: String, path: String, depth: Int): Boolean {
+            emptyCache[folderId]?.let { return it }
             if (folderId in incompleteFolderIds) return false
             val meta = folderMeta[folderId]
             if (meta?.isSystem == true) return false
@@ -304,6 +307,7 @@ object StorageCleanupScanner {
                         hasEmptySubfolders = hasSubfolder,
                     )
                 }
+                emptyCache[folderId] = isEmpty
                 isEmpty
             } finally {
                 evalStack.remove(folderId)
@@ -409,11 +413,13 @@ object StorageCleanupScanner {
         var trashed = 0
         var failed = 0
         var lastError = ""
+        val trashedIds = LinkedHashSet<String>()
         for (chunk in unique.chunked(batchSize.coerceIn(1, 100))) {
             currentCoroutineContext().ensureActive()
             try {
                 backend.trash(chunk)
                 trashed += chunk.size
+                trashedIds.addAll(chunk)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (err: Exception) {
@@ -421,7 +427,7 @@ object StorageCleanupScanner {
                 lastError = err.message ?: "移入回收站失败"
             }
         }
-        BatchTrashResult(trashedCount = trashed, failedCount = failed, errorMessage = lastError)
+        BatchTrashResult(trashedCount = trashed, failedCount = failed, errorMessage = lastError, trashedIds = trashedIds)
     }
 
     /** 为单文件快速查重构造全局检索关键词（完整去后缀名 + 精简核心词，兼顾改名副本）。 */

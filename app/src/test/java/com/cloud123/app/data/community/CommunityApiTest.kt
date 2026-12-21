@@ -186,4 +186,19 @@ class CommunityApiTest {
         assertEquals("https://123panfx.com/?search-hello%20world-1.htm", communitySearchUrl("123panfx.com", "hello world"))
         assertFalse(communitySearchUrl("pan1.me", "hello world").contains("+"))
     }
+
+    @Test fun guangyaLinksInForumPostAreIgnoredInsteadOfRewrittenTo123() {
+        val html = """
+            <h1>光鸭资源</h1>
+            <div class="message" isfirst="1">下载：<a href="https://guangyapan.com/s/GyOnly123?code=1111">点此</a></div>
+        """.trimIndent()
+        val thread = parseCommunityThreadHtml(html, "99", "https://pan1.me")
+        assertNull(thread.shareLink)
+    }
+
+    @Test fun wwwSubdomainBelongsToSelectedCommunityDomainOnly() {
+        assertTrue(shouldAttachCommunityCredentials("pan1.me", "www.pan1.me"))
+        assertFalse(shouldAttachCommunityCredentials("pan1.me", "www.123panfx.com"))
+        assertFalse(shouldAttachCommunityCredentials("pan1.me", "evil.pan1.me"))
+    }
 }

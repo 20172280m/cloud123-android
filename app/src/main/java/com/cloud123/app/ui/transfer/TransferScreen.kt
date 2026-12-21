@@ -479,6 +479,7 @@ private fun TransferCard(
                     else -> status
                 }
                 Text(details, fontSize = FontSize.caption, lineHeight = 17.sp,
+                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
                     color = when {
                         failed -> colors.error
                         speed > 0 -> colors.primary

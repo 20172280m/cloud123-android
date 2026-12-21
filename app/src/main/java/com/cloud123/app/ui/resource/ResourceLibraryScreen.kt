@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -113,6 +114,7 @@ fun ResourceLibraryScreen(
 
     var searching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
+    var searchRequestId by remember { mutableIntStateOf(0) }
     var page by remember { mutableIntStateOf(1) }
     var hasNext by remember { mutableStateOf(false) }
     var searchedOnce by remember { mutableStateOf(false) }
@@ -140,9 +142,11 @@ fun ResourceLibraryScreen(
         warningText = ""
         toast = ""
         val safePage = targetPage.coerceAtLeast(1)
-        searchJob = scope.launch {
+        val requestId = ++searchRequestId
+        val currentJob = scope.launch {
             try {
                 val res = ResourceSearchService.search(sourceOverride, trimmed, safePage)
+                if (requestId != searchRequestId) return@launch
                 items = res.items
                 page = res.page
                 hasNext = res.hasNext
@@ -151,14 +155,18 @@ fun ResourceLibraryScreen(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (err: Exception) {
+                if (requestId != searchRequestId) return@launch
                 items = emptyList()
                 hasNext = false
                 pageUrl = ResourceSearchService.buildBrowserPageUrl(sourceOverride, trimmed, safePage)
                 errorText = err.message ?: "搜索失败"
             } finally {
-                searching = false
+                if (requestId == searchRequestId) {
+                    searching = false
+                }
             }
         }
+        searchJob = currentJob
     }
 
     if (showSourceSettings) {
@@ -627,6 +635,12 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                 }
             },
         ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
             PreferenceGroup("内置站点（可点击修改镜像域名）") {
                 sources.filter { it.builtIn }.forEach { src ->
                     Column(
@@ -710,6 +724,8 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                 lineHeight = 16.sp,
                 modifier = Modifier.padding(horizontal = Space.md),
             )
+            Spacer(Modifier.height(Space.md))
+            }
         }
     }
 
@@ -717,6 +733,9 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
     if (editing != null) {
         var url by remember(editing.id) { mutableStateOf(if (editing.builtIn) editing.baseUrl else editing.searchUrlTemplate.ifBlank { editing.baseUrl }) }
         var enabled by remember(editing.id) { mutableStateOf(editing.enabled) }
+        val trimmedUrl = url.trim()
+        val isValidHttpUrl = trimmedUrl.startsWith("http://", ignoreCase = true) ||
+            trimmedUrl.startsWith("https://", ignoreCase = true)
         OverlayDialog(
             show = true,
             title = "编辑站源：${editing.name}",
@@ -730,7 +749,7 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        if (editing.builtIn) "站点域名（镜像地址）" else "搜索 URL 模板（含 {q}）",
+                        if (editing.builtIn) "站点域名（镜像地址）" else "搜索 URL 模板（含 {q} 或 {query}）",
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = 12.sp,
                     )
@@ -742,19 +761,36 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (!isValidHttpUrl && trimmedUrl.isNotEmpty()) {
+                        Text(
+                            "地址必须以 http:// 或 https:// 开头",
+                            color = MiuixTheme.colorScheme.error,
+                            fontSize = 11.sp,
+                        )
+                    }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                     TextButton("取消", onClick = { editingSource = null }, colors = ButtonDefaults.textButtonColors(), modifier = Modifier.weight(1f))
                     TextButton(
                         "保存",
+                        enabled = isValidHttpUrl,
                         onClick = {
                             if (editing.builtIn) {
-                                ResourceSourcePrefs.updateBuiltIn(editing.id, url, enabled)
+                                ResourceSourcePrefs.updateBuiltIn(editing.id, trimmedUrl, enabled)
                             } else {
+                                val hasPlaceholder = "{q}" in trimmedUrl || "{query}" in trimmedUrl
+                                val parsedBase = runCatching {
+                                    val u = Uri.parse(trimmedUrl)
+                                    if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) {
+                                        "${u.scheme}://${u.host}"
+                                    } else {
+                                        trimmedUrl.substringBefore('?').trimEnd('/')
+                                    }
+                                }.getOrDefault(trimmedUrl.substringBefore('?').trimEnd('/'))
                                 ResourceSourcePrefs.saveCustomSource(
                                     editing.copy(
-                                        baseUrl = url.trim().substringBefore('?').trimEnd('/'),
-                                        searchUrlTemplate = if ("{q}" in url) url.trim() else "",
+                                        baseUrl = parsedBase,
+                                        searchUrlTemplate = if (hasPlaceholder) trimmedUrl else "",
                                         enabled = enabled,
                                     ),
                                 )
@@ -812,7 +848,10 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                     TextButton("取消", onClick = { addingCustom = false }, colors = ButtonDefaults.textButtonColors(), modifier = Modifier.weight(1f))
                     TextButton(
                         "添加",
-                        enabled = name.isNotBlank() && template.trim().startsWith("http", ignoreCase = true),
+                        enabled = name.isNotBlank() && (
+                            template.trim().startsWith("http://", ignoreCase = true) ||
+                                template.trim().startsWith("https://", ignoreCase = true)
+                            ),
                         onClick = {
                             val cleanTpl = template.trim()
                             val cleanBase = runCatching {

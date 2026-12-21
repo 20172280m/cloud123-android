@@ -21,27 +21,44 @@ import kotlinx.serialization.json.put
 class GuangyaShareBackend(private val http: GuangyaHttpClient) : CloudShareBackend {
 
     override suspend fun list(cursor: String, keyword: String, limit: Int): SharePage {
-        val pageIndex = cursor.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val startPageIndex = cursor.toIntOrNull()?.coerceAtLeast(0) ?: 0
         val pageSize = limit.coerceIn(1, 100)
-        val resp = http.apiPost(
-            "/nd.bizuserres.s/v1/get_share_list",
-            buildJsonObject {
-                put("page", pageIndex)
-                put("pageSize", pageSize)
-                put("orderType", 1)
-                put("sortType", 1)
-            },
-        )
-        val rows = GuangyaMappers.extractRows(resp)
-        val records = rows.mapNotNull { GuangyaMappers.toShareRecord(it) }.let { list ->
-            val q = keyword.trim()
-            if (q.isEmpty()) list else list.filter { it.shareName.contains(q, ignoreCase = true) }
+        val q = keyword.trim()
+        val collected = mutableListOf<ShareRecord>()
+        var pageIndex = startPageIndex
+        var hasMore = false
+        val maxPagesPerCall = if (q.isEmpty()) 1 else 200
+
+        repeat(maxPagesPerCall) {
+            currentCoroutineContext().ensureActive()
+            val resp = http.apiPost(
+                "/nd.bizuserres.s/v1/get_share_list",
+                buildJsonObject {
+                    put("page", pageIndex)
+                    put("pageSize", pageSize)
+                    put("orderType", 1)
+                    put("sortType", 1)
+                },
+            )
+            val rows = GuangyaMappers.extractRows(resp)
+            val batch = rows.mapNotNull { GuangyaMappers.toShareRecord(it) }.let { list ->
+                if (q.isEmpty()) list else list.filter { it.shareName.contains(q, ignoreCase = true) }
+            }
+            collected += batch
+            val total = JsonDeep.findLong(resp, listOf("total", "totalCount"))
+            hasMore = rows.isNotEmpty() && rows.size >= pageSize && (total == null || (pageIndex + 1L) * pageSize < total)
+            pageIndex += 1
+            if (q.isEmpty() || !hasMore || collected.size >= pageSize) {
+                return SharePage(
+                    records = collected,
+                    nextCursor = if (hasMore) pageIndex.toString() else "",
+                    hasMore = hasMore,
+                )
+            }
         }
-        val total = JsonDeep.findLong(resp, listOf("total", "totalCount"))
-        val hasMore = rows.size >= pageSize && (total == null || (pageIndex + 1L) * pageSize < total)
         return SharePage(
-            records = records,
-            nextCursor = if (hasMore) (pageIndex + 1).toString() else "",
+            records = collected,
+            nextCursor = if (hasMore) pageIndex.toString() else "",
             hasMore = hasMore,
         )
     }
@@ -119,7 +136,8 @@ class GuangyaShareBackend(private val http: GuangyaHttpClient) : CloudShareBacke
         var cursor = "0"
         var complete = true
         val seen = mutableSetOf<String>()
-        while (true) {
+        val seenCursors = mutableSetOf<String>()
+        while (seenCursors.add(cursor)) {
             currentCoroutineContext().ensureActive()
             val page = try {
                 list(cursor = cursor, keyword = keyword, limit = 100)
@@ -129,14 +147,12 @@ class GuangyaShareBackend(private val http: GuangyaHttpClient) : CloudShareBacke
                 complete = false
                 break
             }
-            var added = 0
             for (r in page.records) {
                 if (seen.add(r.shareId)) {
                     all += r
-                    added++
                 }
             }
-            if (!page.hasMore || page.nextCursor.isBlank() || added == 0) break
+            if (!page.hasMore || page.nextCursor.isBlank() || page.nextCursor in seenCursors) break
             cursor = page.nextCursor
         }
         return SharesFetchResult(records = all, complete = complete)

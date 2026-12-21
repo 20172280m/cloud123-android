@@ -250,4 +250,57 @@ class StorageCleanupScannerTest {
         assertEquals(listOf("c4"), result.suspectedMatches.map { it.file.id })
         assertEquals("Archive/Poirot.S09E03.2003.mkv", result.suspectedMatches[0].path)
     }
+
+    @Test
+    fun memoizesDagEmptyFoldersAndTracksPartialTrashedIds() = runBlocking {
+        val sharedLeaf = file("leaf", "SharedLeaf", "p1", isFolder = true)
+        val p1 = file("p1", "Parent1", "0", isFolder = true)
+        val p2 = file("p2", "Parent2", "0", isFolder = true)
+
+        val result = StorageCleanupScanner.analyzeTree(
+            rootId = "0",
+            rootName = "根目录",
+            childrenByParent = mapOf(
+                "0" to listOf(p1, p2),
+                "p1" to listOf(sharedLeaf),
+                "p2" to listOf(sharedLeaf),
+                "leaf" to emptyList(),
+            ),
+            folderMeta = mapOf("p1" to p1, "p2" to p2, "leaf" to sharedLeaf),
+            incompleteFolderIds = emptySet(),
+        )
+        assertEquals(1, result.emptyFolders.count { it.file.id == "leaf" })
+        assertEquals(setOf("leaf", "p1", "p2"), result.emptyFolders.map { it.file.id }.toSet())
+
+        val calls = mutableListOf<List<String>>()
+        val backend = object : CloudFileBackend {
+            override suspend fun trash(fileIds: List<String>) {
+                calls += fileIds
+                if (calls.size == 2) throw IllegalStateException("batch 2 failed")
+            }
+            override suspend fun livePhotoLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun list(parentId: String, page: Int, sortKey: SortKey, ascending: Boolean, filter: FileTypeFilter?, keyword: String): FilePage = throw UnsupportedOperationException()
+            override suspend fun listAll(parentId: String, maxPages: Int, maxEntries: Int): List<PanFile> = emptyList()
+            override suspend fun browseFolders(parentId: String, page: Int): FolderBrowser.Page = throw UnsupportedOperationException()
+            override suspend fun mkdir(parentId: String, name: String) = throw UnsupportedOperationException()
+            override suspend fun copyBatch(files: List<PanFile>, targetParentId: String) = throw UnsupportedOperationException()
+            override suspend fun rename(fileId: String, name: String) = throw UnsupportedOperationException()
+            override suspend fun move(fileIds: List<String>, targetParentId: String) = throw UnsupportedOperationException()
+            override suspend fun trashList(page: Int): FilePage = throw UnsupportedOperationException()
+            override suspend fun restore(fileIds: List<String>) = throw UnsupportedOperationException()
+            override suspend fun deleteForever(fileIds: List<String>, vCode: String) = throw UnsupportedOperationException()
+            override suspend fun clearTrash(vCode: String) = throw UnsupportedOperationException()
+            override suspend fun info(fileId: String): PanFile? = null
+            override suspend fun filesByIds(fileIds: List<String>): List<PanFile> = emptyList()
+            override suspend fun enableDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun disableDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun shortDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun folderStats(fileId: String): FolderStats = throw UnsupportedOperationException()
+            override suspend fun directDownloadUrls(file: PanFile): List<String> = emptyList()
+        }
+        val partial = StorageCleanupScanner.trashInBatches(backend, listOf("1", "2", "3", "4"), batchSize = 2)
+        assertEquals(2, partial.trashedCount)
+        assertEquals(2, partial.failedCount)
+        assertEquals(setOf("1", "2"), partial.trashedIds)
+    }
 }

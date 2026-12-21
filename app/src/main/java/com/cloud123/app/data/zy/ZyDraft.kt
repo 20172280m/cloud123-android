@@ -1,12 +1,13 @@
 package com.cloud123.app.data.zy
 
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.FileCategory
 import com.cloud123.app.core.fileCategoryOf
 import com.cloud123.app.data.MediaMeta
 import com.cloud123.app.data.MediaMetaRepository
 import com.cloud123.app.data.ShareApi
-import com.cloud123.app.data.parseSharedLink
+import com.cloud123.app.data.parseSharedLinkForProvider
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.SortKey
 import kotlinx.coroutines.*
@@ -130,7 +131,7 @@ internal data class ZyDraft(
     }
 
     fun fields(link: String, code: String, movie: JSONObject, probe: JSONObject, id: String): List<Pair<String, String>> = buildList {
-        val ref = requireNotNull(parseSharedLink(link)) { "请填写有效的 123 云盘分享链接" }
+        val ref = requireNotNull(parseSharedLinkForProvider(link, CloudProvider.CLOUD123)) { "请填写有效的 123 云盘分享链接" }
         add("url" to ShareApi.shareUrl(ref.shareKey, ""))
         add("code" to code.trim().ifBlank { ref.sharePwd })
         add("edit_post_id" to probe.optLong("post_id").takeIf { it > 0 }?.toString().orEmpty())

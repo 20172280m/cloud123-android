@@ -2,8 +2,9 @@ package com.cloud123.app.data.community
 
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.core.CancellableHttp
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.Http
-import com.cloud123.app.data.parseSharedLink
+import com.cloud123.app.data.parseSharedLinkForProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -11,8 +12,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -46,12 +47,19 @@ data class CommunityCredentials(val sid: String, val token: String) {
     override fun toString(): String = "CommunityCredentials(sid=<redacted>, token=<redacted>)"
 }
 
+internal fun communitySiteDomainForHost(host: String): String? {
+    val normalized = host.lowercase(Locale.ROOT)
+    return CommunitySite.domains.firstOrNull { normalized == it || normalized == "www.$it" }
+}
+
 /**
- * Session cookies belong to the selected domain only: they are kept across
- * same-host redirects and dropped when a redirect crosses to the mirror host.
+ * Session cookies belong to the selected domain (and its www subdomain) only:
+ * they are kept across same-site redirects and dropped when crossing to the mirror host.
  */
-internal fun shouldAttachCommunityCredentials(domain: String, host: String): Boolean =
-    host.equals(domain, ignoreCase = true)
+internal fun shouldAttachCommunityCredentials(domain: String, host: String): Boolean {
+    val targetDomain = communitySiteDomainForHost(host) ?: return false
+    return targetDomain.equals(domain, ignoreCase = true)
+}
 
 internal fun isAllowedCommunityWebViewUrl(url: String?): Boolean {
     val parsed = url?.toHttpUrlOrNull() ?: return false
@@ -118,14 +126,14 @@ internal fun communityRedirectPolicy(currentUrl: HttpUrl, target: HttpUrl?): Com
     if (target == null || currentUrl.scheme != "https" || target.scheme != "https") {
         return CommunityRedirectPolicy.DISALLOWED
     }
-    val currentHost = currentUrl.host.lowercase(Locale.ROOT)
-    val targetHost = target.host.lowercase(Locale.ROOT)
-    if (currentHost !in CommunitySite.domains || targetHost !in CommunitySite.domains ||
+    val currentDomain = communitySiteDomainForHost(currentUrl.host)
+    val targetDomain = communitySiteDomainForHost(target.host)
+    if (currentDomain == null || targetDomain == null ||
         target.username.isNotEmpty() || target.password.isNotEmpty()
     ) {
         return CommunityRedirectPolicy.DISALLOWED
     }
-    if (currentHost != targetHost) return CommunityRedirectPolicy.CROSS_MIRROR
+    if (currentDomain != targetDomain) return CommunityRedirectPolicy.CROSS_MIRROR
     return if (currentUrl.port == target.port) CommunityRedirectPolicy.SAME_HOST else CommunityRedirectPolicy.DISALLOWED
 }
 
@@ -188,14 +196,15 @@ private fun findMetric(row: org.jsoup.nodes.Element, labels: List<String>, selec
     return null
 }
 
-internal fun parseCommunityThreadHtml(html: String, tid: String): CommunityThread {
-    val document = Jsoup.parse(html)
+internal fun parseCommunityThreadHtml(html: String, tid: String, baseUri: String = ""): CommunityThread {
+    val document = Jsoup.parse(html, baseUri)
     val title = document.selectFirst("h1")?.text()?.trim().orEmpty()
     val message = document.selectFirst("div.message[isfirst=1]")
         ?: throw ApiException("帖子正文未找到")
     val body = message.text().trim()
     val shareAnchors = message.select("a[href]").filter { anchor ->
-        parseSharedLink(anchor.attr("abs:href")) != null || parseSharedLink(anchor.attr("href")) != null
+        parseSharedLinkForProvider(anchor.attr("abs:href"), CloudProvider.CLOUD123) != null ||
+            parseSharedLinkForProvider(anchor.attr("href"), CloudProvider.CLOUD123) != null
     }
     val visible = if (shareAnchors.isNotEmpty()) {
         val anchorPositions = mutableListOf<Pair<Int, Int>>()
@@ -233,14 +242,14 @@ internal fun parseCommunityThreadHtml(html: String, tid: String): CommunityThrea
 private fun extractCommunityShare(text: String): String? {
     val url = Regex("https?://[^\\s<>\"']+", RegexOption.IGNORE_CASE)
         .findAll(text)
-        .firstOrNull { parseSharedLink(it.value) != null }
+        .firstOrNull { parseSharedLinkForProvider(it.value, CloudProvider.CLOUD123) != null }
     val context = url?.let {
         text.substring(
             (it.range.first - 100).coerceAtLeast(0),
             (it.range.last + 1 + 100).coerceAtMost(text.length),
         )
     } ?: text
-    val parsed = parseSharedLink(context) ?: return null
+    val parsed = parseSharedLinkForProvider(context, CloudProvider.CLOUD123) ?: return null
     val canonicalUrl = "https://www.123pan.com/s/${parsed.shareKey}"
     return if (parsed.sharePwd.isEmpty()) canonicalUrl else "$canonicalUrl?pwd=${parsed.sharePwd}"
 }
@@ -271,14 +280,13 @@ object CommunityApi {
         require(keyword.isNotBlank()) { "请输入搜索关键词" }
         val url = communitySearchUrl(domain, keyword)
         val html = requestHtml(url, domain, credentials)
-        if (html.contains("无结果")) return emptyList()
         return parseCommunitySearchHtml(html).take(50)
     }
 
     suspend fun thread(domain: String, tid: String, credentials: CommunityCredentials? = null): CommunityThread {
         require(tid.matches(Regex("[0-9]{1,20}"))) { "帖子 ID 无效" }
         val html = requestHtml("${CommunitySite.baseUrl(domain)}/?thread-$tid.htm", domain, credentials)
-        return parseCommunityThreadHtml(html, tid)
+        return parseCommunityThreadHtml(html, tid, CommunitySite.baseUrl(domain))
     }
 
     suspend fun isLoggedIn(domain: String, credentials: CommunityCredentials): Boolean {
@@ -320,14 +328,19 @@ object CommunityApi {
             .post(form)
         try {
             return withContext(Dispatchers.IO) {
-                delay(Random.nextLong(1_500L, 3_501L))
-                val cooldown = CommunitySessionStore.reserveThreadCreate()
+                val reservation = CommunitySessionStore.reserveThreadCreateWithRollback()
                     ?: throw CommunityThreadCreateException("发帖节流记录保存失败，已取消请求")
-                if (cooldown > 0L) {
+                if (reservation.waitMillis > 0L) {
                     throw CommunityThreadCreateException(
-                        "发帖间隔限制，请在 ${(cooldown + 999L) / 1000L} 秒后重试",
+                        "发帖间隔限制，请在 ${(reservation.waitMillis + 999L) / 1000L} 秒后重试",
                         CommunityThreadCreateOutcome.REJECTED,
                     )
+                }
+                try {
+                    delay(Random.nextLong(1_500L, 3_501L))
+                } catch (cancel: CancellationException) {
+                    CommunitySessionStore.rollbackThreadCreate(reservation.reservedAt, reservation.previousAt)
+                    throw cancel
                 }
                 CancellableHttp.use(writeClient.newCall(builder.build())) { res, job ->
                     val location = res.header("Location")
@@ -336,17 +349,23 @@ object CommunityApi {
                             .toString(Charsets.UTF_8)
                     }.orEmpty()
                     val obj = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull()
-                    val code = obj?.get("code")?.jsonPrimitive?.content?.toIntOrNull()
-                    val message = obj?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val code = (obj?.get("code") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                    val message = (obj?.get("message") as? JsonPrimitive)?.contentOrNull.orEmpty()
                     when (classifyCommunityThreadCreateResponse(res.code, location, code, message, body, domain)) {
                         CommunityThreadCreateOutcome.SUCCESS -> message.ifBlank { "发帖成功" }
-                        CommunityThreadCreateOutcome.AUTH_REQUIRED -> throw CommunityAuthException(
-                            message.ifBlank { "社区登录已失效，请重新登录" },
-                        )
-                        CommunityThreadCreateOutcome.REJECTED -> throw CommunityThreadCreateException(
-                            message.ifBlank { "社区发帖失败（HTTP ${res.code}${code?.let { ", $it" }.orEmpty()}）" },
-                            CommunityThreadCreateOutcome.REJECTED,
-                        )
+                        CommunityThreadCreateOutcome.AUTH_REQUIRED -> {
+                            CommunitySessionStore.rollbackThreadCreate(reservation.reservedAt, reservation.previousAt)
+                            throw CommunityAuthException(
+                                message.ifBlank { "社区登录已失效，请重新登录" },
+                            )
+                        }
+                        CommunityThreadCreateOutcome.REJECTED -> {
+                            CommunitySessionStore.rollbackThreadCreate(reservation.reservedAt, reservation.previousAt)
+                            throw CommunityThreadCreateException(
+                                message.ifBlank { "社区发帖失败（HTTP ${res.code}${code?.let { ", $it" }.orEmpty()}）" },
+                                CommunityThreadCreateOutcome.REJECTED,
+                            )
+                        }
                         CommunityThreadCreateOutcome.UNCONFIRMED -> throw CommunityThreadCreateException(
                             "发帖结果无法确认，请检查社区是否已发布；为避免重复发帖，未自动重试",
                         )
@@ -419,8 +438,8 @@ object CommunityApi {
                     com.cloud123.app.data.BoundedInput.read(input, 1024 * 1024) { job.ensureActive() }.toString(Charsets.UTF_8)
                 }.orEmpty()
                 val obj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
-                val code = obj?.get("code")?.jsonPrimitive?.content?.toIntOrNull()
-                val messageText = obj?.get("message")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val code = (obj?.get("code") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                val messageText = (obj?.get("message") as? JsonPrimitive)?.contentOrNull.orEmpty()
                 when (classifyCommunityReplyResponse(res.code, redirectLocation, text, code, messageText)) {
                     ReplyOutcome.SUCCESS -> Unit
                     ReplyOutcome.LOGIN_REQUIRED -> throw CommunityLoginRequiredException(messageText.ifBlank { "社区登录已失效，请重新登录" })
@@ -451,6 +470,9 @@ object CommunityApi {
         }
         if (reservation == -2L) {
             throw CommunityReplyException("已达到滚动 24 小时内自动回复上限（20 次）；请稍后再试")
+        }
+        if (reservation == -3L) {
+            throw CommunityReplyException("自动回复历史记录已达上限（10000 帖），已取消自动回复")
         }
         if (reservation > 0L) throw CommunityReplyException("社区回复间隔限制，请在 ${((reservation + 999) / 1000)} 秒后重试")
         onProgress("回复解锁中")
@@ -493,7 +515,6 @@ object CommunityApi {
         credentials: CommunityCredentials?,
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         var currentUrl = url
-        val requestedHost = url.toHttpUrl().host.lowercase(Locale.ROOT)
         val currentCredentials = credentials
         for (redirectCount in 0..MAX_COMMUNITY_REDIRECTS) {
             val result: Any = CancellableHttp.use(
@@ -529,11 +550,11 @@ object CommunityApi {
                     }.orEmpty()
                     val finalUrl = response.request.url
                     if (finalUrl.scheme != "https" ||
-                        finalUrl.host.lowercase(Locale.ROOT) !in CommunitySite.domains
+                        communitySiteDomainForHost(finalUrl.host) == null
                     ) {
                         throw ApiException("社区请求最终域名不在白名单内，已拦截")
                     }
-                    if (finalUrl.host.lowercase(Locale.ROOT) != requestedHost) {
+                    if (!shouldAttachCommunityCredentials(domain, finalUrl.host)) {
                         throw CommunityMirrorRedirectException()
                     }
                     if (finalUrl.toString().contains("user-login.htm", ignoreCase = true) ||

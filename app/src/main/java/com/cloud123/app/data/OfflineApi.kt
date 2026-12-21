@@ -291,7 +291,7 @@ class OfflineApi(private val app: OpenApiClient, private val web: OpenApiClient)
                 total != null -> when {
                     total == 0L -> false
                     tasks.size.toLong() >= total -> false
-                    else -> page.toLong() * maxOf(pageSize, tasks.size) < total
+                    else -> page.toLong() * tasks.size < total
                 }
                 else -> tasks.size >= pageSize
             }

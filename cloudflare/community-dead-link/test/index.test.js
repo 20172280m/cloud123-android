@@ -343,3 +343,16 @@ test('rejects requests without Cloudflare client IP metadata', async () => {
   }), env);
   assert.equal(response.status, 400);
 });
+
+test('throttles expired-row cleanup on repeated requests against the same DB', async () => {
+  const env = makeEnv();
+  const first = await worker.fetch(request('/v1/status', { tids: ['123'] }), env);
+  assert.equal(first.status, 200);
+  const deletesAfterFirst = env.DB.statements.filter((sql) => sql.startsWith('DELETE FROM')).length;
+  assert.equal(deletesAfterFirst, 3);
+
+  const second = await worker.fetch(request('/v1/status', { tids: ['123'] }), env);
+  assert.equal(second.status, 200);
+  const deletesAfterSecond = env.DB.statements.filter((sql) => sql.startsWith('DELETE FROM')).length;
+  assert.equal(deletesAfterSecond, 3);
+});

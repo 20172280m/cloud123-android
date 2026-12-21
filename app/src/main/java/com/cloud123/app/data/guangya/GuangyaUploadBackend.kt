@@ -136,6 +136,12 @@ class GuangyaUploadBackend(private val http: GuangyaHttpClient) {
                 allowedCodes = setOf(145, 146, 155, 163),
             )
             val code = GuangyaHttpClient.parseBusinessCode(info["code"])
+            if (code in setOf(145, 146, 155, 163)) {
+                throw ApiException(
+                    JsonDeep.findString(info, listOf("msg", "message")) ?: "光鸭云端校验未通过（$code）",
+                    code ?: 0,
+                )
+            }
             val fileId = JsonDeep.findString(info, listOf("fileId", "file_id", "resId"))
             if (code == null || code == 0 || code == 200) {
                 if (!fileId.isNullOrBlank() || attempt >= 1) return info
@@ -229,20 +235,22 @@ class GuangyaUploadBackend(private val http: GuangyaHttpClient) {
             }
         } catch (error: Throwable) {
             aborted = true
-            runCatching {
-                ossRequest(
-                    method = "DELETE",
-                    scheme = scheme,
-                    virtualHost = virtualHost,
-                    bucket = bucket,
-                    objectKey = objectKey,
-                    subresource = "uploadId=$uploadId",
-                    contentType = "",
-                    body = ByteArray(0),
-                    ak = ak,
-                    sk = sk,
-                    stsToken = stsToken,
-                )
+            withContext(kotlinx.coroutines.NonCancellable) {
+                runCatching {
+                    ossRequest(
+                        method = "DELETE",
+                        scheme = scheme,
+                        virtualHost = virtualHost,
+                        bucket = bucket,
+                        objectKey = objectKey,
+                        subresource = "uploadId=$uploadId",
+                        contentType = "",
+                        body = ByteArray(0),
+                        ak = ak,
+                        sk = sk,
+                        stsToken = stsToken,
+                    )
+                }
             }
             if (error is CancellationException) throw error
             throw error

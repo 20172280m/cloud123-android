@@ -110,11 +110,21 @@ object OfflineTaskActions {
         tasks: List<OfflineTask>,
         listFolder: suspend (parentId: String, keyword: String) -> List<PanFile>,
         fileInfo: (suspend (fileId: String) -> PanFile?)? = null,
+    ): OfflineFileResolution = resolveFilesWithPage(
+        tasks = tasks,
+        listFolderPage = { parentId, keyword -> listFolder(parentId, keyword) to false },
+        fileInfo = fileInfo,
+    )
+
+    private suspend fun resolveFilesWithPage(
+        tasks: List<OfflineTask>,
+        listFolderPage: suspend (parentId: String, keyword: String) -> Pair<List<PanFile>, Boolean>,
+        fileInfo: (suspend (fileId: String) -> PanFile?)? = null,
     ): OfflineFileResolution {
         val resolved = linkedMapOf<String, String>()
         val unresolved = mutableListOf<OfflineTask>()
         val ambiguous = mutableListOf<OfflineTask>()
-        val queryCache = mutableMapOf<Pair<String, String>, List<PanFile>>()
+        val queryCache = mutableMapOf<Pair<String, String>, Pair<List<PanFile>, Boolean>>()
 
         for (task in tasks.distinctBy { it.id }) {
             val explicitId = task.fileId.trim().takeIf { it.isNotEmpty() && it != "0" }
@@ -125,16 +135,14 @@ object OfflineTaskActions {
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (_: Exception) {
-                        null
+                        // Never fall back to name+size deletion when explicit fileInfo lookup fails.
+                        unresolved += task
+                        continue
                     }
-                    if (existing != null && existing.trashedAt == 0L) {
+                    if (existing != null && !existing.trashed && existing.trashedAt == 0L) {
                         resolved[task.id] = existing.id
-                    } else if (existing == null) {
-                        // Fall through to folder search only if task looks complete with a real name.
-                        if (!tryFallbackMatch(task, listFolder, queryCache, resolved, unresolved, ambiguous)) {
-                            // already recorded
-                        }
                     } else {
+                        // Missing or already trashed explicit fileId must not fall back to a different file.
                         unresolved += task
                     }
                 } else {
@@ -143,7 +151,7 @@ object OfflineTaskActions {
                 continue
             }
 
-            tryFallbackMatch(task, listFolder, queryCache, resolved, unresolved, ambiguous)
+            tryFallbackMatch(task, listFolderPage, queryCache, resolved, unresolved, ambiguous)
         }
 
         return OfflineFileResolution(resolved, unresolved, ambiguous)
@@ -151,8 +159,8 @@ object OfflineTaskActions {
 
     private suspend fun tryFallbackMatch(
         task: OfflineTask,
-        listFolder: suspend (parentId: String, keyword: String) -> List<PanFile>,
-        queryCache: MutableMap<Pair<String, String>, List<PanFile>>,
+        listFolderPage: suspend (parentId: String, keyword: String) -> Pair<List<PanFile>, Boolean>,
+        queryCache: MutableMap<Pair<String, String>, Pair<List<PanFile>, Boolean>>,
         resolved: MutableMap<String, String>,
         unresolved: MutableList<OfflineTask>,
         ambiguous: MutableList<OfflineTask>,
@@ -169,8 +177,8 @@ object OfflineTaskActions {
         }
         val searchParent = task.parentFileId.ifBlank { "0" }
         val key = searchParent to cleanName
-        val candidates = queryCache[key] ?: try {
-            listFolder(searchParent, cleanName).also { queryCache[key] = it }
+        val (candidates, pageHasMore) = queryCache[key] ?: try {
+            listFolderPage(searchParent, cleanName).also { queryCache[key] = it }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
@@ -178,15 +186,35 @@ object OfflineTaskActions {
             return false
         }
         val exact = candidates.filter { file ->
-            file.trashedAt == 0L &&
+            val sizeMatches = if (task.size <= 0L) {
+                true
+            } else if (file.isFolder) {
+                file.folderSize != null && file.folderSize == task.size
+            } else {
+                file.size == task.size
+            }
+            !file.trashed &&
+                file.trashedAt == 0L &&
                 file.name == cleanName &&
                 (task.parentFileId.isBlank() || file.parentId == task.parentFileId) &&
-                (file.isFolder || task.size <= 0L || file.size == task.size)
+                sizeMatches
         }
         return when (exact.size) {
             1 -> {
-                resolved[task.id] = exact.first().id
-                true
+                if (pageHasMore) {
+                    ambiguous += task
+                    false
+                } else {
+                    val single = exact.first()
+                    if (task.parentFileId.isBlank() && single.parentId.isNotBlank() && single.parentId != "0") {
+                        // Avoid cross-drive deletion when the task has no explicit save directory.
+                        unresolved += task
+                        false
+                    } else {
+                        resolved[task.id] = single.id
+                        true
+                    }
+                }
             }
             0 -> {
                 unresolved += task
@@ -211,10 +239,11 @@ object OfflineTaskActions {
         }
         val allRecords = distinct.all { it.success }
         val resolution = if (deleteFiles) {
-            resolveFiles(
+            resolveFilesWithPage(
                 tasks = distinct,
-                listFolder = { parentId, keyword ->
-                    files.list(parentId = parentId, page = 1, keyword = keyword).files
+                listFolderPage = { parentId, keyword ->
+                    val page = files.list(parentId = parentId, page = 1, keyword = keyword)
+                    page.files to page.hasMore
                 },
                 fileInfo = files::info,
             )
@@ -236,16 +265,28 @@ object OfflineTaskActions {
 
         val matchedFileIds = resolution?.fileIdsByTaskId?.values?.distinct().orEmpty()
         var trashedCount = 0
+        var failedCount = 0
+        var lastError = ""
         if (deleteFiles && matchedFileIds.isNotEmpty()) {
-            try {
-                files.trash(matchedFileIds)
-                trashedCount = matchedFileIds.size
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                throw ApiException(
-                    "已删除 ${distinct.size} 条任务，但将对应云盘文件移入回收站失败：${error.message ?: "请稍后手动清理"}",
-                )
+            for (chunk in matchedFileIds.chunked(TRASH_BATCH_SIZE)) {
+                try {
+                    files.trash(chunk)
+                    trashedCount += chunk.size
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    failedCount += chunk.size
+                    lastError = error.message?.takeIf { it.isNotBlank() } ?: lastError
+                }
+            }
+            if (failedCount > 0) {
+                val reason = lastError.ifBlank { "请稍后手动清理" }
+                val message = if (trashedCount > 0) {
+                    "已删除 ${distinct.size} 条任务，已移入回收站 $trashedCount 个文件，另有 $failedCount 个失败：$reason"
+                } else {
+                    "已删除 ${distinct.size} 条任务，但将对应云盘文件移入回收站失败（$failedCount 个）：$reason"
+                }
+                throw ApiException(message)
             }
         }
 
@@ -258,6 +299,8 @@ object OfflineTaskActions {
             isRecordSection = allRecords,
         )
     }
+
+    private const val TRASH_BATCH_SIZE = 50
 
     suspend fun moveTaskFiles(
         tasks: List<OfflineTask>,
@@ -276,10 +319,11 @@ object OfflineTaskActions {
                 targetName = targetName,
             )
         }
-        val resolution = resolveFiles(
+        val resolution = resolveFilesWithPage(
             tasks = completed,
-            listFolder = { parentId, keyword ->
-                files.list(parentId = parentId, page = 1, keyword = keyword).files
+            listFolderPage = { parentId, keyword ->
+                val page = files.list(parentId = parentId, page = 1, keyword = keyword)
+                page.files to page.hasMore
             },
             fileInfo = files::info,
         )

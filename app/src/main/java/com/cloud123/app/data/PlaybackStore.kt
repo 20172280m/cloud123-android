@@ -90,7 +90,14 @@ internal fun decodePlaybackHistory(raw: String?): PlaybackHistoryDecode {
                 )
             }
         }
-        PlaybackHistoryDecode(rows)
+        val byEtag = linkedMapOf<String, PlaybackRecord>()
+        for (row in rows) {
+            val prev = byEtag[row.etag]
+            if (prev == null || row.updatedAt >= prev.updatedAt) {
+                byEtag[row.etag] = row
+            }
+        }
+        PlaybackHistoryDecode(byEtag.values.toList())
     } catch (_: Exception) {
         PlaybackHistoryDecode(emptyList(), corruptRaw = raw)
     }
@@ -104,10 +111,13 @@ class PlaybackStore(context: Context) {
     private val prefs = AccountStorage.preferences(context.applicationContext, "cloud123_playback")
     private val _revision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = _revision
-    private var readFailed = false
+    private var lastReadFailed = false
     private var corruptRaw: String? = null
     var storageError: String = ""
         private set
+
+    private val isBlockedByReadError: Boolean
+        get() = lastReadFailed || corruptRaw != null
 
     @Synchronized
     fun load(etag: String): PlaybackRecord {
@@ -125,7 +135,7 @@ class PlaybackStore(context: Context) {
     fun save(record: PlaybackRecord): Boolean {
         if (record.etag.isEmpty()) return true
         val rows = readAll()
-        if (readFailed) return false
+        if (isBlockedByReadError) return false
         val next = rows.filterNot { it.etag == record.etag }.toMutableList()
         next += record.copy(updatedAt = System.currentTimeMillis())
         return writeAll(next.sortedByDescending { it.updatedAt }.take(MAX_ENTRIES))
@@ -134,14 +144,14 @@ class PlaybackStore(context: Context) {
     @Synchronized
     fun remove(etag: String): Boolean {
         val rows = readAll()
-        if (readFailed) return false
+        if (isBlockedByReadError) return false
         return writeAll(rows.filterNot { it.etag == etag })
     }
 
     @Synchronized
     fun clear(): Boolean {
         readAll()
-        if (readFailed) return false
+        if (isBlockedByReadError) return false
         val previous = try { prefs.getString(KEY, null) } catch (error: Exception) {
             storageError = "无法读取播放记录，未清除：${error.message}"
             return false
@@ -164,14 +174,14 @@ class PlaybackStore(context: Context) {
     /** Called only after the UI has exposed the preserved raw JSON and received explicit confirmation. */
     @Synchronized
     fun clearCorruptHistory(): Boolean {
-        if (!readFailed || corruptRaw == null) return false
+        if (corruptRaw == null) return false
         val removed = try { prefs.edit().remove(KEY).commit() } catch (_: Exception) { false }
         if (!removed) {
             val restored = restoreRaw(corruptRaw)
             storageError = "清除损坏记录失败，原数据仍保留" + if (restored) "" else "；旧数据回写也未确认，请保留备份"
             return false
         }
-        readFailed = false
+        lastReadFailed = false
         corruptRaw = null
         storageError = ""
         _revision.value = _revision.value + 1L
@@ -179,23 +189,26 @@ class PlaybackStore(context: Context) {
     }
 
     private fun readAll(): List<PlaybackRecord> {
-        if (readFailed) return emptyList()
+        val hadTransientReadError = lastReadFailed
+        lastReadFailed = false
+        if (corruptRaw != null) return emptyList()
         val raw = try { prefs.getString(KEY, null) } catch (error: Exception) {
-            readFailed = true
+            lastReadFailed = true
             storageError = "无法读取播放记录，禁止覆盖原数据：${error.message}"
             return emptyList()
         }
         val decoded = decodePlaybackHistory(raw)
         if (!decoded.writable) {
-            readFailed = true
             corruptRaw = decoded.corruptRaw
             storageError = "播放记录 JSON 损坏；原始数据已保留。请先复制原始 JSON，或确认清除后重建。"
+            return emptyList()
         }
+        if (hadTransientReadError) storageError = ""
         return decoded.records
     }
 
     private fun writeAll(rows: List<PlaybackRecord>): Boolean {
-        if (readFailed) return false
+        if (isBlockedByReadError) return false
         val array = JSONArray()
         rows.forEach { row ->
             array.put(

@@ -641,6 +641,16 @@ internal fun SubtitleCornerOverlay(
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
                         )
                     }
+                } else if (ui.subtitleTracks.isEmpty() && ui.subtitleTrackCount > 0) {
+                    item {
+                        Text(
+                            "检测到 ${ui.subtitleTrackCount} 条字幕轨，但当前设备或解码器暂不支持显示，可尝试导入本地字幕或在线搜索。",
+                            color = PopoverTextSecondary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                        )
+                    }
                 } else {
                     items(ui.subtitleTracks.size) { index ->
                         val track = ui.subtitleTracks[index]
@@ -1186,7 +1196,7 @@ private fun SettingsHubCornerOverlay(
             }
             item { PopoverHairlineDivider() }
             item {
-                DarkCornerActionItem("画面缩放", settings.fillMode.label, showChevron = true) {
+                DarkCornerActionItem("画面缩放", currentScalePresetLabel(settings.fillMode, settings.aspectRatio), showChevron = true) {
                     onOpenMenu(PlayerMenu.SCALE)
                 }
             }
@@ -1816,7 +1826,7 @@ internal fun MediaInfoDrawerOverlay(
                         if (ui.audioSampleRate > 0) {
                             DrawerKeyValueRow("采样率", "${ui.audioSampleRate} Hz")
                         }
-                        DrawerKeyValueRow("解码方式", decoderDisplayLabel(ui.audioDecoderName, !settings.ffmpegAudioPrefer))
+                        DrawerKeyValueRow("解码方式", audioDecoderDisplayLabel(ui.audioDecoderName, settings.ffmpegAudioPrefer))
                         DrawerKeyValueRow("轨道 / 网速", "${ui.audioTrackCount} 音轨 · ${ui.subtitleTrackCount} 字幕")
                         if (ui.bandwidth > 0) {
                             DrawerKeyValueRow("实时网速", com.cloud123.app.core.formatSpeed(ui.bandwidth))

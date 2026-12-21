@@ -118,9 +118,9 @@ class GuangyaOfflineBackend(private val http: GuangyaHttpClient) : CloudOfflineB
     override suspend fun removeByStatus(statuses: List<Int>) {
         if (statuses.isEmpty()) return
         val targetSet = statuses.toSet()
-        val ids = listAll().filter { it.status in targetSet }.map { it.id }
-        if (ids.isNotEmpty()) {
-            remove(ids)
+        val ids = normalizeIds(listAll().filter { it.status in targetSet }.map { it.id })
+        for (chunk in ids.chunked(50)) {
+            remove(chunk)
         }
     }
 
@@ -144,7 +144,15 @@ class GuangyaOfflineBackend(private val http: GuangyaHttpClient) : CloudOfflineB
         internal fun normalizeIds(ids: List<String>): List<String> =
             ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
-        internal fun extractCursor(resp: JsonObject): String =
-            JsonDeep.findString(resp, listOf("cursor", "nextCursor", "next_cursor")).orEmpty().trim()
+        internal fun extractCursor(resp: JsonObject): String {
+            val keys = listOf("cursor", "nextCursor", "next_cursor")
+            val dataObj = resp["data"] as? JsonObject
+            val candidate = keys.firstNotNullOfOrNull { key ->
+                (dataObj?.get(key) as? JsonPrimitive)?.content?.trim()?.ifEmpty { null }
+            } ?: keys.firstNotNullOfOrNull { key ->
+                (resp[key] as? JsonPrimitive)?.content?.trim()?.ifEmpty { null }
+            }
+            return candidate.orEmpty()
+        }
     }
 }

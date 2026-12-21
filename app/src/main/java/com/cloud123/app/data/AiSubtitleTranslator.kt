@@ -16,6 +16,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -41,6 +42,7 @@ data class AiTranslationOptions(
  * 规则清洗与提示词双重约束「去除语气词」与「去除听障词（SDH）」。
  */
 object AiSubtitleTranslator {
+    private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val versionedPathRegex = Regex("/v\\d+(?:[a-z0-9._-]*)?$", RegexOption.IGNORE_CASE)
 
@@ -224,7 +226,15 @@ object AiSubtitleTranslator {
 
             override fun onResponse(call: Call, response: Response) {
                 response.use { res ->
-                    val text = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
+                    val text = try {
+                        readBoundedText(res)
+                    } catch (err: Exception) {
+                        if (cont.isActive) {
+                            val apiErr = err as? ApiException ?: ApiException("读取 AI 响应失败：${err.message ?: "网络异常"}")
+                            cont.resumeWithException(apiErr)
+                        }
+                        return
+                    }
                     if (!cont.isActive) return
                     if (!res.isSuccessful) {
                         val serverMsg = runCatching {
@@ -244,5 +254,22 @@ object AiSubtitleTranslator {
                 }
             }
         })
+    }
+
+    private fun readBoundedText(response: Response): String {
+        val stream = response.body?.byteStream() ?: return ""
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        stream.use {
+            while (true) {
+                val read = it.read(buf)
+                if (read <= 0) break
+                if (out.size() + read > MAX_RESPONSE_BYTES) {
+                    throw ApiException("AI 接口响应超过 4MB 上限")
+                }
+                out.write(buf, 0, read)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 }

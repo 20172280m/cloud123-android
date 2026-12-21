@@ -88,16 +88,16 @@ private val communityQualityTags = mapOf(
 
 private val communitySourceTags = mapOf(
     CommunityMediaType.TV to mapOf(
-        "hdtv" to 221, "hdrip" to 221, "bluray" to 218, "remux" to 218, "webdl" to 220,
-        "webrip" to 220, "bdrip" to 219, "nlurayncode" to 219, "default" to 221,
+        "hdtv" to 221, "hdrip" to 221, "bdrip" to 219, "blurayencode" to 219, "remux" to 218, "bluray" to 218,
+        "webdl" to 220, "webrip" to 220, "default" to 221,
     ),
     CommunityMediaType.MOVIE to mapOf(
-        "hdtv" to 258, "hdrip" to 258, "bluray" to 257, "remux" to 257, "webdl" to 259,
-        "webrip" to 259, "bdrip" to 258, "nlurayncode" to 258, "default" to 258,
+        "hdtv" to 258, "hdrip" to 258, "bdrip" to 258, "blurayencode" to 258, "remux" to 257, "bluray" to 257,
+        "webdl" to 259, "webrip" to 259, "default" to 258,
     ),
     CommunityMediaType.ANIME to mapOf(
-        "hdtv" to 221, "hdrip" to 221, "bluray" to 218, "remux" to 218, "webdl" to 220,
-        "webrip" to 220, "bdrip" to 219, "nlurayncode" to 219, "default" to 221,
+        "hdtv" to 221, "hdrip" to 221, "bdrip" to 219, "blurayencode" to 219, "remux" to 218, "bluray" to 218,
+        "webdl" to 220, "webrip" to 220, "default" to 221,
     ),
 )
 
@@ -197,7 +197,7 @@ private fun communityStatusTag(status: String, mediaType: CommunityMediaType): I
 }
 
 internal fun communityHdrLabel(videoInfo: CommunityVideoInfo): String {
-    val values = listOf(videoInfo.filename, videoInfo.videoProfile, videoInfo.videoCodec)
+    val values = listOf(videoInfo.filename, videoInfo.videoProfile, videoInfo.videoCodec, videoInfo.resolution)
         .joinToString(" ").lowercase(java.util.Locale.ROOT)
     return when {
         "dolby vision" in values || "dolbyvision" in values || "杜比视界" in values ||
@@ -205,6 +205,7 @@ internal fun communityHdrLabel(videoInfo: CommunityVideoInfo): String {
         "hdr10+" in values -> "HDR10+"
         "hdr10" in values -> "HDR10"
         "hlg" in values -> "HLG"
+        Regex("(?<![a-z0-9])hdr(?![a-z0-9])").containsMatchIn(values) -> "HDR"
         else -> ""
     }
 }
@@ -352,17 +353,14 @@ internal fun classifyCommunityThreadCreateResponse(
     val target = redirectLocation?.let { location ->
         runCatching { java.net.URI(CommunitySite.baseUrl(domain)).resolve(location) }.getOrNull()
     }
-    val isMirrorRedirect = target?.host?.let { host ->
-        CommunitySite.domains.any { it.equals(host, ignoreCase = true) } && !host.equals(domain, ignoreCase = true)
-    } == true
+    val targetDomain = target?.host?.let(::communitySiteDomainForHost)
+    val isMirrorRedirect = targetDomain != null && !targetDomain.equals(domain, ignoreCase = true)
     val isSameHostLoginRedirect = target != null && isCommunityLoginRedirect(httpStatus, redirectLocation) &&
-        target.scheme.equals("https", ignoreCase = true) && target.host.equals(domain, ignoreCase = true) &&
-        (target.port == -1 || target.port == 443)
-    val authMessage = listOf("请先登录", "未登录", "登录后", "登陆后", "login required", "sign in")
-        .any(normalized::contains)
-    if (httpStatus == 401 || httpStatus == 403 || isSameHostLoginRedirect ||
-        (!isMirrorRedirect && (isCommunityLoginHtml(body) || authMessage))
-    ) return CommunityThreadCreateOutcome.AUTH_REQUIRED
+        target.scheme.equals("https", ignoreCase = true) && targetDomain != null &&
+        targetDomain.equals(domain, ignoreCase = true) && (target.port == -1 || target.port == 443)
+    if (httpStatus == 401 || httpStatus == 403 || isSameHostLoginRedirect) {
+        return CommunityThreadCreateOutcome.AUTH_REQUIRED
+    }
     if (httpStatus !in 200..299) {
         return if (httpStatus in 400..499 && httpStatus != 408) {
             CommunityThreadCreateOutcome.REJECTED
@@ -370,10 +368,17 @@ internal fun classifyCommunityThreadCreateResponse(
             CommunityThreadCreateOutcome.UNCONFIRMED
         }
     }
+    // A successful business code takes precedence over free-form message or login markup checks.
+    if (businessCode == 0) return CommunityThreadCreateOutcome.SUCCESS
+    val authMessage = listOf("请先登录", "未登录", "登录后", "登陆后", "login required", "sign in")
+        .any(normalized::contains)
+    if (!isMirrorRedirect && (isCommunityLoginHtml(body) || authMessage)) {
+        return CommunityThreadCreateOutcome.AUTH_REQUIRED
+    }
     val unsuccessfulMessage = Regex("(?:不成功|失败|(?:未|尚未|没有|未能|无法).{0,8}(?:成功|发布)|\\b(?:not successful|unsuccessful|failed|error)\\b)")
         .containsMatchIn(normalized)
     if (unsuccessfulMessage) return CommunityThreadCreateOutcome.REJECTED
-    if (businessCode == 0 || listOf("发帖成功", "发布成功", "主题发布成功", "post successful", "post created")
+    if (listOf("发帖成功", "发布成功", "主题发布成功", "post successful", "post created")
             .any(normalized::contains)
     ) return CommunityThreadCreateOutcome.SUCCESS
     if (businessCode != null || message.isNotBlank()) return CommunityThreadCreateOutcome.REJECTED
@@ -382,7 +387,8 @@ internal fun classifyCommunityThreadCreateResponse(
 
 internal fun communityThreadCreateCooldownRemaining(lastPostMillis: Long, nowMillis: Long): Long {
     if (lastPostMillis <= 0L) return 0L
-    return (COMMUNITY_THREAD_CREATE_COOLDOWN_MILLIS - (nowMillis - lastPostMillis)).coerceAtLeast(0L)
+    return (COMMUNITY_THREAD_CREATE_COOLDOWN_MILLIS - (nowMillis - lastPostMillis))
+        .coerceIn(0L, COMMUNITY_THREAD_CREATE_COOLDOWN_MILLIS)
 }
 
 internal fun parseCommunityTagIds(value: String): List<Int>? {

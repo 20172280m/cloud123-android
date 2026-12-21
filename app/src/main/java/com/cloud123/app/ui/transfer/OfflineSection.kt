@@ -145,6 +145,7 @@ fun OfflineList(
         mutableStateOf(pendingDelete?.initialDeleteFiles == true)
     }
     var showMovePicker by remember { mutableStateOf(false) }
+    var showClearFinishedDialog by remember { mutableStateOf(false) }
     var localNotice by remember { mutableStateOf("") }
 
     // Keep selection coherent when tasks refresh or get deleted.
@@ -306,6 +307,47 @@ fun OfflineList(
         }
     }
 
+    if (showClearFinishedDialog) {
+        OverlayDialog(
+            show = true,
+            title = "清空已完成记录",
+            onDismissRequest = { showClearFinishedDialog = false },
+        ) {
+            Text(
+                "确认清空所有已完成的离线下载记录？云盘中的对应文件不会被删除。",
+                fontSize = FontSize.sub,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.fillMaxWidth().padding(bottom = Space.md),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Space.sm),
+            ) {
+                TextButton(
+                    text = "取消",
+                    onClick = { showClearFinishedDialog = false },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColors(
+                        color = MiuixTheme.colorScheme.secondaryContainer,
+                        textColor = MiuixTheme.colorScheme.onSurface,
+                    ),
+                )
+                TextButton(
+                    text = "确认清空",
+                    onClick = {
+                        showClearFinishedDialog = false
+                        onClearFinished()
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColors(
+                        color = MiuixTheme.colorScheme.error,
+                        textColor = Color.White,
+                    ),
+                )
+            }
+        }
+    }
+
     if (showMovePicker) {
         OrganizeFolderPicker(
             title = "选择搬运目标目录",
@@ -346,8 +388,6 @@ fun OfflineList(
                         fontSize = FontSize.caption,
                         color = if (error.isBlank()) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.error,
                         modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.width(Space.xs))
                     Button(
@@ -530,7 +570,7 @@ fun OfflineList(
                             if (showClear) {
                                 TextButton(
                                     text = "清空记录",
-                                    onClick = onClearFinished,
+                                    onClick = { showClearFinishedDialog = true },
                                     colors = ButtonDefaults.textButtonColors(
                                         color = Color.Transparent,
                                         textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -990,8 +1030,9 @@ fun OfflineAddSheet(onDismiss: () -> Unit, onFinished: () -> Unit) {
         scope.launch {
             runCatching {
                 val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("无法读取种子文件")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        readBoundedTorrent(input)
+                    } ?: error("无法读取种子文件")
                 }
                 val fileName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "task.torrent" } ?: "task.torrent"
                 val resolved = AppGraph.offline.resolveTorrent(fileName, bytes)
@@ -1043,6 +1084,22 @@ fun OfflineAddSheet(onDismiss: () -> Unit, onFinished: () -> Unit) {
             } else null,
         )
     }
+}
+
+private const val MAX_TORRENT_BYTES = 10 * 1024 * 1024
+
+private fun readBoundedTorrent(input: java.io.InputStream): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    while (true) {
+        val remaining = MAX_TORRENT_BYTES - out.size() + 1
+        val n = input.read(buf, 0, minOf(buf.size, remaining))
+        if (n < 0) break
+        if (n == 0) continue
+        require(out.size() + n <= MAX_TORRENT_BYTES) { "种子文件超过 10 MB 上限，请选择有效的 .torrent 文件" }
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
 }
 
 @Composable

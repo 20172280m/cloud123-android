@@ -329,6 +329,8 @@ class UploadRepository(
                 } catch (expired: ExpiredUploadSession) {
                     if (rebuilt) throw expired.cause ?: expired
                     rebuilt = true; source.session = null; source.completedParts = 0; persist(required = true)
+                    lastSampleAt.remove(id); lastSampleBytes.remove(id)
+                    update(id) { it.copy(bytes = 0, speed = 0) }
                     session = requestSession()
                 }
             }
@@ -521,14 +523,39 @@ class UploadRepository(
         tasks = tasks.map { task ->
             if (task.id != id) task else {
                 val next = block(task)
-                if (next.bytes > task.bytes) {
-                    val at = lastSampleAt.put(id, now)
-                    val bytes = lastSampleBytes.put(id, next.bytes)
-                    val speed = if (at != null && bytes != null) ((next.bytes - bytes).coerceAtLeast(0) * 1000 / (now - at).coerceAtLeast(1)) else 0
-                    next.copy(speed = speed)
+                if (next.phase != UploadPhase.UPLOADING) {
+                    lastSampleAt.remove(id)
+                    lastSampleBytes.remove(id)
+                    if (next.speed != 0L) next.copy(speed = 0) else next
+                } else if (next.bytes < task.bytes || task.phase != UploadPhase.UPLOADING) {
+                    lastSampleAt[id] = now
+                    lastSampleBytes[id] = next.bytes
+                    next.copy(speed = 0)
+                } else if (next.bytes > task.bytes) {
+                    val at = lastSampleAt[id]
+                    val bytes = lastSampleBytes[id]
+                    if (at == null || bytes == null || next.bytes < bytes) {
+                        lastSampleAt[id] = now
+                        lastSampleBytes[id] = next.bytes
+                        next.copy(speed = 0)
+                    } else {
+                        val elapsed = now - at
+                        if (elapsed >= MIN_SPEED_SAMPLE_WINDOW_MS) {
+                            lastSampleAt[id] = now
+                            lastSampleBytes[id] = next.bytes
+                            val speed = (next.bytes - bytes).coerceAtLeast(0) * 1000L / elapsed
+                            next.copy(speed = speed)
+                        } else {
+                            next
+                        }
+                    }
                 } else next
             }
         }
+    }
+
+    private companion object {
+        const val MIN_SPEED_SAMPLE_WINDOW_MS = 300L
     }
 
     private fun queryMeta(uri: Uri): Pair<String, Long> {

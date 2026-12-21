@@ -117,7 +117,7 @@ internal object GuangyaMappers {
     fun toUserProfile(me: JsonObject, assets: JsonObject): UserProfile {
         val rawUid = JsonDeep.findString(me, listOf("userId", "user_id", "id", "uid", "sub"))
             ?: JsonDeep.findString(assets, listOf("userId", "user_id"))
-            ?: "guangya-user"
+            ?: ""
         val nickname = JsonDeep.findString(me, listOf("nickName", "nickname", "userName", "username", "name"))
             ?: "光鸭用户"
         val avatar = JsonDeep.findString(me, listOf("avatar", "avatarUrl", "headImg", "head_img", "picture")).orEmpty()
@@ -173,16 +173,19 @@ internal object GuangyaMappers {
         // 应用内 Status: 0=下载中, 1=失败, 2=已完成, 3=重试中, 4=等待中
         val mappedStatus = when (rawStatus) {
             1 -> 0
-            2, 5 -> 2
-            3, 4 -> 1
+            2 -> 2
+            3, 4, 5 -> 1
             else -> 4
         }
         val rawProgress = JsonDeep.findDouble(json, listOf("progress", "percent", "process"))
         val progress = when {
             mappedStatus == 2 -> 100
             rawProgress != null -> {
-                if (rawProgress > 0.0 && rawProgress < 1.0) (rawProgress * 100).toInt().coerceIn(0, 100)
-                else rawProgress.toInt().coerceIn(0, 100)
+                when {
+                    rawProgress > 0.0 && rawProgress < 1.0 -> (rawProgress * 100).toInt().coerceIn(0, 100)
+                    rawProgress == 1.0 && size > 0L && downloaded >= size -> 100
+                    else -> rawProgress.toInt().coerceIn(0, 100)
+                }
             }
             size > 0L && downloaded > 0L -> ((downloaded * 100L) / size).toInt().coerceIn(0, 100)
             rawStatus == 1 -> 1
@@ -195,6 +198,7 @@ internal object GuangyaMappers {
             mappedStatus != 1 -> ""
             rawErr.isNotBlank() -> rawErr
             rawStatus == 4 -> "任务已取消"
+            rawStatus == 5 -> "部分完成"
             else -> ""
         }
         val createdAt = parseTimestampMillis(json, listOf("createTime", "createdAt", "ctime"))
@@ -376,10 +380,14 @@ internal object GuangyaMappers {
     fun parseShareLink(text: String): SharedLinkRef? {
         val urlMatch = GUANGYA_SHARE_PATTERN.find(text) ?: return null
         val shareId = urlMatch.groupValues[1]
-        val fullUrl = urlMatch.groupValues[0]
+        val fullUrl = urlMatch.groupValues[0].replace("&amp;", "&", ignoreCase = true)
         val queryCode = Regex("[?&]code=([A-Za-z0-9]{1,12})", RegexOption.IGNORE_CASE)
             .find(fullUrl)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        val textCode = GUANGYA_CODE_PATTERN.find(text)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val afterStart = urlMatch.range.last + 1
+        val rawAfter = text.substring(afterStart, minOf(text.length, afterStart + 80))
+        val stopAt = NEXT_URL_OR_BARE_CODE_PATTERN.find(rawAfter)?.range?.first ?: rawAfter.length
+        val textCode = GUANGYA_CODE_PATTERN.find(rawAfter.substring(0, stopAt))
+            ?.groupValues?.getOrNull(1)?.trim().orEmpty()
         return SharedLinkRef(shareKey = shareId, sharePwd = queryCode.ifBlank { textCode })
     }
 
@@ -388,7 +396,7 @@ internal object GuangyaMappers {
 
     private fun shareCodeFromUrl(url: String): String? =
         Regex("[?&]code=([A-Za-z0-9]{1,12})", RegexOption.IGNORE_CASE)
-            .find(url)?.groupValues?.getOrNull(1)?.trim()?.ifBlank { null }
+            .find(url.replace("&amp;", "&", ignoreCase = true))?.groupValues?.getOrNull(1)?.trim()?.ifBlank { null }
 
     private fun directString(obj: JsonObject, keys: List<String>): String? =
         keys.firstNotNullOfOrNull { key ->
@@ -441,8 +449,11 @@ internal object GuangyaMappers {
     )
 
     private val GUANGYA_SHARE_PATTERN = Regex(
-        "https?://(?:www\\.)?guangyapan\\.com/s/([A-Za-z0-9_-]+)(?:\\?[^\\s]*)?",
+        "(?:^|(?<![A-Za-z0-9/?&=#._-]))https?://(?:www\\.)?guangyapan\\.com/s/([A-Za-z0-9_-]+)(?:\\?[^\\s\"'<>()\\[\\]]*)?",
         RegexOption.IGNORE_CASE,
+    )
+    private val NEXT_URL_OR_BARE_CODE_PATTERN = Regex(
+        "(?i)https?://|(?<![A-Za-z0-9_-])[A-Za-z0-9]{4,10}-[A-Za-z0-9]{3,10}(?![A-Za-z0-9_-])",
     )
     private val GUANGYA_CODE_PATTERN = Regex(
         "(?:提取码|访问码|密码)\\s*[:：]?\\s*([A-Za-z0-9]{1,12})",

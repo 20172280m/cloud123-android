@@ -188,4 +188,44 @@ class SharedLinkParseTest {
         assertEquals("abcd", ref?.shareKey)
         assertEquals("QP0S", ref?.sharePwd)
     }
+
+    @Test
+    fun picksWhicheverProviderLinkAppearsFirstInText() {
+        val c123First = "https://www.123pan.com/s/abcd?pwd=2222 https://guangyapan.com/s/gy1234?code=1111"
+        assertEquals(
+            com.cloud123.app.core.CloudProvider.CLOUD123,
+            com.cloud123.app.data.detectSharedLinkProvider(c123First),
+        )
+        assertEquals("abcd", parseSharedLink(c123First)?.shareKey)
+
+        val gyFirst = "https://guangyapan.com/s/gy1234?code=1111 https://www.123pan.com/s/abcd?pwd=2222"
+        assertEquals(
+            com.cloud123.app.core.CloudProvider.GUANGYA,
+            com.cloud123.app.data.detectSharedLinkProvider(gyFirst),
+        )
+        assertEquals("gy1234", parseSharedLink(gyFirst)?.shareKey)
+    }
+
+    @Test
+    fun balancedParensInsideGuangyaUrlPreventMisreadingInnerSharePathAs123() {
+        val text = "https://guangyapan.com/s/gy1234?meta=(x)&next=https://other.example/s/fake1234"
+        assertNull(
+            com.cloud123.app.data.parseSharedLinkForProvider(text, com.cloud123.app.core.CloudProvider.CLOUD123),
+        )
+        assertEquals(
+            com.cloud123.app.core.CloudProvider.GUANGYA,
+            com.cloud123.app.data.detectSharedLinkProvider(text),
+        )
+    }
+
+    @Test
+    fun bareCodeAfterGuangyaUrlDoesNotStealPrecedingPassword() {
+        val text = "https://guangyapan.com/s/gy1234 提取码:1111 分享码: abcd-efg"
+        val ref = com.cloud123.app.data.parseSharedLinkForProvider(
+            text,
+            com.cloud123.app.core.CloudProvider.CLOUD123,
+        )
+        assertEquals("abcd-efg", ref?.shareKey)
+        assertEquals("", ref?.sharePwd)
+    }
 }

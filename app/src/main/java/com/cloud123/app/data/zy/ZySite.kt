@@ -1,9 +1,10 @@
 package com.cloud123.app.data.zy
 
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.data.BoundedInput
 import com.cloud123.app.data.SharedLinkRef
-import com.cloud123.app.data.parseSharedLink
+import com.cloud123.app.data.parseSharedLinkForProvider
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -93,7 +94,7 @@ internal object ZySite {
         }.distinctBy { it.id }
 
     fun ref(data: JSONObject): SharedLinkRef {
-        val ref = parseSharedLink(data.optString("url")) ?: error("站点返回的链接不是 123 云盘分享")
+        val ref = parseSharedLinkForProvider(data.optString("url"), CloudProvider.CLOUD123) ?: error("站点返回的链接不是 123 云盘分享")
         val code = data.optString("code").takeIf { it.matches(Regex("[A-Za-z0-9]{1,16}")) }.orEmpty()
         return ref.copy(sharePwd = ref.sharePwd.ifBlank { code })
     }

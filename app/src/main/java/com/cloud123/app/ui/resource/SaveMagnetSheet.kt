@@ -39,7 +39,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloud123.app.AppGraph
 import com.cloud123.app.auth.AuthState
-import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.OfflineApi
@@ -161,8 +160,9 @@ fun SaveMagnetSheet(
                         AppGraph.guangyaOffline.submitToFolder(cleanMagnet, emptyList(), dirId)
                     }
                     CloudProvider.CLOUD123 -> {
+                        val account = AppGraph.verifiedNamespace(CloudProvider.CLOUD123)
+                            ?: error("123 云盘账号状态未验证，请重新登录后再试")
                         val resolved = resolvedInfo ?: AppGraph.cloud123Offline.resolve(cleanMagnet).also { resolvedInfo = it }
-                        val account = AppGraph.verifiedNamespace(CloudProvider.CLOUD123) ?: AccountStorage.namespace
                         AppGraph.cloud123Offline.submitToFolderForAccount(
                             resourceId = resolved.resourceId,
                             fileIds = resolved.fileIds,
@@ -299,6 +299,7 @@ internal fun SaveMagnetSheetDialog(
                         CloudProvider.GUANGYA to guangyaLoggedIn,
                     ).forEach { (provider, loggedIn) ->
                         val selected = targetProvider == provider
+                        val canSwitch = !busy && !resolvingMagnet
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -312,7 +313,7 @@ internal fun SaveMagnetSheetDialog(
                                     color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
                                     shape = RoundedCornerShape(Radius.md),
                                 )
-                                .clickable { onSelectProvider(provider) }
+                                .clickable(enabled = canSwitch) { onSelectProvider(provider) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {

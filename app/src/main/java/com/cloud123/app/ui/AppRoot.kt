@@ -141,11 +141,15 @@ fun AppRoot() {
     var loggingOut by remember { mutableStateOf(false) }
     var resumeOverlayAfterSwitch by remember { mutableStateOf("") }
     var resumeTokenManagerProviderId by remember { mutableStateOf("") }
+    var resumeSharedLink by remember { mutableStateOf<String?>(null) }
+    var resumeSharedLinkReturnOverlay by remember { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(state is AuthState.LoggedOut) {
         if (state is AuthState.LoggedOut) {
             resumeOverlayAfterSwitch = ""
             resumeTokenManagerProviderId = ""
+            resumeSharedLink = null
+            resumeSharedLinkReturnOverlay = ""
             cleaningSession = true
             val failures = AppGraph.clearSessionWork(discardCurrentTransfers = false)
             auth.takeStorageWarning()?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }
@@ -221,14 +225,41 @@ fun AppRoot() {
             MainScreen(
                 initialOverlay = resumeOverlayAfterSwitch,
                 initialTokenManagerProviderId = resumeTokenManagerProviderId,
+                initialSharedLink = resumeSharedLink,
+                initialSharedLinkReturnOverlay = resumeSharedLinkReturnOverlay,
                 onConsumeResumeOverlay = {
                     resumeOverlayAfterSwitch = ""
                     resumeTokenManagerProviderId = ""
+                    resumeSharedLink = null
+                    resumeSharedLinkReturnOverlay = ""
                 },
                 onPrepareProviderSwitchOverlay = { targetProvider, overlayName, tmProviderId ->
                     if (AppGraph.authFor(targetProvider).currentTokenOrNull() != null) {
                         resumeOverlayAfterSwitch = overlayName
                         resumeTokenManagerProviderId = tmProviderId
+                    }
+                },
+                onPrepareProviderSwitchSharedLink = { targetProvider, link, returnOverlay ->
+                    if (AppGraph.authFor(targetProvider).currentTokenOrNull() != null) {
+                        resumeOverlayAfterSwitch = "sharedLink"
+                        resumeTokenManagerProviderId = ""
+                        resumeSharedLink = link
+                        resumeSharedLinkReturnOverlay = returnOverlay
+                    }
+                },
+                onSwitchProviderWithLink = { targetProvider, link, returnOverlay ->
+                    val targetHasToken = AppGraph.authFor(targetProvider).currentTokenOrNull() != null
+                    if (targetHasToken) {
+                        resumeOverlayAfterSwitch = "sharedLink"
+                        resumeTokenManagerProviderId = ""
+                        resumeSharedLink = link
+                        resumeSharedLinkReturnOverlay = returnOverlay
+                    }
+                    scope.launch {
+                        AppGraph.switchProvider(targetProvider)
+                        if (!targetHasToken) {
+                            com.cloud123.app.core.SharedLinkInbox.offer(link)
+                        }
                     }
                 },
                 onLogout = {
@@ -251,8 +282,12 @@ fun AppRoot() {
 private fun MainScreen(
     initialOverlay: String = "",
     initialTokenManagerProviderId: String = "",
+    initialSharedLink: String? = null,
+    initialSharedLinkReturnOverlay: String = "",
     onConsumeResumeOverlay: () -> Unit = {},
     onPrepareProviderSwitchOverlay: (com.cloud123.app.core.CloudProvider, String, String) -> Unit = { _, _, _ -> },
+    onPrepareProviderSwitchSharedLink: (com.cloud123.app.core.CloudProvider, String?, String) -> Unit = { _, _, _ -> },
+    onSwitchProviderWithLink: (com.cloud123.app.core.CloudProvider, String, String) -> Unit = { _, _, _ -> },
     onLogout: () -> Unit,
 ) {
     val mainContext = androidx.compose.ui.platform.LocalContext.current
@@ -278,11 +313,19 @@ private fun MainScreen(
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var tokenManagerReturn by rememberSaveable { mutableStateOf("") }
     var tokenManagerProviderId by rememberSaveable { mutableStateOf(initialTokenManagerProviderId) }
-    LaunchedEffect(initialOverlay, initialTokenManagerProviderId) {
+    LaunchedEffect(initialOverlay, initialTokenManagerProviderId, initialSharedLink, initialSharedLinkReturnOverlay) {
         if (initialOverlay.isNotEmpty()) {
             if (overlay.isEmpty()) {
                 overlay = initialOverlay
                 tokenManagerProviderId = initialTokenManagerProviderId
+                if (initialOverlay == "sharedLink") {
+                    pendingSharedLink = initialSharedLink
+                    sharedLinkReturnOverlay = initialSharedLinkReturnOverlay
+                }
+            } else if (initialOverlay == "sharedLink" && initialSharedLink != null) {
+                overlay = "sharedLink"
+                pendingSharedLink = initialSharedLink
+                sharedLinkReturnOverlay = initialSharedLinkReturnOverlay
             }
             onConsumeResumeOverlay()
         }
@@ -415,6 +458,7 @@ private fun MainScreen(
         archiveFile = null
         sharedLinkReturnOverlay = ""
         pendingSharedLink = null
+        pendingSearchCommunityQuery = null
         offlineRequest++
         offlineAddRequest++
         navigateTo(HomeTab.TRANSFER, "transfer")
@@ -681,7 +725,10 @@ private fun MainScreen(
                 "sharedLink" -> SharedLinkScreen(
                     initialLink = pendingSharedLink,
                     onBeforeProviderSwitch = { target ->
-                        onPrepareProviderSwitchOverlay(target, "sharedLink", "")
+                        onPrepareProviderSwitchSharedLink(target, null, sharedLinkReturnOverlay)
+                    },
+                    onSwitchProviderWithLink = { target, link ->
+                        onSwitchProviderWithLink(target, link, sharedLinkReturnOverlay)
                     },
                     onClose = {
                         overlay = sharedLinkReturnOverlay
@@ -916,6 +963,12 @@ private fun MainScreen(
                         if (target == AppGraph.provider.current) {
                             offlineRequest += 1
                             navigateTo(HomeTab.TRANSFER, "transfer")
+                        } else {
+                            android.widget.Toast.makeText(
+                                mainContext,
+                                "已提交到${target.displayName}离线下载，切换网盘后可查看进度",
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
                         }
                     },
                 )
@@ -1009,7 +1062,7 @@ private fun MainScreen(
         ) {
             Column(Modifier.fillMaxWidth()) {
                 Text(
-                    "收到 ${sharedUploadUris.size} 个文件 URI。确认后会将文件上传到 123 云盘根目录；临时分享授权可能无法在应用重启后续传。",
+                    "收到 ${sharedUploadUris.size} 个文件 URI。确认后会将文件上传到 ${AppGraph.provider.current.displayName}根目录；临时分享授权可能无法在应用重启后续传。",
                     color = MiuixTheme.colorScheme.onSurface,
                 )
                 if (sharedUploadMessage.isNotBlank()) {

@@ -171,4 +171,20 @@ class PlayerDecoderAndAudioTest {
         meter.reset()
         assertEquals(0L, meter.sampleBytesPerSecond(6_000L))
     }
+
+    @Test fun playerUiResetClearsTrackCountsAndAudioDecoderFallbackIsAccurate() {
+        val ui = PlayerUi()
+        ui.videoTrackCount = 1
+        ui.audioTrackCount = 3
+        ui.subtitleTrackCount = 5
+        ui.reset()
+        assertEquals(0, ui.videoTrackCount)
+        assertEquals(0, ui.audioTrackCount)
+        assertEquals(0, ui.subtitleTrackCount)
+
+        assertEquals("系统解码", audioDecoderDisplayLabel("", ffmpegPrefer = false))
+        assertEquals("FFmpeg 软解", audioDecoderDisplayLabel("", ffmpegPrefer = true))
+        assertEquals("FFmpeg 软解", audioDecoderDisplayLabel("c2.ffmpeg.aac.decoder", ffmpegPrefer = false))
+        assertEquals("系统软解", audioDecoderDisplayLabel("c2.android.aac.decoder", ffmpegPrefer = false))
+    }
 }

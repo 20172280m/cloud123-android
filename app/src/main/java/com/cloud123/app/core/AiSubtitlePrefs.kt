@@ -20,12 +20,21 @@ data class AiSubtitleConfig(
 ) {
     val isLocalEndpoint: Boolean
         get() {
-            val lower = baseUrl.trim().lowercase(java.util.Locale.ROOT)
-            return "127.0.0.1" in lower ||
-                "localhost" in lower ||
-                "10.0.2.2" in lower ||
-                Regex("https?://192\\.168\\.\\d+\\.\\d+").containsMatchIn(lower) ||
-                Regex("https?://10\\.\\d+\\.\\d+\\.\\d+").containsMatchIn(lower)
+            val uri = runCatching { java.net.URI(baseUrl.trim()) }.getOrNull() ?: return false
+            val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT) ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            val host = uri.host?.lowercase(java.util.Locale.ROOT)?.trim('[', ']')?.substringBefore('%') ?: return false
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "10.0.2.2") return true
+            val parts = host.split('.')
+            if (parts.size == 4) {
+                val nums = parts.map { it.toIntOrNull() ?: return false }
+                if (nums.any { it !in 0..255 }) return false
+                return nums[0] == 10 ||
+                    nums[0] == 127 ||
+                    (nums[0] == 192 && nums[1] == 168) ||
+                    (nums[0] == 172 && nums[1] in 16..31)
+            }
+            return false
         }
 
     val isConfigured: Boolean
