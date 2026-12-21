@@ -793,8 +793,8 @@ internal fun BangumiPosterCard(
                     model = remember(bangumi.coverUrl) {
                         val origin = runCatching {
                             val u = Uri.parse(bangumi.coverUrl)
-                            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else "https://mikanani.me/"
-                        }.getOrDefault("https://mikanani.me/")
+                            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/" else "https://mikanime.tv/"
+                        }.getOrDefault("https://mikanime.tv/")
                         ImageRequest.Builder(context)
                             .data(bangumi.coverUrl)
                             .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")

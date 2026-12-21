@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cloud123.app.data.HgemeApi
+import com.cloud123.app.data.HgemeAuthRequiredException
 import com.cloud123.app.data.HgemeDetail
 import com.cloud123.app.data.HgemeDownloadData
 import com.cloud123.app.data.HgemeMagnet
@@ -84,6 +85,7 @@ internal fun HgemeDetailScreen(
     onClose: () -> Unit,
     onPickItem: (ResourceSearchItem) -> Unit,
     onShowToast: (String) -> Unit,
+    onRequireLogin: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -91,10 +93,12 @@ internal fun HgemeDetailScreen(
 
     var loading by remember(item.dir, item.id) { mutableStateOf(true) }
     var error by remember(item.dir, item.id) { mutableStateOf("") }
+    var needsLogin by remember(item.dir, item.id) { mutableStateOf(false) }
     var detail by remember(item.dir, item.id) { mutableStateOf<HgemeDetail?>(null) }
     var download by remember(item.dir, item.id) { mutableStateOf<HgemeDownloadData?>(null) }
     var downloadLoading by remember(item.dir, item.id) { mutableStateOf(false) }
     var downloadError by remember(item.dir, item.id) { mutableStateOf("") }
+    var downloadNeedsLogin by remember(item.dir, item.id) { mutableStateOf(false) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var tab by remember(item.dir, item.id) { mutableIntStateOf(0) }
     var qualityKey by remember(item.dir, item.id) { mutableStateOf("") }
@@ -106,13 +110,20 @@ internal fun HgemeDetailScreen(
     LaunchedEffect(baseUrl, item.dir, item.id, reloadKey) {
         loading = true
         error = ""
+        needsLogin = false
         detail = null
         download = null
         downloadError = ""
+        downloadNeedsLogin = false
         try {
             detail = HgemeApi.fetchDetail(baseUrl, item.dir, item.id)
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (err: HgemeAuthRequiredException) {
+            needsLogin = true
+            error = err.message ?: "请先在网页登录挂了账号"
+            loading = false
+            return@LaunchedEffect
         } catch (err: Exception) {
             error = err.message ?: "加载影视详情失败"
             loading = false
@@ -124,6 +135,9 @@ internal fun HgemeDetailScreen(
             download = HgemeApi.fetchDownload(baseUrl, item.dir, item.id)
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (err: HgemeAuthRequiredException) {
+            downloadNeedsLogin = true
+            downloadError = err.message ?: "请先在网页登录挂了账号"
         } catch (err: Exception) {
             downloadError = err.message ?: "加载磁力/网盘资源失败"
         } finally {
@@ -462,11 +476,21 @@ internal fun HgemeDetailScreen(
                     when {
                         loading -> item(key = "detail_loading") { HgemeLoadingCard("正在加载详情…") }
                         error.isNotBlank() -> item(key = "detail_error") {
-                            HgemeErrorCard(error = error, onRetry = { reloadKey += 1 }, onOpenBrowser = { openExternalBrowser() })
+                            HgemeErrorCard(
+                                error = error,
+                                onRetry = { if (needsLogin) onRequireLogin() else reloadKey += 1 },
+                                onOpenBrowser = { openExternalBrowser() },
+                                retryLabel = if (needsLogin) "网页登录" else "重试",
+                            )
                         }
                         downloadLoading -> item(key = "download_loading") { HgemeLoadingCard("正在获取磁力与网盘资源…") }
                         downloadError.isNotBlank() -> item(key = "download_error") {
-                            HgemeErrorCard(error = downloadError, onRetry = { reloadKey += 1 }, onOpenBrowser = { openExternalBrowser() })
+                            HgemeErrorCard(
+                                error = downloadError,
+                                onRetry = { if (downloadNeedsLogin) onRequireLogin() else reloadKey += 1 },
+                                onOpenBrowser = { openExternalBrowser() },
+                                retryLabel = if (downloadNeedsLogin) "网页登录" else "重试",
+                            )
                         }
                         tab == 0 -> {
                             val choices = downloadData?.qualityChoices.orEmpty()

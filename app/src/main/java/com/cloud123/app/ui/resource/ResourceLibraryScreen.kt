@@ -131,6 +131,7 @@ fun ResourceLibraryScreen(
     var showSourceSettings by remember { mutableStateOf(false) }
     var detailBangumi by remember { mutableStateOf<MikanBangumi?>(null) }
     var detailHgeme by remember { mutableStateOf<HgemeItem?>(null) }
+    var openHgemeWebSignal by remember { mutableIntStateOf(0) }
 
     var searching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
@@ -233,6 +234,7 @@ fun ResourceLibraryScreen(
                     HgemeSection(
                         initialUrl = hgemeBaseUrl,
                         bottomClearance = bottomClearance,
+                        openWebSignal = openHgemeWebSignal,
                         onPickItem = { pendingSaveItem = it },
                         onShowToast = { toast = it },
                         onOpenDetail = { detailHgeme = it },
@@ -319,6 +321,10 @@ fun ResourceLibraryScreen(
                 onClose = { detailHgeme = null },
                 onPickItem = { pendingSaveItem = it },
                 onShowToast = { toast = it },
+                onRequireLogin = {
+                    detailHgeme = null
+                    openHgemeWebSignal += 1
+                },
             )
             if (toast.isNotBlank()) {
                 PageMessage(

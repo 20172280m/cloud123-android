@@ -140,4 +140,20 @@ class MikanApiTest {
         assertEquals("1.00GB", items[0].sizeText)
         assertEquals("2026-12-20 10:15", items[0].dateText)
     }
+
+    @Test
+    fun candidateBasesIncludeOfficialMirrorFallback() {
+        assertEquals(
+            listOf("https://mikanani.me", "https://mikanime.tv"),
+            MikanApi.candidateBases("https://mikanani.me/"),
+        )
+        assertEquals(
+            listOf("https://mikanime.tv", "https://mikanani.me"),
+            MikanApi.candidateBases("https://mikanime.tv"),
+        )
+        assertEquals(
+            listOf("https://custom.example.com"),
+            MikanApi.candidateBases("https://custom.example.com/"),
+        )
+    }
 }

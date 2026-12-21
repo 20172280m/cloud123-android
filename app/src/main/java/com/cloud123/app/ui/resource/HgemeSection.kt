@@ -2,6 +2,9 @@ package com.cloud123.app.ui.resource
 
 import android.content.Intent
 import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebSettings
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -60,6 +64,7 @@ import com.cloud123.app.data.HgemeBanner
 import com.cloud123.app.data.HgemeHome
 import com.cloud123.app.data.HgemeItem
 import com.cloud123.app.data.HgemePingResult
+import com.cloud123.app.data.HgemeSessionFetcher
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.ui.components.AnchoredActionMenu
 import com.cloud123.app.ui.components.AnchoredActionMenuItem
@@ -90,18 +95,33 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun HgemeSection(
     initialUrl: String,
     bottomClearance: Dp,
+    openWebSignal: Int = 0,
     onPickItem: (ResourceSearchItem) -> Unit,
     onShowToast: (String) -> Unit,
     onOpenDetail: (HgemeItem) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val sessionController = remember { HgemeWebSessionController() }
 
-    var activeBase by remember(initialUrl) { mutableStateOf(initialUrl) }
+    LaunchedEffect(context) {
+        runCatching { HgemeApi.setRuntimeUserAgent(WebSettings.getDefaultUserAgent(context)) }
+    }
+
+    var activeBase by remember { mutableStateOf(initialUrl) }
     var reloadKey by remember { mutableIntStateOf(0) }
+    var skipNextHomeFetch by remember { mutableStateOf(false) }
 
     var webVisible by remember { mutableStateOf(false) }
     var webStartUrl by remember { mutableStateOf(initialUrl) }
+    var webLoadSeq by remember { mutableIntStateOf(0) }
+    var webCurrentUrl by remember { mutableStateOf(initialUrl) }
+    var webPageTitle by remember { mutableStateOf("") }
+    var webProgress by remember { mutableIntStateOf(0) }
+    var webCanGoBack by remember { mutableStateOf(false) }
+    var webCanGoForward by remember { mutableStateOf(false) }
+    var openWebOnAuth by remember { mutableStateOf(false) }
+    var lastHandledOpenWebSignal by remember { mutableIntStateOf(openWebSignal) }
 
     var nodeMenuOpen by remember { mutableStateOf(false) }
     var homeData by remember { mutableStateOf<HgemeHome?>(null) }
@@ -136,10 +156,18 @@ internal fun HgemeSection(
     val savedCreds = remember(credRevision) { HgemeCredentialStore.loadCredentials() }
     val hasSavedCreds = savedCreds != null
 
-    DisposableEffect(Unit) {
+    DisposableEffect(sessionController) {
+        val fetcher = HgemeSessionFetcher { url, referer, maxBytes ->
+            sessionController.fetchSameOrigin(url, referer, maxBytes)
+        }
+        HgemeApi.sessionFetcher = fetcher
         onDispose {
             loadJob?.cancel()
             searchJob?.cancel()
+            if (HgemeApi.sessionFetcher === fetcher) {
+                HgemeApi.sessionFetcher = null
+            }
+            sessionController.dispose()
         }
     }
 
@@ -151,6 +179,18 @@ internal fun HgemeSection(
 
     fun sameBase(a: String, b: String): Boolean =
         a.trim().trimEnd('/').equals(b.trim().trimEnd('/'), ignoreCase = true)
+
+    LaunchedEffect(initialUrl) {
+        if (!sameBase(initialUrl, activeBase)) {
+            loadJob?.cancel()
+            searchJob?.cancel()
+            requestSeq += 1
+            searchSeq += 1
+            activeBase = initialUrl
+            openWebOnAuth = true
+            reloadKey += 1
+        }
+    }
 
     fun resetContentStates() {
         homeData = null
@@ -171,7 +211,16 @@ internal fun HgemeSection(
         searchError = ""
     }
 
-    fun selectNode(url: String) {
+    fun loginPageUrl(base: String): String = "${base.trimEnd('/')}/user/login"
+
+    fun showWeb(url: String) {
+        openWebOnAuth = false
+        webStartUrl = url
+        webLoadSeq += 1
+        webVisible = true
+    }
+
+    fun selectNode(url: String, autoLoginIfSaved: Boolean = true) {
         nodeMenuOpen = false
         loadJob?.cancel()
         searchJob?.cancel()
@@ -179,15 +228,30 @@ internal fun HgemeSection(
         searchSeq += 1
         ResourceSourcePrefs.saveHgemeBaseUrl(url)
         activeBase = url
+        openWebOnAuth = autoLoginIfSaved
         resetContentStates()
         reloadKey += 1
     }
 
-    fun loginPageUrl(base: String): String = "${base.trimEnd('/')}/user/login"
-
     fun openLoginWeb() {
-        webStartUrl = if (hasSavedCreds && !HgemeApi.isNavBase(activeBase)) loginPageUrl(activeBase) else activeBase
-        webVisible = true
+        val target = if (hasSavedCreds && !HgemeApi.isNavBase(activeBase)) loginPageUrl(activeBase) else activeBase
+        showWeb(target)
+    }
+
+    LaunchedEffect(openWebSignal) {
+        if (openWebSignal != lastHandledOpenWebSignal) {
+            lastHandledOpenWebSignal = openWebSignal
+            openLoginWeb()
+        }
+    }
+
+    BackHandler(enabled = webVisible) {
+        if (webCanGoBack) {
+            sessionController.goBack()
+        } else {
+            openWebOnAuth = false
+            webVisible = false
+        }
     }
 
     fun runSpeedTest() {
@@ -206,6 +270,10 @@ internal fun HgemeSection(
     }
 
     LaunchedEffect(activeBase, reloadKey) {
+        if (skipNextHomeFetch) {
+            skipNextHomeFetch = false
+            return@LaunchedEffect
+        }
         loadJob?.cancel()
         searchJob?.cancel()
         val base = activeBase
@@ -226,6 +294,7 @@ internal fun HgemeSection(
             if (req != requestSeq) return@LaunchedEffect
             homeData = data
             category = "home"
+            openWebOnAuth = false
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (err: HgemeAuthRequiredException) {
@@ -242,12 +311,12 @@ internal fun HgemeSection(
         }
     }
 
-    LaunchedEffect(authRequired, activeBase, credRevision) {
-        if (authRequired && !HgemeApi.isNavBase(activeBase) &&
+    LaunchedEffect(authRequired, activeBase, credRevision, openWebOnAuth) {
+        if (authRequired && openWebOnAuth && !HgemeApi.isNavBase(activeBase) &&
             HgemeCredentialStore.loadCredentials() != null
         ) {
-            webStartUrl = loginPageUrl(activeBase)
-            webVisible = true
+            openWebOnAuth = false
+            showWeb(loginPageUrl(activeBase))
         }
     }
 
@@ -366,30 +435,49 @@ internal fun HgemeSection(
     }
 
     fun enterNativeFromWeb(url: String) {
-        val uri = runCatching { Uri.parse(url) }.getOrNull()
-        val scheme = uri?.scheme?.lowercase().orEmpty()
-        val host = uri?.host.orEmpty()
-        if ((scheme != "http" && scheme != "https") || host.isBlank()) {
+        runCatching { CookieManager.getInstance().flush() }
+        val liveUrl = sessionController.currentUrl().ifBlank { url }
+        val originBase = HgemeApi.originOf(liveUrl)
+        if (originBase.isBlank()) {
             onShowToast("当前页面不是挂了镜像节点，请先点击节点并完成登录")
             return
         }
-        val port = if (uri?.port != null && uri!!.port > 0) ":${uri.port}" else ""
-        val origin = "$scheme://$host$port/"
+        val origin = "$originBase/"
         if (HgemeApi.isNavBase(origin)) {
             onShowToast("请先点击某个镜像节点并在网页中登录")
             return
         }
-        webVisible = false
-        if (!sameBase(origin, activeBase)) {
-            loadJob?.cancel()
-            searchJob?.cancel()
-            requestSeq += 1
-            searchSeq += 1
-            ResourceSourcePrefs.saveHgemeBaseUrl(origin)
-            activeBase = origin
-        }
+        openWebOnAuth = false
+        loadJob?.cancel()
+        searchJob?.cancel()
+        val req = ++requestSeq
+        searchSeq += 1
         resetContentStates()
-        reloadKey += 1
+        webVisible = false
+        homeLoading = true
+        scope.launch {
+            val snapshotHome = runCatching {
+                val html = sessionController.readCurrentHomeSnapshot(originBase, 3 * 1024 * 1024)
+                    ?: return@runCatching null
+                val parsed = HgemeApi.parseHomeHtml(html, originBase)
+                parsed.takeIf { it.sections.isNotEmpty() || it.banners.isNotEmpty() }
+            }.getOrNull()
+            if (req != requestSeq) return@launch
+            val baseChanged = !sameBase(origin, activeBase)
+            if (baseChanged) {
+                ResourceSourcePrefs.saveHgemeBaseUrl(origin)
+                activeBase = origin
+            }
+            if (snapshotHome != null) {
+                homeData = snapshotHome
+                category = "home"
+                homeLoading = false
+                if (baseChanged) skipNextHomeFetch = true
+            } else {
+                homeLoading = false
+                if (!baseChanged) reloadKey += 1
+            }
+        }
     }
 
     val navBase = HgemeApi.isNavBase(activeBase)
@@ -401,152 +489,186 @@ internal fun HgemeSection(
 
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         Column(Modifier.fillMaxSize().padding(bottom = bottomClearance)) {
-            // 节点切换 / 登录状态 / 网页入口 / 刷新
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Space.md, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(Radius.pill))
-                            .background(MiuixTheme.colorScheme.surface)
-                            .clickable { nodeMenuOpen = true }
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
+            if (webVisible) {
+                HgemeWebToolbar(
+                    pageTitle = webPageTitle,
+                    currentUrl = webCurrentUrl,
+                    progress = webProgress,
+                    canGoBack = webCanGoBack,
+                    canGoForward = webCanGoForward,
+                    onClose = {
+                        openWebOnAuth = false
+                        webVisible = false
+                    },
+                    onEnterNative = { enterNativeFromWeb(webCurrentUrl) },
+                    onBack = { sessionController.goBack() },
+                    onForward = { sessionController.goForward() },
+                    onRefresh = { sessionController.reload() },
+                    onOpenExternal = { openExternal(webCurrentUrl) },
+                )
+            } else {
+                // 节点切换 / 登录状态 / 网页入口 / 刷新
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.md, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(Radius.pill))
+                                .background(MiuixTheme.colorScheme.surface)
+                                .clickable { nodeMenuOpen = true }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = activeNodeLabel,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text("▾", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 10.sp)
+                        }
+                        AnchoredActionMenu(
+                            expanded = nodeMenuOpen,
+                            onDismissRequest = { nodeMenuOpen = false },
+                            title = "切换挂了节点",
+                        ) {
+                            ResourceSourcePrefs.HGEME_MIRRORS.forEach { (label, url) ->
+                                val result = speedResults[url]
+                                val speedSuffix = when {
+                                    speedTesting && result == null -> " · 测速中…"
+                                    result?.latencyMs != null -> " · ${result.latencyMs}ms"
+                                    result != null -> " · ${result.error ?: "失败"}"
+                                    else -> ""
+                                }
+                                AnchoredActionMenuItem(
+                                    text = label + speedSuffix,
+                                    icon = MiuixSymbols.link,
+                                    selected = sameBase(activeBase, url),
+                                    onClick = { selectNode(url) },
+                                )
+                            }
+                        }
+                    }
+
+                    val nickname = homeData?.nickname.orEmpty()
+                    if (nickname.isNotBlank()) {
                         Text(
-                            text = activeNodeLabel,
-                            color = MiuixTheme.colorScheme.onSurface,
-                            fontSize = 12.sp,
+                            text = "已登录 · $nickname",
+                            color = MiuixTheme.colorScheme.primary,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
-                        Text("▾", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 10.sp)
+                    } else {
+                        Spacer(Modifier.weight(1f))
                     }
-                    AnchoredActionMenu(
-                        expanded = nodeMenuOpen,
-                        onDismissRequest = { nodeMenuOpen = false },
-                        title = "切换挂了节点",
-                    ) {
-                        ResourceSourcePrefs.HGEME_MIRRORS.forEach { (label, url) ->
-                            val result = speedResults[url]
-                            val speedSuffix = when {
-                                speedTesting && result == null -> " · 测速中…"
-                                result?.latencyMs != null -> " · ${result.latencyMs}ms"
-                                result != null -> " · ${result.error ?: "失败"}"
-                                else -> ""
-                            }
-                            AnchoredActionMenuItem(
-                                text = label + speedSuffix,
-                                icon = MiuixSymbols.link,
-                                selected = sameBase(activeBase, url),
-                                onClick = { selectNode(url) },
-                            )
-                        }
-                    }
-                }
 
-                val nickname = homeData?.nickname.orEmpty()
-                if (nickname.isNotBlank()) {
                     Text(
-                        text = "已登录 · $nickname",
+                        text = "测速",
                         color = MiuixTheme.colorScheme.primary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-
-                Text(
-                    text = "测速",
-                    color = MiuixTheme.colorScheme.primary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(Radius.pill))
-                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
-                        .clickable {
-                            showSpeedDialog = true
-                            runSpeedTest()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
-                Text(
-                    text = "账号",
-                    color = MiuixTheme.colorScheme.primary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(Radius.pill))
-                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
-                        .clickable { showCredDialog = true }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
-                Text(
-                    text = "网页",
-                    color = MiuixTheme.colorScheme.primary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(Radius.pill))
-                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
-                        .clickable {
-                            webStartUrl = activeBase
-                            webVisible = true
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(Radius.pill))
-                        .background(MiuixTheme.colorScheme.surface)
-                        .clickable {
-                            when {
-                                inSearchMode -> runSearch()
-                                category == "home" || authRequired -> reloadKey += 1
-                                else -> loadCategory(category, force = true)
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Radius.pill))
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .clickable {
+                                showSpeedDialog = true
+                                runSpeedTest()
                             }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        MiuixSymbols.refresh,
-                        contentDescription = "刷新",
-                        tint = MiuixTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(16.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                     )
+                    Text(
+                        text = "账号",
+                        color = MiuixTheme.colorScheme.primary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Radius.pill))
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .clickable { showCredDialog = true }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        text = "网页",
+                        color = MiuixTheme.colorScheme.primary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Radius.pill))
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .clickable { showWeb(activeBase) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(Radius.pill))
+                            .background(MiuixTheme.colorScheme.surface)
+                            .clickable {
+                                when {
+                                    inSearchMode -> runSearch()
+                                    category == "home" || authRequired -> reloadKey += 1
+                                    else -> loadCategory(category, force = true)
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            MiuixSymbols.refresh,
+                            contentDescription = "刷新",
+                            tint = MiuixTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
 
-            if (webVisible) {
-                HgemeWebPageOverlay(
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                // 单一固定组合槽位：隐藏时保留 WebView 实例，复用已登录/已验证的浏览器会话执行同源 fetch()
+                HgemeWebViewPane(
+                    controller = sessionController,
                     startUrl = webStartUrl,
-                    bottomClearance = 0.dp,
-                    onClose = { webVisible = false },
+                    loadSeq = webLoadSeq,
+                    visible = webVisible,
+                    modifier = if (webVisible) {
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = Space.xs)
+                            .clip(RoundedCornerShape(topStart = Radius.md, topEnd = Radius.md))
+                            .background(MiuixTheme.colorScheme.surface)
+                    } else {
+                        Modifier.size(1.dp).alpha(0f)
+                    },
+                    onUrlChanged = { webCurrentUrl = it },
+                    onTitleChanged = { webPageTitle = it },
+                    onProgressChanged = { webProgress = it },
+                    onNavStateChanged = { back, fwd ->
+                        webCanGoBack = back
+                        webCanGoForward = fwd
+                    },
                     onPickItem = onPickItem,
                     onShowToast = onShowToast,
-                    onEnterNative = { currentUrl -> enterNativeFromWeb(currentUrl) },
                 )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(top = Space.xxs, bottom = Space.xxl),
-                ) {
+
+                if (!webVisible) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background),
+                        contentPadding = PaddingValues(top = Space.xxs, bottom = Space.xxl),
+                    ) {
                     if (!navBase && !authRequired) {
                         item(key = "search_bar") {
                             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
@@ -675,9 +797,8 @@ internal fun HgemeSection(
                                         .clip(RoundedCornerShape(Radius.md))
                                         .background(MiuixTheme.colorScheme.surface)
                                         .clickable {
-                                            selectNode(url)
-                                            webStartUrl = if (hasSavedCreds) "${url.trimEnd('/')}/user/login" else url
-                                            webVisible = true
+                                            selectNode(url, autoLoginIfSaved = false)
+                                            showWeb(if (hasSavedCreds) "${url.trimEnd('/')}/user/login" else url)
                                         }
                                         .padding(horizontal = Space.md, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -928,6 +1049,7 @@ internal fun HgemeSection(
             }
         }
     }
+    }
 
     if (showSpeedDialog) {
         val nodes = remember { ResourceSourcePrefs.HGEME_MIRRORS.filterNot { HgemeApi.isNavBase(it.second) } }
@@ -1101,6 +1223,7 @@ internal fun HgemeSection(
                         onClick = {
                             if (HgemeCredentialStore.save(editUser.trim(), editPass)) {
                                 credRevision += 1
+                                openWebOnAuth = true
                                 showCredDialog = false
                                 onShowToast("已保存账号密码，登录页将自动填入")
                             } else {

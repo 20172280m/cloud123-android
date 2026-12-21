@@ -203,4 +203,20 @@ class HgemeApiTest {
         assertTrue(data.magnets.isEmpty())
         assertNull(data.qualityChoices.firstOrNull { it.key.isBlank() })
     }
+
+    @Test
+    fun extractsOriginProperlyAndAllowsBenignText() {
+        assertEquals("https://www.xn--kivn76b41nnhi.com", HgemeApi.originOf("https://www.xn--kivn76b41nnhi.com/mv/123?a=1"))
+        assertEquals("http://127.0.0.1:8080", HgemeApi.originOf("http://127.0.0.1:8080/path"))
+        assertEquals("", HgemeApi.originOf("javascript:alert(1)"))
+
+        val loggedInWithHint = """<html><title>挂了</title><p>若遇安全验证请刷新</p><script>_obj.header={"l":"home","u":{"n":"ok","u":"1","t":1}};_obj.inlist=[];</script></html>"""
+        val home = HgemeApi.parseHomeHtml(loggedInWithHint, "https://www.xn--kivn76b41nnhi.com")
+        assertEquals("ok", home.nickname)
+
+        val realPow = """<html><head><title>浏览器安全验证</title><script src="/static/cache/js/pow.core-x.js"></script></head><body><div class="verify-card"></div></body></html>"""
+        assertThrows(HgemeAuthRequiredException::class.java) {
+            HgemeApi.ensureNotChallenge(realPow)
+        }
+    }
 }

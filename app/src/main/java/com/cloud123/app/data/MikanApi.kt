@@ -12,10 +12,15 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
+import java.io.IOException
 import java.io.StringReader
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import javax.xml.parsers.DocumentBuilderFactory
 
 data class MikanSeason(
@@ -92,6 +97,10 @@ object MikanApi {
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
     private const val MAX_PAGE_BYTES = 3 * 1024 * 1024
     private const val MAX_SEARCH_HTML_BYTES = 8 * 1024 * 1024
+    private const val DEFAULT_MIKAN_BASE = "https://mikanime.tv"
+    private const val ALT_MIKAN_BASE = "https://mikanani.me"
+
+    private data class FetchedPage(val body: String, val effectiveBaseUrl: String)
 
     private val SIZE_REGEX = Regex("(\\d+(?:\\.\\d+)?\\s*(?:TiB|GiB|MiB|KiB|TB|GB|MB|KB|B))", RegexOption.IGNORE_CASE)
     private val DATE_REGEX = Regex("(\\d{4}[/-]\\d{2}[/-]\\d{2}(?:\\s+\\d{2}:\\d{2})?)")
@@ -120,8 +129,8 @@ object MikanApi {
         client: OkHttpClient = AppGraph.http,
     ): MikanHomeData = withContext(Dispatchers.IO) {
         val cleanBase = normalizeBase(baseUrl)
-        val html = fetchText("$cleanBase/", client, MAX_PAGE_BYTES)
-        parseMikanHomeHtml(html, cleanBase)
+        val page = fetchTextWithFallback(cleanBase, "/", client, MAX_PAGE_BYTES)
+        parseMikanHomeHtml(page.body, page.effectiveBaseUrl)
     }
 
     suspend fun fetchSeason(
@@ -132,9 +141,9 @@ object MikanApi {
     ): List<MikanDayGroup> = withContext(Dispatchers.IO) {
         val cleanBase = normalizeBase(baseUrl)
         val encodedSeason = URLEncoder.encode(season.trim(), Charsets.UTF_8.name())
-        val url = "$cleanBase/Home/BangumiCoverFlowByDayOfWeek?year=$year&seasonStr=$encodedSeason"
-        val html = fetchText(url, client, MAX_PAGE_BYTES)
-        parseMikanDayGroups(html, cleanBase)
+        val path = "/Home/BangumiCoverFlowByDayOfWeek?year=$year&seasonStr=$encodedSeason"
+        val page = fetchTextWithFallback(cleanBase, path, client, MAX_PAGE_BYTES)
+        parseMikanDayGroups(page.body, page.effectiveBaseUrl)
     }
 
     suspend fun search(
@@ -146,38 +155,39 @@ object MikanApi {
         val trimmed = query.trim()
         require(trimmed.isNotEmpty()) { "请输入搜索关键词" }
         val encoded = URLEncoder.encode(trimmed, Charsets.UTF_8.name())
-        val searchUrl = "$cleanBase/Home/Search?searchstr=$encoded"
-        val rssUrl = "$cleanBase/RSS/Search?searchstr=$encoded"
+        val searchPath = "/Home/Search?searchstr=$encoded"
+        val rssPath = "/RSS/Search?searchstr=$encoded"
+        val searchUrl = "$cleanBase$searchPath"
         try {
-            val html = fetchText(searchUrl, client, MAX_SEARCH_HTML_BYTES)
-            parseMikanSearchHtml(html, cleanBase, trimmed, searchUrl)
+            val page = fetchTextWithFallback(cleanBase, searchPath, client, MAX_SEARCH_HTML_BYTES)
+            parseMikanSearchHtml(page.body, page.effectiveBaseUrl, trimmed, "${page.effectiveBaseUrl}$searchPath")
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (err: Exception) {
             if (err.message?.contains("过大") == true || err.message?.contains("安全验证") == true) {
                 if (err.message?.contains("安全验证") == true) throw err
-                val xml = fetchText(rssUrl, client, MAX_PAGE_BYTES)
-                val items = parseMikanRssSearchXml(xml, cleanBase)
+                val rssPage = fetchTextWithFallback(cleanBase, rssPath, client, MAX_PAGE_BYTES)
+                val items = parseMikanRssSearchXml(rssPage.body, rssPage.effectiveBaseUrl)
                 MikanSearchResult(
                     query = trimmed,
                     bangumis = emptyList(),
                     episodes = items,
-                    pageUrl = searchUrl,
+                    pageUrl = "${rssPage.effectiveBaseUrl}$searchPath",
                     warning = "网页搜索结果体积较大，已自动切换轻量 RSS 返回 ${items.size} 条磁力结果",
                 )
             } else {
                 // 网页搜索失败时尝试轻量 RSS 兜底
                 val rssResult = runCatching {
-                    val xml = fetchText(rssUrl, client, MAX_PAGE_BYTES)
-                    parseMikanRssSearchXml(xml, cleanBase)
+                    val rssPage = fetchTextWithFallback(cleanBase, rssPath, client, MAX_PAGE_BYTES)
+                    rssPage to parseMikanRssSearchXml(rssPage.body, rssPage.effectiveBaseUrl)
                 }
-                val rssItems = rssResult.getOrNull()
-                if (rssItems != null && rssItems.isNotEmpty()) {
+                val pair = rssResult.getOrNull()
+                if (pair != null && pair.second.isNotEmpty()) {
                     MikanSearchResult(
                         query = trimmed,
                         bangumis = emptyList(),
-                        episodes = rssItems,
-                        pageUrl = searchUrl,
+                        episodes = pair.second,
+                        pageUrl = "${pair.first.effectiveBaseUrl}$searchPath",
                         warning = "网页搜索异常（${err.message ?: "超时"}），已改用 RSS 返回磁力结果",
                     )
                 } else {
@@ -195,9 +205,9 @@ object MikanApi {
         val cleanBase = normalizeBase(baseUrl)
         val cleanId = bangumiId.trim()
         require(cleanId.all(Char::isDigit) && cleanId.isNotEmpty()) { "无效的番剧 ID" }
-        val url = "$cleanBase/Home/Bangumi/$cleanId"
-        val html = fetchText(url, client, MAX_PAGE_BYTES)
-        parseMikanDetailHtml(html, cleanBase, cleanId, url)
+        val path = "/Home/Bangumi/$cleanId"
+        val page = fetchTextWithFallback(cleanBase, path, client, MAX_PAGE_BYTES)
+        parseMikanDetailHtml(page.body, page.effectiveBaseUrl, cleanId, "${page.effectiveBaseUrl}$path")
     }
 
     internal fun parseMikanHomeHtml(html: String, baseUrl: String): MikanHomeData {
@@ -465,8 +475,18 @@ object MikanApi {
     private fun MikanEpisode.magnetKey(): String =
         HASH40_REGEX.find(magnet)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT) ?: magnet
 
+    internal fun candidateBases(baseUrl: String): List<String> {
+        val clean = normalizeBase(baseUrl)
+        val host = runCatching { URI(clean).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+        return when (host) {
+            "mikanani.me" -> listOf(clean, DEFAULT_MIKAN_BASE)
+            "mikanime.tv" -> listOf(clean, ALT_MIKAN_BASE)
+            else -> listOf(clean)
+        }.distinct()
+    }
+
     private fun normalizeBase(baseUrl: String): String {
-        val clean = baseUrl.trim().trimEnd('/').ifBlank { "https://mikanani.me" }
+        val clean = baseUrl.trim().trimEnd('/').ifBlank { DEFAULT_MIKAN_BASE }
         val uri = runCatching { URI(clean) }.getOrNull()
         require(uri != null && (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()) {
             "蜜柑计划域名必须以 http:// 或 https:// 开头"
@@ -485,7 +505,55 @@ object MikanApi {
         }
     }
 
-    private suspend fun fetchText(url: String, client: OkHttpClient, maxBytes: Int): String {
+    private suspend fun fetchTextWithFallback(
+        baseUrl: String,
+        path: String,
+        client: OkHttpClient,
+        maxBytes: Int,
+    ): FetchedPage {
+        val bases = candidateBases(baseUrl)
+        val probeClient = if (bases.size > 1) {
+            client.newBuilder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .build()
+        } else {
+            client
+        }
+        var lastError: IOException? = null
+        for ((idx, candidate) in bases.withIndex()) {
+            val url = "$candidate$path"
+            try {
+                return fetchText(url, if (idx < bases.lastIndex) probeClient else client, maxBytes, fallbackBase = candidate)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: IOException) {
+                lastError = err
+            }
+        }
+        val attempted = bases.joinToString(" / ") { runCatching { URI(it).host }.getOrNull().orEmpty().ifBlank { it } }
+        val detail = lastError?.let { describeNetworkError(it) }.orEmpty()
+        val msg = if (bases.size > 1) {
+            "连接蜜柑计划失败（已尝试 $attempted）：$detail。国内网络可确认使用 mikanime.tv，若仍超时请检查网络/代理或在「站源设置」切换镜像域名。"
+        } else {
+            "连接蜜柑计划失败（$attempted）：$detail。请在「站源设置」切换到 mikanime.tv 或检查网络/代理。"
+        }
+        throw ApiException(msg)
+    }
+
+    private fun describeNetworkError(err: IOException): String = when (err) {
+        is SocketTimeoutException -> "连接或读取超时"
+        is UnknownHostException -> "域名解析失败"
+        is ConnectException -> "无法建立连接"
+        else -> err.message?.takeIf { it.isNotBlank() } ?: "网络异常"
+    }
+
+    private suspend fun fetchText(
+        url: String,
+        client: OkHttpClient,
+        maxBytes: Int,
+        fallbackBase: String,
+    ): FetchedPage {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_UA)
@@ -503,7 +571,10 @@ object MikanApi {
             if ("challenges.cloudflare.com" in lower || "just a moment..." in lower || "cf-turnstile" in lower) {
                 throw ApiException("蜜柑计划当前域名触发了安全验证，请在「站源设置」切换备用域名（如 mikanime.tv）或用浏览器打开")
             }
-            text
+            val finalUrl = res.request.url
+            val portPart = if (finalUrl.port != 80 && finalUrl.port != 443) ":${finalUrl.port}" else ""
+            val effectiveBase = "${finalUrl.scheme}://${finalUrl.host}$portPart".ifBlank { fallbackBase }
+            FetchedPage(body = text, effectiveBaseUrl = effectiveBase)
         }
     }
 }

@@ -50,12 +50,12 @@ object ResourceSourcePrefs {
     private const val KEY_MIKAN_URL = "mikan_base_url"
     private const val KEY_HGEME_URL = "hgeme_base_url"
 
-    const val DEFAULT_MIKAN_URL = "https://mikanani.me"
+    const val DEFAULT_MIKAN_URL = "https://mikanime.tv"
     const val DEFAULT_HGEME_URL = "https://www.xn--ykq321c.com/"
 
     val MIKAN_MIRRORS: List<Pair<String, String>> = listOf(
-        "蜜柑主站 (mikanani.me)" to "https://mikanani.me",
-        "蜜柑备用 (mikanime.tv)" to "https://mikanime.tv",
+        "蜜柑国内直连 (mikanime.tv)" to "https://mikanime.tv",
+        "蜜柑国际主站 (mikanani.me)" to "https://mikanani.me",
     )
 
     val HGEME_MIRRORS: List<Pair<String, String>> = listOf(

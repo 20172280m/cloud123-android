@@ -249,6 +249,7 @@ internal fun HgemeErrorCard(
     error: String,
     onRetry: () -> Unit,
     onOpenBrowser: () -> Unit,
+    retryLabel: String = "重试",
 ) {
     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
         Column(
@@ -258,7 +259,7 @@ internal fun HgemeErrorCard(
         ) {
             Text(error, color = MiuixTheme.colorScheme.error, fontSize = 13.sp, lineHeight = 18.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                TextButton("重试", onClick = onRetry, colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
+                TextButton(retryLabel, onClick = onRetry, colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary())
                 TextButton("浏览器打开", onClick = onOpenBrowser, colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors())
             }
         }

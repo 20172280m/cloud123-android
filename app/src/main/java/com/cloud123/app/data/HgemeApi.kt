@@ -141,10 +141,22 @@ data class HgemePingResult(
     val error: String? = null,
 )
 
+/** 挂了站点请求传输层返回体。 */
+data class HgemeFetchResult(
+    val statusCode: Int,
+    val body: String,
+)
+
+/** 在已登录会话中执行同源请求（例如复用可见 WebView 的 Cookie / UA / TLS 栈）；返回 null 时回退 OkHttp。 */
+fun interface HgemeSessionFetcher {
+    suspend fun fetch(url: String, referer: String, maxBytes: Int): HgemeFetchResult?
+}
+
 /**
  * 挂了站点原生接口：
- * - 复用应用内 WebView 的 Cookie 读取站点服务端渲染页面里的 `_obj.*` JSON 数据；
- * - 不破解、不绕过任何反爬/安全验证：需要登录或验证时抛出 [HgemeAuthRequiredException]，由界面引导到网页登录；
+ * - 优先复用应用内已保留 WebView 的同源 fetch 会话（共享 HttpOnly Cookie、真实 User-Agent 与浏览器网络栈），
+ *   不可用时回退 OkHttp + flushed CookieManager + 真实 WebView User-Agent；
+ * - 不破解、不绕过任何反爬/安全验证：需要登录或验证时抛出 [HgemeAuthRequiredException]，由界面引导到可见网页登录；
  * - 支持首页轮播+海报墙、电影/剧集/动漫列表、搜索、详情、磁力/网盘资源。
  */
 object HgemeApi {
@@ -154,6 +166,29 @@ object HgemeApi {
     private const val MAX_PAGE_BYTES = 3 * 1024 * 1024
     private const val MAX_DOWNLOAD_BYTES = 6 * 1024 * 1024
     const val NAV_HOST = "xn--ykq321c.com"
+
+    @Volatile
+    var sessionFetcher: HgemeSessionFetcher? = null
+
+    @Volatile
+    private var runtimeUserAgent: String = ""
+
+    fun setRuntimeUserAgent(userAgent: String?) {
+        val clean = userAgent?.trim().orEmpty()
+        if (clean.isNotEmpty()) runtimeUserAgent = clean
+    }
+
+    fun effectiveUserAgent(): String = runtimeUserAgent.ifBlank { BROWSER_UA }
+
+    fun originOf(rawUrl: String): String {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return ""
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        if ((scheme != "http" && scheme != "https") || host.isBlank()) return ""
+        val defaultPort = if (scheme == "https") 443 else 80
+        val portPart = if (uri.port > 0 && uri.port != defaultPort) ":${uri.port}" else ""
+        return "$scheme://$host$portPart"
+    }
 
     private val TAG_LABELS = listOf(
         "美国", "大陆", "日本", "剧情", "科幻", "动作", "喜剧", "爱情", "冒险", "犯罪",
@@ -207,8 +242,7 @@ object HgemeApi {
     suspend fun fetchHome(baseUrl: String, client: OkHttpClient = AppGraph.http): HgemeHome =
         withContext(Dispatchers.IO) {
             val base = normalizeBase(baseUrl)
-            val cookie = readCookie(base)
-            val html = fetchText("$base/", client, cookie, MAX_PAGE_BYTES, referer = "$base/")
+            val html = fetchText("$base/", client, MAX_PAGE_BYTES, referer = "$base/", cookieBase = base)
             parseHomeHtml(html, base)
         }
 
@@ -216,8 +250,7 @@ object HgemeApi {
         withContext(Dispatchers.IO) {
             val base = normalizeBase(baseUrl)
             val d = normalizeDir(dir)
-            val cookie = readCookie(base)
-            val html = fetchText("$base/$d", client, cookie, MAX_PAGE_BYTES, referer = "$base/")
+            val html = fetchText("$base/$d", client, MAX_PAGE_BYTES, referer = "$base/", cookieBase = base)
             parseListHtml(html, base, d)
         }
 
@@ -230,8 +263,7 @@ object HgemeApi {
         val base = normalizeBase(baseUrl)
         val d = normalizeDir(dir)
         val p = page.coerceAtLeast(2)
-        val cookie = readCookie(base)
-        val text = fetchText("$base/res/change/$d/$p", client, cookie, MAX_DOWNLOAD_BYTES, referer = "$base/$d")
+        val text = fetchText("$base/res/change/$d/$p", client, MAX_DOWNLOAD_BYTES, referer = "$base/$d", cookieBase = base)
         parseMoreJson(text, d)
     }
 
@@ -246,9 +278,8 @@ object HgemeApi {
         require(q.isNotEmpty()) { "请输入搜索关键词" }
         val encoded = URLEncoder.encode(q, Charsets.UTF_8.name())
         val typeParam = type.trim()
-        val cookie = readCookie(base)
         val url = "$base/search?q=$encoded&type=$typeParam&mode=1"
-        val html = fetchText(url, client, cookie, MAX_PAGE_BYTES, referer = "$base/")
+        val html = fetchText(url, client, MAX_PAGE_BYTES, referer = "$base/", cookieBase = base)
         parseSearchHtml(html, base)
     }
 
@@ -262,8 +293,7 @@ object HgemeApi {
         val d = normalizeDir(dir)
         val cleanId = id.trim()
         require(cleanId.isNotEmpty() && cleanId.matches(Regex("[A-Za-z0-9_-]+"))) { "无效的视频 ID" }
-        val cookie = readCookie(base)
-        val html = fetchText("$base/$d/$cleanId", client, cookie, MAX_PAGE_BYTES, referer = "$base/")
+        val html = fetchText("$base/$d/$cleanId", client, MAX_PAGE_BYTES, referer = "$base/", cookieBase = base)
         parseDetailHtml(html, base, d, cleanId)
     }
 
@@ -277,8 +307,7 @@ object HgemeApi {
         val d = normalizeDir(dir)
         val cleanId = id.trim()
         require(cleanId.isNotEmpty() && cleanId.matches(Regex("[A-Za-z0-9_-]+"))) { "无效的视频 ID" }
-        val cookie = readCookie(base)
-        val text = fetchText("$base/res/downurl/$d/$cleanId", client, cookie, MAX_DOWNLOAD_BYTES, referer = "$base/$d/$cleanId")
+        val text = fetchText("$base/res/downurl/$d/$cleanId", client, MAX_DOWNLOAD_BYTES, referer = "$base/$d/$cleanId", cookieBase = base)
         parseDownloadJson(text)
     }
 
@@ -290,8 +319,7 @@ object HgemeApi {
         val base = normalizeBase(baseUrl)
         val id = resourceId.trim()
         require(id.isNotEmpty()) { "无效的磁力 ID" }
-        val cookie = readCookie(base)
-        val text = fetchText("$base/res/magnet/${URLEncoder.encode(id, Charsets.UTF_8.name())}", client, cookie, 64 * 1024, referer = "$base/")
+        val text = fetchText("$base/res/magnet/${URLEncoder.encode(id, Charsets.UTF_8.name())}", client, 64 * 1024, referer = "$base/", cookieBase = base)
         parseMagnetJson(text)
     }
 
@@ -694,13 +722,15 @@ object HgemeApi {
         return HgemeSectionData(title = title, dir = sectionType, items = items)
     }
 
-    private fun ensureNotChallenge(text: String) {
+    internal fun ensureNotChallenge(text: String) {
         val head = text.take(5000)
         val lower = head.lowercase(Locale.ROOT)
-        if ("powchallengeid" in lower || "pow.core" in lower || "powsolve" in lower ||
-            "浏览器安全验证" in head || "安全验证" in head.take(1500) ||
-            "verify-card" in lower
-        ) {
+        val isPowPage = "<title>浏览器安全验证</title>" in head ||
+            "window.powchallengeid" in lower ||
+            "powsolve" in lower ||
+            ("pow.core" in lower && "verify-card" in lower) ||
+            ("浏览器安全验证" in head.take(1500) && "verify-card" in lower)
+        if (isPowPage) {
             throw HgemeAuthRequiredException("需要登录挂了站点并完成浏览器验证：请先在网页登录")
         }
     }
@@ -839,30 +869,54 @@ object HgemeApi {
     }
 
     private suspend fun readCookie(baseUrl: String): String = withContext(Dispatchers.Main.immediate) {
-        runCatching { CookieManager.getInstance().getCookie(baseUrl) }.getOrNull().orEmpty()
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.flush()
+            cm.getCookie(baseUrl)
+        }.getOrNull().orEmpty()
     }
 
     private suspend fun fetchText(
         url: String,
         client: OkHttpClient,
-        cookie: String,
         maxBytes: Int,
         referer: String = "",
+        cookieBase: String = url,
     ): String {
+        val bridge = sessionFetcher
+        if (bridge != null && client === AppGraph.http) {
+            val bridged = bridge.fetch(url = url, referer = referer, maxBytes = maxBytes)
+            if (bridged != null) {
+                if (bridged.statusCode !in 200..299) {
+                    ensureNotChallenge(bridged.body)
+                    if (bridged.statusCode == 401) {
+                        throw HgemeAuthRequiredException("挂了站点登录状态失效，请先在网页登录")
+                    }
+                    throw ApiException("挂了站点请求失败（HTTP ${bridged.statusCode}）", bridged.statusCode)
+                }
+                return bridged.body
+            }
+        }
+        val cookie = readCookie(cookieBase)
         val builder = Request.Builder()
             .url(url)
-            .header("User-Agent", BROWSER_UA)
+            .header("User-Agent", effectiveUserAgent())
             .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
         if (cookie.isNotBlank()) builder.header("Cookie", cookie)
         if (referer.isNotBlank()) builder.header("Referer", referer)
         return CancellableHttp.use(client.newCall(builder.build())) { res, _ ->
-            if (!res.isSuccessful) {
-                throw ApiException("挂了站点请求失败（HTTP ${res.code}）", res.code)
-            }
             val stream = res.body?.byteStream() ?: throw ApiException("挂了站点返回空内容")
             val bytes = BoundedInput.read(stream, maxBytes.toLong())
-            bytes.toString(Charsets.UTF_8)
+            val body = bytes.toString(Charsets.UTF_8)
+            if (!res.isSuccessful) {
+                ensureNotChallenge(body)
+                if (res.code == 401) {
+                    throw HgemeAuthRequiredException("挂了站点登录状态失效，请先在网页登录")
+                }
+                throw ApiException("挂了站点请求失败（HTTP ${res.code}）", res.code)
+            }
+            body
         }
     }
 }
