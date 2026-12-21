@@ -7,13 +7,16 @@ import com.cloud123.app.core.CancellableHttp
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /** 挂了站点（hgeme / xn--ykq321c.com 及其镜像节点）需要在应用内网页登录，原生接口复用 WebView 的会话 Cookie。 */
 class HgemeAuthRequiredException(message: String) : Exception(message)
@@ -131,6 +134,11 @@ data class HgemeDownloadData(
     val magnets: List<HgemeMagnet>,
     val qualityChoices: List<HgemeQualityChoice>,
     val pans: List<HgemePan>,
+)
+
+data class HgemePingResult(
+    val latencyMs: Int? = null,
+    val error: String? = null,
 )
 
 /**
@@ -286,6 +294,37 @@ object HgemeApi {
         val text = fetchText("$base/res/magnet/${URLEncoder.encode(id, Charsets.UTF_8.name())}", client, cookie, 64 * 1024, referer = "$base/")
         parseMagnetJson(text)
     }
+
+    /** 站点测速：请求站点自带的 `/ping/?时间戳`（与站内节点测速同一入口），返回耗时毫秒。 */
+    suspend fun ping(baseUrl: String, client: OkHttpClient = AppGraph.http): HgemePingResult =
+        withContext(Dispatchers.IO) {
+            val base = runCatching { normalizeBase(baseUrl) }.getOrNull()
+                ?: return@withContext HgemePingResult(error = "地址无效")
+            val probeClient = client.newBuilder()
+                .callTimeout(9, TimeUnit.SECONDS)
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(9, TimeUnit.SECONDS)
+                .build()
+            val request = Request.Builder()
+                .url("$base/ping/?${System.currentTimeMillis()}")
+                .header("User-Agent", BROWSER_UA)
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
+                .build()
+            val started = System.nanoTime()
+            try {
+                CancellableHttp.use(probeClient.newCall(request)) { res, _ ->
+                    res.body?.bytes()
+                    val ms = ((System.nanoTime() - started) / 1_000_000L).toInt().coerceAtLeast(0)
+                    if (res.isSuccessful) HgemePingResult(latencyMs = ms)
+                    else HgemePingResult(error = "HTTP ${res.code}")
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                HgemePingResult(error = if (err is SocketTimeoutException) "超时" else "无法访问")
+            }
+        }
 
     // ---------------------------------------------------------------- parsing
 

@@ -325,5 +325,6 @@ class Cloud123App : Application() {
         com.cloud123.app.core.AiSubtitlePrefs.init(this)
         com.cloud123.app.core.OnlineSubtitlePrefs.init(this)
         com.cloud123.app.core.ResourceSourcePrefs.init(this)
+        com.cloud123.app.core.HgemeCredentialStore.init(this)
     }
 }

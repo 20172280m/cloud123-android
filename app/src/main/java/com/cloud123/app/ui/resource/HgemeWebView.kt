@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.cloud123.app.core.HgemeCredentialStore
+import com.cloud123.app.core.buildHgemeAutofillScript
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
@@ -66,11 +69,30 @@ internal fun HgemeWebPageOverlay(
 ) {
     val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var currentUrl by remember(startUrl) { mutableStateOf(startUrl) }
-    var pageTitle by remember(startUrl) { mutableStateOf("") }
+    var currentUrl by remember { mutableStateOf(startUrl) }
+    var pageTitle by remember { mutableStateOf("") }
     var progress by remember { mutableIntStateOf(0) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
+    var lastAutofillUrl by remember { mutableStateOf("") }
+
+    fun tryAutofillLogin(view: WebView?, pageUrl: String?) {
+        val creds = HgemeCredentialStore.loadCredentials() ?: return
+        val target = pageUrl.orEmpty()
+        if (view == null || target.isBlank()) return
+        val script = buildHgemeAutofillScript(creds.first, creds.second)
+        listOf(300L, 1200L).forEach { delayMs ->
+            view.postDelayed({
+                if (lastAutofillUrl == target) return@postDelayed
+                view.evaluateJavascript(script) { raw ->
+                    if (raw?.contains("filled") == true && lastAutofillUrl != target) {
+                        lastAutofillUrl = target
+                        onShowToast("已自动填入保存的账号密码")
+                    }
+                }
+            }, delayMs)
+        }
+    }
 
     fun handleOfflineLink(rawLink: String) {
         val link = rawLink.trim()
@@ -98,6 +120,17 @@ internal fun HgemeWebPageOverlay(
     BackHandler {
         val wv = webViewRef
         if (wv != null && wv.canGoBack()) wv.goBack() else onClose()
+    }
+
+    LaunchedEffect(startUrl) {
+        currentUrl = startUrl
+        pageTitle = ""
+        lastAutofillUrl = ""
+    }
+
+    LaunchedEffect(startUrl, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (wv.url != startUrl) wv.loadUrl(startUrl)
     }
 
     DisposableEffect(Unit) {
@@ -246,6 +279,7 @@ internal fun HgemeWebPageOverlay(
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
                                 runCatching { CookieManager.getInstance().flush() }
+                                tryAutofillLogin(view, url)
                             }
                         }
                         setDownloadListener { url, _, _, _, _ ->
@@ -254,7 +288,6 @@ internal fun HgemeWebPageOverlay(
                                 url.startsWith("http", ignoreCase = true) -> onShowToast("已拦截文件下载，可在外部浏览器打开")
                             }
                         }
-                        loadUrl(startUrl)
                         webViewRef = this
                     }
                 },

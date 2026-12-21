@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -43,18 +45,21 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.cloud123.app.core.HgemeCredentialStore
 import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.data.HgemeApi
 import com.cloud123.app.data.HgemeAuthRequiredException
 import com.cloud123.app.data.HgemeBanner
 import com.cloud123.app.data.HgemeHome
 import com.cloud123.app.data.HgemeItem
+import com.cloud123.app.data.HgemePingResult
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.ui.components.AnchoredActionMenu
 import com.cloud123.app.ui.components.AnchoredActionMenuItem
@@ -63,6 +68,8 @@ import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -70,6 +77,7 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -120,6 +128,14 @@ internal fun HgemeSection(
     var loadJob by remember { mutableStateOf<Job?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
 
+    var showSpeedDialog by remember { mutableStateOf(false) }
+    var speedTesting by remember { mutableStateOf(false) }
+    var speedResults by remember { mutableStateOf<Map<String, HgemePingResult>>(emptyMap()) }
+    var showCredDialog by remember { mutableStateOf(false) }
+    var credRevision by remember { mutableIntStateOf(0) }
+    val savedCreds = remember(credRevision) { HgemeCredentialStore.loadCredentials() }
+    val hasSavedCreds = savedCreds != null
+
     DisposableEffect(Unit) {
         onDispose {
             loadJob?.cancel()
@@ -167,6 +183,28 @@ internal fun HgemeSection(
         reloadKey += 1
     }
 
+    fun loginPageUrl(base: String): String = "${base.trimEnd('/')}/user/login"
+
+    fun openLoginWeb() {
+        webStartUrl = if (hasSavedCreds && !HgemeApi.isNavBase(activeBase)) loginPageUrl(activeBase) else activeBase
+        webVisible = true
+    }
+
+    fun runSpeedTest() {
+        if (speedTesting) return
+        speedTesting = true
+        speedResults = emptyMap()
+        val nodes = ResourceSourcePrefs.HGEME_MIRRORS
+        scope.launch {
+            try {
+                val results = nodes.map { (_, url) -> async { url to HgemeApi.ping(url) } }.awaitAll()
+                speedResults = results.toMap()
+            } finally {
+                speedTesting = false
+            }
+        }
+    }
+
     LaunchedEffect(activeBase, reloadKey) {
         loadJob?.cancel()
         searchJob?.cancel()
@@ -201,6 +239,15 @@ internal fun HgemeSection(
             }
         } finally {
             if (req == requestSeq) homeLoading = false
+        }
+    }
+
+    LaunchedEffect(authRequired, activeBase, credRevision) {
+        if (authRequired && !HgemeApi.isNavBase(activeBase) &&
+            HgemeCredentialStore.loadCredentials() != null
+        ) {
+            webStartUrl = loginPageUrl(activeBase)
+            webVisible = true
         }
     }
 
@@ -389,8 +436,15 @@ internal fun HgemeSection(
                         title = "切换挂了节点",
                     ) {
                         ResourceSourcePrefs.HGEME_MIRRORS.forEach { (label, url) ->
+                            val result = speedResults[url]
+                            val speedSuffix = when {
+                                speedTesting && result == null -> " · 测速中…"
+                                result?.latencyMs != null -> " · ${result.latencyMs}ms"
+                                result != null -> " · ${result.error ?: "失败"}"
+                                else -> ""
+                            }
                             AnchoredActionMenuItem(
-                                text = label,
+                                text = label + speedSuffix,
                                 icon = MiuixSymbols.link,
                                 selected = sameBase(activeBase, url),
                                 onClick = { selectNode(url) },
@@ -415,6 +469,33 @@ internal fun HgemeSection(
                 }
 
                 Text(
+                    text = "测速",
+                    color = MiuixTheme.colorScheme.primary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                        .clickable {
+                            showSpeedDialog = true
+                            runSpeedTest()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+                Text(
+                    text = "账号",
+                    color = MiuixTheme.colorScheme.primary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                        .clickable { showCredDialog = true }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+                Text(
                     text = "网页",
                     color = MiuixTheme.colorScheme.primary,
                     fontSize = 11.5.sp,
@@ -427,7 +508,7 @@ internal fun HgemeSection(
                             webStartUrl = activeBase
                             webVisible = true
                         }
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
                 Box(
                     modifier = Modifier
@@ -556,14 +637,28 @@ internal fun HgemeSection(
                                             fontSize = 12.5.sp,
                                             lineHeight = 18.sp,
                                         )
-                                        TextButton(
-                                            text = "打开网页登录",
-                                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                                            onClick = {
-                                                webStartUrl = activeBase
-                                                webVisible = true
-                                            },
-                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                                            TextButton(
+                                                text = "节点测速",
+                                                colors = ButtonDefaults.textButtonColors(),
+                                                onClick = {
+                                                    showSpeedDialog = true
+                                                    runSpeedTest()
+                                                },
+                                            )
+                                            TextButton(
+                                                text = "打开网页登录",
+                                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                                onClick = { openLoginWeb() },
+                                            )
+                                        }
+                                        if (hasSavedCreds) {
+                                            Text(
+                                                text = "已保存账号，登录页会自动填入",
+                                                color = MiuixTheme.colorScheme.primary,
+                                                fontSize = 11.5.sp,
+                                            )
+                                        }
                                     }
                                 }
                                 Spacer(Modifier.height(Space.xs))
@@ -581,7 +676,7 @@ internal fun HgemeSection(
                                         .background(MiuixTheme.colorScheme.surface)
                                         .clickable {
                                             selectNode(url)
-                                            webStartUrl = url
+                                            webStartUrl = if (hasSavedCreds) "${url.trimEnd('/')}/user/login" else url
                                             webVisible = true
                                         }
                                         .padding(horizontal = Space.md, vertical = 12.dp),
@@ -643,14 +738,16 @@ internal fun HgemeSection(
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                             fontSize = 11.sp,
                                         )
+                                        Text(
+                                            text = if (hasSavedCreds) "已保存账号密码，打开登录页会自动填入" else "可在顶部「账号」保存账号密码，换节点自动填入",
+                                            color = if (hasSavedCreds) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            fontSize = 11.5.sp,
+                                        )
                                         Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                                             TextButton(
                                                 text = "网页登录",
                                                 colors = ButtonDefaults.textButtonColorsPrimary(),
-                                                onClick = {
-                                                    webStartUrl = activeBase
-                                                    webVisible = true
-                                                },
+                                                onClick = { openLoginWeb() },
                                             )
                                             TextButton(
                                                 text = "切换节点",
@@ -827,6 +924,191 @@ internal fun HgemeSection(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showSpeedDialog) {
+        val nodes = remember { ResourceSourcePrefs.HGEME_MIRRORS.filterNot { HgemeApi.isNavBase(it.second) } }
+        OverlayDialog(
+            show = true,
+            title = "站点测速",
+            onDismissRequest = { showSpeedDialog = false },
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 430.dp),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "测试各镜像节点 /ping/ 响应耗时；点击节点可切换，已保存账号会自动打开登录页并填入。",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    )
+                    nodes.forEach { (label, url) ->
+                        val result = speedResults[url]
+                        val latency = result?.latencyMs
+                        val statusText = when {
+                            latency != null -> "$latency ms"
+                            result != null -> result.error ?: "不可用"
+                            speedTesting -> "测速中…"
+                            else -> "未测速"
+                        }
+                        val statusColor = when {
+                            latency != null && latency < 500 -> Color(0xFF16A34A)
+                            latency != null && latency < 1500 -> Color(0xFFD97706)
+                            latency != null -> Color(0xFFDC2626)
+                            result != null -> MiuixTheme.colorScheme.error
+                            else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(Radius.md))
+                                .clickable {
+                                    showSpeedDialog = false
+                                    selectNode(url)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = label,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = runCatching { Uri.parse(url).host }.getOrNull().orEmpty(),
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                            if (sameBase(activeBase, url)) {
+                                HgemeMetaPill("当前", MiuixTheme.colorScheme.primary, MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            }
+                            Text(
+                                text = statusText,
+                                color = statusColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    TextButton(
+                        text = if (speedTesting) "测速中…" else "重新测速",
+                        enabled = !speedTesting,
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = { runSpeedTest() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = "关闭",
+                        colors = ButtonDefaults.textButtonColors(),
+                        onClick = { showSpeedDialog = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCredDialog) {
+        val initialCreds = remember(showCredDialog) { HgemeCredentialStore.loadCredentials() }
+        var editUser by remember(showCredDialog) {
+            mutableStateOf(HgemeCredentialStore.loadUsername().ifBlank { initialCreds?.first.orEmpty() })
+        }
+        var editPass by remember(showCredDialog) { mutableStateOf(initialCreds?.second.orEmpty()) }
+        OverlayDialog(
+            show = true,
+            title = "挂了账号密码",
+            onDismissRequest = { showCredDialog = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                Text(
+                    text = "保存后切换节点或打开登录页会自动填入账号密码；仅保存在本机并加密，不上传不同步。",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                )
+                Text(
+                    text = "用户名 / 邮件地址",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 11.5.sp,
+                )
+                TextField(
+                    value = editUser,
+                    onValueChange = { editUser = it },
+                    label = "请输入用户名 / 邮件地址",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "密码",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 11.5.sp,
+                )
+                TextField(
+                    value = editPass,
+                    onValueChange = { editPass = it },
+                    label = "请输入密码",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    if (HgemeCredentialStore.hasSaved()) {
+                        TextButton(
+                            text = "清除",
+                            colors = ButtonDefaults.textButtonColors(),
+                            onClick = {
+                                HgemeCredentialStore.clear()
+                                credRevision += 1
+                                showCredDialog = false
+                                onShowToast("已清除保存的账号密码")
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    TextButton(
+                        text = "取消",
+                        colors = ButtonDefaults.textButtonColors(),
+                        onClick = { showCredDialog = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = "保存",
+                        enabled = editUser.isNotBlank() && editPass.isNotBlank(),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = {
+                            if (HgemeCredentialStore.save(editUser.trim(), editPass)) {
+                                credRevision += 1
+                                showCredDialog = false
+                                onShowToast("已保存账号密码，登录页将自动填入")
+                            } else {
+                                onShowToast("保存失败，请重试")
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
