@@ -1,5 +1,30 @@
 # 更新日志（Changelog）
 
+## v1.2.8 (2026-12-21)
+
+同步上游 `ssabv/cloud123-android` 至 `v1.1.34` / `main` / `beta`（`56b95af`），并完成全模块审查修复与双网盘深度适配（728 项 Android 单测与 13 项 Cloudflare Worker 单测全通过）。
+
+### 上游同步（`v1.1.34` + `main` + `beta`）
+
+- **社区搜索、自动投稿与失效标记**：新增社区搜索与设置页、全屏双工具栏社区登录（含 `androidx.webkit:webkit:1.14.0` 与同源重定向守卫）、文件夹菜单/分享页自动投稿到社区，以及 Cloudflare Worker 失效/可用上报。
+- **媒体整理重写**：精确标题匹配、字幕组方括号集号与中文季目录识别、手动季号/起始集重读、正则修复与大批量预览保护。
+- **分享解析与界面统一**：接入 `share-parser` 解析规则，全局多选统一为右侧圆形 `SelectionCheck`，取消分享按钮统一 `44dp`，抽取公共 `LogoutDialog`；CI 接入 Worker 测试与 `testDebugUnitTest`。
+
+### 安全、双网盘与稳定性修复
+
+- **离线下载与光鸭核心**
+  - 修复「同时删除云盘文件」在 `fileInfo` 异常/已删时回退同名搜索误删的风险，补齐 `!file.trashed` 校验、文件夹大小校验、跨目录限制、截断分页判定与 50 条分批回收站删除；「清空记录」新增二次确认，错误提示支持多行展开，`.torrent` 限制 10MB 读取。
+  - 修复光鸭状态码 `5`（部分完成）被误归为已完成、`refreshAccessToken` 漏更新 `exposedToken` 及瞬断踢人、并发 401 重复刷新、上传 `145/146/155/163` 白等 60 秒、CID 采样 OOM、空 UID 造假常量与 `SessionStore` 残留旧账号信息。
+  - 修复光鸭分享列表首页无匹配卡死与 CSV 提前截断、转存超时补齐 `SaveResultPending` 防重、123 离线分页按实际页长判断及上传 `MERGING`/卡顿速度不清零。
+- **分享解析、社区与双网盘隔离**
+  - 按文本先后顺序判定 123/光鸭链接，修复光鸭与 123 裸码互相偷提取码与 URL 括号截断；社区/臻影统一限定 `parseSharedLinkForProvider(..., CLOUD123)`。
+  - 补齐 `ShareSheet`、`CommunitySubmission` 与 `SearchScreen` 的 `CLOUD123` 守卫（光鸭态隐藏臻影/社区入口，分享页脚网盘名自适应）；消除切盘打开分享链的 `SharedLinkInbox` 竞态；修复 `ShareListScreen` 全选/复制忽略筛选条件与详情弹窗不可滚动、`SharedLinkScreen` 搜索/取消按钮逻辑及底栏显隐、`LogoutDialog` 恢复红色危险确认按钮。
+  - 修复社区登录页初次加载旧 Cookie 秒关、`www.` 子域一致性、`openPost` 过早上报 `/v1/alive`、发帖冷却回滚、`businessCode == 0` 优先级、Worker 索引与过期清理节流。
+- **资源库、存储清理、媒体整理与播放器**
+  - 站源设置页与存储清理页支持滚动（清理页改 `LazyColumn`），清理筛选变更自动裁剪隐藏勾选集防误删、部分失败保留失败项、修复编辑自定义站源清空 `{query}` 与 `SaveMagnetSheet` 提交期间切盘/跨盘命名空间回退；旧版 `Cleanup` 排除系统目录、切 `Dispatchers.IO` 并加环路保护。
+  - 媒体整理回退拆分改为递归保留子目录剧集，补齐异步回写代际保护、多季保留与电影清分集、电影文件夹冲突预留、`tmdbBaseUrl` 可修改/清空、`[S02]`/`(Season 2)` 季目录识别。
+  - DLNA 投屏增加 `GetTransportInfo` 轮询、私网 LAN 校验、1MB 有界读取与切集生命周期隔离；AI 实时翻译改为 `Channel` 队列 + 退避重试 + 防抖写盘并补齐 UTF-16 BOM；独立 `SubtitleView` 移出双指缩放层；窗口状态绑定 `activity` 消除切集闪断；360dp 窄屏播放底栏自适应；在线字幕并行跑迅雷与 CID、修复格式误判与 Assrt 去重；`PlaybackStore` 区分瞬时 I/O 异常与损坏并按 `etag` 去重。
+
 ## v1.2.7 (2026-12-21)
 
 修复播放器全屏比例切回问题并新增 7 种比例模式、手动双指缩放、左上角顶栏重构与局域网 DLNA 投屏；同步修复光鸭离线任务状态与分页 Bug，接通光鸭删除/重试/暂停接口，并精简多选删除确认弹窗。
