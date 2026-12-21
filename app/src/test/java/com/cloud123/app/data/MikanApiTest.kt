@@ -145,15 +145,19 @@ class MikanApiTest {
     fun candidateBasesIncludeOfficialMirrorFallback() {
         assertEquals(
             listOf("https://mikanani.me", "https://mikanime.tv"),
-            MikanApi.candidateBases("https://mikanani.me/"),
+            MikanApi.candidateBases("https://mikanani.me/", preferredBase = null),
         )
         assertEquals(
             listOf("https://mikanime.tv", "https://mikanani.me"),
-            MikanApi.candidateBases("https://mikanime.tv"),
+            MikanApi.candidateBases("https://mikanime.tv", preferredBase = null),
+        )
+        assertEquals(
+            listOf("https://mikanime.tv", "https://mikanani.me"),
+            MikanApi.candidateBases("https://mikanani.me", preferredBase = "https://mikanime.tv"),
         )
         assertEquals(
             listOf("https://custom.example.com"),
-            MikanApi.candidateBases("https://custom.example.com/"),
+            MikanApi.candidateBases("https://custom.example.com/", preferredBase = "https://mikanime.tv"),
         )
     }
 }

@@ -141,6 +141,23 @@ data class HgemePingResult(
     val error: String? = null,
 )
 
+/** 节点测速排序：可用节点按延迟升序，测速中居次，失败节点放最后。 */
+internal fun sortHgemeSpeedNodes(
+    nodes: List<Pair<String, String>>,
+    results: Map<String, HgemePingResult>,
+): List<Pair<String, String>> = nodes.withIndex().sortedWith(
+    compareBy<IndexedValue<Pair<String, String>>> { (_, pair) ->
+        val res = results[pair.second]
+        when {
+            res?.latencyMs != null -> 0
+            res == null -> 1
+            else -> 2
+        }
+    }.thenBy { (_, pair) ->
+        results[pair.second]?.latencyMs ?: Int.MAX_VALUE
+    }.thenBy { it.index },
+).map { it.value }
+
 /** 挂了站点请求传输层返回体。 */
 data class HgemeFetchResult(
     val statusCode: Int,

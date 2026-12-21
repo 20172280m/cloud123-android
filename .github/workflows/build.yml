@@ -149,7 +149,7 @@ jobs:
           git rev-parse -q --verify "refs/tags/$RELEASE_TAG" > /dev/null && TARGET="$RELEASE_TAG"
           PREV_TAG=$(git describe --tags --abbrev=0 "$TARGET^" 2>/dev/null || true)
           {
-            echo "> 基于 [ssabv/cloud123-android](https://github.com/ssabv/cloud123-android)（\`v1.1.33\`）二次开发，光鸭协议部分参考 [ngfchl/guangya_flutter](https://github.com/ngfchl/guangya_flutter)。"
+            echo "> 基于 [ssabv/cloud123-android](https://github.com/ssabv/cloud123-android)（\`v1.1.34\`）二次开发，光鸭协议部分参考 [ngfchl/guangya_flutter](https://github.com/ngfchl/guangya_flutter)。"
             echo
             if [ -s dist/changelog_section.md ]; then
               cat dist/changelog_section.md

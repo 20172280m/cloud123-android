@@ -49,6 +49,8 @@ object ResourceSourcePrefs {
     private const val KEY_SECTION_ID = "selected_section_id"
     private const val KEY_MIKAN_URL = "mikan_base_url"
     private const val KEY_HGEME_URL = "hgeme_base_url"
+    private const val KEY_LAST_SAVE_PROVIDER = "last_save_provider"
+    private const val KEY_LAST_SAVE_FOLDERS = "last_save_folders_json"
 
     const val DEFAULT_MIKAN_URL = "https://mikanime.tv"
     const val DEFAULT_HGEME_URL = "https://www.xn--ykq321c.com/"
@@ -133,6 +135,7 @@ object ResourceSourcePrefs {
         if (!::prefs.isInitialized) return
         val clean = url.trim().trimEnd('/').ifBlank { DEFAULT_MIKAN_URL }
         prefs.edit().putString(KEY_MIKAN_URL, clean).apply()
+        com.cloud123.app.data.MikanApi.clearPreferredBase()
         revision += 1
     }
 
@@ -171,6 +174,45 @@ object ResourceSourcePrefs {
         val current = parseCustomSources(prefs.getString(KEY_CUSTOM, "").orEmpty())
             .filterNot { it.id == id }
         writeCustomSources(current)
+    }
+
+    fun loadLastSaveProvider(): CloudProvider? {
+        if (!::prefs.isInitialized) return null
+        val raw = prefs.getString(KEY_LAST_SAVE_PROVIDER, "").orEmpty().trim()
+        return CloudProvider.entries.firstOrNull { it.id == raw }
+    }
+
+    fun saveLastSaveProvider(provider: CloudProvider) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_LAST_SAVE_PROVIDER, provider.id).apply()
+    }
+
+    fun loadLastSaveFolder(provider: CloudProvider, accountNamespace: String): Pair<String, String> {
+        val default = "0" to "根目录"
+        if (!::prefs.isInitialized || accountNamespace.isBlank()) return default
+        val raw = prefs.getString(KEY_LAST_SAVE_FOLDERS, "").orEmpty()
+        if (raw.isBlank()) return default
+        return runCatching {
+            val obj = JSONObject(raw).optJSONObject("${provider.id}|$accountNamespace") ?: return@runCatching default
+            val id = obj.optString("id").trim().ifBlank { "0" }
+            val name = obj.optString("name").trim().ifBlank { if (id == "0") "根目录" else id }
+            id to if (id == "0") "根目录" else name
+        }.getOrDefault(default)
+    }
+
+    fun saveLastSaveFolder(provider: CloudProvider, accountNamespace: String, folderId: String, folderName: String) {
+        if (!::prefs.isInitialized || accountNamespace.isBlank()) return
+        val cleanId = folderId.trim().ifBlank { "0" }
+        val cleanName = if (cleanId == "0") "根目录" else folderName.trim().ifBlank { cleanId }
+        val root = runCatching {
+            val existing = prefs.getString(KEY_LAST_SAVE_FOLDERS, "").orEmpty()
+            if (existing.isBlank()) JSONObject() else JSONObject(existing)
+        }.getOrDefault(JSONObject())
+        root.put(
+            "${provider.id}|$accountNamespace",
+            JSONObject().put("id", cleanId).put("name", cleanName),
+        )
+        prefs.edit().putString(KEY_LAST_SAVE_FOLDERS, root.toString()).apply()
     }
 
     fun resetBuiltIns() {

@@ -106,6 +106,12 @@ internal class HgemeWebSessionController {
 
     fun currentUrl(): String = webView?.url.orEmpty()
 
+    fun isSameOriginReady(baseUrl: String): Boolean {
+        val target = HgemeApi.originOf(baseUrl)
+        val current = HgemeApi.originOf(currentUrl())
+        return webView != null && target.isNotBlank() && target.equals(current, ignoreCase = true)
+    }
+
     fun goBack() { webView?.goBack() }
     fun goForward() { webView?.goForward() }
     fun reload() { webView?.reload() }

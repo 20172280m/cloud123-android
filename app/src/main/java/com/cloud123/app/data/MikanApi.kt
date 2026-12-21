@@ -100,6 +100,14 @@ object MikanApi {
     private const val DEFAULT_MIKAN_BASE = "https://mikanime.tv"
     private const val ALT_MIKAN_BASE = "https://mikanani.me"
 
+    /** 短期内存记忆本次启动已连通的官方域名，避免后续请求先撞超时再回退。 */
+    @Volatile
+    private var lastWorkingBase: String? = null
+
+    fun clearPreferredBase() {
+        lastWorkingBase = null
+    }
+
     private data class FetchedPage(val body: String, val effectiveBaseUrl: String)
 
     private val SIZE_REGEX = Regex("(\\d+(?:\\.\\d+)?\\s*(?:TiB|GiB|MiB|KiB|TB|GB|MB|KB|B))", RegexOption.IGNORE_CASE)
@@ -475,14 +483,21 @@ object MikanApi {
     private fun MikanEpisode.magnetKey(): String =
         HASH40_REGEX.find(magnet)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT) ?: magnet
 
-    internal fun candidateBases(baseUrl: String): List<String> {
+    internal fun candidateBases(baseUrl: String, preferredBase: String? = lastWorkingBase): List<String> {
         val clean = normalizeBase(baseUrl)
         val host = runCatching { URI(clean).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
-        return when (host) {
+        if (host != "mikanani.me" && host != "mikanime.tv") return listOf(clean)
+        val officialDefaults = when (host) {
             "mikanani.me" -> listOf(clean, DEFAULT_MIKAN_BASE)
-            "mikanime.tv" -> listOf(clean, ALT_MIKAN_BASE)
-            else -> listOf(clean)
-        }.distinct()
+            else -> listOf(clean, ALT_MIKAN_BASE)
+        }
+        val preferred = preferredBase?.trim()?.trimEnd('/')
+        val preferredHost = preferred?.let { runCatching { URI(it).host?.lowercase(Locale.ROOT) }.getOrNull() }
+        return if (preferred != null && (preferredHost == "mikanani.me" || preferredHost == "mikanime.tv")) {
+            (listOf(preferred) + officialDefaults).distinct()
+        } else {
+            officialDefaults.distinct()
+        }
     }
 
     private fun normalizeBase(baseUrl: String): String {
@@ -574,6 +589,10 @@ object MikanApi {
             val finalUrl = res.request.url
             val portPart = if (finalUrl.port != 80 && finalUrl.port != 443) ":${finalUrl.port}" else ""
             val effectiveBase = "${finalUrl.scheme}://${finalUrl.host}$portPart".ifBlank { fallbackBase }
+            val effectiveHost = finalUrl.host.lowercase(Locale.ROOT)
+            if (effectiveHost == "mikanani.me" || effectiveHost == "mikanime.tv") {
+                lastWorkingBase = "https://$effectiveHost"
+            }
             FetchedPage(body = text, effectiveBaseUrl = effectiveBase)
         }
     }

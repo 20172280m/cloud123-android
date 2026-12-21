@@ -219,4 +219,21 @@ class HgemeApiTest {
             HgemeApi.ensureNotChallenge(realPow)
         }
     }
+
+    @Test
+    fun sortsSpeedTestNodesByReachabilityThenLatency() {
+        val nodes = listOf(
+            "A" to "https://a.example/",
+            "B" to "https://b.example/",
+            "C" to "https://c.example/",
+            "D" to "https://d.example/",
+        )
+        val results = mapOf(
+            "https://a.example/" to HgemePingResult(error = "超时"),
+            "https://b.example/" to HgemePingResult(latencyMs = 420),
+            "https://d.example/" to HgemePingResult(latencyMs = 180),
+        )
+        val sorted = sortHgemeSpeedNodes(nodes, results)
+        assertEquals(listOf("D", "B", "C", "A"), sorted.map { it.first })
+    }
 }

@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloud123.app.AppGraph
 import com.cloud123.app.auth.AuthState
 import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.OfflineApi
 import com.cloud123.app.data.OfflineSubmitPending
@@ -80,13 +81,23 @@ fun SaveMagnetSheet(
     val guangyaState by AppGraph.authFor(CloudProvider.GUANGYA).state.collectAsStateWithLifecycle()
     val cloud123LoggedIn = cloud123State is AuthState.LoggedIn
     val guangyaLoggedIn = guangyaState is AuthState.LoggedIn
+    val cloud123Namespace = remember(cloud123State) { AppGraph.verifiedNamespace(CloudProvider.CLOUD123).orEmpty() }
+    val guangyaNamespace = remember(guangyaState) { AppGraph.verifiedNamespace(CloudProvider.GUANGYA).orEmpty() }
 
-    var targetProvider by remember { mutableStateOf(activeProvider) }
-    var targetFolderByProvider by remember {
+    var targetProvider by remember {
+        val saved = ResourceSourcePrefs.loadLastSaveProvider()
+        val initial = when {
+            saved == CloudProvider.GUANGYA && guangyaLoggedIn -> CloudProvider.GUANGYA
+            saved == CloudProvider.CLOUD123 && cloud123LoggedIn -> CloudProvider.CLOUD123
+            else -> activeProvider
+        }
+        mutableStateOf(initial)
+    }
+    var targetFolderByProvider by remember(cloud123Namespace, guangyaNamespace) {
         mutableStateOf(
             mapOf(
-                CloudProvider.CLOUD123 to ("0" to "根目录"),
-                CloudProvider.GUANGYA to ("0" to "根目录"),
+                CloudProvider.CLOUD123 to ResourceSourcePrefs.loadLastSaveFolder(CloudProvider.CLOUD123, cloud123Namespace),
+                CloudProvider.GUANGYA to ResourceSourcePrefs.loadLastSaveFolder(CloudProvider.GUANGYA, guangyaNamespace),
             ),
         )
     }
@@ -129,6 +140,8 @@ fun SaveMagnetSheet(
                 val cleanId = id.ifBlank { "0" }
                 val cleanName = if (cleanId == "0") "根目录" else name.ifBlank { cleanId }
                 targetFolderByProvider = targetFolderByProvider + (targetProvider to (cleanId to cleanName))
+                val ns = if (targetProvider == CloudProvider.GUANGYA) guangyaNamespace else cloud123Namespace
+                ResourceSourcePrefs.saveLastSaveFolder(targetProvider, ns, cleanId, cleanName)
                 pickingFolder = false
             },
         )
@@ -171,6 +184,9 @@ fun SaveMagnetSheet(
                         )
                     }
                 }
+                ResourceSourcePrefs.saveLastSaveProvider(selectedProvider)
+                val ns = if (selectedProvider == CloudProvider.GUANGYA) guangyaNamespace else cloud123Namespace
+                ResourceSourcePrefs.saveLastSaveFolder(selectedProvider, ns, dirId, dirName)
                 onSaved(selectedProvider, "已提交至${selectedProvider.displayName}「$dirName」")
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -199,6 +215,7 @@ fun SaveMagnetSheet(
         errorText = errorText,
         onSelectProvider = { provider ->
             targetProvider = provider
+            ResourceSourcePrefs.saveLastSaveProvider(provider)
             errorText = ""
         },
         onCopyMagnet = {

@@ -66,6 +66,8 @@ import com.cloud123.app.data.HgemeItem
 import com.cloud123.app.data.HgemePingResult
 import com.cloud123.app.data.HgemeSessionFetcher
 import com.cloud123.app.data.ResourceSearchItem
+import com.cloud123.app.data.sortHgemeSpeedNodes
+import java.util.concurrent.atomic.AtomicInteger
 import com.cloud123.app.ui.components.AnchoredActionMenu
 import com.cloud123.app.ui.components.AnchoredActionMenuItem
 import com.cloud123.app.ui.theme.MiuixSymbols
@@ -73,8 +75,6 @@ import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -84,6 +84,20 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/** hgeme 板块进程内轻量缓存：切离资源库或返回时保留首页/分类/搜索/测速状态，避免反复重载。 */
+private object HgemeTabCache {
+    var baseUrl: String = ""
+    var homeData: HgemeHome? = null
+    var category: String = "home"
+    var listItems: List<HgemeItem> = emptyList()
+    var listPage: Int = 1
+    var listTotalPages: Int = 1
+    var query: String = ""
+    var inSearchMode: Boolean = false
+    var searchResults: List<HgemeItem> = emptyList()
+    var speedResults: Map<String, HgemePingResult> = emptyMap()
+}
 
 /**
  * 挂了站点（hgeme / xn--ykq321c.com 镜像节点）独立板块：
@@ -95,6 +109,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun HgemeSection(
     initialUrl: String,
     bottomClearance: Dp,
+    isActive: Boolean = true,
     openWebSignal: Int = 0,
     onPickItem: (ResourceSearchItem) -> Unit,
     onShowToast: (String) -> Unit,
@@ -108,9 +123,14 @@ internal fun HgemeSection(
         runCatching { HgemeApi.setRuntimeUserAgent(WebSettings.getDefaultUserAgent(context)) }
     }
 
+    val cacheHit = remember {
+        HgemeTabCache.homeData != null &&
+            HgemeTabCache.baseUrl.trim().trimEnd('/').equals(initialUrl.trim().trimEnd('/'), ignoreCase = true)
+    }
+
     var activeBase by remember { mutableStateOf(initialUrl) }
     var reloadKey by remember { mutableIntStateOf(0) }
-    var skipNextHomeFetch by remember { mutableStateOf(false) }
+    var skipNextHomeFetch by remember { mutableStateOf(cacheHit) }
 
     var webVisible by remember { mutableStateOf(false) }
     var webStartUrl by remember { mutableStateOf(initialUrl) }
@@ -124,37 +144,52 @@ internal fun HgemeSection(
     var lastHandledOpenWebSignal by remember { mutableIntStateOf(openWebSignal) }
 
     var nodeMenuOpen by remember { mutableStateOf(false) }
-    var homeData by remember { mutableStateOf<HgemeHome?>(null) }
+    var homeData by remember { mutableStateOf(if (cacheHit) HgemeTabCache.homeData else null) }
     var homeLoading by remember { mutableStateOf(false) }
     var homeError by remember { mutableStateOf("") }
     var authRequired by remember { mutableStateOf(false) }
 
-    var category by remember { mutableStateOf("home") }
-    var listItems by remember { mutableStateOf<List<HgemeItem>>(emptyList()) }
-    var listPage by remember { mutableIntStateOf(1) }
-    var listTotalPages by remember { mutableIntStateOf(1) }
+    var category by remember { mutableStateOf(if (cacheHit) HgemeTabCache.category else "home") }
+    var listItems by remember { mutableStateOf(if (cacheHit) HgemeTabCache.listItems else emptyList()) }
+    var listPage by remember { mutableIntStateOf(if (cacheHit) HgemeTabCache.listPage else 1) }
+    var listTotalPages by remember { mutableIntStateOf(if (cacheHit) HgemeTabCache.listTotalPages else 1) }
     var listLoading by remember { mutableStateOf(false) }
     var listError by remember { mutableStateOf("") }
     var listLoadingMore by remember { mutableStateOf(false) }
 
-    var query by remember { mutableStateOf("") }
-    var inSearchMode by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf(if (cacheHit) HgemeTabCache.query else "") }
+    var inSearchMode by remember { mutableStateOf(if (cacheHit) HgemeTabCache.inSearchMode else false) }
     var searching by remember { mutableStateOf(false) }
-    var searchResults by remember { mutableStateOf<List<HgemeItem>>(emptyList()) }
+    var searchResults by remember { mutableStateOf(if (cacheHit) HgemeTabCache.searchResults else emptyList()) }
     var searchError by remember { mutableStateOf("") }
 
     var requestSeq by remember { mutableIntStateOf(0) }
     var searchSeq by remember { mutableIntStateOf(0) }
+    var speedTestSeq by remember { mutableIntStateOf(0) }
     var loadJob by remember { mutableStateOf<Job?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
+    var speedTestJob by remember { mutableStateOf<Job?>(null) }
 
     var showSpeedDialog by remember { mutableStateOf(false) }
     var speedTesting by remember { mutableStateOf(false) }
-    var speedResults by remember { mutableStateOf<Map<String, HgemePingResult>>(emptyMap()) }
+    var speedResults by remember { mutableStateOf(HgemeTabCache.speedResults) }
     var showCredDialog by remember { mutableStateOf(false) }
     var credRevision by remember { mutableIntStateOf(0) }
     val savedCreds = remember(credRevision) { HgemeCredentialStore.loadCredentials() }
     val hasSavedCreds = savedCreds != null
+
+    LaunchedEffect(activeBase, homeData, category, listItems, listPage, listTotalPages, query, inSearchMode, searchResults, speedResults) {
+        HgemeTabCache.baseUrl = activeBase
+        HgemeTabCache.homeData = homeData
+        HgemeTabCache.category = category
+        HgemeTabCache.listItems = listItems
+        HgemeTabCache.listPage = listPage
+        HgemeTabCache.listTotalPages = listTotalPages
+        HgemeTabCache.query = query
+        HgemeTabCache.inSearchMode = inSearchMode
+        HgemeTabCache.searchResults = searchResults
+        HgemeTabCache.speedResults = speedResults
+    }
 
     DisposableEffect(sessionController) {
         val fetcher = HgemeSessionFetcher { url, referer, maxBytes ->
@@ -164,6 +199,7 @@ internal fun HgemeSection(
         onDispose {
             loadJob?.cancel()
             searchJob?.cancel()
+            speedTestJob?.cancel()
             if (HgemeApi.sessionFetcher === fetcher) {
                 HgemeApi.sessionFetcher = null
             }
@@ -245,7 +281,7 @@ internal fun HgemeSection(
         }
     }
 
-    BackHandler(enabled = webVisible) {
+    BackHandler(enabled = isActive && webVisible) {
         if (webCanGoBack) {
             sessionController.goBack()
         } else {
@@ -255,16 +291,30 @@ internal fun HgemeSection(
     }
 
     fun runSpeedTest() {
-        if (speedTesting) return
+        speedTestJob?.cancel()
+        val nodes = ResourceSourcePrefs.HGEME_MIRRORS.filterNot { HgemeApi.isNavBase(it.second) }
+        if (nodes.isEmpty()) {
+            speedTesting = false
+            return
+        }
+        val seq = ++speedTestSeq
         speedTesting = true
         speedResults = emptyMap()
-        val nodes = ResourceSourcePrefs.HGEME_MIRRORS
-        scope.launch {
-            try {
-                val results = nodes.map { (_, url) -> async { url to HgemeApi.ping(url) } }.awaitAll()
-                speedResults = results.toMap()
-            } finally {
-                speedTesting = false
+        val remaining = AtomicInteger(nodes.size)
+        speedTestJob = scope.launch {
+            nodes.forEach { (_, url) ->
+                launch {
+                    try {
+                        val res = HgemeApi.ping(url)
+                        if (seq == speedTestSeq) {
+                            speedResults = speedResults + (url to res)
+                        }
+                    } finally {
+                        if (seq == speedTestSeq && remaining.decrementAndGet() == 0) {
+                            speedTesting = false
+                        }
+                    }
+                }
             }
         }
     }
@@ -860,6 +910,11 @@ internal fun HgemeSection(
                                             fontSize = 11.sp,
                                         )
                                         Text(
+                                            text = "当前通道：${if (sessionController.isSameOriginReady(activeBase)) "WebView 会话" else "OkHttp 兜底"}",
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.78f),
+                                            fontSize = 10.5.sp,
+                                        )
+                                        Text(
                                             text = if (hasSavedCreds) "已保存账号密码，打开登录页会自动填入" else "可在顶部「账号」保存账号密码，换节点自动填入",
                                             color = if (hasSavedCreds) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                             fontSize = 11.5.sp,
@@ -914,8 +969,9 @@ internal fun HgemeSection(
                                     HgemeLoadingCard("正在加载挂了海报墙…")
                                 }
                                 homeError.isNotBlank() -> item(key = "home_error") {
+                                    val channel = if (sessionController.isSameOriginReady(activeBase)) "WebView 会话" else "OkHttp 兜底"
                                     HgemeErrorCard(
-                                        error = homeError,
+                                        error = "$homeError\n（当前通道：$channel）",
                                         onRetry = { reloadKey += 1 },
                                         onOpenBrowser = { openExternal(activeBase) },
                                     )
@@ -1051,8 +1107,11 @@ internal fun HgemeSection(
     }
     }
 
-    if (showSpeedDialog) {
-        val nodes = remember { ResourceSourcePrefs.HGEME_MIRRORS.filterNot { HgemeApi.isNavBase(it.second) } }
+    if (isActive && showSpeedDialog) {
+        val rawNodes = remember { ResourceSourcePrefs.HGEME_MIRRORS.filterNot { HgemeApi.isNavBase(it.second) } }
+        val nodes = remember(rawNodes, speedResults) { sortHgemeSpeedNodes(rawNodes, speedResults) }
+        val fastestNode = nodes.firstOrNull { speedResults[it.second]?.latencyMs != null }
+        val alreadyOnFastest = fastestNode != null && sameBase(activeBase, fastestNode.second)
         OverlayDialog(
             show = true,
             title = "站点测速",
@@ -1070,7 +1129,7 @@ internal fun HgemeSection(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "测试各镜像节点 /ping/ 响应耗时；点击节点可切换，已保存账号会自动打开登录页并填入。",
+                        text = "并发测试各镜像节点 /ping/ 并实时按延迟排序；点击节点可切换，已保存账号会自动打开登录页并填入。",
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp,
@@ -1121,6 +1180,8 @@ internal fun HgemeSection(
                             }
                             if (sameBase(activeBase, url)) {
                                 HgemeMetaPill("当前", MiuixTheme.colorScheme.primary, MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            } else if (fastestNode != null && sameBase(fastestNode.second, url)) {
+                                HgemeMetaPill("最快", Color(0xFF16A34A), Color(0xFF16A34A).copy(alpha = 0.12f))
                             }
                             Text(
                                 text = statusText,
@@ -1132,26 +1193,44 @@ internal fun HgemeSection(
                         }
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                     TextButton(
-                        text = if (speedTesting) "测速中…" else "重新测速",
-                        enabled = !speedTesting,
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        text = if (alreadyOnFastest) "已最快" else "切到最快",
+                        enabled = fastestNode != null && !alreadyOnFastest,
+                        colors = if (fastestNode != null && !alreadyOnFastest) {
+                            ButtonDefaults.textButtonColorsPrimary()
+                        } else {
+                            ButtonDefaults.textButtonColors()
+                        },
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        onClick = {
+                            fastestNode?.let {
+                                showSpeedDialog = false
+                                selectNode(it.second)
+                            }
+                        },
+                        modifier = Modifier.weight(1.2f),
+                    )
+                    TextButton(
+                        text = if (speedTesting) "测速中" else "重测",
+                        colors = ButtonDefaults.textButtonColors(),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         onClick = { runSpeedTest() },
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
                         text = "关闭",
                         colors = ButtonDefaults.textButtonColors(),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         onClick = { showSpeedDialog = false },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(0.9f),
                     )
                 }
             }
         }
     }
 
-    if (showCredDialog) {
+    if (isActive && showCredDialog) {
         val initialCreds = remember(showCredDialog) { HgemeCredentialStore.loadCredentials() }
         var editUser by remember(showCredDialog) {
             mutableStateOf(HgemeCredentialStore.loadUsername().ifBlank { initialCreds?.first.orEmpty() })

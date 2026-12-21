@@ -84,6 +84,18 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+/** 蜜柑板块进程内轻量缓存：切换板块或底栏页面返回时直接复用海报墙与搜索结果，手动刷新或换域名才重载。 */
+private object MikanTabCache {
+    var baseUrl: String = ""
+    var seasons: List<MikanSeason> = emptyList()
+    var selectedSeason: MikanSeason? = null
+    var dayGroups: List<MikanDayGroup> = emptyList()
+    var selectedDay: Int = -1
+    var query: String = ""
+    var inSearchMode: Boolean = false
+    var searchResult: MikanSearchResult? = null
+}
+
 /**
  * 蜜柑计划（Mikan Project）独立板块：
  * - 默认加载当季番剧封面海报墙（支持季度切换 + 星期筛选）；
@@ -103,23 +115,40 @@ internal fun MikanSection(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
+    val cacheHit = remember(baseUrl) {
+        MikanTabCache.baseUrl.equals(baseUrl, ignoreCase = true) && MikanTabCache.dayGroups.isNotEmpty()
+    }
+
     var loadingHome by remember(baseUrl) { mutableStateOf(false) }
     var homeError by remember(baseUrl) { mutableStateOf("") }
-    var seasons by remember(baseUrl) { mutableStateOf<List<MikanSeason>>(emptyList()) }
-    var selectedSeason by remember(baseUrl) { mutableStateOf<MikanSeason?>(null) }
-    var dayGroups by remember(baseUrl) { mutableStateOf<List<MikanDayGroup>>(emptyList()) }
-    var selectedDay by remember(baseUrl) { mutableIntStateOf(-1) }
+    var seasons by remember(baseUrl) { mutableStateOf(if (cacheHit) MikanTabCache.seasons else emptyList()) }
+    var selectedSeason by remember(baseUrl) { mutableStateOf(if (cacheHit) MikanTabCache.selectedSeason else null) }
+    var dayGroups by remember(baseUrl) { mutableStateOf(if (cacheHit) MikanTabCache.dayGroups else emptyList()) }
+    var selectedDay by remember(baseUrl) { mutableIntStateOf(if (cacheHit) MikanTabCache.selectedDay else -1) }
     var seasonMenuOpen by remember { mutableStateOf(false) }
     var homeRequestId by remember { mutableIntStateOf(0) }
     var homeJob by remember { mutableStateOf<Job?>(null) }
 
-    var query by remember { mutableStateOf("") }
-    var inSearchMode by remember { mutableStateOf(false) }
+    var query by remember(baseUrl) { mutableStateOf(if (cacheHit) MikanTabCache.query else "") }
+    var inSearchMode by remember(baseUrl) { mutableStateOf(if (cacheHit) MikanTabCache.inSearchMode else false) }
     var searching by remember { mutableStateOf(false) }
-    var searchResult by remember { mutableStateOf<MikanSearchResult?>(null) }
+    var searchResult by remember(baseUrl) { mutableStateOf(if (cacheHit) MikanTabCache.searchResult else null) }
     var searchError by remember { mutableStateOf("") }
     var searchRequestId by remember { mutableIntStateOf(0) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(baseUrl, seasons, selectedSeason, dayGroups, selectedDay, query, inSearchMode, searchResult) {
+        if (dayGroups.isNotEmpty() || searchResult != null) {
+            MikanTabCache.baseUrl = baseUrl
+            MikanTabCache.seasons = seasons
+            MikanTabCache.selectedSeason = selectedSeason
+            MikanTabCache.dayGroups = dayGroups
+            MikanTabCache.selectedDay = selectedDay
+            MikanTabCache.query = query
+            MikanTabCache.inSearchMode = inSearchMode
+            MikanTabCache.searchResult = searchResult
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -206,7 +235,7 @@ internal fun MikanSection(
     }
 
     LaunchedEffect(baseUrl) {
-        loadHome()
+        if (!cacheHit) loadHome()
     }
 
     MikanBrowseContent(

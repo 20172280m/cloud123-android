@@ -39,6 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -99,8 +100,8 @@ enum class ResourceSectionTab(val id: String, val label: String) {
 
 /**
  * 在线资源库（底栏一级 Tab「资源库」）：
- * - 顶部横向板块切换：蜜柑计划（封面海报墙/番剧搜索/详情字幕组）、hgeme（可见内嵌浏览与磁力拦截）、磁力搜索（多站聚合）；
- * - 三个板块共享同一「保存磁力到云盘」面板，可自由选择 123 云盘或光鸭云盘及指定目录。
+ * - 顶部横向板块切换：蜜柑计划（封面海报墙/番剧搜索/详情字幕组）、hgeme（原生海报墙/磁力/网盘 + 网页登录）、磁力搜索（多站聚合）；
+ * - 三个板块共享同一「保存磁力到云盘」面板，可自由选择 123 云盘或光鸭云盘及指定目录（记忆上次目标盘与目录）。
  */
 @Composable
 fun ResourceLibraryScreen(
@@ -132,6 +133,11 @@ fun ResourceLibraryScreen(
     var detailBangumi by remember { mutableStateOf<MikanBangumi?>(null) }
     var detailHgeme by remember { mutableStateOf<HgemeItem?>(null) }
     var openHgemeWebSignal by remember { mutableIntStateOf(0) }
+    var hgemeMounted by remember { mutableStateOf(activeSection == ResourceSectionTab.HGEME) }
+
+    LaunchedEffect(activeSection) {
+        if (activeSection == ResourceSectionTab.HGEME) hgemeMounted = true
+    }
 
     var searching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
@@ -190,14 +196,9 @@ fun ResourceLibraryScreen(
         searchJob = currentJob
     }
 
-    if (showSourceSettings) {
-        ResourceSourcesScreen(
-            onClose = { showSourceSettings = false },
-        )
-        return
-    }
-
     val openDetail = detailBangumi
+    val hgemeOverlayActive = activeSection == ResourceSectionTab.HGEME &&
+        !showSourceSettings && openDetail == null && detailHgeme == null
     val switcherBar: @Composable () -> Unit = {
         ResourceSectionSwitcher(
             active = activeSection,
@@ -218,30 +219,46 @@ fun ResourceLibraryScreen(
                 }
             },
         ) {
-            when (activeSection) {
-                ResourceSectionTab.MIKAN -> {
-                    MikanSection(
-                        baseUrl = mikanBaseUrl,
-                        bottomClearance = bottomClearance,
-                        onPickItem = { pendingSaveItem = it },
-                        onShowToast = { toast = it },
-                        onOpenDetail = { detailBangumi = it },
-                        headerContent = switcherBar,
-                    )
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                // 单一固定槽位保留 hgeme 板块与 WebView 会话，切换板块或打开站源设置时不销毁登录态
+                if (hgemeMounted) {
+                    val hgemeActive = activeSection == ResourceSectionTab.HGEME
+                    Column(
+                        modifier = if (hgemeActive) {
+                            Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)
+                        } else {
+                            Modifier.size(1.dp).alpha(0f)
+                        },
+                    ) {
+                        if (hgemeActive) switcherBar()
+                        HgemeSection(
+                            initialUrl = hgemeBaseUrl,
+                            bottomClearance = bottomClearance,
+                            isActive = hgemeOverlayActive,
+                            openWebSignal = openHgemeWebSignal,
+                            onPickItem = { pendingSaveItem = it },
+                            onShowToast = { toast = it },
+                            onOpenDetail = { detailHgeme = it },
+                        )
+                    }
                 }
-                ResourceSectionTab.HGEME -> {
-                    switcherBar()
-                    HgemeSection(
-                        initialUrl = hgemeBaseUrl,
-                        bottomClearance = bottomClearance,
-                        openWebSignal = openHgemeWebSignal,
-                        onPickItem = { pendingSaveItem = it },
-                        onShowToast = { toast = it },
-                        onOpenDetail = { detailHgeme = it },
-                    )
-                }
-                ResourceSectionTab.MAGNET -> {
-                    MagnetSearchListContent(
+                when (activeSection) {
+                    ResourceSectionTab.MIKAN -> {
+                        Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+                            MikanSection(
+                                baseUrl = mikanBaseUrl,
+                                bottomClearance = bottomClearance,
+                                onPickItem = { pendingSaveItem = it },
+                                onShowToast = { toast = it },
+                                onOpenDetail = { detailBangumi = it },
+                                headerContent = switcherBar,
+                            )
+                        }
+                    }
+                    ResourceSectionTab.HGEME -> Unit
+                    ResourceSectionTab.MAGNET -> {
+                        Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+                            MagnetSearchListContent(
                         bottomClearance = bottomClearance,
                         headerContent = switcherBar,
                         sources = sources,
@@ -293,11 +310,17 @@ fun ResourceLibraryScreen(
                         },
                         onPickItem = { pendingSaveItem = it },
                     )
+                        }
+                    }
                 }
             }
         }
         val openHgemeDetail = detailHgeme
-        if (openDetail != null) {
+        if (showSourceSettings) {
+            ResourceSourcesScreen(
+                onClose = { showSourceSettings = false },
+            )
+        } else if (openDetail != null) {
             MikanDetailScreen(
                 baseUrl = mikanBaseUrl,
                 bangumi = openDetail,
@@ -890,7 +913,7 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("hgeme（挂了导航）", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Text("内嵌浏览", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
+                        Text("海报墙 / 磁力 / 网盘", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
                     }
                     Text(hgemeBaseUrl, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
