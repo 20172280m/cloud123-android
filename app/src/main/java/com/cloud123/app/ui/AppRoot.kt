@@ -139,6 +139,7 @@ fun AppRoot() {
     val scope = rememberCoroutineScope()
     var cleaningSession by remember { mutableStateOf(true) }
     var loggingOut by remember { mutableStateOf(false) }
+    var activeTabId by rememberSaveable { mutableStateOf(HomeTab.FILES.id) }
     var resumeOverlayAfterSwitch by remember { mutableStateOf("") }
     var resumeTokenManagerProviderId by remember { mutableStateOf("") }
     var resumeSharedLink by remember { mutableStateOf<String?>(null) }
@@ -223,6 +224,8 @@ fun AppRoot() {
             }
         } else AccountDataGate(activeProvider, (state as AuthState.LoggedIn).session.token) {
             MainScreen(
+                tabId = activeTabId,
+                onTabIdChange = { activeTabId = it },
                 initialOverlay = resumeOverlayAfterSwitch,
                 initialTokenManagerProviderId = resumeTokenManagerProviderId,
                 initialSharedLink = resumeSharedLink,
@@ -267,6 +270,7 @@ fun AppRoot() {
                         loggingOut = true
                         scope.launch {
                             try {
+                                activeTabId = HomeTab.FILES.id
                                 val failures = AppGraph.logout()
                                 if (failures.isNotEmpty()) android.widget.Toast.makeText(context, "已退出本机登录，但部分清理未完成：" + failures.joinToString("；"), android.widget.Toast.LENGTH_LONG).show()
                             } finally { loggingOut = false }
@@ -280,6 +284,8 @@ fun AppRoot() {
 
 @Composable
 private fun MainScreen(
+    tabId: String,
+    onTabIdChange: (String) -> Unit,
     initialOverlay: String = "",
     initialTokenManagerProviderId: String = "",
     initialSharedLink: String? = null,
@@ -293,13 +299,12 @@ private fun MainScreen(
     val mainContext = androidx.compose.ui.platform.LocalContext.current
     val navRevision = DisplayPrefs.homeNavRevision
     val visibleTabs = remember(navRevision) { DisplayPrefs.visibleTabs(mainContext) }
-    var tabId by rememberSaveable { mutableStateOf(HomeTab.FILES.id) }
     val tab = remember(tabId, visibleTabs) {
         HomeNavRules.fallbackTab(HomeTab.fromId(tabId) ?: HomeTab.FILES, visibleTabs)
     }
-    LaunchedEffect(visibleTabs) {
+    LaunchedEffect(visibleTabs, tabId) {
         val resolved = HomeNavRules.fallbackTab(HomeTab.fromId(tabId) ?: HomeTab.FILES, visibleTabs)
-        if (resolved.id != tabId) tabId = resolved.id
+        if (resolved.id != tabId) onTabIdChange(resolved.id)
     }
     var lastExitPressAt by remember { mutableLongStateOf(0L) }
     // 切标签后重新计二次退出，避免跨标签的两次返回误退出。
@@ -359,7 +364,7 @@ private fun MainScreen(
     fun navigateTo(target: HomeTab, fallbackOverlay: String) {
         if (target in visibleTabs) {
             overlay = ""
-            tabId = target.id
+            onTabIdChange(target.id)
         } else {
             overlay = fallbackOverlay
         }
@@ -481,7 +486,7 @@ private fun MainScreen(
     ) {
         val rootTab = visibleTabs.first()
         if (tab != rootTab) {
-            tabId = rootTab.id
+            onTabIdChange(rootTab.id)
         } else {
             val now = android.os.SystemClock.uptimeMillis()
             if (now - lastExitPressAt <= 2000L) {
@@ -1028,7 +1033,7 @@ private fun MainScreen(
                 if (next == tab) {
                     if (next == HomeTab.FILES) filesTopRequest += 1
                 } else {
-                    tabId = next.id
+                    onTabIdChange(next.id)
                 }
             }
             val toggleFiles: () -> Unit = {

@@ -81,7 +81,7 @@ class FilesViewModel(
             FilesUiState(crumbs = listOf(isolatedRoot))
         } else {
             FilesUiState(
-                crumbs = BrowserPrefs.crumbs(account),
+                crumbs = listOf(rootCrumb()),
                 displayMode = if (BrowserPrefs.tiled(account)) FileDisplayMode.TILE else FileDisplayMode.LIST,
             )
         }
