@@ -160,4 +160,31 @@ class MikanApiTest {
             MikanApi.candidateBases("https://custom.example.com/", preferredBase = "https://mikanime.tv"),
         )
     }
+
+    @Test
+    fun parsesReleaseTagsFromFansubTitles() {
+        val t1 = "[星塔汉化组] 冷淡的佐藤同学只对我撒娇 Shiotaiou no Satou-san ga Ore ni dake Amai - 11 [WebRip 1080p AVC 8bit AAC MP4][简日内嵌]"
+        assertEquals(
+            listOf("1080P", "WEB-Rip", "简日", "AVC", "MP4"),
+            parseMikanReleaseTags(t1).map { it.label },
+        )
+
+        val t2 = "[黒ネズミたち] 百妖谱·京师篇（日配版） / Fairies Album Season 3 (Japanese Dub) - 10 [1080p]"
+        assertEquals(
+            listOf("1080P", "日配"),
+            parseMikanReleaseTags(t2).map { it.label },
+        )
+
+        val t3 = "[LoliHouse] 葬送的芙莉莲 - 28 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕].mkv"
+        assertEquals(
+            listOf("1080P", "WEB-Rip", "简繁", "HEVC", "10bit", "MKV"),
+            parseMikanReleaseTags(t3).map { it.label },
+        )
+
+        val t4 = "[ANi] School Days - 01 [2160P][WEB-DL][HDR][CHT].mp4"
+        assertEquals(
+            listOf("4K", "WEB-DL", "繁中", "HDR", "MP4"),
+            parseMikanReleaseTags(t4).map { it.label },
+        )
+    }
 }

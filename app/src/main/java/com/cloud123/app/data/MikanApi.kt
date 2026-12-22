@@ -86,6 +86,104 @@ data class MikanSearchResult(
     val warning: String = "",
 )
 
+enum class MikanTagKind { RESOLUTION, SOURCE, SUBTITLE, CODEC, CONTAINER }
+
+data class MikanReleaseTag(
+    val label: String,
+    val kind: MikanTagKind,
+)
+
+private val TAG_RES_4K = Regex("(?i)(?<![A-Za-z0-9])(2160p|3840x2160|4k|uhd)(?![A-Za-z0-9])")
+private val TAG_RES_2K = Regex("(?i)(?<![A-Za-z0-9])(1440p|2560x1440|2k)(?![A-Za-z0-9])")
+private val TAG_RES_1080 = Regex("(?i)(?<![A-Za-z0-9])(1080p|1920x1080)(?![A-Za-z0-9])")
+private val TAG_RES_720 = Regex("(?i)(?<![A-Za-z0-9])(720p|1280x720)(?![A-Za-z0-9])")
+private val TAG_RES_480 = Regex("(?i)(?<![A-Za-z0-9])480p(?![A-Za-z0-9])")
+
+private val TAG_SRC_BD_REMUX = Regex("(?i)(?<![A-Za-z0-9])(bd[ .-]?remux|blu[ .-]?ray[ .-]?remux)(?![A-Za-z0-9])")
+private val TAG_SRC_BDRIP = Regex("(?i)(?<![A-Za-z0-9])(bd[ .-]?rip|blu[ .-]?ray|bdmv|bd)(?![A-Za-z0-9])")
+private val TAG_SRC_WEBRIP = Regex("(?i)(?<![A-Za-z0-9])web[ .-]?rip(?![A-Za-z0-9])")
+private val TAG_SRC_WEBDL = Regex("(?i)(?<![A-Za-z0-9])web[ .-]?dl(?![A-Za-z0-9])")
+private val TAG_SRC_HDTV = Regex("(?i)(?<![A-Za-z0-9])hdtv(?![A-Za-z0-9])")
+private val TAG_SRC_DVDRIP = Regex("(?i)(?<![A-Za-z0-9])dvd[ .-]?rip(?![A-Za-z0-9])")
+
+private val TAG_SUB_BOTH = Regex("(?i)(简繁|繁简|简日[&/._+ -]*繁日|chs[&/._+ -]*cht|cht[&/._+ -]*chs|gb[&/._+ -]*big5|sc[&/._+ -]*tc)")
+private val TAG_SUB_JPSC = Regex("(?i)(简日|jpsc|sc[&/._+ -]*jp|chs[&/._+ -]*jp|gb[&/._+ -]*jp)")
+private val TAG_SUB_JPTC = Regex("(?i)(繁日|jptc|tc[&/._+ -]*jp|cht[&/._+ -]*jp|big5[&/._+ -]*jp)")
+private val TAG_SUB_CHS = Regex("(?i)(简中|简体|(?<![A-Za-z0-9])(chs|gb|sc)(?![A-Za-z0-9]))")
+private val TAG_SUB_CHT = Regex("(?i)(繁中|繁体|(?<![A-Za-z0-9])(cht|big5|tc)(?![A-Za-z0-9]))")
+private val TAG_SUB_BILINGUAL = Regex("双语|中字|中文")
+private val TAG_SUB_RAW = Regex("(?i)(无字|(?<![A-Za-z0-9])raws?(?![A-Za-z0-9]))")
+private val TAG_DUB_JP = Regex("(?i)(日配|japanese[ ._-]*dub)")
+private val TAG_DUB_CN = Regex("(?i)(国配|中配|chinese[ ._-]*dub)")
+
+private val TAG_CODEC_HEVC = Regex("(?i)(?<![A-Za-z0-9])(hevc|h\\.?265|x265)(?![A-Za-z0-9])")
+private val TAG_CODEC_AVC = Regex("(?i)(?<![A-Za-z0-9])(avc|h\\.?264|x264)(?![A-Za-z0-9])")
+private val TAG_CODEC_AV1 = Regex("(?i)(?<![A-Za-z0-9])av1(?![A-Za-z0-9])")
+private val TAG_CODEC_10BIT = Regex("(?i)(?<![A-Za-z0-9])(10|12)[ .-]?bit(?![A-Za-z0-9])")
+private val TAG_CODEC_HDR = Regex("(?i)(?<![A-Za-z0-9])(hdr10\\+?|hdr)(?![A-Za-z0-9])")
+private val TAG_CODEC_DV = Regex("(?i)(?<![A-Za-z0-9])(dovi|dolby[ ._-]*vision)(?![A-Za-z0-9])")
+
+private val TAG_CTN_MP4 = Regex("(?i)(?<![A-Za-z0-9])mp4(?![A-Za-z0-9])")
+private val TAG_CTN_MKV = Regex("(?i)(?<![A-Za-z0-9])mkv(?![A-Za-z0-9])")
+
+/** 从蜜柑番剧资源标题中识别清晰度、片源、字幕/配音、视频编码与封装格式标签（按展示顺序去重）。 */
+internal fun parseMikanReleaseTags(title: String): List<MikanReleaseTag> {
+    if (title.isBlank()) return emptyList()
+    val tags = mutableListOf<MikanReleaseTag>()
+
+    when {
+        TAG_RES_4K.containsMatchIn(title) -> tags += MikanReleaseTag("4K", MikanTagKind.RESOLUTION)
+        TAG_RES_2K.containsMatchIn(title) -> tags += MikanReleaseTag("1440P", MikanTagKind.RESOLUTION)
+        TAG_RES_1080.containsMatchIn(title) -> tags += MikanReleaseTag("1080P", MikanTagKind.RESOLUTION)
+        TAG_RES_720.containsMatchIn(title) -> tags += MikanReleaseTag("720P", MikanTagKind.RESOLUTION)
+        TAG_RES_480.containsMatchIn(title) -> tags += MikanReleaseTag("480P", MikanTagKind.RESOLUTION)
+    }
+
+    when {
+        TAG_SRC_BD_REMUX.containsMatchIn(title) -> tags += MikanReleaseTag("BD Remux", MikanTagKind.SOURCE)
+        TAG_SRC_BDRIP.containsMatchIn(title) -> tags += MikanReleaseTag("BDRip", MikanTagKind.SOURCE)
+        TAG_SRC_WEBRIP.containsMatchIn(title) -> tags += MikanReleaseTag("WEB-Rip", MikanTagKind.SOURCE)
+        TAG_SRC_WEBDL.containsMatchIn(title) -> tags += MikanReleaseTag("WEB-DL", MikanTagKind.SOURCE)
+        TAG_SRC_HDTV.containsMatchIn(title) -> tags += MikanReleaseTag("HDTV", MikanTagKind.SOURCE)
+        TAG_SRC_DVDRIP.containsMatchIn(title) -> tags += MikanReleaseTag("DVDRip", MikanTagKind.SOURCE)
+    }
+
+    when {
+        TAG_SUB_BOTH.containsMatchIn(title) -> tags += MikanReleaseTag("简繁", MikanTagKind.SUBTITLE)
+        TAG_SUB_JPSC.containsMatchIn(title) -> tags += MikanReleaseTag("简日", MikanTagKind.SUBTITLE)
+        TAG_SUB_JPTC.containsMatchIn(title) -> tags += MikanReleaseTag("繁日", MikanTagKind.SUBTITLE)
+        TAG_SUB_CHS.containsMatchIn(title) -> tags += MikanReleaseTag("简中", MikanTagKind.SUBTITLE)
+        TAG_SUB_CHT.containsMatchIn(title) -> tags += MikanReleaseTag("繁中", MikanTagKind.SUBTITLE)
+        TAG_SUB_BILINGUAL.containsMatchIn(title) -> tags += MikanReleaseTag("中字", MikanTagKind.SUBTITLE)
+        TAG_SUB_RAW.containsMatchIn(title) -> tags += MikanReleaseTag("无字", MikanTagKind.SUBTITLE)
+    }
+    when {
+        TAG_DUB_JP.containsMatchIn(title) -> tags += MikanReleaseTag("日配", MikanTagKind.SUBTITLE)
+        TAG_DUB_CN.containsMatchIn(title) -> tags += MikanReleaseTag("国配", MikanTagKind.SUBTITLE)
+    }
+
+    when {
+        TAG_CODEC_HEVC.containsMatchIn(title) -> tags += MikanReleaseTag("HEVC", MikanTagKind.CODEC)
+        TAG_CODEC_AVC.containsMatchIn(title) -> tags += MikanReleaseTag("AVC", MikanTagKind.CODEC)
+        TAG_CODEC_AV1.containsMatchIn(title) -> tags += MikanReleaseTag("AV1", MikanTagKind.CODEC)
+    }
+    TAG_CODEC_10BIT.find(title)?.let { m ->
+        tags += MikanReleaseTag("${m.groupValues[1]}bit", MikanTagKind.CODEC)
+    }
+    if (TAG_CODEC_DV.containsMatchIn(title)) {
+        tags += MikanReleaseTag("DV", MikanTagKind.CODEC)
+    } else if (TAG_CODEC_HDR.containsMatchIn(title)) {
+        tags += MikanReleaseTag("HDR", MikanTagKind.CODEC)
+    }
+
+    when {
+        TAG_CTN_MP4.containsMatchIn(title) -> tags += MikanReleaseTag("MP4", MikanTagKind.CONTAINER)
+        TAG_CTN_MKV.containsMatchIn(title) -> tags += MikanReleaseTag("MKV", MikanTagKind.CONTAINER)
+    }
+
+    return tags.distinctBy { it.label }
+}
+
 /**
  * 蜜柑计划（Mikan Project）公开页面与 RSS 解析客户端：
  * - 首页/季度番剧表：`{base}/` 与 `{base}/Home/BangumiCoverFlowByDayOfWeek`

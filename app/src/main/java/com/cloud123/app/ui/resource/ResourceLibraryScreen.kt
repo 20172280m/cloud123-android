@@ -324,6 +324,7 @@ fun ResourceLibraryScreen(
             MikanDetailScreen(
                 baseUrl = mikanBaseUrl,
                 bangumi = openDetail,
+                bottomClearance = bottomClearance,
                 onClose = { detailBangumi = null },
                 onPickItem = { pendingSaveItem = it },
                 onShowToast = { toast = it },

@@ -10,6 +10,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,7 +63,9 @@ import com.cloud123.app.data.MikanDayGroup
 import com.cloud123.app.data.MikanEpisode
 import com.cloud123.app.data.MikanSearchResult
 import com.cloud123.app.data.MikanSeason
+import com.cloud123.app.data.MikanTagKind
 import com.cloud123.app.data.ResourceSearchItem
+import com.cloud123.app.data.parseMikanReleaseTags
 import com.cloud123.app.data.toResourceSearchItem
 import com.cloud123.app.ui.components.AnchoredActionMenu
 import com.cloud123.app.ui.components.AnchoredActionMenuItem
@@ -590,6 +594,7 @@ internal fun MikanBrowseContent(
 internal fun MikanDetailScreen(
     baseUrl: String,
     bangumi: MikanBangumi,
+    bottomClearance: Dp = 0.dp,
     onClose: () -> Unit,
     onPickItem: (ResourceSearchItem) -> Unit,
     onShowToast: (String) -> Unit,
@@ -651,7 +656,7 @@ internal fun MikanDetailScreen(
         ) {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(top = Space.xs, bottom = Space.xxl),
+                contentPadding = PaddingValues(top = Space.xs, bottom = bottomClearance + Space.xxl),
             ) {
                 item(key = "hero") {
                     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
@@ -879,6 +884,7 @@ internal fun BangumiPosterCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GroupedEpisodeRow(
     episode: MikanEpisode,
@@ -887,6 +893,7 @@ private fun GroupedEpisodeRow(
     onClick: () -> Unit,
     onCopy: () -> Unit,
 ) {
+    val releaseTags = remember(episode.title) { parseMikanReleaseTags(episode.title) }
     val shape = RoundedCornerShape(
         topStart = if (isFirst) Radius.lg else 0.dp,
         topEnd = if (isFirst) Radius.lg else 0.dp,
@@ -900,33 +907,66 @@ private fun GroupedEpisodeRow(
             .clip(shape)
             .background(MiuixTheme.colorScheme.surface),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
                 .padding(horizontal = Space.md, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    text = episode.title,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 18.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Text(
+                text = episode.title,
+                color = MiuixTheme.colorScheme.onSurface,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 19.sp,
+            )
+            if (releaseTags.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    releaseTags.forEach { tag ->
+                        val isRes = tag.kind == MikanTagKind.RESOLUTION
+                        val fg = if (isRes) {
+                            MiuixTheme.colorScheme.primary
+                        } else {
+                            MiuixTheme.colorScheme.primary.copy(alpha = 0.86f)
+                        }
+                        val bg = if (isRes) {
+                            MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            MiuixTheme.colorScheme.primary.copy(alpha = 0.08f)
+                        }
+                        MetaPill(tag.label, fg, bg)
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (episode.subgroupName.isNotBlank()) {
-                        MetaPill(episode.subgroupName, MiuixTheme.colorScheme.primary, MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                        MetaPill(
+                            episode.subgroupName,
+                            MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                        )
                     }
                     if (episode.sizeText.isNotBlank()) {
-                        MetaPill(episode.sizeText, MiuixTheme.colorScheme.onSurfaceVariantSummary, MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                        Text(
+                            text = episode.sizeText,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                        )
                     }
                     if (episode.dateText.isNotBlank()) {
                         Text(
@@ -938,16 +978,21 @@ private fun GroupedEpisodeRow(
                         )
                     }
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(Radius.pill))
-                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-                    .clickable(onClick = onCopy),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(MiuixSymbols.copy, "复制磁力", tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.size(16.dp))
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                        .clickable(onClick = onCopy),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        MiuixSymbols.copy,
+                        "复制磁力",
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
         }
         if (!isLast) {
