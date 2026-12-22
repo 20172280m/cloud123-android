@@ -374,7 +374,8 @@ object HgemeApi {
     // ---------------------------------------------------------------- parsing
 
     internal fun parseHomeHtml(html: String, baseUrl: String): HgemeHome {
-        val header = requireLoggedIn(html)
+        val header = extractHeaderOrNull(html)
+            ?: throw ApiException("挂了站点页面结构异常（缺少登录信息）")
         val bannerObj = extractObjRaw(html, "banner")?.let { runCatching { JSONObject(it) }.getOrNull() }
         val inlistRaw = extractRaw(html, "inlist")?.trim()?.let { raw ->
             when {
@@ -383,19 +384,30 @@ object HgemeApi {
                 else -> null
             }
         }
-        return parseHomeObjects(header, bannerObj, inlistRaw)
+        val home = parseHomeObjects(header, bannerObj, inlistRaw)
+        if (!hasLoggedInUser(header) && home.banners.isEmpty() && home.sections.isEmpty()) {
+            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+        }
+        return home
     }
 
-    /** 直接解析 WebView 内存中 `window._obj` 序列化出的 JSON 快照（避开 outerHTML 正则与二次 fetch 限制）。 */
+    /** 直接解析 WebView 内存中 `window._obj`（或词法作用域 `_obj`）序列化出的 JSON 快照。 */
     internal fun parseLiveHomeSnapshotJson(snapshotJson: String): HgemeHome {
         val root = runCatching { JSONObject(snapshotJson) }.getOrNull()
             ?: throw ApiException("挂了站点页面快照解析失败")
+        val path = root.optString("path").lowercase(Locale.ROOT)
+        if (path.startsWith("/user/login")) {
+            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+        }
         val header = root.optJSONObject("header")
             ?: throw ApiException("挂了站点页面结构异常（缺少 header）")
-        requireLoggedInHeader(header)
         val bannerObj = root.optJSONObject("banner")
         val inlistRaw = root.opt("inlist")?.takeUnless { it === JSONObject.NULL }
-        return parseHomeObjects(header, bannerObj, inlistRaw)
+        val home = parseHomeObjects(header, bannerObj, inlistRaw)
+        if (!hasLoggedInUser(header) && home.banners.isEmpty() && home.sections.isEmpty()) {
+            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+        }
+        return home
     }
 
     private fun parseHomeObjects(
@@ -456,11 +468,20 @@ object HgemeApi {
     }
 
     internal fun parseListHtml(html: String, baseUrl: String, fallbackDir: String): HgemeListPage {
-        requireLoggedIn(html)
-        val raw = extractRaw(html, "inlist") ?: throw ApiException("挂了站点列表数据缺失，可能站点已改版")
+        val header = extractHeaderOrNull(html)
+        val raw = extractRaw(html, "inlist")
+        if (raw == null) {
+            if (header == null || !hasLoggedInUser(header)) {
+                throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+            }
+            throw ApiException("挂了站点列表数据缺失，可能站点已改版")
+        }
         val obj = runCatching { JSONObject(raw) }.getOrNull()
             ?: throw ApiException("挂了站点列表数据解析失败")
         val section = parseSectionObject(obj, fallbackDir)
+        if (section.items.isEmpty() && (header == null || !hasLoggedInUser(header))) {
+            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+        }
         val pageObj = extractObjRaw(html, "page")?.let { runCatching { JSONObject(it) }.getOrNull() }
         val total = pageObj?.optInt("pages", 1)?.coerceAtLeast(1) ?: 1
         val curr = pageObj?.optInt("curr", 1)?.coerceAtLeast(1) ?: 1
@@ -480,8 +501,14 @@ object HgemeApi {
     }
 
     internal fun parseSearchHtml(html: String, baseUrl: String): List<HgemeItem> {
-        requireLoggedIn(html)
-        val searchRaw = extractRaw(html, "search") ?: throw ApiException("挂了站点搜索数据缺失")
+        val header = extractHeaderOrNull(html)
+        val searchRaw = extractRaw(html, "search")
+        if (searchRaw == null) {
+            if (header == null || !hasLoggedInUser(header)) {
+                throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+            }
+            throw ApiException("挂了站点搜索数据缺失")
+        }
         val search = runCatching { JSONObject(searchRaw) }.getOrNull() ?: return emptyList()
         val l = search.optJSONObject("l") ?: return emptyList()
         val titles = l.optJSONArray("title")
@@ -517,8 +544,14 @@ object HgemeApi {
     }
 
     internal fun parseDetailHtml(html: String, baseUrl: String, dir: String, id: String): HgemeDetail {
-        requireLoggedIn(html)
-        val raw = extractRaw(html, "d") ?: throw ApiException("挂了站点详情数据缺失")
+        val header = extractHeaderOrNull(html)
+        val raw = extractRaw(html, "d")
+        if (raw == null) {
+            if (header == null || !hasLoggedInUser(header)) {
+                throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+            }
+            throw ApiException("挂了站点详情数据缺失")
+        }
         val d = runCatching { JSONObject(raw) }.getOrNull() ?: throw ApiException("挂了站点详情解析失败")
         val pf = d.optJSONObject("pf")
         val db = pf?.optJSONObject("db")
@@ -774,24 +807,17 @@ object HgemeApi {
         }
     }
 
-    private fun requireLoggedInHeader(header: JSONObject): JSONObject {
+    private fun hasLoggedInUser(header: JSONObject): Boolean {
         val u = header.opt("u")
-        val loggedOut = u == null ||
-            u === JSONObject.NULL ||
-            (u is JSONObject && u.length() == 0) ||
-            (u is String && u.isBlank())
-        if (loggedOut) {
-            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
-        }
-        return header
+        if (u == null || u === JSONObject.NULL) return false
+        if (u is JSONObject) return u.length() > 0
+        if (u is String) return u.isNotBlank()
+        return true
     }
 
-    private fun requireLoggedIn(html: String): JSONObject {
+    private fun extractHeaderOrNull(html: String): JSONObject? {
         ensureNotChallenge(html)
-        val header = extractObjRaw(html, "header")
-            ?.let { runCatching { JSONObject(it) }.getOrNull() }
-            ?: throw ApiException("挂了站点页面结构异常（缺少登录信息）")
-        return requireLoggedInHeader(header)
+        return extractObjRaw(html, "header")?.let { runCatching { JSONObject(it) }.getOrNull() }
     }
 
     private fun statusTextFor(raw: Any?, dir: String): String {

@@ -535,8 +535,9 @@ internal fun HgemeSection(
                     parsed.takeIf { it.sections.isNotEmpty() || it.banners.isNotEmpty() }
                 }
                 val parsed = htmlRes.getOrNull()
-                if (parsed == null && htmlRes.exceptionOrNull() != null && diag.isBlank()) {
-                    diag = "HTML快照：${htmlRes.exceptionOrNull()?.message}"
+                if (parsed == null && htmlRes.exceptionOrNull() != null) {
+                    val htmlErr = "HTML快照：${htmlRes.exceptionOrNull()?.message}"
+                    diag = if (diag.isBlank()) htmlErr else "$diag | $htmlErr"
                 }
                 parsed
             }

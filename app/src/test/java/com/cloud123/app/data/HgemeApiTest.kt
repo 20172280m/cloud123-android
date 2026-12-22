@@ -257,6 +257,23 @@ class HgemeApiTest {
             HgemeApi.parseLiveHomeSnapshotJson(loggedOutSnap)
         }
 
+        val guestHomeWithContent = """
+            {
+              "path": "/",
+              "header": {"l": "home", "u": null},
+              "banner": null,
+              "inlist": [{"g": ["高清"], "t": ["电影B"], "a": [[2026, 0, 3]], "r": [1], "z": [0], "b": [2], "w": [1], "d": [7.9], "im": [7.2], "i": ["m2"], "q": [["4K"]], "ty": "mv", "ht": "最近更新的电影"}]
+            }
+        """.trimIndent()
+        val guestHome = HgemeApi.parseLiveHomeSnapshotJson(guestHomeWithContent)
+        assertEquals("", guestHome.nickname)
+        assertEquals("电影B", guestHome.sections.single().items.single().title)
+
+        val emptyHomeWithNullUser = """{"path":"/","header":{"l":"home","u":null},"banner":null,"inlist":[]}"""
+        assertThrows(HgemeAuthRequiredException::class.java) {
+            HgemeApi.parseLiveHomeSnapshotJson(emptyHomeWithNullUser)
+        }
+
         val loggedInMentioningPow = """<html><head><script src="/js/powSolve.js"></script></head><script>_obj.header={"l":"home","u":{"n":"ok","u":"1"}};_obj.inlist=[];</script></html>"""
         assertEquals("ok", HgemeApi.parseHomeHtml(loggedInMentioningPow, "https://www.xn--wcv59z.com").nickname)
     }

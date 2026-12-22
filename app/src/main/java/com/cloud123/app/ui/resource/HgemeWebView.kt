@@ -132,13 +132,16 @@ internal class HgemeWebSessionController {
             pending[reqId] = deferred
             val idJson = JSONObject.quote(reqId)
             val js = "(function(){try{" +
-                "var o=(typeof window._obj==='object'&&window._obj)?window._obj:null;" +
+                "var oLex=null;try{if(typeof _obj==='object'&&_obj)oLex=_obj;}catch(e){}" +
+                "var oWin=(typeof window._obj==='object'&&window._obj)?window._obj:null;" +
+                "var o=oLex||oWin;" +
+                "var oSrc=oLex?'lexical':(oWin?'window':'none');" +
                 "var h=(o&&o.header)?o.header:null;" +
                 "var u=(h&&h.u!==undefined)?h.u:null;" +
                 "var uDesc=u===null?'null':(Array.isArray(u)?'array('+u.length+')':(typeof u==='object'?'object('+Object.keys(u).length+')':typeof u));" +
                 "var il=(o&&o.inlist!==undefined)?o.inlist:null;" +
                 "var ilDesc=il===null?'null':(Array.isArray(il)?'array('+il.length+')':typeof il);" +
-                "var payload={path:location.pathname||'/',title:document.title||'',hasObj:!!o," +
+                "var payload={path:location.pathname||'/',title:document.title||'',hasObj:!!o,oSrc:oSrc," +
                 "objKeys:o?Object.keys(o).slice(0,20):[],uDesc:uDesc,inlistDesc:ilDesc," +
                 "header:h,banner:(o&&o.banner)?o.banner:null,inlist:il};" +
                 "window.$BRIDGE_NAME.onResult($idJson,200,JSON.stringify(payload));" +
@@ -158,6 +161,7 @@ internal class HgemeWebSessionController {
                     keysArr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
                 }
             }
+            val src = obj.optString("oSrc").ifBlank { "none" }
             HgemeLiveSnapshot(
                 path = obj.optString("path").ifBlank { "/" },
                 title = obj.optString("title").take(40),
@@ -166,6 +170,7 @@ internal class HgemeWebSessionController {
                 userDesc = obj.optString("uDesc").ifBlank { "null" },
                 inlistDesc = obj.optString("inlistDesc").ifBlank { "null" },
                 rawJson = outcome.body,
+                extra = "src=$src",
             )
         } catch (cancel: CancellationException) {
             throw cancel
@@ -308,9 +313,12 @@ internal data class HgemeLiveSnapshot(
     val userDesc: String,
     val inlistDesc: String,
     val rawJson: String,
+    val extra: String = "",
 ) {
-    fun summary(): String =
-        "path=$path title=${title.ifBlank { "-" }} obj=${if (hasObj) objKeys.joinToString(",") else "none"} u=$userDesc inlist=$inlistDesc"
+    fun summary(): String = buildString {
+        append("path=$path title=${title.ifBlank { "-" }} obj=${if (hasObj) objKeys.joinToString(",") else "none"} u=$userDesc inlist=$inlistDesc")
+        if (extra.isNotBlank()) append(" [$extra]")
+    }
 }
 
 /**
@@ -456,11 +464,17 @@ internal fun HgemeWebViewPane(
                             val origin = HgemeApi.originOf(url)
                             if (origin.isNotBlank() && origin != lastLoginHintOrigin && !HgemeApi.isNavBase(url)) {
                                 view.evaluateJavascript(
-                                    "(function(){var o=window._obj;return !!(o&&o.header&&o.header.u&&typeof o.header.u==='object'&&Object.keys(o.header.u).length>0);})()",
+                                    "(function(){var o=null;try{if(typeof _obj==='object'&&_obj)o=_obj;}catch(e){}if(!o)o=window._obj;if(!o)return '';var hasU=!!(o.header&&o.header.u&&typeof o.header.u==='object'&&Object.keys(o.header.u).length>0);if(hasU)return 'logged';var hasList=Array.isArray(o.inlist)&&o.inlist.length>0;var hasBanner=!!(o.banner&&Array.isArray(o.banner.i)&&o.banner.i.length>0);return (hasList||hasBanner)?'ready':'';})()",
                                 ) { raw ->
-                                    if (raw == "true" && visibleState.value && origin != lastLoginHintOrigin) {
+                                    val clean = raw?.trim()?.trim('"').orEmpty()
+                                    if ((clean == "logged" || clean == "ready") && visibleState.value && origin != lastLoginHintOrigin) {
                                         lastLoginHintOrigin = origin
-                                        onShowToast("已检测到登录，点上方「进入原生」即可切换原生界面")
+                                        val msg = if (clean == "logged") {
+                                            "已检测到登录，点上方「进入原生」即可切换原生界面"
+                                        } else {
+                                            "首页已就绪，点上方「进入原生」即可切换原生界面"
+                                        }
+                                        onShowToast(msg)
                                     }
                                 }
                             }
