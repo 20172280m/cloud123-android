@@ -26,8 +26,8 @@ android {
         applicationId = "com.cloud123.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104012
-        versionName = "1.2.12"
+        versionCode = 104013
+        versionName = "1.2.13"
         // 内置 TMDB v3 Key（可在「我的 → 媒体整理」里覆盖）；官方域名不可达时 TmdbApi 会切到 api.tmdb.org。
         buildConfigField("String", "TMDB_API_KEY", "\"8265bd1679663a7ea12ac168da84d2e8\"")
     }
