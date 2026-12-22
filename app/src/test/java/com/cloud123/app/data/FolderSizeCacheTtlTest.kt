@@ -5,12 +5,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FolderSizeCacheTtlTest {
-    @Test fun cacheIsFreshOnlyForOneHour() {
+    @Test fun persistedCacheDoesNotExpireByTime() {
         val savedAt = 10_000L
         assertTrue(isFolderSizeCacheFresh(savedAt, savedAt))
-        assertTrue(isFolderSizeCacheFresh(savedAt, savedAt + FolderSizeStore.CACHE_TTL_MILLIS - 1))
-        assertFalse(isFolderSizeCacheFresh(savedAt, savedAt + FolderSizeStore.CACHE_TTL_MILLIS))
-        assertFalse(isFolderSizeCacheFresh(savedAt, savedAt - 1))
-        assertFalse(isFolderSizeCacheFresh(0, savedAt))
+        assertTrue(isFolderSizeCacheFresh(savedAt, savedAt + 30L * 24L * 60L * 60L * 1000L))
+        assertTrue(isFolderSizeCacheFresh(0, savedAt))
+        assertFalse(isFolderSizeCacheFresh(-1, savedAt))
     }
 }

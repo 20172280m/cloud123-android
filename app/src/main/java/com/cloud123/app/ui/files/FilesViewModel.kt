@@ -97,7 +97,7 @@ class FilesViewModel(
 
     fun refresh() {
         FolderListingStore.cache.invalidate(listingKey(state))
-        FolderSizeStore.clear(account)
+        invalidateVisibleFolderSizes()
         folderSizeFailed.clear()
         load(reset = true, refreshing = true)
     }
@@ -342,9 +342,17 @@ class FilesViewModel(
 
     private fun silentReload() {
         FolderListingStore.cache.invalidateAccount(account)
-        FolderSizeStore.clear(account)
+        invalidateVisibleFolderSizes()
         folderSizeFailed.clear()
         load(reset = true, refreshing = false, silent = true)
+    }
+
+    private fun invalidateVisibleFolderSizes() {
+        val ids = buildSet {
+            state.crumbs.forEach { if (it.id != "0") add(it.id) }
+            state.files.forEach { if (it.isFolder) add(it.id) }
+        }
+        FolderSizeStore.removeAll(ids, account)
     }
 
     private fun currentFolderId(): String = state.crumbs.last().id
@@ -455,30 +463,29 @@ class FilesViewModel(
             val counts = if (cached != null) FolderSizeStore.counts(file.id, account) else null
             if (cached != null) file.copy(
                 folderSize = cached,
-                folderFileCount = counts?.first,
-                folderDirCount = counts?.second,
-            ) else file.copy(folderSize = null, folderFileCount = null, folderDirCount = null)
+                folderFileCount = counts?.first ?: file.folderFileCount,
+                folderDirCount = counts?.second ?: file.folderDirCount,
+            ) else file
         }
     }
 
-    /** 列表行懒统计文件夹递归大小：缓存优先，同一目录并发去重，失败保持「—」。 */
+    /** 列表行懒统计文件夹递归大小：持久化缓存优先（不主动过期），仅手动刷新或无缓存时再请求接口。 */
     fun requestFolderSize(file: PanFile) {
         if (!file.isFolder) return
         val cached = FolderSizeStore.get(file.id, account)
         if (cached != null) {
             val counts = FolderSizeStore.counts(file.id, account)
-            if (counts != null) {
-                if (file.folderSize != cached || file.folderFileCount != counts.first) {
-                    applyFolderStats(file.id, cached, counts.first, counts.second)
-                }
-                return
+            val nextFiles = counts?.first ?: file.folderFileCount
+            val nextDirs = counts?.second ?: file.folderDirCount
+            if (file.folderSize != cached || file.folderFileCount != nextFiles || file.folderDirCount != nextDirs) {
+                applyFolderStats(file.id, cached, nextFiles, nextDirs)
             }
+            return
         }
         val failedAt = folderSizeFailed[file.id]
         val failureAge = failedAt?.let { System.currentTimeMillis() - it }
-        // In-memory row state may outlive the persisted one-hour TTL; never treat that value as fresh.
         if (file.id in folderSizePending ||
-            failureAge?.let { it >= 0 && it < FolderSizeStore.CACHE_TTL_MILLIS } == true
+            failureAge?.let { it >= 0 && it < FolderSizeStore.FAILURE_RETRY_MILLIS } == true
         ) {
             return
         }
