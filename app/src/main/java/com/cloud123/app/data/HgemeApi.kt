@@ -375,20 +375,47 @@ object HgemeApi {
 
     internal fun parseHomeHtml(html: String, baseUrl: String): HgemeHome {
         val header = requireLoggedIn(html)
+        val bannerObj = extractObjRaw(html, "banner")?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val inlistRaw = extractRaw(html, "inlist")?.trim()?.let { raw ->
+            when {
+                raw.startsWith("[") -> runCatching { JSONArray(raw) }.getOrNull()
+                raw.startsWith("{") -> runCatching { JSONObject(raw) }.getOrNull()
+                else -> null
+            }
+        }
+        return parseHomeObjects(header, bannerObj, inlistRaw)
+    }
+
+    /** 直接解析 WebView 内存中 `window._obj` 序列化出的 JSON 快照（避开 outerHTML 正则与二次 fetch 限制）。 */
+    internal fun parseLiveHomeSnapshotJson(snapshotJson: String): HgemeHome {
+        val root = runCatching { JSONObject(snapshotJson) }.getOrNull()
+            ?: throw ApiException("挂了站点页面快照解析失败")
+        val header = root.optJSONObject("header")
+            ?: throw ApiException("挂了站点页面结构异常（缺少 header）")
+        requireLoggedInHeader(header)
+        val bannerObj = root.optJSONObject("banner")
+        val inlistRaw = root.opt("inlist")?.takeUnless { it === JSONObject.NULL }
+        return parseHomeObjects(header, bannerObj, inlistRaw)
+    }
+
+    private fun parseHomeObjects(
+        header: JSONObject,
+        bannerObj: JSONObject?,
+        inlistRaw: Any?,
+    ): HgemeHome {
         val user = header.optJSONObject("u")
         val nickname = user?.optString("n")?.trim().orEmpty()
         val banners = mutableListOf<HgemeBanner>()
-        extractObjRaw(html, "banner")?.let { raw ->
+        if (bannerObj != null) {
             runCatching {
-                val obj = JSONObject(raw)
-                val ids = obj.optJSONArray("i")
-                val dirs = obj.optJSONArray("y")
-                val titles = obj.optJSONArray("t")
-                val names = obj.optJSONArray("n")
-                val summaries = obj.optJSONArray("j")
-                val regions = obj.optJSONArray("d")
-                val cats = obj.optJSONArray("c")
-                val genres = obj.optJSONArray("l")
+                val ids = bannerObj.optJSONArray("i")
+                val dirs = bannerObj.optJSONArray("y")
+                val titles = bannerObj.optJSONArray("t")
+                val names = bannerObj.optJSONArray("n")
+                val summaries = bannerObj.optJSONArray("j")
+                val regions = bannerObj.optJSONArray("d")
+                val cats = bannerObj.optJSONArray("c")
+                val genres = bannerObj.optJSONArray("l")
                 val count = ids?.length() ?: 0
                 for (i in 0 until count) {
                     val id = strAt(ids, i)
@@ -414,21 +441,15 @@ object HgemeApi {
             }
         }
         val sections = mutableListOf<HgemeSectionData>()
-        val inlistRaw = extractRaw(html, "inlist")
-        if (inlistRaw != null) {
-            val trimmed = inlistRaw.trim()
-            if (trimmed.startsWith("[")) {
-                runCatching {
-                    val arr = JSONArray(trimmed)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        sections += parseSectionObject(obj, "mv")
-                    }
+        when (inlistRaw) {
+            is JSONArray -> {
+                for (i in 0 until inlistRaw.length()) {
+                    val obj = inlistRaw.optJSONObject(i) ?: continue
+                    sections += parseSectionObject(obj, "mv")
                 }
-            } else if (trimmed.startsWith("{")) {
-                runCatching {
-                    sections += parseSectionObject(JSONObject(trimmed), "mv")
-                }
+            }
+            is JSONObject -> {
+                sections += parseSectionObject(inlistRaw, "mv")
             }
         }
         return HgemeHome(nickname = nickname, banners = banners, sections = sections.filter { it.items.isNotEmpty() })
@@ -742,14 +763,27 @@ object HgemeApi {
     internal fun ensureNotChallenge(text: String) {
         val head = text.take(5000)
         val lower = head.lowercase(Locale.ROOT)
+        val hasLoggedInHeader = "_obj.header" in text && ("\"u\":{" in text || "\"u\": {" in text)
         val isPowPage = "<title>浏览器安全验证</title>" in head ||
             "window.powchallengeid" in lower ||
             "powsolve" in lower ||
             ("pow.core" in lower && "verify-card" in lower) ||
             ("浏览器安全验证" in head.take(1500) && "verify-card" in lower)
-        if (isPowPage) {
+        if (isPowPage && !hasLoggedInHeader) {
             throw HgemeAuthRequiredException("需要登录挂了站点并完成浏览器验证：请先在网页登录")
         }
+    }
+
+    private fun requireLoggedInHeader(header: JSONObject): JSONObject {
+        val u = header.opt("u")
+        val loggedOut = u == null ||
+            u === JSONObject.NULL ||
+            (u is JSONObject && u.length() == 0) ||
+            (u is String && u.isBlank())
+        if (loggedOut) {
+            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+        }
+        return header
     }
 
     private fun requireLoggedIn(html: String): JSONObject {
@@ -757,11 +791,7 @@ object HgemeApi {
         val header = extractObjRaw(html, "header")
             ?.let { runCatching { JSONObject(it) }.getOrNull() }
             ?: throw ApiException("挂了站点页面结构异常（缺少登录信息）")
-        val u = header.opt("u")
-        if (u == null || u == JSONObject.NULL || (u is JSONObject && u.length() == 0)) {
-            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
-        }
-        return header
+        return requireLoggedInHeader(header)
     }
 
     private fun statusTextFor(raw: Any?, dir: String): String {

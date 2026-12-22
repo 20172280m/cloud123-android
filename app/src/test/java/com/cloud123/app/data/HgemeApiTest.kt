@@ -236,4 +236,28 @@ class HgemeApiTest {
         val sorted = sortHgemeSpeedNodes(nodes, results)
         assertEquals(listOf("D", "B", "C", "A"), sorted.map { it.first })
     }
+
+    @Test
+    fun parsesLiveWindowObjSnapshotAndAvoidsPowFalsePositive() {
+        val snap = """
+            {
+              "path": "/",
+              "header": {"l": "home", "u": {"n": "测试号", "u": "100", "t": 1}},
+              "banner": {"t": ["奥德赛"], "n": ["Odyssey"], "i": ["rwLxv"], "y": ["mv"], "j": ["简介"], "d": ["美国"], "c": ["电影"], "l": [["剧情"]]},
+              "inlist": [{"g": ["高清"], "t": ["电影A"], "a": [[2026, 0, 3]], "r": [1], "z": [0], "b": [2], "w": [1], "d": [8.1], "im": [7.5], "i": ["m1"], "q": [["4K"]], "ty": "mv", "ht": "最近更新"}]
+            }
+        """.trimIndent()
+        val home = HgemeApi.parseLiveHomeSnapshotJson(snap)
+        assertEquals("测试号", home.nickname)
+        assertEquals(1, home.banners.size)
+        assertEquals("电影A", home.sections.single().items.single().title)
+
+        val loggedOutSnap = """{"path":"/user/login","header":{"l":"login","u":null},"banner":null,"inlist":null}"""
+        assertThrows(HgemeAuthRequiredException::class.java) {
+            HgemeApi.parseLiveHomeSnapshotJson(loggedOutSnap)
+        }
+
+        val loggedInMentioningPow = """<html><head><script src="/js/powSolve.js"></script></head><script>_obj.header={"l":"home","u":{"n":"ok","u":"1"}};_obj.inlist=[];</script></html>"""
+        assertEquals("ok", HgemeApi.parseHomeHtml(loggedInMentioningPow, "https://www.xn--wcv59z.com").nickname)
+    }
 }

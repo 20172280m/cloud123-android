@@ -117,6 +117,64 @@ internal class HgemeWebSessionController {
     fun reload() { webView?.reload() }
 
     /**
+     * 读取 WebView 当前页面 JS 内存中的 `window._obj` 快照（不含 Cookie/密码等敏感信息），
+     * 用于在用户点「进入原生」时直接解析，避免 outerHTML 正则脆弱与二次 fetch 被校验拦截。
+     */
+    suspend fun readLiveHomeSnapshot(expectedOrigin: String, maxBytes: Int): HgemeLiveSnapshot? {
+        val cleanExpected = HgemeApi.originOf(expectedOrigin)
+        if (cleanExpected.isBlank()) return null
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<FetchOutcome>()
+        val started = withContext(Dispatchers.Main.immediate) {
+            val wv = webView ?: return@withContext false
+            val curOrigin = HgemeApi.originOf(wv.url.orEmpty())
+            if (!curOrigin.equals(cleanExpected, ignoreCase = true)) return@withContext false
+            pending[reqId] = deferred
+            val idJson = JSONObject.quote(reqId)
+            val js = "(function(){try{" +
+                "var o=(typeof window._obj==='object'&&window._obj)?window._obj:null;" +
+                "var h=(o&&o.header)?o.header:null;" +
+                "var u=(h&&h.u!==undefined)?h.u:null;" +
+                "var uDesc=u===null?'null':(Array.isArray(u)?'array('+u.length+')':(typeof u==='object'?'object('+Object.keys(u).length+')':typeof u));" +
+                "var il=(o&&o.inlist!==undefined)?o.inlist:null;" +
+                "var ilDesc=il===null?'null':(Array.isArray(il)?'array('+il.length+')':typeof il);" +
+                "var payload={path:location.pathname||'/',title:document.title||'',hasObj:!!o," +
+                "objKeys:o?Object.keys(o).slice(0,20):[],uDesc:uDesc,inlistDesc:ilDesc," +
+                "header:h,banner:(o&&o.banner)?o.banner:null,inlist:il};" +
+                "window.$BRIDGE_NAME.onResult($idJson,200,JSON.stringify(payload));" +
+                "}catch(e){window.$BRIDGE_NAME.onError($idJson,String(e&&e.message||e));}})();"
+            wv.evaluateJavascript(js, null)
+            true
+        }
+        if (!started) return null
+        return try {
+            val outcome = withTimeoutOrNull(4_000L) { deferred.await() } ?: return null
+            if (outcome.error != null || outcome.statusCode != 200) return null
+            if (outcome.body.toByteArray(Charsets.UTF_8).size > maxBytes) return null
+            val obj = runCatching { JSONObject(outcome.body) }.getOrNull() ?: return null
+            val keysArr = obj.optJSONArray("objKeys")
+            val keys = buildList {
+                if (keysArr != null) for (i in 0 until keysArr.length()) {
+                    keysArr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
+            HgemeLiveSnapshot(
+                path = obj.optString("path").ifBlank { "/" },
+                title = obj.optString("title").take(40),
+                hasObj = obj.optBoolean("hasObj", false),
+                objKeys = keys,
+                userDesc = obj.optString("uDesc").ifBlank { "null" },
+                inlistDesc = obj.optString("inlistDesc").ifBlank { "null" },
+                rawJson = outcome.body,
+            )
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } finally {
+            pending.remove(reqId)
+        }
+    }
+
+    /**
      * 若可见 WebView 当前正停留在目标站点的首页（`/`），直接读取当前页面 DOM HTML 作为快照，
      * 避免用户登录完毕点「进入原生」时再次发请求被拦截或闪回登录页。
      */
@@ -224,12 +282,14 @@ internal class HgemeWebSessionController {
             val originJson = JSONObject.quote(targetOrigin)
             val safeRef = referer.takeIf { HgemeApi.originOf(it).equals(targetOrigin, ignoreCase = true) }.orEmpty()
             val refJson = JSONObject.quote(safeRef)
+            val accept = if ("/res/" in url) "application/json, text/plain, */*" else "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            val acceptJson = JSONObject.quote(accept)
             return "(function(){" +
-                "var id=$idJson,u=$urlJson,o=$originJson,ref=$refJson;" +
+                "var id=$idJson,u=$urlJson,o=$originJson,ref=$refJson,acc=$acceptJson;" +
                 "try{if(window.location.origin!==o){window.$BRIDGE_NAME.onError(id,'CROSS_ORIGIN');return;}}catch(e){window.$BRIDGE_NAME.onError(id,'CROSS_ORIGIN');return;}" +
                 "var ac=(typeof AbortController!=='undefined')?new AbortController():null;" +
                 "var tm=ac?setTimeout(function(){try{ac.abort();}catch(e){}},18000):null;" +
-                "var opts={method:'GET',credentials:'same-origin',cache:'no-store'};" +
+                "var opts={method:'GET',credentials:'same-origin',cache:'no-store',headers:{'Accept':acc}};" +
                 "if(ac)opts.signal=ac.signal;" +
                 "if(ref)opts.referrer=ref;" +
                 "fetch(u,opts).then(function(r){" +
@@ -238,6 +298,19 @@ internal class HgemeWebSessionController {
                 "})();"
         }
     }
+}
+
+internal data class HgemeLiveSnapshot(
+    val path: String,
+    val title: String,
+    val hasObj: Boolean,
+    val objKeys: List<String>,
+    val userDesc: String,
+    val inlistDesc: String,
+    val rawJson: String,
+) {
+    fun summary(): String =
+        "path=$path title=${title.ifBlank { "-" }} obj=${if (hasObj) objKeys.joinToString(",") else "none"} u=$userDesc inlist=$inlistDesc"
 }
 
 /**
@@ -266,6 +339,7 @@ internal fun HgemeWebViewPane(
     var pageTitle by remember { mutableStateOf("") }
     var lastAutofillUrl by remember { mutableStateOf("") }
     var lastLoadedSeq by remember { mutableIntStateOf(-1) }
+    var lastLoginHintOrigin by remember { mutableStateOf("") }
     val visibleState = remember { mutableStateOf(visible) }
     visibleState.value = visible
 
@@ -378,6 +452,19 @@ internal fun HgemeWebViewPane(
                         onNavStateChanged(view?.canGoBack() == true, view?.canGoForward() == true)
                         runCatching { CookieManager.getInstance().flush() }
                         tryAutofillLogin(view, url)
+                        if (visibleState.value && view != null && !url.isNullOrBlank()) {
+                            val origin = HgemeApi.originOf(url)
+                            if (origin.isNotBlank() && origin != lastLoginHintOrigin && !HgemeApi.isNavBase(url)) {
+                                view.evaluateJavascript(
+                                    "(function(){var o=window._obj;return !!(o&&o.header&&o.header.u&&typeof o.header.u==='object'&&Object.keys(o.header.u).length>0);})()",
+                                ) { raw ->
+                                    if (raw == "true" && visibleState.value && origin != lastLoginHintOrigin) {
+                                        lastLoginHintOrigin = origin
+                                        onShowToast("已检测到登录，点上方「进入原生」即可切换原生界面")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 setDownloadListener { url, _, _, _, _ ->

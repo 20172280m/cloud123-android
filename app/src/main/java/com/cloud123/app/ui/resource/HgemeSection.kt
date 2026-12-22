@@ -148,6 +148,7 @@ internal fun HgemeSection(
     var homeLoading by remember { mutableStateOf(false) }
     var homeError by remember { mutableStateOf("") }
     var authRequired by remember { mutableStateOf(false) }
+    var diagnosticText by remember { mutableStateOf("") }
 
     var category by remember { mutableStateOf(if (cacheHit) HgemeTabCache.category else "home") }
     var listItems by remember { mutableStateOf(if (cacheHit) HgemeTabCache.listItems else emptyList()) }
@@ -344,6 +345,7 @@ internal fun HgemeSection(
             if (req != requestSeq) return@LaunchedEffect
             homeData = data
             category = "home"
+            diagnosticText = ""
             openWebOnAuth = false
         } catch (cancel: CancellationException) {
             throw cancel
@@ -503,15 +505,41 @@ internal fun HgemeSection(
         val req = ++requestSeq
         searchSeq += 1
         resetContentStates()
+        diagnosticText = ""
         webVisible = false
         homeLoading = true
         scope.launch {
-            val snapshotHome = runCatching {
-                val html = sessionController.readCurrentHomeSnapshot(originBase, 3 * 1024 * 1024)
-                    ?: return@runCatching null
-                val parsed = HgemeApi.parseHomeHtml(html, originBase)
-                parsed.takeIf { it.sections.isNotEmpty() || it.banners.isNotEmpty() }
+            var diag = ""
+            val liveSnap = runCatching {
+                sessionController.readLiveHomeSnapshot(originBase, 3 * 1024 * 1024)
             }.getOrNull()
+            val liveHome = if (liveSnap != null) {
+                val res = runCatching { HgemeApi.parseLiveHomeSnapshotJson(liveSnap.rawJson) }
+                val parsed = res.getOrNull()
+                if (parsed != null && (parsed.sections.isNotEmpty() || parsed.banners.isNotEmpty())) {
+                    parsed
+                } else {
+                    val reason = res.exceptionOrNull()?.message ?: "首页区块为空"
+                    diag = "快照(${liveSnap.summary()})：$reason"
+                    null
+                }
+            } else {
+                diag = "快照不可用(url=${runCatching { Uri.parse(liveUrl).path }.getOrNull().orEmpty().ifBlank { "/" }})"
+                null
+            }
+            val snapshotHome = liveHome ?: run {
+                val htmlRes = runCatching {
+                    val html = sessionController.readCurrentHomeSnapshot(originBase, 3 * 1024 * 1024)
+                        ?: return@runCatching null
+                    val parsed = HgemeApi.parseHomeHtml(html, originBase)
+                    parsed.takeIf { it.sections.isNotEmpty() || it.banners.isNotEmpty() }
+                }
+                val parsed = htmlRes.getOrNull()
+                if (parsed == null && htmlRes.exceptionOrNull() != null && diag.isBlank()) {
+                    diag = "HTML快照：${htmlRes.exceptionOrNull()?.message}"
+                }
+                parsed
+            }
             if (req != requestSeq) return@launch
             val baseChanged = !sameBase(origin, activeBase)
             if (baseChanged) {
@@ -521,9 +549,11 @@ internal fun HgemeSection(
             if (snapshotHome != null) {
                 homeData = snapshotHome
                 category = "home"
+                diagnosticText = ""
                 homeLoading = false
                 if (baseChanged) skipNextHomeFetch = true
             } else {
+                diagnosticText = diag
                 homeLoading = false
                 if (!baseChanged) reloadKey += 1
             }
@@ -914,6 +944,14 @@ internal fun HgemeSection(
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.78f),
                                             fontSize = 10.5.sp,
                                         )
+                                        if (diagnosticText.isNotBlank()) {
+                                            Text(
+                                                text = diagnosticText,
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.72f),
+                                                fontSize = 10.sp,
+                                                lineHeight = 14.sp,
+                                            )
+                                        }
                                         Text(
                                             text = if (hasSavedCreds) "已保存账号密码，打开登录页会自动填入" else "可在顶部「账号」保存账号密码，换节点自动填入",
                                             color = if (hasSavedCreds) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
