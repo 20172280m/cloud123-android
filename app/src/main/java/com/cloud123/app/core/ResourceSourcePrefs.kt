@@ -61,7 +61,7 @@ object ResourceSourcePrefs {
     )
 
     val HGEME_MIRRORS: List<Pair<String, String>> = listOf(
-        "挂了导航 (节点检测)" to "https://www.xn--ykq321c.com/",
+        "观影导航 (节点检测)" to "https://www.xn--ykq321c.com/",
         "hgeme.com" to "https://www.hgeme.com/",
         "hgeme.net" to "https://www.hgeme.net/",
         "hgeme.org" to "https://www.hgeme.org/",

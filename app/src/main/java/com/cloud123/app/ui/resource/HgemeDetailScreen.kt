@@ -122,7 +122,7 @@ internal fun HgemeDetailScreen(
             throw cancel
         } catch (err: HgemeAuthRequiredException) {
             needsLogin = true
-            error = err.message ?: "请先在网页登录挂了账号"
+            error = err.message ?: "请先在网页登录观影账号"
             loading = false
             return@LaunchedEffect
         } catch (err: Exception) {
@@ -138,7 +138,7 @@ internal fun HgemeDetailScreen(
             throw cancel
         } catch (err: HgemeAuthRequiredException) {
             downloadNeedsLogin = true
-            downloadError = err.message ?: "请先在网页登录挂了账号"
+            downloadError = err.message ?: "请先在网页登录观影账号"
         } catch (err: Exception) {
             downloadError = err.message ?: "加载磁力/网盘资源失败"
         } finally {
@@ -159,7 +159,7 @@ internal fun HgemeDetailScreen(
                 ResourceSearchItem(
                     id = "hgeme_${hash.lowercase()}",
                     sourceId = "hgeme",
-                    sourceName = "hgeme",
+                    sourceName = "观影",
                     title = m.title,
                     magnet = HgemeApi.buildMagnet(hash, m.title),
                     sizeText = m.sizeText,

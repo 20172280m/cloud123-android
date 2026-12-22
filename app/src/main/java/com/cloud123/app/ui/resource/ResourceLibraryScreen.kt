@@ -89,7 +89,7 @@ import java.util.UUID
 
 enum class ResourceSectionTab(val id: String, val label: String) {
     MIKAN("mikan", "蜜柑计划"),
-    HGEME("hgeme", "hgeme"),
+    HGEME("hgeme", "观影"),
     MAGNET("magnet", "磁力搜索");
 
     companion object {
@@ -914,7 +914,7 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("hgeme（挂了导航）", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("观影", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         Text("海报墙 / 磁力 / 网盘", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
                     }
                     Text(hgemeBaseUrl, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1019,7 +1019,7 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
             trimmedUrl.startsWith("https://", ignoreCase = true)
         OverlayDialog(
             show = true,
-            title = if (isMikan) "蜜柑计划域名设置" else "hgeme 默认节点设置",
+            title = if (isMikan) "蜜柑计划域名设置" else "观影默认节点设置",
             onDismissRequest = { editingPortal = null },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {

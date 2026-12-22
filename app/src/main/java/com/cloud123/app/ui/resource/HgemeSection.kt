@@ -379,11 +379,11 @@ internal fun HgemeSection(
         } catch (err: HgemeAuthRequiredException) {
             if (req == requestSeq) {
                 authRequired = true
-                homeError = err.message ?: "请先在网页登录挂了账号"
+                homeError = err.message ?: "请先在网页登录观影账号"
             }
         } catch (err: Exception) {
             if (req == requestSeq) {
-                homeError = err.message ?: "加载挂了站点失败"
+                homeError = err.message ?: "加载观影站点失败"
             }
         } finally {
             if (req == requestSeq) homeLoading = false
@@ -451,7 +451,7 @@ internal fun HgemeSection(
             } catch (err: HgemeAuthRequiredException) {
                 if (req == requestSeq) {
                     authRequired = true
-                    homeError = err.message ?: "请先在网页登录挂了账号"
+                    homeError = err.message ?: "请先在网页登录观影账号"
                 }
             } catch (err: Exception) {
                 if (req == requestSeq) listError = err.message ?: "加载分类列表失败"
@@ -509,10 +509,10 @@ internal fun HgemeSection(
             } catch (err: HgemeAuthRequiredException) {
                 if (req == searchSeq) {
                     authRequired = true
-                    homeError = err.message ?: "请先在网页登录挂了账号"
+                    homeError = err.message ?: "请先在网页登录观影账号"
                 }
             } catch (err: Exception) {
-                if (req == searchSeq) searchError = err.message ?: "搜索挂了站点失败"
+                if (req == searchSeq) searchError = err.message ?: "搜索观影站点失败"
             } finally {
                 if (req == searchSeq) searching = false
             }
@@ -524,7 +524,7 @@ internal fun HgemeSection(
         val liveUrl = sessionController.currentUrl().ifBlank { url }
         val originBase = HgemeApi.originOf(liveUrl)
         if (originBase.isBlank()) {
-            onShowToast("当前页面不是挂了镜像节点，请先点击节点并完成登录")
+            onShowToast("当前页面不是观影镜像节点，请先点击节点并完成登录")
             return
         }
         val origin = "$originBase/"
@@ -599,7 +599,7 @@ internal fun HgemeSection(
         .firstOrNull { sameBase(it.second, activeBase) }
         ?.first
         ?.substringBefore(" (")
-        ?: runCatching { Uri.parse(activeBase).host }.getOrNull().orEmpty().ifBlank { "挂了站点" }
+        ?: runCatching { Uri.parse(activeBase).host }.getOrNull().orEmpty().ifBlank { "观影" }
 
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         Column(Modifier.fillMaxSize()) {
@@ -653,7 +653,7 @@ internal fun HgemeSection(
                         AnchoredActionMenu(
                             expanded = nodeMenuOpen,
                             onDismissRequest = { nodeMenuOpen = false },
-                            title = "切换挂了节点",
+                            title = "切换观影节点",
                         ) {
                             ResourceSourcePrefs.HGEME_MIRRORS.forEach { (label, url) ->
                                 val result = speedResults[url]
@@ -963,13 +963,13 @@ internal fun HgemeSection(
                                         verticalArrangement = Arrangement.spacedBy(Space.sm),
                                     ) {
                                         Text(
-                                            text = "挂了导航 · 请选择镜像节点登录",
+                                            text = "观影导航 · 请选择镜像节点登录",
                                             color = MiuixTheme.colorScheme.onSurface,
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                         Text(
-                                            text = "挂了站点的海报墙、磁力与网盘资源现已原生呈现。首次使用或会话失效时，请先在应用内网页登录你的账号（登录态自动保存在本机 WebView），不会做任何验证绕过。",
+                                            text = "观影的海报墙、磁力与网盘资源现已原生呈现。首次使用或会话失效时，请先在应用内网页登录你的账号（登录态自动保存在本机 WebView），不会做任何验证绕过。",
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                             fontSize = 12.5.sp,
                                             lineHeight = 18.sp,
@@ -1058,7 +1058,7 @@ internal fun HgemeSection(
                                             modifier = Modifier.size(34.dp),
                                         )
                                         Text(
-                                            text = "需要登录挂了账号",
+                                            text = "需要登录观影账号",
                                             color = MiuixTheme.colorScheme.onSurface,
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -1110,7 +1110,7 @@ internal fun HgemeSection(
                         }
                         inSearchMode -> {
                             when {
-                                searching -> item(key = "search_loading") { HgemeLoadingCard("正在搜索挂了站点…") }
+                                searching -> item(key = "search_loading") { HgemeLoadingCard("正在搜索观影站点…") }
                                 searchError.isNotBlank() -> item(key = "search_error") {
                                     HgemeErrorCard(
                                         error = searchError,
@@ -1144,7 +1144,7 @@ internal fun HgemeSection(
                         category == "home" -> {
                             when {
                                 homeLoading && homeData == null -> item(key = "home_loading") {
-                                    HgemeLoadingCard("正在加载挂了海报墙…")
+                                    HgemeLoadingCard("正在加载观影海报墙…")
                                 }
                                 homeError.isNotBlank() -> item(key = "home_error") {
                                     val channel = if (sessionController.isSameOriginReady(activeBase)) "WebView 会话" else "OkHttp 兜底"
@@ -1519,7 +1519,7 @@ internal fun HgemeSection(
         var editPass by remember(showCredDialog) { mutableStateOf(initialCreds?.second.orEmpty()) }
         OverlayDialog(
             show = true,
-            title = "挂了账号密码",
+            title = "观影账号密码",
             onDismissRequest = { showCredDialog = false },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {

@@ -240,13 +240,13 @@ internal class HgemeWebSessionController {
         if (!started) return null
         return try {
             val outcome = withTimeoutOrNull(20_000L) { deferred.await() }
-                ?: throw IOException("挂了站点请求超时")
+                ?: throw IOException("观影站点请求超时")
             if (outcome.error != null) {
                 if (outcome.error == "CROSS_ORIGIN") return null
-                throw IOException("挂了站点请求失败：${outcome.error}")
+                throw IOException("观影站点请求失败：${outcome.error}")
             }
             if (outcome.body.toByteArray(Charsets.UTF_8).size > maxBytes) {
-                throw ApiException("挂了站点返回内容过大")
+                throw ApiException("观影站点返回内容过大")
             }
             HgemeFetchResult(statusCode = outcome.statusCode, body = outcome.body)
         } catch (cancel: CancellationException) {
@@ -373,12 +373,12 @@ internal fun HgemeWebViewPane(
     fun handleOfflineLink(rawLink: String) {
         val link = rawLink.trim()
         if (link.isBlank()) return
-        val title = extractLinkDisplayName(link).ifBlank { pageTitle.ifBlank { "来自挂了站点的资源" } }
+        val title = extractLinkDisplayName(link).ifBlank { pageTitle.ifBlank { "来自观影站点的资源" } }
         onPickItem(
             ResourceSearchItem(
                 id = "hgeme_${link.hashCode()}",
                 sourceId = "hgeme",
-                sourceName = "hgeme",
+                sourceName = "观影",
                 title = title,
                 magnet = link,
                 dateText = "",
@@ -522,7 +522,7 @@ internal fun HgemeWebToolbar(
             WebToolbarIcon(MiuixSymbols.close1, "关闭网页", enabled = true, onClick = onClose)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = pageTitle.ifBlank { "挂了网页" },
+                    text = pageTitle.ifBlank { "观影网页" },
                     color = MiuixTheme.colorScheme.onSurface,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,

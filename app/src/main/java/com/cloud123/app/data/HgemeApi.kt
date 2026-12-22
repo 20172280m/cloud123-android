@@ -282,7 +282,7 @@ object HgemeApi {
         val clean = baseUrl.trim().trimEnd('/')
         val uri = runCatching { URI(clean) }.getOrNull()
         require(uri != null && (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()) {
-            "挂了站点域名必须以 http:// 或 https:// 开头"
+            "观影站点域名必须以 http:// 或 https:// 开头"
         }
         return clean
     }
@@ -442,7 +442,7 @@ object HgemeApi {
 
     internal fun parseHomeHtml(html: String, baseUrl: String): HgemeHome {
         val header = extractHeaderOrNull(html)
-            ?: throw ApiException("挂了站点页面结构异常（缺少登录信息）")
+            ?: throw ApiException("观影站点页面结构异常（缺少登录信息）")
         val bannerObj = extractObjRaw(html, "banner")?.let { runCatching { JSONObject(it) }.getOrNull() }
         val inlistRaw = extractRaw(html, "inlist")?.trim()?.let { raw ->
             when {
@@ -453,7 +453,7 @@ object HgemeApi {
         }
         val home = parseHomeObjects(header, bannerObj, inlistRaw)
         if (!hasLoggedInUser(header) && home.banners.isEmpty() && home.sections.isEmpty()) {
-            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+            throw HgemeAuthRequiredException("请先在网页中登录观影站点账号")
         }
         return home
     }
@@ -461,18 +461,18 @@ object HgemeApi {
     /** 直接解析 WebView 内存中 `window._obj`（或词法作用域 `_obj`）序列化出的 JSON 快照。 */
     internal fun parseLiveHomeSnapshotJson(snapshotJson: String): HgemeHome {
         val root = runCatching { JSONObject(snapshotJson) }.getOrNull()
-            ?: throw ApiException("挂了站点页面快照解析失败")
+            ?: throw ApiException("观影站点页面快照解析失败")
         val path = root.optString("path").lowercase(Locale.ROOT)
         if (path.startsWith("/user/login")) {
-            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+            throw HgemeAuthRequiredException("请先在网页中登录观影站点账号")
         }
         val header = root.optJSONObject("header")
-            ?: throw ApiException("挂了站点页面结构异常（缺少 header）")
+            ?: throw ApiException("观影站点页面结构异常（缺少 header）")
         val bannerObj = root.optJSONObject("banner")
         val inlistRaw = root.opt("inlist")?.takeUnless { it === JSONObject.NULL }
         val home = parseHomeObjects(header, bannerObj, inlistRaw)
         if (!hasLoggedInUser(header) && home.banners.isEmpty() && home.sections.isEmpty()) {
-            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+            throw HgemeAuthRequiredException("请先在网页中登录观影站点账号")
         }
         return home
     }
@@ -539,15 +539,15 @@ object HgemeApi {
         val raw = extractRaw(html, "inlist")
         if (raw == null) {
             if (header == null || !hasLoggedInUser(header)) {
-                throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+                throw HgemeAuthRequiredException("请先在网页中登录观影站点账号")
             }
-            throw ApiException("挂了站点列表数据缺失，可能站点已改版")
+            throw ApiException("观影站点列表数据缺失，可能站点已改版")
         }
         val obj = runCatching { JSONObject(raw) }.getOrNull()
-            ?: throw ApiException("挂了站点列表数据解析失败")
+            ?: throw ApiException("观影站点列表数据解析失败")
         val section = parseSectionObject(obj, fallbackDir)
         if (section.items.isEmpty() && (header == null || !hasLoggedInUser(header))) {
-            throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+            throw HgemeAuthRequiredException("请先在网页中登录观影站点账号")
         }
         val pageObj = extractObjRaw(html, "page")?.let { runCatching { JSONObject(it) }.getOrNull() }
         val total = pageObj?.optInt("pages", 1)?.coerceAtLeast(1) ?: 1
@@ -563,7 +563,7 @@ object HgemeApi {
     internal fun parseMoreJson(text: String, fallbackDir: String): HgemeSectionData {
         ensureNotChallenge(text)
         val obj = runCatching { JSONObject(text) }.getOrNull()
-            ?: throw HgemeAuthRequiredException("挂了站点登录状态失效，请重新在网页中登录")
+            ?: throw HgemeAuthRequiredException("观影站点登录状态失效，请重新在网页中登录")
         return parseSectionObject(obj, fallbackDir)
     }
 
@@ -572,9 +572,9 @@ object HgemeApi {
         val searchRaw = extractRaw(html, "search")
         if (searchRaw == null) {
             if (header == null || !hasLoggedInUser(header)) {
-                throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+                throw HgemeAuthRequiredException("请先在网页中登录观影站点账号")
             }
-            throw ApiException("挂了站点搜索数据缺失")
+            throw ApiException("观影站点搜索数据缺失")
         }
         val search = runCatching { JSONObject(searchRaw) }.getOrNull() ?: return emptyList()
         val l = search.optJSONObject("l") ?: return emptyList()
@@ -615,11 +615,11 @@ object HgemeApi {
         val raw = extractRaw(html, "d")
         if (raw == null) {
             if (header == null || !hasLoggedInUser(header)) {
-                throw HgemeAuthRequiredException("请先在网页中登录挂了站点账号")
+                throw HgemeAuthRequiredException("请先在网页中登录观影站点账号")
             }
-            throw ApiException("挂了站点详情数据缺失")
+            throw ApiException("观影站点详情数据缺失")
         }
-        val d = runCatching { JSONObject(raw) }.getOrNull() ?: throw ApiException("挂了站点详情解析失败")
+        val d = runCatching { JSONObject(raw) }.getOrNull() ?: throw ApiException("观影站点详情解析失败")
         val pf = d.optJSONObject("pf")
         val db = pf?.optJSONObject("db")
         val im = pf?.optJSONObject("im")
@@ -657,7 +657,7 @@ object HgemeApi {
     internal fun parseDownloadJson(text: String): HgemeDownloadData {
         ensureNotChallenge(text)
         val root = runCatching { JSONObject(text) }.getOrNull()
-            ?: throw HgemeAuthRequiredException("挂了站点登录状态失效，请重新在网页中登录")
+            ?: throw HgemeAuthRequiredException("观影站点登录状态失效，请重新在网页中登录")
         val code = anyString(root.opt("code"))
         if (code.isNotBlank() && code != "200") {
             val msg = root.optString("msg").trim().ifBlank { "获取资源失败（code=$code）" }
@@ -760,7 +760,7 @@ object HgemeApi {
     internal fun parseMagnetJson(text: String): String {
         ensureNotChallenge(text)
         val obj = runCatching { JSONObject(text) }.getOrNull()
-            ?: throw HgemeAuthRequiredException("挂了站点登录状态失效，请重新在网页中登录")
+            ?: throw HgemeAuthRequiredException("观影站点登录状态失效，请重新在网页中登录")
         val code = anyString(obj.opt("code"))
         if (code.isNotBlank() && code != "200") {
             val msg = obj.optString("msg").trim().ifBlank { "获取磁力失败" }
@@ -870,7 +870,7 @@ object HgemeApi {
             ("pow.core" in lower && "verify-card" in lower) ||
             ("浏览器安全验证" in head.take(1500) && "verify-card" in lower)
         if (isPowPage && !hasLoggedInHeader) {
-            throw HgemeAuthRequiredException("需要登录挂了站点并完成浏览器验证：请先在网页登录")
+            throw HgemeAuthRequiredException("需要登录观影站点并完成浏览器验证：请先在网页登录")
         }
     }
 
@@ -917,7 +917,7 @@ object HgemeApi {
 
     private fun normalizeDir(dir: String): String {
         val d = dir.trim().lowercase(Locale.ROOT)
-        require(d == "mv" || d == "tv" || d == "ac") { "不支持的挂了内容分类：$dir" }
+        require(d == "mv" || d == "tv" || d == "ac") { "不支持的观影内容分类：$dir" }
         return d
     }
 
@@ -1030,9 +1030,9 @@ object HgemeApi {
                 if (bridged.statusCode !in 200..299) {
                     ensureNotChallenge(bridged.body)
                     if (bridged.statusCode == 401) {
-                        throw HgemeAuthRequiredException("挂了站点登录状态失效，请先在网页登录")
+                        throw HgemeAuthRequiredException("观影站点登录状态失效，请先在网页登录")
                     }
-                    throw ApiException("挂了站点请求失败（HTTP ${bridged.statusCode}）", bridged.statusCode)
+                    throw ApiException("观影站点请求失败（HTTP ${bridged.statusCode}）", bridged.statusCode)
                 }
                 return bridged.body
             }
@@ -1046,15 +1046,15 @@ object HgemeApi {
         if (cookie.isNotBlank()) builder.header("Cookie", cookie)
         if (referer.isNotBlank()) builder.header("Referer", referer)
         return CancellableHttp.use(client.newCall(builder.build())) { res, _ ->
-            val stream = res.body?.byteStream() ?: throw ApiException("挂了站点返回空内容")
+            val stream = res.body?.byteStream() ?: throw ApiException("观影站点返回空内容")
             val bytes = BoundedInput.read(stream, maxBytes.toLong())
             val body = bytes.toString(Charsets.UTF_8)
             if (!res.isSuccessful) {
                 ensureNotChallenge(body)
                 if (res.code == 401) {
-                    throw HgemeAuthRequiredException("挂了站点登录状态失效，请先在网页登录")
+                    throw HgemeAuthRequiredException("观影站点登录状态失效，请先在网页登录")
                 }
-                throw ApiException("挂了站点请求失败（HTTP ${res.code}）", res.code)
+                throw ApiException("观影站点请求失败（HTTP ${res.code}）", res.code)
             }
             body
         }
