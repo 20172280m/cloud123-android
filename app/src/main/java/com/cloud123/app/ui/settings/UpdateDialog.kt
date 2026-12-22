@@ -27,11 +27,15 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun UpdateDialog(
     update: UpdateRepository.AppUpdate,
     fastestMirror: String,
+    currentMirror: String = "",
     downloading: Boolean,
     downloadedBytes: Long,
     totalBytes: Long,
+    speedBytesPerSecond: Long = 0L,
     error: String,
     onDismiss: () -> Unit,
+    onCancel: () -> Unit = onDismiss,
+    onSwitchMirror: () -> Unit = {},
     onDownload: () -> Unit,
 ) {
     val progress = if (totalBytes > 0) {
@@ -59,9 +63,10 @@ internal fun UpdateDialog(
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     fontSize = FontSize.caption,
                 )
-                if (fastestMirror.isNotBlank()) {
+                val shownMirror = currentMirror.ifBlank { fastestMirror }
+                if (shownMirror.isNotBlank()) {
                     Text(
-                        text = "已选择最快镜像：$fastestMirror",
+                        text = if (downloading) "当前镜像：$shownMirror" else "已选择最快镜像：$shownMirror",
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = FontSize.caption,
                     )
@@ -82,10 +87,19 @@ internal fun UpdateDialog(
                     Text(error, color = MiuixTheme.colorScheme.error, fontSize = FontSize.caption)
                 }
                 if (downloading) {
+                    val speedPart = formatUpdateSpeed(speedBytesPerSecond)
+                    val etaPart = formatUpdateEta(downloadedBytes, totalBytes, speedBytesPerSecond)
+                    val detail = buildString {
+                        if (totalBytes > 0) {
+                            append("正在下载… ${formatUpdateSize(downloadedBytes)} / ${formatUpdateSize(totalBytes)}")
+                        } else {
+                            append("正在下载…")
+                        }
+                        if (speedPart.isNotBlank()) append(" · $speedPart")
+                        if (etaPart.isNotBlank()) append(" · $etaPart")
+                    }
                     Text(
-                        text = if (totalBytes > 0) {
-                            "正在下载… ${formatUpdateSize(downloadedBytes)} / ${formatUpdateSize(totalBytes)}"
-                        } else "正在下载…",
+                        text = detail,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = FontSize.caption,
                     )
@@ -103,32 +117,49 @@ internal fun UpdateDialog(
                 Modifier.fillMaxWidth().padding(top = Space.md),
                 horizontalArrangement = Arrangement.spacedBy(Space.sm),
             ) {
-                TextButton(
-                    modifier = Modifier.weight(1f),
-                    text = if (downloading) "下载中" else "稍后再说",
-                    onClick = onDismiss,
-                    enabled = !downloading,
-                    colors = ButtonDefaults.textButtonColors(),
-                    minWidth = 0.dp,
-                )
-                Button(
-                    modifier = Modifier.weight(1f),
-                    onClick = onDownload,
-                    enabled = !downloading,
-                    colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
-                    minWidth = 0.dp,
-                ) {
-                    if (downloading) {
+                if (downloading) {
+                    TextButton(
+                        modifier = Modifier.weight(1f),
+                        text = "取消下载",
+                        onClick = onCancel,
+                        colors = ButtonDefaults.textButtonColors(),
+                        minWidth = 0.dp,
+                    )
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        onClick = onSwitchMirror,
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
+                        minWidth = 0.dp,
+                    ) {
                         CircularProgressIndicator(
                             modifier = Modifier.padding(end = 6.dp),
-                            size = 16.dp,
+                            size = 15.dp,
                             strokeWidth = 2.dp,
                             colors = ProgressIndicatorDefaults.progressIndicatorColors(
                                 foregroundColor = MiuixTheme.colorScheme.onPrimary,
                             ),
                         )
+                        Text("换源续传", color = MiuixTheme.colorScheme.onPrimary)
                     }
-                    Text(if (error.isNotBlank()) "重试下载" else "下载并安装", color = MiuixTheme.colorScheme.onPrimary)
+                } else {
+                    TextButton(
+                        modifier = Modifier.weight(1f),
+                        text = "稍后再说",
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.textButtonColors(),
+                        minWidth = 0.dp,
+                    )
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        onClick = onDownload,
+                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
+                        minWidth = 0.dp,
+                    ) {
+                        Text(
+                            if (downloadedBytes in 1 until totalBytes) "继续下载" else if (error.isNotBlank()) "重试下载" else "下载并安装",
+                            color = MiuixTheme.colorScheme.onPrimary,
+                        )
+                    }
                 }
             }
         }
@@ -145,4 +176,19 @@ private fun formatUpdateSize(bytes: Long): String {
         index++
     }
     return if (index < 0) "$bytes B" else "%.1f %s".format(java.util.Locale.ROOT, value, units[index])
+}
+
+internal fun formatUpdateSpeed(bytesPerSecond: Long): String {
+    if (bytesPerSecond <= 0L) return ""
+    return "${formatUpdateSize(bytesPerSecond)}/s"
+}
+
+internal fun formatUpdateEta(downloaded: Long, total: Long, bytesPerSecond: Long): String {
+    if (total <= 0L || downloaded >= total || bytesPerSecond <= 0L) return ""
+    val seconds = ((total - downloaded) / bytesPerSecond).coerceAtLeast(1L)
+    return when {
+        seconds < 60L -> "剩 ${seconds} 秒"
+        seconds < 3600L -> "剩 ${seconds / 60L} 分 ${seconds % 60L} 秒"
+        else -> "剩 ${seconds / 3600L} 小时 ${(seconds % 3600L) / 60L} 分"
+    }
 }

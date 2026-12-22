@@ -12,7 +12,10 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
@@ -73,7 +76,16 @@ class UpdateRepository(
         val fastestSource: MirrorSource? get() = sources.firstOrNull { it.isAvailable }
     }
 
+    data class DownloadStatus(
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val mirrorName: String,
+        val bytesPerSecond: Long = 0L,
+    )
+
     class UpdateException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+    private class SlowMirrorException(message: String) : Exception(message)
 
     /**
      * 从所有镜像取同一份 latest/update.json，取版本号最高的清单，避免某个镜像缓存旧版本。
@@ -118,6 +130,23 @@ class UpdateRepository(
         sources: List<MirrorSource>,
         destination: File,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+    ): File = downloadWithStatus(update, sources, destination) { status ->
+        onProgress(status.downloadedBytes, status.totalBytes)
+    }
+
+    /**
+     * 支持 HTTP Range 断点续传、低速自动换源与进度节流的更新包下载：
+     * - 所有镜像共用同一个 `.part` 文件，取消或单源中断/限速后可从断点继续；
+     * - 若当前镜像持续低于 [LOW_SPEED_BYTES_PER_SECOND] 且仍有候选镜像，自动切换到下一个镜像续传；
+     * - 下载完成后统一校验整包 SHA-256，若续传拼接异常会自动清空断点并重下一次。
+     */
+    suspend fun downloadWithStatus(
+        update: AppUpdate,
+        sources: List<MirrorSource>,
+        destination: File,
+        startMirrorIndex: Int = 0,
+        allowResume: Boolean = true,
+        onStatus: (DownloadStatus) -> Unit = {},
     ): File = withContext(Dispatchers.IO) {
         require(update.sha256.matches(SHA256_PATTERN)) { "更新清单没有有效的 APK SHA-256" }
         require(update.sizeBytes in 1..MAX_APK_BYTES) { "更新清单没有有效的 APK 大小" }
@@ -125,24 +154,73 @@ class UpdateRepository(
         val updateDir = destination.parentFile
         require(updateDir != null && (updateDir.isDirectory || updateDir.mkdirs())) { "无法创建更新目录" }
 
-        val orderedMirrors = (sources.map { it.mirror } + MIRRORS)
+        val baseMirrors = (sources.map { it.mirror } + MIRRORS)
             .distinctBy { it.baseUrl }
-        var lastError: Throwable? = null
-        for (mirror in orderedMirrors) {
-            currentCoroutineContext().ensureActive()
-            val part = File(destination.parentFile, ".${destination.name}.${mirror.name}.part")
+        val rotated = rotateList(baseMirrors, startMirrorIndex)
+        val part = File(destination.parentFile, ".${destination.name}.part")
+        if (!allowResume || (part.exists() && part.length() > update.sizeBytes)) {
             runCatching { part.delete() }
-            try {
-                downloadFromMirror(mirror, update, part, onProgress)
+        }
+        if (part.exists() && part.length() == update.sizeBytes) {
+            if (verifyFileSha256(part, update.sha256)) {
                 if (destination.exists()) destination.delete()
                 require(part.renameTo(destination)) { "无法保存 APK 文件" }
+                onStatus(DownloadStatus(update.sizeBytes, update.sizeBytes, rotated.firstOrNull()?.name.orEmpty(), 0L))
                 return@withContext destination
-            } catch (cancel: kotlinx.coroutines.CancellationException) {
-                part.delete()
-                throw cancel
-            } catch (error: Exception) {
-                part.delete()
-                lastError = error
+            } else {
+                runCatching { part.delete() }
+            }
+        }
+
+        val usedResume = part.exists() && part.length() > 0L
+        var restartedAfterCorrupt = false
+        var lastError: Throwable? = null
+        // 最多轮询两轮：首轮遇低速自动换源，若所有源均低速则第二轮关闭低速踢出以保证能下完。
+        for (round in 0..1) {
+            val allowLowSpeedSwitch = round == 0 && rotated.size > 1
+            for ((index, mirror) in rotated.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val isLastCandidate = round == 1 && index == rotated.lastIndex
+                val switchOnSlow = allowLowSpeedSwitch && (index < rotated.lastIndex || rotated.size > 1)
+                try {
+                    val didResume = part.exists() && part.length() > 0L
+                    downloadFromMirror(
+                        mirror = mirror,
+                        update = update,
+                        part = part,
+                        allowLowSpeedSwitch = switchOnSlow && !isLastCandidate,
+                        onStatus = onStatus,
+                    )
+                    if (didResume || usedResume) {
+                        if (!verifyFileSha256(part, update.sha256)) {
+                            runCatching { part.delete() }
+                            if (!restartedAfterCorrupt) {
+                                restartedAfterCorrupt = true
+                                lastError = UpdateException("续传校验失败，正在重新下载")
+                                continue
+                            }
+                            throw UpdateException("APK SHA-256 校验失败")
+                        }
+                    }
+                    if (destination.exists()) destination.delete()
+                    require(part.renameTo(destination)) { "无法保存 APK 文件" }
+                    return@withContext destination
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    // 保留 .part 以便取消或手动「换源续传」时从断点继续。
+                    throw cancel
+                } catch (slow: SlowMirrorException) {
+                    lastError = slow
+                } catch (error: Exception) {
+                    lastError = error
+                }
+            }
+            if (part.exists() && part.length() == update.sizeBytes) {
+                if (verifyFileSha256(part, update.sha256)) {
+                    if (destination.exists()) destination.delete()
+                    require(part.renameTo(destination)) { "无法保存 APK 文件" }
+                    return@withContext destination
+                }
+                runCatching { part.delete() }
             }
         }
         throw UpdateException("所有镜像下载失败：${lastError?.message ?: "未知错误"}", lastError)
@@ -205,20 +283,33 @@ class UpdateRepository(
                 .header("Accept", "application/vnd.android.package-archive")
                 .header("Accept-Encoding", "identity")
                 .build()
-            val bytes = CancellableHttp.use(probeClient.newCall(request)) { response, job ->
+            val (bytes, speedBps) = CancellableHttp.use(probeClient.newCall(request)) { response, job ->
                 if (!response.isSuccessful) throw UpdateException("HTTP ${response.code}")
                 val body = response.body ?: throw UpdateException("APK 响应为空")
                 val input = body.byteStream()
-                val buffer = ByteArray(16 * 1024)
+                val buffer = ByteArray(32 * 1024)
                 var count = 0
+                var firstChunkAt = 0L
+                var firstChunkBytes = 0
                 while (count < ASSET_PROBE_BYTES) {
                     job.ensureActive()
                     val read = input.read(buffer, 0, minOf(buffer.size, ASSET_PROBE_BYTES - count))
                     if (read < 0) break
                     if (read == 0) continue
+                    if (firstChunkAt == 0L) {
+                        firstChunkAt = System.nanoTime()
+                        firstChunkBytes = read
+                    }
                     count += read
                 }
-                count
+                val bodyBytes = (count - firstChunkBytes).coerceAtLeast(0)
+                val bodyMs = if (firstChunkAt > 0L) elapsedMillis(firstChunkAt) else elapsedMillis(started)
+                val speed = if (bodyBytes > 0 && bodyMs >= 50L) {
+                    bodyBytes * 1000L / bodyMs
+                } else {
+                    count * 1000L / elapsedMillis(started).coerceAtLeast(1L)
+                }
+                count to speed
             }
             if (bytes <= 0) throw UpdateException("APK 没有数据")
             val elapsed = elapsedMillis(started).coerceAtLeast(1L)
@@ -226,7 +317,7 @@ class UpdateRepository(
                 mirror = mirror,
                 manifestLatencyMs = Long.MAX_VALUE,
                 assetProbeLatencyMs = elapsed,
-                assetProbeBytesPerSecond = bytes * 1000L / elapsed,
+                assetProbeBytesPerSecond = speedBps,
             )
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
@@ -239,48 +330,128 @@ class UpdateRepository(
         mirror: Mirror,
         update: AppUpdate,
         part: File,
-        onProgress: (Long, Long) -> Unit,
+        allowLowSpeedSwitch: Boolean,
+        onStatus: (DownloadStatus) -> Unit,
     ) {
-        val request = Request.Builder()
+        val existingOffset = if (part.exists()) part.length().coerceIn(0L, update.sizeBytes) else 0L
+        val requestBuilder = Request.Builder()
             .url(mirror.proxy(releaseAssetUrl(update)))
             .header("Accept", "application/vnd.android.package-archive")
             .header("Accept-Encoding", "identity")
             .header("Cache-Control", "no-cache")
-            .build()
-        CancellableHttp.use(downloadClient.newCall(request)) { response, job ->
+        if (existingOffset > 0L) {
+            requestBuilder.header("Range", "bytes=$existingOffset-")
+        }
+        CancellableHttp.use(downloadClient.newCall(requestBuilder.build())) { response, job ->
+            if (response.code == 416) {
+                if (existingOffset == update.sizeBytes) return@use
+                runCatching { part.delete() }
+                throw UpdateException("${mirror.name} 续传区间失效")
+            }
             if (!response.isSuccessful) throw UpdateException("${mirror.name} 返回 HTTP ${response.code}")
             val body = response.body ?: throw UpdateException("${mirror.name} 返回空 APK")
-            if (body.contentLength() > MAX_APK_BYTES) throw UpdateException("APK 超过大小限制")
-            if (body.contentLength() > 0 && body.contentLength() != update.sizeBytes) {
-                throw UpdateException("${mirror.name} 返回的 APK 大小不符")
+            val rangeStart = if (response.code == 206) parseContentRangeStart(response.header("Content-Range")) else null
+            val append = existingOffset > 0L && response.code == 206 && rangeStart == existingOffset
+            val contentLength = body.contentLength()
+            if (append) {
+                if (contentLength > 0 && existingOffset + contentLength != update.sizeBytes) {
+                    throw UpdateException("${mirror.name} 返回的分片大小不符")
+                }
+            } else {
+                if (contentLength > MAX_APK_BYTES) throw UpdateException("APK 超过大小限制")
+                if (contentLength > 0 && contentLength != update.sizeBytes) {
+                    throw UpdateException("${mirror.name} 返回的 APK 大小不符")
+                }
             }
 
-            val digest = MessageDigest.getInstance("SHA-256")
-            var downloaded = 0L
-            onProgress(0L, update.sizeBytes)
-            FileOutputStream(part, false).use { output ->
-                val input = body.byteStream()
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    job.ensureActive()
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    if (read == 0) continue
-                    downloaded += read
-                    if (downloaded > MAX_APK_BYTES || downloaded > update.sizeBytes) {
-                        throw UpdateException("APK 大小超过清单声明")
+            val digest = if (!append) MessageDigest.getInstance("SHA-256") else null
+            var downloaded = if (append) existingOffset else 0L
+            val startedNs = System.nanoTime()
+            var lastEmitNs = 0L
+            var speedWindowStartNs = startedNs
+            var speedWindowBytes = 0L
+            var currentSpeedBps = 0L
+            var slowWindowStartNs = startedNs
+            var slowWindowBytes = 0L
+
+            onStatus(DownloadStatus(downloaded, update.sizeBytes, mirror.name, 0L))
+            FileOutputStream(part, append).use { rawOut ->
+                BufferedOutputStream(rawOut, IO_BUFFER_BYTES).use { output ->
+                    val input = body.byteStream()
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        job.ensureActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        downloaded += read
+                        if (downloaded > MAX_APK_BYTES || downloaded > update.sizeBytes) {
+                            throw UpdateException("APK 大小超过清单声明")
+                        }
+                        output.write(buffer, 0, read)
+                        digest?.update(buffer, 0, read)
+                        speedWindowBytes += read
+                        slowWindowBytes += read
+
+                        val nowNs = System.nanoTime()
+                        val speedElapsedMs = (nowNs - speedWindowStartNs) / 1_000_000L
+                        if (speedElapsedMs >= SPEED_WINDOW_MS) {
+                            currentSpeedBps = speedWindowBytes * 1000L / speedElapsedMs.coerceAtLeast(1L)
+                            speedWindowStartNs = nowNs
+                            speedWindowBytes = 0L
+                        }
+                        if ((nowNs - lastEmitNs) / 1_000_000L >= PROGRESS_THROTTLE_MS || downloaded == update.sizeBytes) {
+                            val displaySpeed = if (currentSpeedBps > 0L) {
+                                currentSpeedBps
+                            } else {
+                                val elapsed = ((nowNs - speedWindowStartNs) / 1_000_000L).coerceAtLeast(1L)
+                                speedWindowBytes * 1000L / elapsed
+                            }
+                            onStatus(DownloadStatus(downloaded, update.sizeBytes, mirror.name, displaySpeed))
+                            lastEmitNs = nowNs
+                        }
+
+                        if (allowLowSpeedSwitch && downloaded < update.sizeBytes) {
+                            val totalElapsedMs = (nowNs - startedNs) / 1_000_000L
+                            val slowElapsedMs = (nowNs - slowWindowStartNs) / 1_000_000L
+                            if (totalElapsedMs >= LOW_SPEED_GRACE_MS && slowElapsedMs >= LOW_SPEED_WINDOW_MS) {
+                                val windowBps = slowWindowBytes * 1000L / slowElapsedMs.coerceAtLeast(1L)
+                                if (windowBps < lowSpeedBytesPerSecond) {
+                                    output.flush()
+                                    rawOut.fd.sync()
+                                    throw SlowMirrorException("${mirror.name} 速度过低（${windowBps / 1024} KB/s），已自动换源续传")
+                                }
+                                slowWindowStartNs = nowNs
+                                slowWindowBytes = 0L
+                            }
+                        }
                     }
-                    output.write(buffer, 0, read)
-                    digest.update(buffer, 0, read)
-                    onProgress(downloaded, update.sizeBytes)
+                    output.flush()
+                    rawOut.fd.sync()
                 }
-                output.fd.sync()
             }
             require(downloaded == update.sizeBytes) { "下载不完整：${downloaded}/${update.sizeBytes}" }
-            val actual = digest.digest().toHex()
-            require(actual.equals(update.sha256, ignoreCase = true)) { "APK SHA-256 校验失败" }
+            if (digest != null) {
+                val actual = digest.digest().toHex()
+                require(actual.equals(update.sha256, ignoreCase = true)) { "APK SHA-256 校验失败" }
+            }
         }
     }
+
+    private fun verifyFileSha256(file: File, expectedHex: String): Boolean = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        BufferedInputStream(FileInputStream(file), IO_BUFFER_BYTES).use { input ->
+            val buffer = ByteArray(IO_BUFFER_BYTES)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read > 0) digest.update(buffer, 0, read)
+            }
+        }
+        digest.digest().toHex().equals(expectedHex, ignoreCase = true)
+    }.getOrDefault(false)
+
+    private val lowSpeedBytesPerSecond: Long = LOW_SPEED_BYTES_PER_SECOND
 
     private data class ManifestProbe(val mirror: Mirror, val update: AppUpdate, val latencyMs: Long)
 
@@ -292,18 +463,38 @@ class UpdateRepository(
 
         // 顺序只是初始候选顺序，实际使用顺序由每次请求的测速结果决定。
         val MIRRORS: List<Mirror> = listOf(
-            Mirror("gh.dpik.top", "https://gh.dpik.top"),
+            Mirror("edgeone.gh-proxy.com", "https://edgeone.gh-proxy.com"),
             Mirror("gh-proxy.com", "https://gh-proxy.com"),
             Mirror("hk.gh-proxy.com", "https://hk.gh-proxy.com"),
-            Mirror("edgeone.gh-proxy.com", "https://edgeone.gh-proxy.com"),
+            Mirror("gh.dpik.top", "https://gh.dpik.top"),
         )
 
         private const val CACHE_BUST_INTERVAL_MS = 60_000L
         private const val MAX_MANIFEST_BYTES = 512 * 1024L
         private const val MAX_APK_BYTES = 200L * 1024L * 1024L
-        private const val ASSET_PROBE_BYTES = 64 * 1024
+        private const val ASSET_PROBE_BYTES = 512 * 1024
+        private const val IO_BUFFER_BYTES = 256 * 1024
+        private const val PROGRESS_THROTTLE_MS = 180L
+        private const val SPEED_WINDOW_MS = 1_500L
+        private const val LOW_SPEED_GRACE_MS = 4_000L
+        private const val LOW_SPEED_WINDOW_MS = 5_000L
+        const val LOW_SPEED_BYTES_PER_SECOND = 40L * 1024L
+        private val CONTENT_RANGE_PATTERN = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
         private val SHA256_PATTERN = Regex("[0-9a-fA-F]{64}")
         private val SAFE_SEGMENT = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+        internal fun parseContentRangeStart(header: String?): Long? {
+            if (header.isNullOrBlank()) return null
+            val match = CONTENT_RANGE_PATTERN.find(header.trim()) ?: return null
+            return match.groupValues[1].toLongOrNull()
+        }
+
+        internal fun <T> rotateList(items: List<T>, offset: Int): List<T> {
+            if (items.size <= 1) return items
+            val safe = ((offset % items.size) + items.size) % items.size
+            if (safe == 0) return items
+            return items.drop(safe) + items.take(safe)
+        }
 
         /** 供测试和发布脚本复用的清单解析器；未知字段会被忽略。 */
         fun parseManifest(raw: String): AppUpdate {

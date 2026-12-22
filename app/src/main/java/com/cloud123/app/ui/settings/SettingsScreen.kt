@@ -65,6 +65,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -135,6 +136,8 @@ fun SettingsScreen(
     var updateSources by remember { mutableStateOf<List<UpdateRepository.MirrorSource>>(emptyList()) }
     var updateDownloading by remember { mutableStateOf(false) }
     var updateError by remember { mutableStateOf("") }
+    var updateMirrorIndex by remember { mutableIntStateOf(0) }
+    var updateDownloadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val downloadProgress = remember { MutableStateFlow(DownloadProgress()) }
     val progress by downloadProgress.collectAsStateWithLifecycle()
 
@@ -160,7 +163,8 @@ fun SettingsScreen(
                         toast = "已是最新版本"
                     } else {
                         availableUpdate = update
-                        downloadProgress.value = DownloadProgress()
+                        updateMirrorIndex = 0
+                        downloadProgress.value = DownloadProgress(total = update.sizeBytes)
                     }
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
@@ -173,60 +177,93 @@ fun SettingsScreen(
         }
     }
 
-    val downloadUpdate: () -> Unit = downloadUpdate@{
-        val update = availableUpdate ?: return@downloadUpdate
-        if (!updateDownloading) {
-            updateDownloading = true
-            updateError = ""
-            scope.launch {
-                try {
-                    val destination = File(context.cacheDir, "updates/${update.asset}")
-                    val file = updateRepository.download(update, updateSources, destination) { downloaded, total ->
-                        downloadProgress.value = DownloadProgress(downloaded, total)
+    fun startDownload(mirrorOffset: Int) {
+        val update = availableUpdate ?: return
+        updateDownloadJob?.cancel()
+        updateDownloading = true
+        updateError = ""
+        var job: kotlinx.coroutines.Job? = null
+        job = scope.launch {
+            try {
+                val destination = File(context.cacheDir, "updates/${update.asset}")
+                val file = updateRepository.downloadWithStatus(
+                    update = update,
+                    sources = updateSources,
+                    destination = destination,
+                    startMirrorIndex = mirrorOffset,
+                    allowResume = true,
+                ) { status ->
+                    downloadProgress.value = DownloadProgress(
+                        downloaded = status.downloadedBytes,
+                        total = status.totalBytes,
+                        mirrorName = status.mirrorName,
+                        bytesPerSecond = status.bytesPerSecond,
+                    )
+                }
+                // 更新包也保存到 Download/123云盘，再从那里拉起安装；保存失败直接报错重试，不回退缓存。
+                val uri = withContext(Dispatchers.IO) {
+                    PublicDownloads.export(context, file, update.asset)
+                }
+                // 给了所有文件权限时 export 返回 file://，直接塞进 Intent 会 FileUriExposedException；
+                // 必须经 FileProvider 转 content:// 再授权给安装器，转换失败回退缓存里的更新包。
+                val installUri = if (uri.scheme == "file") {
+                    runCatching {
+                        androidx.core.content.FileProvider.getUriForFile(
+                            context,
+                            context.packageName + ".fileprovider",
+                            File(uri.path.orEmpty()),
+                        )
+                    }.getOrElse {
+                        androidx.core.content.FileProvider.getUriForFile(
+                            context,
+                            context.packageName + ".fileprovider",
+                            file,
+                        )
                     }
-                    // 更新包也保存到 Download/123云盘，再从那里拉起安装；保存失败直接报错重试，不回退缓存。
-                    val uri = withContext(Dispatchers.IO) {
-                        PublicDownloads.export(context, file, update.asset)
-                    }
-                    // 给了所有文件权限时 export 返回 file://，直接塞进 Intent 会 FileUriExposedException；
-                    // 必须经 FileProvider 转 content:// 再授权给安装器，转换失败回退缓存里的更新包。
-                    val installUri = if (uri.scheme == "file") {
-                        runCatching {
-                            androidx.core.content.FileProvider.getUriForFile(
-                                context,
-                                context.packageName + ".fileprovider",
-                                File(uri.path.orEmpty()),
-                            )
-                        }.getOrElse {
-                            androidx.core.content.FileProvider.getUriForFile(
-                                context,
-                                context.packageName + ".fileprovider",
-                                file,
-                            )
-                        }
-                    } else {
-                        uri
-                    }
-                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                        setDataAndType(installUri, "application/vnd.android.package-archive")
-                        clipData = android.content.ClipData.newRawUri("APK", installUri)
-                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    val chooser = android.content.Intent.createChooser(intent, "选择用什么应用打开 APK").apply {
-                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    context.startActivity(chooser)
-                    availableUpdate = null
-                } catch (cancel: kotlinx.coroutines.CancellationException) {
-                    throw cancel
-                } catch (error: Exception) {
-                    updateError = error.message ?: "下载或校验失败，请重试"
-                } finally {
+                } else {
+                    uri
+                }
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                    setDataAndType(installUri, "application/vnd.android.package-archive")
+                    clipData = android.content.ClipData.newRawUri("APK", installUri)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = android.content.Intent.createChooser(intent, "选择用什么应用打开 APK").apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(chooser)
+                availableUpdate = null
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                updateError = error.message ?: "下载或校验失败，请重试"
+            } finally {
+                if (updateDownloadJob === job) {
                     updateDownloading = false
+                    updateDownloadJob = null
                 }
             }
         }
+        updateDownloadJob = job
+    }
+
+    val downloadUpdate: () -> Unit = {
+        if (!updateDownloading) startDownload(updateMirrorIndex)
+    }
+
+    val cancelUpdateDownload: () -> Unit = {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        updateDownloading = false
+        downloadProgress.value = downloadProgress.value.copy(bytesPerSecond = 0L)
+        toast = "已暂停下载，下次可断点续传"
+    }
+
+    val switchUpdateMirror: () -> Unit = {
+        val next = updateMirrorIndex + 1
+        updateMirrorIndex = next
+        startDownload(next)
     }
 
     val clearCache: () -> Unit = {
@@ -290,17 +327,26 @@ fun SettingsScreen(
         UpdateDialog(
             update = update,
             fastestMirror = updateSources.firstOrNull()?.displayName.orEmpty(),
+            currentMirror = progress.mirrorName,
             downloading = updateDownloading,
             downloadedBytes = progress.downloaded,
             totalBytes = progress.total,
+            speedBytesPerSecond = progress.bytesPerSecond,
             error = updateError,
             onDismiss = { if (!updateDownloading) availableUpdate = null },
+            onCancel = cancelUpdateDownload,
+            onSwitchMirror = switchUpdateMirror,
             onDownload = downloadUpdate,
         )
     }
 }
 
-private data class DownloadProgress(val downloaded: Long = 0L, val total: Long = 0L)
+private data class DownloadProgress(
+    val downloaded: Long = 0L,
+    val total: Long = 0L,
+    val mirrorName: String = "",
+    val bytesPerSecond: Long = 0L,
+)
 
 @Composable
 private fun ClearingProgress() {
