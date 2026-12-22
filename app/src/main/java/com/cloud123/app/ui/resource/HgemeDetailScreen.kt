@@ -82,6 +82,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun HgemeDetailScreen(
     baseUrl: String,
     item: HgemeItem,
+    bottomClearance: androidx.compose.ui.unit.Dp = 0.dp,
     onClose: () -> Unit,
     onPickItem: (ResourceSearchItem) -> Unit,
     onShowToast: (String) -> Unit,
@@ -288,7 +289,7 @@ internal fun HgemeDetailScreen(
             ) {
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(top = Space.xs, bottom = Space.xxl),
+                    contentPadding = PaddingValues(top = Space.xs, bottom = bottomClearance + Space.xxl),
                 ) {
                     item(key = "hero") {
                         Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {

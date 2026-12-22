@@ -602,7 +602,7 @@ internal fun HgemeSection(
         ?: runCatching { Uri.parse(activeBase).host }.getOrNull().orEmpty().ifBlank { "挂了站点" }
 
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
-        Column(Modifier.fillMaxSize().padding(bottom = bottomClearance)) {
+        Column(Modifier.fillMaxSize()) {
             if (webVisible) {
                 HgemeWebToolbar(
                     pageTitle = webPageTitle,
@@ -728,7 +728,7 @@ internal fun HgemeSection(
                     modifier = if (webVisible) {
                         Modifier
                             .fillMaxSize()
-                            .padding(horizontal = Space.xs)
+                            .padding(start = Space.xs, end = Space.xs, bottom = bottomClearance)
                             .clip(RoundedCornerShape(topStart = Radius.md, topEnd = Radius.md))
                             .background(MiuixTheme.colorScheme.surface)
                     } else {
@@ -749,7 +749,7 @@ internal fun HgemeSection(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background),
-                        contentPadding = PaddingValues(top = 2.dp, bottom = Space.xxl),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = bottomClearance + Space.xxl),
                     ) {
                     if (!navBase && !authRequired) {
                         item(key = "search_bar") {

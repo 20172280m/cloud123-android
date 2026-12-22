@@ -342,6 +342,7 @@ fun ResourceLibraryScreen(
             HgemeDetailScreen(
                 baseUrl = hgemeBaseUrl,
                 item = openHgemeDetail,
+                bottomClearance = bottomClearance,
                 onClose = { detailHgeme = null },
                 onPickItem = { pendingSaveItem = it },
                 onShowToast = { toast = it },
