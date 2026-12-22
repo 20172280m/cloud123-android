@@ -277,4 +277,19 @@ class HgemeApiTest {
         val loggedInMentioningPow = """<html><head><script src="/js/powSolve.js"></script></head><script>_obj.header={"l":"home","u":{"n":"ok","u":"1"}};_obj.inlist=[];</script></html>"""
         assertEquals("ok", HgemeApi.parseHomeHtml(loggedInMentioningPow, "https://www.xn--wcv59z.com").nickname)
     }
+
+    @Test
+    fun buildsFilteredAndPaginatedListUrls() {
+        assertEquals("https://www.hgeme.net/mv", HgemeApi.buildListUrl("https://www.hgeme.net/", "mv"))
+        assertEquals(
+            "https://www.hgeme.net/mv?sort=score&res=%E7%A3%81%E5%8A%9B&quality=4K&page=3",
+            HgemeApi.buildListUrl("https://www.hgeme.net", "mv", page = 3, sort = "score", res = "磁力", quality = "4K"),
+        )
+        assertEquals(
+            "https://www.hgeme.net/tv?sort=bt",
+            HgemeApi.buildListUrl("https://www.hgeme.net", "tv", page = 1, sort = "bt"),
+        )
+        assertFalse(HgemeApi.SORT_OPTIONS.any { it.value == "zx" })
+        assertFalse(HgemeApi.RES_FILTER_OPTIONS.any { it.value == "在线" })
+    }
 }

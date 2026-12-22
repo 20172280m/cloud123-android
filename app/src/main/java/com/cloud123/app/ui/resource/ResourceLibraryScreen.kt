@@ -398,7 +398,7 @@ internal fun ResourceSectionSwitcher(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Space.md, vertical = Space.xxs)
+            .padding(horizontal = Space.md, vertical = 2.dp)
             .clip(RoundedCornerShape(Radius.pill))
             .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
             .padding(3.dp),
@@ -425,7 +425,7 @@ internal fun ResourceSectionSwitcher(
             }
         }
     }
-    Spacer(Modifier.height(Space.xs))
+    Spacer(Modifier.height(2.dp))
 }
 
 @Composable

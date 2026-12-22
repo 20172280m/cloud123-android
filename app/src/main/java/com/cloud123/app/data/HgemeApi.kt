@@ -164,6 +164,12 @@ data class HgemeFetchResult(
     val body: String,
 )
 
+/** 挂了站点分类列表排序选项（过滤掉在线播放排序项）。 */
+data class HgemeFilterOption(
+    val value: String,
+    val label: String,
+)
+
 /** 在已登录会话中执行同源请求（例如复用可见 WebView 的 Cookie / UA / TLS 栈）；返回 null 时回退 OkHttp。 */
 fun interface HgemeSessionFetcher {
     suspend fun fetch(url: String, referer: String, maxBytes: Int): HgemeFetchResult?
@@ -220,6 +226,58 @@ object HgemeApi {
     private val SUBTITLE_LABELS = listOf("", "简体", "繁体", "简繁", "中文")
     private val TYPE_ORDER = listOf("mv", "tv", "ac")
 
+    val SORT_OPTIONS: List<HgemeFilterOption> = listOf(
+        HgemeFilterOption("", "默认"),
+        HgemeFilterOption("uptime", "更新时间"),
+        HgemeFilterOption("date", "上映时间"),
+        HgemeFilterOption("score", "评分最高"),
+        HgemeFilterOption("number", "评分人数"),
+        HgemeFilterOption("numbers", "评分总人数"),
+        HgemeFilterOption("cscore", "综合评分"),
+        HgemeFilterOption("bt", "磁力最多"),
+        HgemeFilterOption("wp", "网盘最多"),
+        HgemeFilterOption("rand", "随机"),
+    )
+
+    val RES_FILTER_OPTIONS: List<HgemeFilterOption> = listOf(
+        HgemeFilterOption("", "全部资源"),
+        HgemeFilterOption("磁力", "磁力"),
+        HgemeFilterOption("网盘", "网盘"),
+    )
+
+    val QUALITY_OPTIONS: List<HgemeFilterOption> = listOf(
+        HgemeFilterOption("", "全部画质"),
+        HgemeFilterOption("4K", "4K"),
+        HgemeFilterOption("1080P", "1080P"),
+        HgemeFilterOption("720P", "720P"),
+        HgemeFilterOption("8K", "8K"),
+        HgemeFilterOption("3D", "3D"),
+        HgemeFilterOption("BD", "BD"),
+        HgemeFilterOption("HDR", "HDR"),
+        HgemeFilterOption("DV", "DV"),
+        HgemeFilterOption("原盘", "原盘"),
+    )
+
+    fun buildListUrl(
+        baseUrl: String,
+        dir: String,
+        page: Int = 1,
+        sort: String = "",
+        res: String = "",
+        quality: String = "",
+    ): String {
+        val base = normalizeBase(baseUrl)
+        val d = normalizeDir(dir)
+        val params = buildList {
+            sort.trim().takeIf { it.isNotEmpty() }?.let { add("sort=${URLEncoder.encode(it, Charsets.UTF_8.name())}") }
+            res.trim().takeIf { it.isNotEmpty() }?.let { add("res=${URLEncoder.encode(it, Charsets.UTF_8.name())}") }
+            quality.trim().takeIf { it.isNotEmpty() }?.let { add("quality=${URLEncoder.encode(it, Charsets.UTF_8.name())}") }
+            val safePage = page.coerceAtLeast(1)
+            if (safePage > 1) add("page=$safePage")
+        }
+        return if (params.isEmpty()) "$base/$d" else "$base/$d?${params.joinToString("&")}"
+    }
+
     fun normalizeBase(baseUrl: String): String {
         val clean = baseUrl.trim().trimEnd('/')
         val uri = runCatching { URI(clean) }.getOrNull()
@@ -263,13 +321,22 @@ object HgemeApi {
             parseHomeHtml(html, base)
         }
 
-    suspend fun fetchList(baseUrl: String, dir: String, client: OkHttpClient = AppGraph.http): HgemeListPage =
-        withContext(Dispatchers.IO) {
-            val base = normalizeBase(baseUrl)
-            val d = normalizeDir(dir)
-            val html = fetchText("$base/$d", client, MAX_PAGE_BYTES, referer = "$base/", cookieBase = base)
-            parseListHtml(html, base, d)
-        }
+    suspend fun fetchList(
+        baseUrl: String,
+        dir: String,
+        page: Int = 1,
+        sort: String = "",
+        res: String = "",
+        quality: String = "",
+        client: OkHttpClient = AppGraph.http,
+    ): HgemeListPage = withContext(Dispatchers.IO) {
+        val base = normalizeBase(baseUrl)
+        val d = normalizeDir(dir)
+        val safePage = page.coerceAtLeast(1)
+        val url = buildListUrl(base, d, page = safePage, sort = sort, res = res, quality = quality)
+        val html = fetchText(url, client, MAX_PAGE_BYTES, referer = "$base/$d", cookieBase = base)
+        parseListHtml(html, base, d)
+    }
 
     suspend fun fetchMore(
         baseUrl: String,

@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -45,10 +47,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -93,9 +98,13 @@ private object HgemeTabCache {
     var listItems: List<HgemeItem> = emptyList()
     var listPage: Int = 1
     var listTotalPages: Int = 1
+    var listSort: String = ""
+    var listResFilter: String = ""
+    var listQuality: String = ""
     var query: String = ""
     var inSearchMode: Boolean = false
     var searchResults: List<HgemeItem> = emptyList()
+    var searchSort: String = ""
     var speedResults: Map<String, HgemePingResult> = emptyMap()
 }
 
@@ -154,14 +163,22 @@ internal fun HgemeSection(
     var listItems by remember { mutableStateOf(if (cacheHit) HgemeTabCache.listItems else emptyList()) }
     var listPage by remember { mutableIntStateOf(if (cacheHit) HgemeTabCache.listPage else 1) }
     var listTotalPages by remember { mutableIntStateOf(if (cacheHit) HgemeTabCache.listTotalPages else 1) }
+    var listSort by remember { mutableStateOf(if (cacheHit) HgemeTabCache.listSort else "") }
+    var listResFilter by remember { mutableStateOf(if (cacheHit) HgemeTabCache.listResFilter else "") }
+    var listQuality by remember { mutableStateOf(if (cacheHit) HgemeTabCache.listQuality else "") }
     var listLoading by remember { mutableStateOf(false) }
     var listError by remember { mutableStateOf("") }
-    var listLoadingMore by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var resMenuOpen by remember { mutableStateOf(false) }
+    var qualityMenuOpen by remember { mutableStateOf(false) }
+    var showJumpPageDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     var query by remember { mutableStateOf(if (cacheHit) HgemeTabCache.query else "") }
     var inSearchMode by remember { mutableStateOf(if (cacheHit) HgemeTabCache.inSearchMode else false) }
     var searching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf(if (cacheHit) HgemeTabCache.searchResults else emptyList()) }
+    var searchSort by remember { mutableStateOf(if (cacheHit) HgemeTabCache.searchSort else "") }
     var searchError by remember { mutableStateOf("") }
 
     var requestSeq by remember { mutableIntStateOf(0) }
@@ -179,16 +196,23 @@ internal fun HgemeSection(
     val savedCreds = remember(credRevision) { HgemeCredentialStore.loadCredentials() }
     val hasSavedCreds = savedCreds != null
 
-    LaunchedEffect(activeBase, homeData, category, listItems, listPage, listTotalPages, query, inSearchMode, searchResults, speedResults) {
+    LaunchedEffect(
+        activeBase, homeData, category, listItems, listPage, listTotalPages,
+        listSort, listResFilter, listQuality, query, inSearchMode, searchResults, searchSort, speedResults,
+    ) {
         HgemeTabCache.baseUrl = activeBase
         HgemeTabCache.homeData = homeData
         HgemeTabCache.category = category
         HgemeTabCache.listItems = listItems
         HgemeTabCache.listPage = listPage
         HgemeTabCache.listTotalPages = listTotalPages
+        HgemeTabCache.listSort = listSort
+        HgemeTabCache.listResFilter = listResFilter
+        HgemeTabCache.listQuality = listQuality
         HgemeTabCache.query = query
         HgemeTabCache.inSearchMode = inSearchMode
         HgemeTabCache.searchResults = searchResults
+        HgemeTabCache.searchSort = searchSort
         HgemeTabCache.speedResults = speedResults
     }
 
@@ -238,13 +262,16 @@ internal fun HgemeSection(
         listItems = emptyList()
         listPage = 1
         listTotalPages = 1
+        listSort = ""
+        listResFilter = ""
+        listQuality = ""
         listError = ""
         listLoading = false
-        listLoadingMore = false
         query = ""
         inSearchMode = false
         searching = false
         searchResults = emptyList()
+        searchSort = ""
         searchError = ""
     }
 
@@ -372,32 +399,53 @@ internal fun HgemeSection(
         }
     }
 
-    fun loadCategory(dir: String, force: Boolean = false) {
+    fun loadCategory(
+        dir: String,
+        force: Boolean = false,
+        targetPage: Int = 1,
+        sort: String = listSort,
+        res: String = listResFilter,
+        quality: String = listQuality,
+        scrollToTop: Boolean = false,
+    ) {
         if (dir == "home") {
             category = "home"
             inSearchMode = false
             if (homeData == null) reloadKey += 1
             return
         }
-        if (!force && category == dir && listItems.isNotEmpty() && listError.isBlank()) return
+        val safePage = targetPage.coerceAtLeast(1)
+        val filterSame = category == dir && listPage == safePage &&
+            listSort == sort && listResFilter == res && listQuality == quality
+        if (!force && filterSame && listItems.isNotEmpty() && listError.isBlank()) return
         loadJob?.cancel()
         val req = ++requestSeq
         val base = activeBase
         category = dir
         inSearchMode = false
+        listSort = sort
+        listResFilter = res
+        listQuality = quality
+        listPage = safePage
         listItems = emptyList()
-        listPage = 1
-        listTotalPages = 1
         listError = ""
         listLoading = true
         authRequired = false
         loadJob = scope.launch {
             try {
-                val page = HgemeApi.fetchList(base, dir)
+                val pageData = HgemeApi.fetchList(
+                    baseUrl = base,
+                    dir = dir,
+                    page = safePage,
+                    sort = sort,
+                    res = res,
+                    quality = quality,
+                )
                 if (req != requestSeq) return@launch
-                listItems = page.items
-                listPage = page.page
-                listTotalPages = page.totalPages
+                listItems = pageData.items
+                listPage = pageData.page
+                listTotalPages = pageData.totalPages.coerceAtLeast(safePage)
+                if (scrollToTop) listState.scrollToItem(0)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (err: HgemeAuthRequiredException) {
@@ -413,33 +461,18 @@ internal fun HgemeSection(
         }
     }
 
-    fun loadMore() {
-        if (listLoadingMore || category == "home" || listPage >= listTotalPages) return
-        val base = activeBase
-        val dir = category
-        val next = listPage + 1
-        val req = requestSeq
-        listLoadingMore = true
-        scope.launch {
-            try {
-                val more = HgemeApi.fetchMore(base, dir, next)
-                if (req == requestSeq) {
-                    listItems = listItems + more.items
-                    listPage = next
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (err: HgemeAuthRequiredException) {
-                if (req == requestSeq) {
-                    authRequired = true
-                    homeError = err.message ?: "请先在网页登录挂了账号"
-                }
-            } catch (err: Exception) {
-                if (req == requestSeq) onShowToast(err.message ?: "加载更多失败")
-            } finally {
-                if (req == requestSeq) listLoadingMore = false
-            }
-        }
+    fun jumpToPage(targetPage: Int) {
+        val clamped = targetPage.coerceIn(1, listTotalPages.coerceAtLeast(1))
+        if (category == "home") return
+        loadCategory(
+            dir = category,
+            force = true,
+            targetPage = clamped,
+            sort = listSort,
+            res = listResFilter,
+            quality = listQuality,
+            scrollToTop = true,
+        )
     }
 
     fun exitSearch() {
@@ -588,18 +621,18 @@ internal fun HgemeSection(
                     onOpenExternal = { openExternal(webCurrentUrl) },
                 )
             } else {
-                // 节点切换 / 登录状态 / 网页入口 / 刷新
+                // 节点切换 / 登录状态 / 测速 / 账号 / 网页 / 刷新（固定 30dp 高度，避免触控区重叠搜索框）
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = Space.md, vertical = 4.dp),
+                        .padding(horizontal = Space.md, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box {
                         Row(
                             modifier = Modifier
-                                .height(32.dp)
+                                .height(30.dp)
                                 .clip(RoundedCornerShape(Radius.pill))
                                 .background(MiuixTheme.colorScheme.surface)
                                 .clickable { nodeMenuOpen = true }
@@ -655,55 +688,22 @@ internal fun HgemeSection(
                         Spacer(Modifier.weight(1f))
                     }
 
-                    Text(
-                        text = "测速",
-                        color = MiuixTheme.colorScheme.primary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(Radius.pill))
-                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .clickable {
-                                showSpeedDialog = true
-                                runSpeedTest()
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = "账号",
-                        color = MiuixTheme.colorScheme.primary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(Radius.pill))
-                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .clickable { showCredDialog = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
-                    Text(
-                        text = "网页",
-                        color = MiuixTheme.colorScheme.primary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(Radius.pill))
-                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .clickable { showWeb(activeBase) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
+                    HgemeTopChip(label = "测速") {
+                        showSpeedDialog = true
+                        runSpeedTest()
+                    }
+                    HgemeTopChip(label = "账号") { showCredDialog = true }
+                    HgemeTopChip(label = "网页") { showWeb(activeBase) }
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(30.dp)
                             .clip(RoundedCornerShape(Radius.pill))
                             .background(MiuixTheme.colorScheme.surface)
                             .clickable {
                                 when {
                                     inSearchMode -> runSearch()
                                     category == "home" || authRequired -> reloadKey += 1
-                                    else -> loadCategory(category, force = true)
+                                    else -> loadCategory(category, force = true, targetPage = listPage)
                                 }
                             },
                         contentAlignment = Alignment.Center,
@@ -747,48 +747,105 @@ internal fun HgemeSection(
 
                 if (!webVisible) {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background),
-                        contentPadding = PaddingValues(top = Space.xxs, bottom = Space.xxl),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = Space.xxl),
                     ) {
                     if (!navBase && !authRequired) {
                         item(key = "search_bar") {
-                            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(Space.sm),
-                                    verticalArrangement = Arrangement.spacedBy(Space.xs),
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = Space.md, vertical = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                                    ) {
-                                        TextField(
-                                            value = query,
-                                            onValueChange = { query = it },
-                                            label = "搜索挂了站点影视、剧集、动漫",
-                                            useLabelAsPlaceholder = true,
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                            keyboardActions = KeyboardActions(onSearch = { runSearch() }),
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (inSearchMode) {
-                                            TextButton(
+                                    HgemeCompactSearchInput(
+                                        value = query,
+                                        placeholder = "搜索影视、剧集、动漫",
+                                        onValueChange = { query = it },
+                                        onSearch = { runSearch() },
+                                        onClear = {
+                                            query = ""
+                                            if (inSearchMode) exitSearch()
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (inSearchMode) {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(36.dp)
+                                                .clip(RoundedCornerShape(Radius.pill))
+                                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+                                                .clickable { exitSearch() }
+                                                .padding(horizontal = 12.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
                                                 text = "返回",
-                                                colors = ButtonDefaults.textButtonColors(),
-                                                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                                onClick = { exitSearch() },
+                                                color = MiuixTheme.colorScheme.onSurface,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
                                             )
                                         }
-                                        TextButton(
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(Radius.pill))
+                                            .background(
+                                                if (!searching) MiuixTheme.colorScheme.primary
+                                                else MiuixTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                            )
+                                            .clickable(enabled = !searching) { runSearch() }
+                                            .padding(horizontal = 14.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
                                             text = if (searching) "搜…" else "搜索",
-                                            enabled = !searching,
-                                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                            onClick = { runSearch() },
+                                            color = MiuixTheme.colorScheme.onPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
                                         )
                                     }
-                                    if (!inSearchMode) {
+                                }
+                                if (!inSearchMode) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        listOf(
+                                            "home" to "首页海报墙",
+                                            "mv" to "电影",
+                                            "tv" to "剧集",
+                                            "ac" to "动漫",
+                                        ).forEach { (key, label) ->
+                                            HgemeFilterChip(label, category == key) {
+                                                loadCategory(
+                                                    dir = key,
+                                                    targetPage = 1,
+                                                    sort = if (key == category) listSort else "",
+                                                    res = if (key == category) listResFilter else "",
+                                                    quality = if (key == category) listQuality else "",
+                                                    scrollToTop = true,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (category != "home") {
+                                        val sortLabel = HgemeApi.SORT_OPTIONS.firstOrNull { it.value == listSort }?.label ?: "默认"
+                                        val resLabel = HgemeApi.RES_FILTER_OPTIONS.firstOrNull { it.value == listResFilter }?.label ?: "全部资源"
+                                        val qualityLabel = HgemeApi.QUALITY_OPTIONS.firstOrNull { it.value == listQuality }?.label ?: "全部画质"
+                                        val hasFilter = listSort.isNotBlank() || listResFilter.isNotBlank() || listQuality.isNotBlank()
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -796,28 +853,105 @@ internal fun HgemeSection(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            listOf(
-                                                "home" to "首页海报墙",
-                                                "mv" to "电影",
-                                                "tv" to "剧集",
-                                                "ac" to "动漫",
-                                            ).forEach { (key, label) ->
-                                                HgemeFilterChip(label, category == key) {
-                                                    loadCategory(key)
+                                            Box {
+                                                HgemeDropdownChip(
+                                                    label = if (listSort.isBlank()) "排序" else sortLabel,
+                                                    active = listSort.isNotBlank(),
+                                                    onClick = { sortMenuOpen = true },
+                                                )
+                                                AnchoredActionMenu(
+                                                    expanded = sortMenuOpen,
+                                                    onDismissRequest = { sortMenuOpen = false },
+                                                    title = "排序方式",
+                                                ) {
+                                                    HgemeApi.SORT_OPTIONS.forEach { opt ->
+                                                        AnchoredActionMenuItem(
+                                                            text = opt.label,
+                                                            icon = MiuixSymbols.sort1,
+                                                            selected = listSort == opt.value,
+                                                            onClick = {
+                                                                sortMenuOpen = false
+                                                                loadCategory(category, force = true, targetPage = 1, sort = opt.value, res = listResFilter, quality = listQuality, scrollToTop = true)
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Box {
+                                                HgemeDropdownChip(
+                                                    label = if (listResFilter.isBlank()) "资源" else resLabel,
+                                                    active = listResFilter.isNotBlank(),
+                                                    onClick = { resMenuOpen = true },
+                                                )
+                                                AnchoredActionMenu(
+                                                    expanded = resMenuOpen,
+                                                    onDismissRequest = { resMenuOpen = false },
+                                                    title = "资源类型",
+                                                ) {
+                                                    HgemeApi.RES_FILTER_OPTIONS.forEach { opt ->
+                                                        AnchoredActionMenuItem(
+                                                            text = opt.label,
+                                                            icon = MiuixSymbols.link,
+                                                            selected = listResFilter == opt.value,
+                                                            onClick = {
+                                                                resMenuOpen = false
+                                                                loadCategory(category, force = true, targetPage = 1, sort = listSort, res = opt.value, quality = listQuality, scrollToTop = true)
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Box {
+                                                HgemeDropdownChip(
+                                                    label = if (listQuality.isBlank()) "画质" else qualityLabel,
+                                                    active = listQuality.isNotBlank(),
+                                                    onClick = { qualityMenuOpen = true },
+                                                )
+                                                AnchoredActionMenu(
+                                                    expanded = qualityMenuOpen,
+                                                    onDismissRequest = { qualityMenuOpen = false },
+                                                    title = "画质筛选",
+                                                ) {
+                                                    HgemeApi.QUALITY_OPTIONS.forEach { opt ->
+                                                        AnchoredActionMenuItem(
+                                                            text = opt.label,
+                                                            icon = MiuixSymbols.movie,
+                                                            selected = listQuality == opt.value,
+                                                            onClick = {
+                                                                qualityMenuOpen = false
+                                                                loadCategory(category, force = true, targetPage = 1, sort = listSort, res = listResFilter, quality = opt.value, scrollToTop = true)
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (hasFilter) {
+                                                HgemeFilterChip("重置", false) {
+                                                    loadCategory(category, force = true, targetPage = 1, sort = "", res = "", quality = "", scrollToTop = true)
                                                 }
                                             }
                                         }
-                                    } else {
-                                        Text(
-                                            text = "挂了搜索 · 原生展示封面与详情资源",
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                            fontSize = 11.5.sp,
-                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        listOf(
+                                            "" to "默认",
+                                            "score" to "评分最高",
+                                            "year" to "年份最新",
+                                        ).forEach { (key, label) ->
+                                            HgemeFilterChip(label, searchSort == key) { searchSort = key }
+                                        }
                                     }
                                 }
                             }
                         }
-                        item(key = "top_spacer") { Spacer(Modifier.height(Space.sm)) }
+                        item(key = "top_spacer") { Spacer(Modifier.height(4.dp)) }
                     }
 
                     when {
@@ -988,10 +1122,15 @@ internal fun HgemeSection(
                                     HgemeEmptyCard("未找到相关影视内容", "可尝试更简短的关键词或切换节点")
                                 }
                                 else -> {
-                                    item(key = "search_caption") {
-                                        HgemeSectionCaption("搜索结果（${searchResults.size} 条 · 点击查看详情与资源）")
+                                    val displayedSearch = when (searchSort) {
+                                        "score" -> searchResults.sortedByDescending { it.scoreText.toDoubleOrNull() ?: -1.0 }
+                                        "year" -> searchResults.sortedByDescending { it.year.toIntOrNull() ?: 0 }
+                                        else -> searchResults
                                     }
-                                    val rows = searchResults.chunked(3)
+                                    item(key = "search_caption") {
+                                        HgemeSectionCaption("搜索结果（${displayedSearch.size} 条 · 点击查看详情与资源）")
+                                    }
+                                    val rows = displayedSearch.chunked(3)
                                     itemsIndexed(
                                         items = rows,
                                         key = { idx, row -> "search_row_${row.first().id}_$idx" },
@@ -1055,9 +1194,27 @@ internal fun HgemeSection(
                                     } else {
                                         data.sections.forEachIndexed { sectionIdx, section ->
                                             item(key = "section_title_${section.dir}_$sectionIdx") {
+                                                val targetDir = section.dir.takeIf { it == "mv" || it == "tv" || it == "ac" }
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
+                                                        .then(
+                                                            if (targetDir != null) {
+                                                                Modifier.clickable {
+                                                                    loadCategory(
+                                                                        dir = targetDir,
+                                                                        force = true,
+                                                                        targetPage = 1,
+                                                                        sort = "",
+                                                                        res = "",
+                                                                        quality = "",
+                                                                        scrollToTop = true,
+                                                                    )
+                                                                }
+                                                            } else {
+                                                                Modifier
+                                                            },
+                                                        )
                                                         .padding(horizontal = Space.md, vertical = 6.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
@@ -1069,9 +1226,10 @@ internal fun HgemeSection(
                                                         modifier = Modifier.weight(1f),
                                                     )
                                                     Text(
-                                                        text = "${section.items.size} 部",
-                                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                        text = if (targetDir != null) "更多 ›" else "${section.items.size} 部",
+                                                        color = if (targetDir != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                                         fontSize = 12.sp,
+                                                        fontWeight = if (targetDir != null) FontWeight.Medium else FontWeight.Normal,
                                                     )
                                                 }
                                             }
@@ -1105,36 +1263,56 @@ internal fun HgemeSection(
                                 }
                                 else -> {
                                     item(key = "list_caption") {
-                                        HgemeSectionCaption("已加载 ${listItems.size} 部 · 第 $listPage / $listTotalPages 页")
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = Space.md, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = "共 $listTotalPages 页 · 本页 ${listItems.size} 部",
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (listTotalPages > 1) {
+                                                HgemeCompactPagerButton(
+                                                    text = "‹",
+                                                    enabled = listPage > 1 && !listLoading,
+                                                    onClick = { jumpToPage(listPage - 1) },
+                                                )
+                                                HgemeCompactPagerButton(
+                                                    text = "$listPage/$listTotalPages ▾",
+                                                    enabled = !listLoading,
+                                                    onClick = { showJumpPageDialog = true },
+                                                )
+                                                HgemeCompactPagerButton(
+                                                    text = "›",
+                                                    enabled = listPage < listTotalPages && !listLoading,
+                                                    onClick = { jumpToPage(listPage + 1) },
+                                                )
+                                            }
+                                        }
                                     }
                                     val rows = listItems.chunked(3)
                                     itemsIndexed(
                                         items = rows,
-                                        key = { idx, row -> "list_${category}_${row.first().id}_$idx" },
+                                        key = { idx, row -> "list_${category}_${listPage}_${row.first().id}_$idx" },
                                     ) { _, row ->
                                         HgemePosterGridRow(row = row, onOpenDetail = onOpenDetail)
                                     }
-                                    item(key = "list_more") {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            if (listPage < listTotalPages) {
-                                                TextButton(
-                                                    text = if (listLoadingMore) "加载中…" else "加载更多",
-                                                    enabled = !listLoadingMore,
-                                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                                    onClick = { loadMore() },
-                                                )
-                                            } else {
-                                                Text(
-                                                    text = "已加载全部分类内容",
-                                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                    fontSize = 12.sp,
-                                                )
-                                            }
-                                        }
+                                    item(key = "list_pager") {
+                                        HgemePaginationBar(
+                                            page = listPage,
+                                            totalPages = listTotalPages,
+                                            enabled = !listLoading,
+                                            onPrev = { jumpToPage(listPage - 1) },
+                                            onNext = { jumpToPage(listPage + 1) },
+                                            onJumpClick = { showJumpPageDialog = true },
+                                        )
                                     }
                                 }
                             }
@@ -1263,6 +1441,70 @@ internal fun HgemeSection(
                         insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         onClick = { showSpeedDialog = false },
                         modifier = Modifier.weight(0.9f),
+                    )
+                }
+            }
+        }
+    }
+
+    if (isActive && showJumpPageDialog && category != "home") {
+        var pageInput by remember(showJumpPageDialog, listPage) { mutableStateOf(listPage.toString()) }
+        val maxPage = listTotalPages.coerceAtLeast(1)
+        val parsed = pageInput.trim().toIntOrNull()
+        val valid = parsed != null && parsed in 1..maxPage
+        OverlayDialog(
+            show = true,
+            title = "跳转页码（1 - $maxPage）",
+            onDismissRequest = { showJumpPageDialog = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                TextField(
+                    value = pageInput,
+                    onValueChange = { raw -> pageInput = raw.filter { it.isDigit() }.take(5) },
+                    label = "输入页码",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Go,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onGo = {
+                            if (valid) {
+                                showJumpPageDialog = false
+                                jumpToPage(parsed!!)
+                            }
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(1, (maxPage / 2).coerceAtLeast(1), maxPage).distinct().forEach { preset ->
+                        HgemeFilterChip("第${preset}页", listPage == preset) {
+                            showJumpPageDialog = false
+                            jumpToPage(preset)
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    TextButton(
+                        text = "取消",
+                        colors = ButtonDefaults.textButtonColors(),
+                        onClick = { showJumpPageDialog = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = "跳转",
+                        enabled = valid,
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        onClick = {
+                            showJumpPageDialog = false
+                            jumpToPage(parsed!!)
+                        },
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -1458,6 +1700,228 @@ private fun HgemeBannerCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun HgemeTopChip(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = MiuixTheme.colorScheme.primary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun HgemeCompactSearchInput(
+    value: String,
+    placeholder: String,
+    onValueChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            MiuixSymbols.search,
+            contentDescription = null,
+            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.size(15.dp),
+        )
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.72f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = MiuixTheme.colorScheme.onSurface,
+                    fontSize = 13.sp,
+                ),
+                cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (value.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(Radius.pill))
+                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+                    .clickable(onClick = onClear),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    MiuixSymbols.close1,
+                    contentDescription = "清除",
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HgemeDropdownChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .height(28.dp)
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(
+                if (active) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+                else MiuixTheme.colorScheme.surface,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+            fontSize = 11.5.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+        Text(
+            text = "▾",
+            color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            fontSize = 9.5.sp,
+        )
+    }
+}
+
+@Composable
+private fun HgemeCompactPagerButton(
+    text: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .height(26.dp)
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(MiuixTheme.colorScheme.surface)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = if (enabled) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.35f),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun HgemePaginationBar(
+    page: Int,
+    totalPages: Int,
+    enabled: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onJumpClick: () -> Unit,
+) {
+    val safeTotal = totalPages.coerceAtLeast(1)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.md, vertical = 14.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val canPrev = enabled && page > 1
+        val canNext = enabled && page < safeTotal
+        Box(
+            modifier = Modifier
+                .height(34.dp)
+                .clip(RoundedCornerShape(topStart = Radius.pill, bottomStart = Radius.pill))
+                .background(MiuixTheme.colorScheme.surface)
+                .clickable(enabled = canPrev, onClick = onPrev)
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "‹ 上一页",
+                color = if (canPrev) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.35f),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Spacer(Modifier.width(1.dp))
+        Box(
+            modifier = Modifier
+                .height(34.dp)
+                .background(MiuixTheme.colorScheme.surface)
+                .clickable(enabled = enabled && safeTotal > 1, onClick = onJumpClick)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "$page / $safeTotal 页",
+                color = MiuixTheme.colorScheme.primary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Spacer(Modifier.width(1.dp))
+        Box(
+            modifier = Modifier
+                .height(34.dp)
+                .clip(RoundedCornerShape(topEnd = Radius.pill, bottomEnd = Radius.pill))
+                .background(MiuixTheme.colorScheme.surface)
+                .clickable(enabled = canNext, onClick = onNext)
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "下一页 ›",
+                color = if (canNext) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.35f),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }
