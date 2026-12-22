@@ -932,6 +932,44 @@ fun HudCard(hud: HudState, modifier: Modifier = Modifier) {
         }
         return
     }
+    if (hud.kind == "volume" || hud.kind == "brightness") {
+        val barIcon = if (hud.kind == "brightness") MiuixSymbols.displayBrightness else MiuixSymbols.volumeUp
+        Row(
+            modifier = modifier
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.62f))
+                .border(0.9.dp, Color.White.copy(alpha = 0.48f), CircleShape)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(barIcon, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Box(
+                modifier = Modifier
+                    .width(120.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.28f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(hud.value.coerceIn(0f, 1f))
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                )
+            }
+            Text(
+                text = hud.text,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(38.dp),
+            )
+        }
+        return
+    }
     Column(
         modifier = modifier
             .width(200.dp)

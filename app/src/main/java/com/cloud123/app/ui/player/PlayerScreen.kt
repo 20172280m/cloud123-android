@@ -621,11 +621,17 @@ private fun PlayerRuntime(
         }
     }
 
-    // 自动隐藏
+    // 自动隐藏：锁定态 2.5s 自动收起解锁按钮，普通态按设置秒数收起控制层
     LaunchedEffect(controlsVisible, ui.playing, menu, locked, ui.completed, ui.error) {
-        if (!controlsVisible || !ui.playing || menu != PlayerMenu.NONE || locked ||
-            ui.completed || ui.error.isNotEmpty()
-        ) return@LaunchedEffect
+        if (!controlsVisible || menu != PlayerMenu.NONE || ui.completed || ui.error.isNotEmpty()) {
+            return@LaunchedEffect
+        }
+        if (locked) {
+            delay(2_500L)
+            if (locked && menu == PlayerMenu.NONE) controlsVisible = false
+            return@LaunchedEffect
+        }
+        if (!ui.playing) return@LaunchedEffect
         val seconds = PlayerSettings.controlsAutoHideSeconds
         if (seconds <= 0) return@LaunchedEffect
         delay(seconds * 1000L)
@@ -1080,7 +1086,7 @@ private fun PlayerRuntime(
                 return
             }
             if (locked) {
-                controlsVisible = true
+                controlsVisible = !controlsVisible
                 return
             }
             controlsVisible = !controlsVisible
@@ -1092,7 +1098,7 @@ private fun PlayerRuntime(
                 return
             }
             if (locked) {
-                controlsVisible = true
+                controlsVisible = !controlsVisible
                 return
             }
             // 控制层已显示时，顶栏/底栏区域的点击交给按钮自己处理，避免手势层抢先收起控制层。
@@ -1540,8 +1546,13 @@ private fun PlayerRuntime(
                         if (locked || ui.completed || !ui.controlsEnabled) return@playerGestures
                         if (panMode == 0) {
                             if (abs(totalDx) < TOUCH_SLOP && abs(totalDy) < TOUCH_SLOP) return@playerGestures
-                            controlsVisible = true
                             panMode = if (abs(totalDx) >= abs(totalDy)) 1 else if (panStartX < width / 2) 2 else 3
+                            if (panMode == 1) {
+                                controlsVisible = true
+                            } else {
+                                // 调节亮度/音量时不调出顶栏、底栏或中央控制按钮，只显示顶部胶囊 HUD
+                                controlsVisible = false
+                            }
                             if (panMode == 2) startBrightness = currentBrightness(activity)
                             if (panMode == 3) startVolume = currentVolume(context)
                         }
@@ -1558,11 +1569,11 @@ private fun PlayerRuntime(
                         } else if (panMode == 2) {
                             val value = (startBrightness - totalDy / height).coerceIn(0.05f, 1f)
                             setBrightness(activity, value)
-                            hud = HudState("brightness", value, "亮度 ${(value * 100).roundToInt()}%", "", 1)
+                            hud = HudState("brightness", value, "${(value * 100).roundToInt()}%", "", 1)
                         } else if (panMode == 3) {
                             val value = (startVolume - totalDy / height).coerceIn(0f, 1f)
                             setVolume(context, value)
-                            hud = HudState("volume", value, "音量 ${(value * 100).roundToInt()}%", "", 1)
+                            hud = HudState("volume", value, "${(value * 100).roundToInt()}%", "", 1)
                         }
                     },
                     onPanEnd = {
@@ -1587,15 +1598,15 @@ private fun PlayerRuntime(
             )
         }
 
-        // 手势 HUD：长按加速改为顶部极简小胶囊，避免遮挡画面中央。
+        // 手势 HUD：长按加速、亮度与音量均固定在顶部居中胶囊，避免与中央控制按钮重叠。
         if (!isInPipMode && hud.kind.isNotEmpty()) {
-            if (hud.kind == "speed") {
+            if (hud.kind == "speed" || hud.kind == "volume" || hud.kind == "brightness") {
                 HudCard(
                     hud,
                     Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 14.dp),
+                        .padding(top = 20.dp),
                 )
             } else {
                 HudCard(hud, Modifier.align(Alignment.Center))
@@ -1745,23 +1756,14 @@ private fun PlayerRuntime(
             }
 
         } else if (!isInPipMode) {
-            // 锁定态：只保留退出、标题与解锁键
-            PlayerTopBar(
-                title = mediaDisplayTitle,
-                bandwidth = 0,
-                onClose = { persist(); onClose() },
-                onToggle = null,
-                modifier = Modifier.align(Alignment.TopCenter),
-                clockText = clockText,
-                batteryPercent = batteryPercent,
-                batteryCharging = batteryCharging,
-                showActions = false,
-            )
-            Box(
-                modifier = Modifier.fillMaxSize().padding(start = Space.xl),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                PlayerActionButton(MiuixSymbols.lock, "解锁") { toggleLock() }
+            // 锁定态：仅在唤醒时显示解锁按钮，2.5s 后自动隐藏为纯净全屏。
+            if (controlsVisible) {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(start = Space.xl),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    PlayerActionButton(MiuixSymbols.lock, "解锁") { toggleLock() }
+                }
             }
         }
 
