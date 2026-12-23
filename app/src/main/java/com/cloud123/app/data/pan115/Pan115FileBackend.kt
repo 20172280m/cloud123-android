@@ -76,7 +76,7 @@ class Pan115FileBackend(
         val files = rows.mapNotNull(Pan115Mappers::toPanFile)
         val total = Pan115Mappers.directInt(resp, "count") ?: files.size
         val hasMore = offset + files.size < total && files.isNotEmpty()
-        return FilePage(files = files, hasMore = hasMore, nextPage = if (hasMore) safePage + 1 else 0)
+        return FilePage(files = files, hasMore = hasMore, nextPage = if (hasMore) safePage + 1 else 1)
     }
 
     override suspend fun listAll(parentId: String, maxPages: Int, maxEntries: Int): List<PanFile> {
@@ -192,7 +192,7 @@ class Pan115FileBackend(
         val files = rows.mapNotNull(Pan115Mappers::toTrashFile)
         val total = Pan115Mappers.directInt(resp, "count") ?: files.size
         val hasMore = offset + rows.size < total && rows.isNotEmpty()
-        return FilePage(files = files, hasMore = hasMore, nextPage = if (hasMore) safePage + 1 else 0)
+        return FilePage(files = files, hasMore = hasMore, nextPage = if (hasMore) safePage + 1 else 1)
     }
 
     override suspend fun restore(fileIds: List<String>) {
@@ -241,12 +241,21 @@ class Pan115FileBackend(
         val cid = Pan115Mappers.normalizeParentId(fileId)
         val resp = http.getJson(
             url = Pan115Config.API_CATEGORY_GET,
-            query = mapOf("aid" to "1", "cid" to cid),
+            query = mapOf("aid" to "1", "cid" to cid, "format" to "json"),
         )
-        val sizeByte = JsonDeep.findLong(resp, listOf("size_byte", "total_size", "size")) ?: 0L
-        val fileCount = JsonDeep.findLong(resp, listOf("count", "file_count")) ?: 0L
-        val dirCount = JsonDeep.findLong(resp, listOf("folder_count", "dir_count")) ?: 0L
-        return FolderStats(size = sizeByte.coerceAtLeast(0L), files = fileCount.coerceAtLeast(0L), dirs = dirCount.coerceAtLeast(0L))
+        val rawSizeByte = JsonDeep.findLong(resp, listOf("size_byte", "total_size", "file_size"))
+        val rawSizeStr = JsonDeep.findString(resp, listOf("size"))
+        val sizeByte = rawSizeByte ?: Pan115Mappers.parseSizeBytes(rawSizeStr)
+        val fileCount = JsonDeep.findLong(resp, listOf("count", "file_count"))
+        val dirCount = JsonDeep.findLong(resp, listOf("folder_count", "dir_count"))
+        if (sizeByte == null && fileCount == null && dirCount == null) {
+            throw ApiException("115 未返回目录统计信息")
+        }
+        return FolderStats(
+            size = (sizeByte ?: 0L).coerceAtLeast(0L),
+            files = (fileCount ?: 0L).coerceAtLeast(0L),
+            dirs = (dirCount ?: 0L).coerceAtLeast(0L),
+        )
     }
 
     override suspend fun directDownloadUrls(file: PanFile): List<String> {

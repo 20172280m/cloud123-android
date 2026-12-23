@@ -147,13 +147,15 @@ class LoginViewModel(
             pan115QrLoading = false
             pan115QrStatusText = "请使用 115 App 扫码确认登录（${app.label}）"
             val deadline = System.currentTimeMillis() + 5L * 60_000L
+            var consecutiveFailures = 0
             while (isActive && System.currentTimeMillis() < deadline) {
-                delay(2_500L)
                 when (val outcome = authPan115.pollQrLogin(init)) {
                     Pan115QrPollOutcome.Waiting -> {
-                        pan115QrStatusText = "等待手机端扫码确认…"
+                        consecutiveFailures = 0
+                        pan115QrStatusText = "请使用 115 App 扫码确认登录（${app.label}）"
                     }
                     Pan115QrPollOutcome.Scanned -> {
+                        consecutiveFailures = 0
                         pan115QrStatusText = "已扫码，请在手机上点击确认登录"
                     }
                     is Pan115QrPollOutcome.LoggedIn -> {
@@ -171,11 +173,17 @@ class LoginViewModel(
                         return@launch
                     }
                     is Pan115QrPollOutcome.Failure -> {
-                        pan115QrError = outcome.message
-                        pan115QrStatusText = "扫码状态异常，点击重试"
-                        return@launch
+                        consecutiveFailures += 1
+                        if (consecutiveFailures >= 3) {
+                            pan115QrError = outcome.message
+                            pan115QrStatusText = "扫码状态异常，点击刷新重试"
+                            return@launch
+                        }
+                        delay(1_500L)
+                        continue
                     }
                 }
+                delay(500L)
             }
             pan115QrExpired = true
             pan115QrStatusText = "二维码已过期，请点击刷新"

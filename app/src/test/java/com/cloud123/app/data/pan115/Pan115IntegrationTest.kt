@@ -108,4 +108,24 @@ class Pan115IntegrationTest {
         assertEquals("abcd9999", ref2?.shareKey)
         assertEquals("k8m2", ref2?.sharePwd)
     }
+
+    @Test
+    fun parseSizeBytes_and_offlineFailReason_work() {
+        assertEquals(0L, Pan115Mappers.parseSizeBytes("0"))
+        assertEquals(0L, Pan115Mappers.parseSizeBytes("0B"))
+        assertEquals(1048576L, Pan115Mappers.parseSizeBytes("1048576"))
+        assertEquals(1536L, Pan115Mappers.parseSizeBytes("1.5 KB"))
+        assertEquals((2.5 * 1024 * 1024).toLong(), Pan115Mappers.parseSizeBytes("2.5MB"))
+        assertEquals((1.0 * 1024 * 1024 * 1024).toLong(), Pan115Mappers.parseSizeBytes("1GB"))
+        assertTrue((Pan115Mappers.parseSizeBytes("1.25 TB") ?: 0L) > 1_000_000_000_000L)
+        assertNull(Pan115Mappers.parseSizeBytes(""))
+        assertNull(Pan115Mappers.parseSizeBytes("unknown"))
+
+        val failedObj = json.parseToJsonElement(
+            """{"info_hash":"fail1","name":"Bad.mkv","size":"0","status":-1,"err_msg":"资源链接无效"}""",
+        ) as JsonObject
+        val failed = Pan115Mappers.toOfflineTask(failedObj)!!
+        assertEquals(1, failed.status)
+        assertEquals("资源链接无效", failed.failReason)
+    }
 }

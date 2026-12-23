@@ -33,6 +33,11 @@ class Pan115HttpClient {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val rateMutex = Mutex()
     private var lastRequestAtMs: Long = 0L
+    private val longPollClient by lazy {
+        Http.client.newBuilder()
+            .readTimeout(40, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
 
     @Volatile
     var credentialProvider: () -> Pan115Credential? = { null }
@@ -59,6 +64,7 @@ class Pan115HttpClient {
         authenticated: Boolean = true,
         credentialOverride: Pan115Credential? = null,
         checkState: Boolean = true,
+        longPoll: Boolean = false,
     ): JsonObject = withContext(Dispatchers.IO) {
         val fullUrl = appendQuery(url, query)
         val raw = execute(
@@ -66,6 +72,7 @@ class Pan115HttpClient {
             referer = referer,
             authenticated = authenticated,
             credentialOverride = credentialOverride,
+            longPoll = longPoll,
         )
         parseAndCheck(raw, checkState = checkState, authenticated = authenticated)
     }
@@ -111,12 +118,13 @@ class Pan115HttpClient {
         referer: String,
         authenticated: Boolean,
         credentialOverride: Pan115Credential?,
+        longPoll: Boolean = false,
     ): String {
         val cred = credentialOverride ?: credentialProvider()
         if (authenticated && (cred == null || !cred.isValid)) {
             throw AuthExpiredException("请先登录 115 网盘")
         }
-        paceRequest()
+        if (!longPoll) paceRequest()
         builder
             .header("User-Agent", Pan115Config.USER_AGENT)
             .header("Accept", "application/json, text/plain, */*")
@@ -125,7 +133,8 @@ class Pan115HttpClient {
         if (cred != null && cred.isValid) {
             builder.header("Cookie", cred.toCookieHeader())
         }
-        val (status, raw) = CancellableHttp.use(Http.client.newCall(builder.build())) { res, _ ->
+        val activeClient = if (longPoll) longPollClient else Http.client
+        val (status, raw) = CancellableHttp.use(activeClient.newCall(builder.build())) { res, _ ->
             val bodyText = res.body?.byteStream()?.use { BoundedInput.read(it, 16L * 1024 * 1024) }
                 ?.toString(Charsets.UTF_8).orEmpty()
             res.code to bodyText

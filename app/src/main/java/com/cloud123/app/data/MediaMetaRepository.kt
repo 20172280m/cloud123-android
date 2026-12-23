@@ -261,10 +261,10 @@ object MediaMetaRepository {
     private val imageClient by lazy { com.cloud123.app.core.Http.client.newBuilder().callTimeout(30, java.util.concurrent.TimeUnit.SECONDS).build() }
     internal suspend fun imagePrefix(url: String): ByteArray {
         val limit = 8 * 1024 * 1024
-        val request = okhttp3.Request.Builder().url(url)
+        val requestBuilder = okhttp3.Request.Builder().url(url)
             .header("Range", "bytes=0-${limit - 1}").header("Accept-Encoding", "identity")
-            .header("Referer", "https://www.123pan.com/")
-            .header("User-Agent", com.cloud123.app.core.DeviceIdentity.headers()["user-agent"].orEmpty()).build()
+        probeHeadersFor(url).forEach { (k, v) -> if (v.isNotEmpty()) requestBuilder.header(k, v) }
+        val request = requestBuilder.build()
         return com.cloud123.app.core.CancellableHttp.use(imageClient.newCall(request)) { response, job ->
             require(response.code == 200 || response.code == 206) { "媒体探测请求失败" }
             require(response.header("Content-Encoding").let { it == null || it.equals("identity", true) }) { "媒体探测响应编码无效" }

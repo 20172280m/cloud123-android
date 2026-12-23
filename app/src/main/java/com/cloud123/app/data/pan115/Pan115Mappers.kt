@@ -202,7 +202,14 @@ internal object Pan115Mappers {
             progress = if (mappedStatus == 2) 100 else progress,
             speed = speed,
             status = mappedStatus,
-            failReason = if (mappedStatus == 1) directString(obj, "msg").orEmpty().ifBlank { "离线下载失败" } else "",
+            failReason = if (mappedStatus == 1) {
+                (directString(obj, "msg")
+                    ?: directString(obj, "err_msg")
+                    ?: directString(obj, "error_msg")
+                    ?: directString(obj, "status_text"))
+                    .orEmpty()
+                    .ifBlank { "离线下载失败" }
+            } else "",
             createdAt = addTime,
             finishedAt = if (mappedStatus == 2) updateTime else 0L,
             type = 1,
@@ -294,6 +301,27 @@ internal object Pan115Mappers {
             }.getOrNull()?.let { return it }
         }
         return 0L
+    }
+
+    internal fun parseSizeBytes(raw: String?): Long? {
+        val text = raw?.trim().orEmpty().replace(",", "")
+        if (text.isEmpty()) return null
+        text.toLongOrNull()?.let { return it.coerceAtLeast(0L) }
+        val match = Regex("^([0-9]+(?:\\.[0-9]+)?)\\s*([KMGTPE]?i?B|[KMGTPE])$", RegexOption.IGNORE_CASE).find(text)
+            ?: return null
+        val number = match.groupValues[1].toDoubleOrNull() ?: return null
+        val unit = match.groupValues[2].uppercase(Locale.US)
+        val multiplier = when {
+            unit == "B" -> 1.0
+            unit.startsWith("K") -> 1024.0
+            unit.startsWith("M") -> 1024.0 * 1024.0
+            unit.startsWith("G") -> 1024.0 * 1024.0 * 1024.0
+            unit.startsWith("T") -> 1024.0 * 1024.0 * 1024.0 * 1024.0
+            unit.startsWith("P") -> 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0
+            unit.startsWith("E") -> 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0
+            else -> return null
+        }
+        return (number * multiplier).toLong().coerceAtLeast(0L)
     }
 
     internal fun directString(obj: JsonObject, key: String): String? =

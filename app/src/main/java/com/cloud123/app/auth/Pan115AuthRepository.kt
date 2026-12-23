@@ -150,6 +150,7 @@ class Pan115AuthRepository(
                     "_" to (System.currentTimeMillis() / 1000L).toString(),
                 ),
                 authenticated = false,
+                longPoll = true,
             )
             val data = resp["data"] as? JsonObject ?: resp
             val status = JsonDeep.findInt(data, listOf("status")) ?: 0
@@ -193,6 +194,11 @@ class Pan115AuthRepository(
             }
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (_: java.net.SocketTimeoutException) {
+            // 115 /get/status/ 是长轮询接口，读超时仅代表当前周期内尚未扫码，继续轮询。
+            Pan115QrPollOutcome.Waiting
+        } catch (_: java.io.InterruptedIOException) {
+            Pan115QrPollOutcome.Waiting
         } catch (error: Exception) {
             Pan115QrPollOutcome.Failure(error.message?.takeIf { it.isNotBlank() } ?: "查询扫码状态失败")
         }
