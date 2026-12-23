@@ -379,10 +379,10 @@ fun SearchScreen(
         if (selectedIds.isNotEmpty()) {
             SelectionBottomBar(
                 onMove = { sheet = SearchSheet.BatchMove },
+                onCopy = { if (selectedFiles.isNotEmpty()) sheet = SearchSheet.BatchCopy(selectedFiles) },
+                onRename = { if (selectedFiles.isNotEmpty()) batchRenameFiles = selectedFiles },
                 onDelete = { sheet = SearchSheet.BatchDelete },
                 onShare = { sheet = SearchSheet.BatchShare(selectedFiles) },
-                onOrganize = { onOrganize(selectedFiles) },
-                onFastlink = { fastlinkTargets = selectedFiles },
                 onMore = { if (selectedFiles.isNotEmpty()) sheet = SearchSheet.BatchMore(selectedFiles) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -649,6 +649,11 @@ fun SearchScreen(
                 toast = "已取消收藏 ${files.size} 项"
             },
             onCopy = { sheet = SearchSheet.BatchCopy(target.files) },
+            onOrganize = {
+                val files = target.files
+                closeSheet()
+                onOrganize(files)
+            },
             onFastlink = {
                 val files = target.files
                 closeSheet()

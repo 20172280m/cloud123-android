@@ -809,6 +809,7 @@ fun BatchMoreSheet(
     onAddToLibrary: (() -> Unit)? = null,
     onEnableDirectLink: (() -> Unit)? = null,
     onDisableDirectLink: (() -> Unit)? = null,
+    onOrganize: (() -> Unit)? = null,
     onFastlink: (() -> Unit)? = null,
     onTransferTo123: (() -> Unit)? = null,
     onWrapFolder: (() -> Unit)? = null,
@@ -836,6 +837,7 @@ fun BatchMoreSheet(
             onAddToLibrary = onAddToLibrary,
             onEnableDirectLink = onEnableDirectLink,
             onDisableDirectLink = onDisableDirectLink,
+            onOrganize = onOrganize,
             onFastlink = onFastlink,
             onTransferTo123 = onTransferTo123,
             onWrapFolder = onWrapFolder,
@@ -1854,12 +1856,16 @@ internal fun FileBatchActionsContent(
     onAddToLibrary: (() -> Unit)?,
     onEnableDirectLink: (() -> Unit)?,
     onDisableDirectLink: (() -> Unit)?,
+    onOrganize: (() -> Unit)? = null,
     onFastlink: (() -> Unit)?,
     onTransferTo123: (() -> Unit)? = null,
     onWrapFolder: (() -> Unit)? = null,
     selectedFile: PanFile? = null,
 ) {
     val actions = buildList {
+        if (onOrganize != null) add(MiuixSymbols.ai to ("整理" to onOrganize))
+        if (onFastlink != null) add(MiuixSymbols.rocket to ("秒传" to onFastlink))
+        if (onTransferTo123 != null) add(MiuixSymbols.uploadCloud to ("秒传到 123" to onTransferTo123))
         if (onCopy != null) add(MiuixSymbols.copy to ("复制" to onCopy))
         if (onMoveToSafeBox != null) add(MiuixSymbols.lock to ("移入保险箱" to onMoveToSafeBox))
         if (onTags != null) add(MiuixSymbols.tags to ("标签" to onTags))
@@ -1877,8 +1883,6 @@ internal fun FileBatchActionsContent(
         }
         add(MiuixSymbols.download to ("下载" to onDownload))
         add(MiuixSymbols.edit to ("批量重命名" to onRename))
-        if (onFastlink != null) add(MiuixSymbols.rocket to ("秒传" to onFastlink))
-        if (onTransferTo123 != null) add(MiuixSymbols.uploadCloud to ("秒传到 123" to onTransferTo123))
         if (onWrapFolder != null) add(MiuixSymbols.folder to ("套同名文件夹" to onWrapFolder))
         if (onAddToLibrary != null) add(MiuixSymbols.add to ("加入媒体库" to onAddToLibrary))
     }

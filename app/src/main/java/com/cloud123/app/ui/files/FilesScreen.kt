@@ -609,8 +609,18 @@ fun FilesScreen(
             onOpen = ::openFile,
             onDetail = { openSheet(FileSheet.Detail(it)) },
             onMove = { openSheet(FileSheet.BatchMove) },
-            onOrganize = { onOpenOrganize(vm.selectedFiles()) },
-            onFastlink = { fastlinkTargets = vm.selectedFiles() },
+            onCopy = { openSheet(FileSheet.BatchCopy) },
+            onRename = {
+                if (remoteActionBusy()) {
+                    rejectRemoteAction()
+                } else {
+                    val targets = vm.selectedFiles()
+                    if (targets.isNotEmpty()) {
+                        batchRename = targets
+                        batchPrefix = ""
+                    }
+                }
+            },
             onDelete = { openSheet(FileSheet.BatchDelete) },
             onShare = { openSheet(FileSheet.BatchShare(vm.selectedFiles())) },
             onMore = { openSheet(FileSheet.BatchMore(vm.selectedFiles())) },
@@ -1144,6 +1154,11 @@ fun FilesScreen(
                             }
                         }
                     }
+                },
+                onOrganize = {
+                    val targets = current.files
+                    sheet = null
+                    onOpenOrganize(targets)
                 },
                 onFastlink = {
                     val targets = current.files
@@ -1951,6 +1966,8 @@ fun SelectionTopBar(
 fun SelectionBottomBar(
     onMove: () -> Unit,
     onDelete: () -> Unit,
+    onCopy: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
     onOrganize: (() -> Unit)? = null,
     onFastlink: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
@@ -1958,7 +1975,7 @@ fun SelectionBottomBar(
     onMore: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val count = 2 + listOfNotNull(onShare, onTags, onOrganize, onFastlink).size
+    val count = 2 + listOfNotNull(onShare, onCopy, onRename, onTags, onOrganize, onFastlink).size
     // The parent owns alignment and bottom clearance. Constrain the whole toolbar first,
     // then share the available width evenly so the last action stays reachable.
     Box(modifier.padding(horizontal = 12.dp)) {
@@ -1972,6 +1989,8 @@ fun SelectionBottomBar(
             ) {
                 if (onShare != null) SelectionBarAction(MiuixSymbols.share, "分享", onClick = onShare)
                 SelectionBarAction(MiuixSymbols.moveFile, "移动", onClick = onMove)
+                if (onCopy != null) SelectionBarAction(MiuixSymbols.copy, "复制", onClick = onCopy)
+                if (onRename != null) SelectionBarAction(MiuixSymbols.edit, "重命名", onClick = onRename)
                 if (onTags != null) SelectionBarAction(MiuixSymbols.tags, "标签", onClick = onTags)
                 if (onOrganize != null) SelectionBarAction(MiuixSymbols.ai, "整理", onClick = onOrganize)
                 if (onFastlink != null) SelectionBarAction(MiuixSymbols.rocket, "秒传", onClick = onFastlink)
@@ -2154,8 +2173,8 @@ internal fun BoxScope.FilesContent(
     onOpen: (PanFile) -> Unit,
     onDetail: (PanFile) -> Unit,
     onMove: () -> Unit,
-    onOrganize: () -> Unit,
-    onFastlink: () -> Unit,
+    onCopy: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit,
     onShare: () -> Unit,
     onMore: () -> Unit,
@@ -2334,8 +2353,8 @@ internal fun BoxScope.FilesContent(
     if (contentState.selectionMode) {
         SelectionBottomBar(
             onMove = onMove,
-            onOrganize = onOrganize,
-            onFastlink = onFastlink,
+            onCopy = onCopy,
+            onRename = onRename,
             onDelete = onDelete,
             onShare = onShare,
             onMore = onMore,
