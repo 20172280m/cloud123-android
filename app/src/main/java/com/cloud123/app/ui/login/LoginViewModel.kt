@@ -13,6 +13,10 @@ import com.cloud123.app.auth.GuangyaQrInit
 import com.cloud123.app.auth.GuangyaQrPollOutcome
 import com.cloud123.app.auth.GuangyaSmsSendOutcome
 import com.cloud123.app.auth.LoginOutcome
+import com.cloud123.app.auth.Pan115AuthRepository
+import com.cloud123.app.auth.Pan115QrInit
+import com.cloud123.app.auth.Pan115QrPollOutcome
+import com.cloud123.app.core.Pan115QrApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -24,9 +28,15 @@ enum class GuangyaLoginMode(val label: String) {
     SMS("短信验证码"),
 }
 
+enum class Pan115LoginMode(val label: String) {
+    QR("扫码登录"),
+    COOKIE("Cookie 导入"),
+}
+
 class LoginViewModel(
     private val auth123: AuthRepository,
     private val authGuangya: GuangyaAuthRepository = AppGraph.guangyaAuth,
+    private val authPan115: Pan115AuthRepository = AppGraph.pan115Auth,
 ) : ViewModel() {
     // --- 123 云盘密码登录态 ---
     var busy by mutableStateOf(false)
@@ -71,6 +81,130 @@ class LoginViewModel(
 
     private var qrPollJob: Job? = null
     private var countdownJob: Job? = null
+
+    // --- 115 网盘扫码 / Cookie 登录态 ---
+    var pan115Mode by mutableStateOf(Pan115LoginMode.QR)
+        private set
+    var pan115QrApp by mutableStateOf(Pan115QrApp.WEB)
+        private set
+    var pan115QrLoading by mutableStateOf(false)
+        private set
+    var pan115QrSession by mutableStateOf<Pan115QrInit?>(null)
+        private set
+    var pan115QrStatusText by mutableStateOf("正在准备 115 二维码…")
+        private set
+    var pan115QrExpired by mutableStateOf(false)
+        private set
+    var pan115QrError by mutableStateOf("")
+        private set
+    var pan115CookieText by mutableStateOf("")
+    var pan115CookieBusy by mutableStateOf(false)
+        private set
+    var pan115CookieError by mutableStateOf("")
+        private set
+
+    fun updatePan115CookieText(value: String) {
+        pan115CookieText = value
+        pan115CookieError = ""
+    }
+    private var pan115QrPollJob: Job? = null
+
+    fun selectPan115Mode(mode: Pan115LoginMode) {
+        if (pan115Mode == mode) return
+        pan115Mode = mode
+        pan115QrError = ""
+        pan115CookieError = ""
+        if (mode == Pan115LoginMode.QR && (pan115QrSession == null || pan115QrExpired)) {
+            startPan115Qr()
+        } else if (mode != Pan115LoginMode.QR) {
+            stopPan115Qr()
+        }
+    }
+
+    fun selectPan115QrApp(app: Pan115QrApp) {
+        if (pan115QrApp == app && pan115QrSession != null && !pan115QrExpired) return
+        pan115QrApp = app
+        if (pan115Mode == Pan115LoginMode.QR) {
+            startPan115Qr(app)
+        }
+    }
+
+    fun startPan115Qr(app: Pan115QrApp = pan115QrApp) {
+        pan115QrPollJob?.cancel()
+        pan115QrLoading = true
+        pan115QrError = ""
+        pan115QrExpired = false
+        pan115QrStatusText = "正在生成二维码…"
+        pan115QrPollJob = viewModelScope.launch {
+            val initResult = authPan115.startQrLogin(app)
+            val init = initResult.getOrElse { err ->
+                pan115QrLoading = false
+                pan115QrError = err.message?.takeIf { it.isNotBlank() } ?: "获取 115 二维码失败"
+                pan115QrStatusText = "二维码加载失败"
+                return@launch
+            }
+            pan115QrSession = init
+            pan115QrLoading = false
+            pan115QrStatusText = "请使用 115 App 扫码确认登录（${app.label}）"
+            val deadline = System.currentTimeMillis() + 5L * 60_000L
+            while (isActive && System.currentTimeMillis() < deadline) {
+                delay(2_500L)
+                when (val outcome = authPan115.pollQrLogin(init)) {
+                    Pan115QrPollOutcome.Waiting -> {
+                        pan115QrStatusText = "等待手机端扫码确认…"
+                    }
+                    Pan115QrPollOutcome.Scanned -> {
+                        pan115QrStatusText = "已扫码，请在手机上点击确认登录"
+                    }
+                    is Pan115QrPollOutcome.LoggedIn -> {
+                        pan115QrStatusText = "登录成功，正在进入 115 网盘…"
+                        return@launch
+                    }
+                    is Pan115QrPollOutcome.Expired -> {
+                        pan115QrExpired = true
+                        pan115QrStatusText = outcome.message
+                        return@launch
+                    }
+                    is Pan115QrPollOutcome.Canceled -> {
+                        pan115QrExpired = true
+                        pan115QrStatusText = outcome.message
+                        return@launch
+                    }
+                    is Pan115QrPollOutcome.Failure -> {
+                        pan115QrError = outcome.message
+                        pan115QrStatusText = "扫码状态异常，点击重试"
+                        return@launch
+                    }
+                }
+            }
+            pan115QrExpired = true
+            pan115QrStatusText = "二维码已过期，请点击刷新"
+        }
+    }
+
+    fun stopPan115Qr() {
+        pan115QrPollJob?.cancel()
+        pan115QrPollJob = null
+    }
+
+    fun submitPan115Cookie() {
+        if (pan115CookieBusy) return
+        val raw = pan115CookieText.trim()
+        if (raw.isEmpty()) {
+            pan115CookieError = "请粘贴包含 UID、CID、SEID 的 115 Cookie"
+            return
+        }
+        pan115CookieBusy = true
+        pan115CookieError = ""
+        viewModelScope.launch {
+            when (val outcome = authPan115.loginWithCookie(raw)) {
+                is LoginOutcome.Ok -> Unit
+                is LoginOutcome.Failure -> pan115CookieError = outcome.message
+                is LoginOutcome.NeedVerify -> pan115CookieError = "需要安全验证，请改用扫码登录"
+            }
+            pan115CookieBusy = false
+        }
+    }
 
     fun clearError() {
         errorText = ""

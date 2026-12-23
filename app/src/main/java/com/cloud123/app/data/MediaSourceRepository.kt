@@ -89,7 +89,7 @@ object MediaSourceRepository {
             catch (error: Exception) { failure = failure ?: error }
         }
         val meta = current ?: file
-        if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA ||
+        if (AppGraph.provider.current != com.cloud123.app.core.CloudProvider.CLOUD123 ||
             (meta.etag.isNotBlank() && meta.s3KeyFlag.isNotBlank())
         ) {
             try { urls += downloadCandidates(meta) }
@@ -107,10 +107,10 @@ object MediaSourceRepository {
 
     /** 保留所有合法调度节点供下载失败时切换；不把缩略图当原文件。 */
     suspend fun downloadCandidates(file: PanFile): List<String> {
-        return if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA) {
-            AppGraph.files.directDownloadUrls(file)
-        } else {
-            downloadCandidates123(file)
+        return when (AppGraph.provider.current) {
+            com.cloud123.app.core.CloudProvider.GUANGYA,
+            com.cloud123.app.core.CloudProvider.PAN115 -> AppGraph.files.directDownloadUrls(file)
+            com.cloud123.app.core.CloudProvider.CLOUD123 -> downloadCandidates123(file)
         }
     }
 

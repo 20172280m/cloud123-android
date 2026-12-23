@@ -17,6 +17,10 @@ internal object AccountStorageKeys {
                 require(uid.isNotBlank()) { "光鸭账号缺少有效UID，不能关联本机数据" }
                 "guangya-account:$uid"
             }
+            CloudProvider.PAN115 -> {
+                require(uid.isNotBlank()) { "115账号缺少有效UID，不能关联本机数据" }
+                "pan115-account:$uid"
+            }
         }
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -39,6 +43,10 @@ internal object AccountStorageKeys {
         CloudProvider.CLOUD123 -> sessionFingerprint(session)
         CloudProvider.GUANGYA -> sessionFingerprint(
             "guangya:" + session.token.length.toString() + ":" + session.token + ":" +
+                session.loginUuid.length.toString() + ":" + session.loginUuid + ":" + session.expiresAt,
+        )
+        CloudProvider.PAN115 -> sessionFingerprint(
+            "pan115:" + session.token.length.toString() + ":" + session.token + ":" +
                 session.loginUuid.length.toString() + ":" + session.loginUuid + ":" + session.expiresAt,
         )
     }

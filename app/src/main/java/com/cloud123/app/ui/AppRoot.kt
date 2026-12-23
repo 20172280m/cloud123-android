@@ -540,7 +540,7 @@ private fun MainScreen(
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
                 "homeNavSettings" -> homeNavReturn
-                "themeSettings", "settingsBackup", "renamePresets", "provider123Settings", "providerGuangyaSettings" -> "settings"
+                "themeSettings", "settingsBackup", "renamePresets", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings" -> "settings"
                 "playbackSettings" -> playbackReturn
                 "organizeSettings" -> {
                     mediaLibraryRefresh++
@@ -667,6 +667,25 @@ private fun MainScreen(
                     onSafeBoxEntryChanged = {},
                     onLogoutActive = onLogout,
                 )
+                "providerPan115Settings" -> ProviderSettingsScreen(
+                    provider = com.cloud123.app.core.CloudProvider.PAN115,
+                    onClose = { overlay = "settings" },
+                    onOpenAccount = {
+                        tokenManagerProviderId = com.cloud123.app.core.CloudProvider.PAN115.id
+                        tokenManagerReturn = "providerPan115Settings"
+                        overlay = "tokenManager"
+                    },
+                    onOpenTokenManager = {
+                        tokenManagerProviderId = com.cloud123.app.core.CloudProvider.PAN115.id
+                        tokenManagerReturn = "providerPan115Settings"
+                        overlay = "tokenManager"
+                    },
+                    onOpenDevices = {},
+                    onOpenMount = {},
+                    onOpenZy = {},
+                    onSafeBoxEntryChanged = {},
+                    onLogoutActive = onLogout,
+                )
                 "tokenManager" -> TokenManagementScreen(
                     initialProvider = tokenManagerProviderId.takeIf { it.isNotBlank() }?.let { com.cloud123.app.core.CloudProvider.fromId(it) },
                     onBeforeProviderSwitch = { target, inspectingProvider ->
@@ -694,10 +713,10 @@ private fun MainScreen(
                     },
                     onOpenRenamePresets = { overlay = "renamePresets" },
                     onOpenProvider = { provider ->
-                        overlay = if (provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
-                            "providerGuangyaSettings"
-                        } else {
-                            "provider123Settings"
+                        overlay = when (provider) {
+                            com.cloud123.app.core.CloudProvider.GUANGYA -> "providerGuangyaSettings"
+                            com.cloud123.app.core.CloudProvider.PAN115 -> "providerPan115Settings"
+                            com.cloud123.app.core.CloudProvider.CLOUD123 -> "provider123Settings"
                         }
                     },
                     onOpenTokenManager = {

@@ -278,8 +278,10 @@ class TokenManager(
     private val providerStore: CloudProviderStore,
     private val cloud123Auth: AuthRepository,
     private val guangyaAuth: GuangyaAuthRepository,
+    private val pan115Auth: Pan115AuthRepository,
     private val cloud123Users: CloudUserBackend,
     private val guangyaUsers: CloudUserBackend,
+    private val pan115Users: CloudUserBackend,
     val profileStore: TokenProfileStore,
     private val onResetActiveSessionCache: suspend () -> Unit,
 ) {
@@ -316,6 +318,21 @@ class TokenManager(
                 phone = c.cachedPhone,
             )
         }
+        CloudProvider.PAN115 -> {
+            val cred = pan115Auth.currentCredentialOrNull()
+            ProviderTokenSnapshot(
+                provider = provider,
+                loggedIn = cred?.isValid == true,
+                isActiveProvider = providerStore.current == provider,
+                accessToken = cred?.toCookieHeader().orEmpty(),
+                refreshToken = "",
+                expiresAtMillis = Long.MAX_VALUE / 2,
+                loginUuid = pan115Auth.loginUuid(),
+                deviceId = "",
+                userId = cred?.numericUserId.orEmpty(),
+                phone = "",
+            )
+        }
     }
 
     suspend fun verifyActiveToken(provider: CloudProvider): Result<UserProfile> {
@@ -327,6 +344,7 @@ class TokenManager(
                 CloudProvider.GUANGYA -> guangyaUsers.profile().also { p ->
                     guangyaAuth.updateCachedIdentity(userId = p.stableUid, phone = p.passport)
                 }
+                CloudProvider.PAN115 -> pan115Users.profile()
             }
             Result.success(profile)
         } catch (cancel: CancellationException) {
@@ -398,6 +416,13 @@ class TokenManager(
                     phone = phone,
                     beforeCommit = beforeCommit,
                 ).map { Unit }
+            }
+            CloudProvider.PAN115 -> {
+                when (val outcome = pan115Auth.loginWithCookie(accessToken)) {
+                    is LoginOutcome.Ok -> Result.success(Unit)
+                    is LoginOutcome.Failure -> Result.failure(IllegalStateException(outcome.message))
+                    is LoginOutcome.NeedVerify -> Result.failure(IllegalStateException("请使用 115 扫码登录完成验证"))
+                }
             }
         }
         if (applyingResult.isFailure) {

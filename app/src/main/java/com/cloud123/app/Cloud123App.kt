@@ -8,6 +8,8 @@ import com.cloud123.app.auth.AuthRepository
 import com.cloud123.app.auth.GuangyaAuthRepository
 import com.cloud123.app.auth.GuangyaSessionStore
 import com.cloud123.app.auth.MultiProviderAuthGateway
+import com.cloud123.app.auth.Pan115AuthRepository
+import com.cloud123.app.auth.Pan115SessionStore
 import com.cloud123.app.core.AppConfig
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.CloudProviderStore
@@ -44,8 +46,14 @@ import com.cloud123.app.data.guangya.GuangyaShareBackend
 import com.cloud123.app.data.guangya.GuangyaSharedLinkBackend
 import com.cloud123.app.data.guangya.GuangyaUploadBackend
 import com.cloud123.app.data.guangya.GuangyaUserBackend
+import com.cloud123.app.data.pan115.Pan115FileBackend
+import com.cloud123.app.data.pan115.Pan115OfflineBackend
+import com.cloud123.app.data.pan115.Pan115ShareBackend
+import com.cloud123.app.data.pan115.Pan115SharedLinkBackend
+import com.cloud123.app.data.pan115.Pan115UserBackend
 import com.cloud123.app.data.remote.GuangyaHttpClient
 import com.cloud123.app.data.remote.OpenApiClient
+import com.cloud123.app.data.remote.Pan115HttpClient
 
 /** 只有用户明确退出已确认的账号时，才允许丢弃该账号的断点。 */
 internal fun transferOwnerToClear(namespace: String, discardCurrentTransfers: Boolean): String? =
@@ -126,16 +134,19 @@ object AppGraph {
     fun authFor(target: CloudProvider): AuthGateway = when (target) {
         CloudProvider.CLOUD123 -> cloud123Auth
         CloudProvider.GUANGYA -> guangyaAuth
+        CloudProvider.PAN115 -> pan115Auth
     }
 
     fun filesFor(target: CloudProvider): CloudFileBackend = when (target) {
         CloudProvider.CLOUD123 -> cloud123Files
         CloudProvider.GUANGYA -> guangyaFiles
+        CloudProvider.PAN115 -> pan115Files
     }
 
     fun offlineFor(target: CloudProvider): CloudOfflineBackend = when (target) {
         CloudProvider.CLOUD123 -> cloud123Offline
         CloudProvider.GUANGYA -> guangyaOffline
+        CloudProvider.PAN115 -> pan115Offline
     }
 
     fun verifiedNamespace(target: CloudProvider): String? {
@@ -192,7 +203,10 @@ object AppGraph {
     val guangyaSessionStore: GuangyaSessionStore by lazy { GuangyaSessionStore(appContext) }
     val guangyaHttp: GuangyaHttpClient by lazy { GuangyaHttpClient { guangyaSessionStore.ensureDeviceId() } }
     val guangyaAuth: GuangyaAuthRepository by lazy { GuangyaAuthRepository(guangyaSessionStore, guangyaHttp) }
-    val auth: AuthGateway by lazy { MultiProviderAuthGateway(provider, cloud123Auth, guangyaAuth) }
+    val pan115SessionStore: Pan115SessionStore by lazy { Pan115SessionStore(appContext) }
+    val pan115Http: Pan115HttpClient by lazy { Pan115HttpClient() }
+    val pan115Auth: Pan115AuthRepository by lazy { Pan115AuthRepository(pan115SessionStore, pan115Http) }
+    val auth: AuthGateway by lazy { MultiProviderAuthGateway(provider, cloud123Auth, guangyaAuth, pan115Auth) }
     val api: OpenApiClient by lazy { OpenApiClient(cloud123Auth) }
 
     /** 网页口径备份客户端：默认不启用（AppConfig.USE_WEB_API_BACKUP=false 时不会被实例化使用）。 */
@@ -222,7 +236,8 @@ object AppGraph {
     }
     val cloud123Files: FileApi by lazy { FileApi(api) }
     val guangyaFiles: GuangyaFileBackend by lazy { GuangyaFileBackend(guangyaHttp) }
-    val files: CloudFileBackend by lazy { RoutingFileBackend(provider, cloud123Files, guangyaFiles) }
+    val pan115Files: Pan115FileBackend by lazy { Pan115FileBackend(pan115Http) }
+    val files: CloudFileBackend by lazy { RoutingFileBackend(provider, cloud123Files, guangyaFiles, pan115Files) }
     val guangyaFastTransfer: GuangyaFastTransferBackend by lazy { GuangyaFastTransferBackend(guangyaHttp, guangyaFiles) }
     val fastlink: FastlinkRepository by lazy { FastlinkRepository(files, UploadApi(api), provider, guangyaFastTransfer) }
     val fastlinkImporter: FastlinkImporter by lazy { FastlinkImporter(files, UploadApi(api), provider, guangyaFastTransfer) }
@@ -238,7 +253,8 @@ object AppGraph {
     }
     val cloud123Users: UserApi by lazy { UserApi(api) }
     val guangyaUsers: GuangyaUserBackend by lazy { GuangyaUserBackend(guangyaHttp) }
-    val users: CloudUserBackend by lazy { RoutingUserBackend(provider, cloud123Users, guangyaUsers) }
+    val pan115Users: Pan115UserBackend by lazy { Pan115UserBackend(pan115Http) }
+    val users: CloudUserBackend by lazy { RoutingUserBackend(provider, cloud123Users, guangyaUsers, pan115Users) }
     val tokenProfiles: com.cloud123.app.auth.TokenProfileStore by lazy {
         com.cloud123.app.auth.TokenProfileStore(appContext)
     }
@@ -247,8 +263,10 @@ object AppGraph {
             providerStore = provider,
             cloud123Auth = cloud123Auth,
             guangyaAuth = guangyaAuth,
+            pan115Auth = pan115Auth,
             cloud123Users = cloud123Users,
             guangyaUsers = guangyaUsers,
+            pan115Users = pan115Users,
             profileStore = tokenProfiles,
             onResetActiveSessionCache = { clearSessionWork(discardCurrentTransfers = false) },
         )
@@ -257,10 +275,12 @@ object AppGraph {
     val downloads: DownloadRepository get() = synchronized(downloadStores) { downloadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { DownloadRepository(appContext) } }
     val cloud123Shares: ShareApi by lazy { ShareApi(api) }
     val guangyaShares: GuangyaShareBackend by lazy { GuangyaShareBackend(guangyaHttp) }
-    val shares: CloudShareBackend by lazy { RoutingShareBackend(provider, cloud123Shares, guangyaShares) }
+    val pan115Shares: Pan115ShareBackend by lazy { Pan115ShareBackend(pan115Http) { pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty() } }
+    val shares: CloudShareBackend by lazy { RoutingShareBackend(provider, cloud123Shares, guangyaShares, pan115Shares) }
     val cloud123SharedLinks: SharedLinkApi by lazy { SharedLinkApi(api) }
     val guangyaSharedLinks: GuangyaSharedLinkBackend by lazy { GuangyaSharedLinkBackend(guangyaHttp) }
-    val sharedLinks: CloudSharedLinkBackend by lazy { RoutingSharedLinkBackend(provider, cloud123SharedLinks, guangyaSharedLinks) }
+    val pan115SharedLinks: Pan115SharedLinkBackend by lazy { Pan115SharedLinkBackend(pan115Http) }
+    val sharedLinks: CloudSharedLinkBackend by lazy { RoutingSharedLinkBackend(provider, cloud123SharedLinks, guangyaSharedLinks, pan115SharedLinks) }
     val tmdb: com.cloud123.app.data.TmdbApi by lazy { com.cloud123.app.data.TmdbApi() }
     val strategySources: com.cloud123.app.data.remote.StrategySourceApi by lazy {
         com.cloud123.app.data.remote.StrategySourceApi()
@@ -280,7 +300,8 @@ object AppGraph {
     }
     val cloud123Offline: com.cloud123.app.data.OfflineApi by lazy { com.cloud123.app.data.OfflineApi(api, if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
     val guangyaOffline: GuangyaOfflineBackend by lazy { GuangyaOfflineBackend(guangyaHttp) }
-    val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline) }
+    val pan115Offline: Pan115OfflineBackend by lazy { Pan115OfflineBackend(pan115Http) { pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty() } }
+    val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline, pan115Offline) }
     val offlineBatch: com.cloud123.app.data.OfflineBatchRunner by lazy { com.cloud123.app.data.OfflineBatchRunner(offline) }
     private val playbackStores = mutableMapOf<String, PlaybackStore>()
     val playback: PlaybackStore get() = synchronized(playbackStores) { playbackStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { PlaybackStore(appContext) } }

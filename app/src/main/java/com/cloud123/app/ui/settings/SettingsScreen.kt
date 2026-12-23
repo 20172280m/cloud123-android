@@ -122,8 +122,9 @@ fun SettingsScreen(
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val auth123 by AppGraph.cloud123Auth.state.collectAsStateWithLifecycle()
     val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
+    val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
     val tokenProfileList by AppGraph.tokenProfiles.profiles.collectAsStateWithLifecycle()
-    val presetCount = remember(activeProvider, auth123, authGuangya) {
+    val presetCount = remember(activeProvider, auth123, authGuangya, authPan115) {
         RenamePresetStore.presets(context, AccountStorage.namespace).size
     }
     var clearing by remember { mutableStateOf(false) }
@@ -290,6 +291,7 @@ fun SettingsScreen(
         val loggedIn = when (target) {
             CloudProvider.CLOUD123 -> auth123 is AuthState.LoggedIn
             CloudProvider.GUANGYA -> authGuangya is AuthState.LoggedIn
+            CloudProvider.PAN115 -> authPan115 is AuthState.LoggedIn
         }
         when {
             target == activeProvider && loggedIn -> "当前使用"
@@ -305,6 +307,7 @@ fun SettingsScreen(
         tokenProfileCount = tokenProfileList.size,
         cloud123Status = providerStatus(CloudProvider.CLOUD123),
         guangyaStatus = providerStatus(CloudProvider.GUANGYA),
+        pan115Status = providerStatus(CloudProvider.PAN115),
         onClose = onClose,
         onOpenTheme = onOpenTheme,
         onOpenHomeNav = onOpenHomeNav,
@@ -367,6 +370,7 @@ internal fun SettingsContent(
     tokenProfileCount: Int = 0,
     cloud123Status: String = "未登录",
     guangyaStatus: String = "未登录",
+    pan115Status: String = "未登录",
     onClose: () -> Unit,
     onOpenTheme: () -> Unit,
     onOpenHomeNav: () -> Unit = {},
@@ -451,7 +455,7 @@ internal fun SettingsContent(
                     symbol = MiuixIcons.Symbol.Edit,
                     title = "重命名常用组合",
                     value = if (presetCount > 0) "$presetCount 组" else "默认",
-                    summary = "批量重命名预设在 123云盘 与 光鸭云盘 间共用",
+                    summary = "批量重命名预设在 123云盘、光鸭云盘 与 115网盘 间共用",
                     onClick = onOpenRenamePresets,
                 )
                 PreferenceEntry(
@@ -473,7 +477,7 @@ internal fun SettingsContent(
                     symbol = MiuixIcons.Symbol.Lock,
                     title = "Token 管理",
                     value = if (tokenProfileCount > 0) "${tokenProfileCount} 组存档" else "查看 / 导入",
-                    summary = "双网盘 Access / Refresh Token 查看、续期、导入与切换",
+                    summary = "各网盘 Access / Refresh Token 与 Cookie 查看、导入与切换",
                     onClick = onOpenTokenManager,
                 )
                 PreferenceEntry(
@@ -490,9 +494,16 @@ internal fun SettingsContent(
                     summary = "登录管理、GCID 秒传开关、媒体库目录与协议能力",
                     onClick = { onOpenProvider(CloudProvider.GUANGYA) },
                 )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.CloudFill,
+                    title = "115网盘设置",
+                    value = pan115Status,
+                    summary = "扫码/Cookie 登录管理、媒体库目录与协议能力",
+                    onClick = { onOpenProvider(CloudProvider.PAN115) },
+                )
             }
             PreferenceGroup("关于") {
-                PreferenceEntry(MiuixIcons.Symbol.AppData, "应用", "123 & 光鸭云盘 · 第三方客户端")
+                PreferenceEntry(MiuixIcons.Symbol.AppData, "应用", "123 & 光鸭 & 115 · 第三方客户端")
                 PreferenceEntry(MiuixIcons.Symbol.Info, "身份", "非官方，与官方无关联")
                 PreferenceEntry(MiuixIcons.Symbol.Info, "隐私说明", onClick = onOpenPrivacy)
                 PreferenceEntry(MiuixIcons.Symbol.Info, "第三方许可", onClick = onOpenLicenses)

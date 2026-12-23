@@ -25,11 +25,12 @@ interface AuthGateway {
     suspend fun logout()
 }
 
-/** 根据 CloudProviderStore 动态代理到 123云盘 或 光鸭云盘 认证仓库。 */
+/** 根据 CloudProviderStore 动态代理到 123云盘 / 光鸭云盘 / 115网盘 认证仓库。 */
 class MultiProviderAuthGateway(
     private val providerStore: CloudProviderStore,
     private val cloud123: AuthRepository,
     private val guangya: GuangyaAuthRepository,
+    private val pan115: Pan115AuthRepository,
 ) : AuthGateway {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -37,16 +38,19 @@ class MultiProviderAuthGateway(
         providerStore.state,
         cloud123.state,
         guangya.state,
-    ) { provider, s123, sGuangya ->
+        pan115.state,
+    ) { provider, s123, sGuangya, s115 ->
         when (provider) {
             CloudProvider.CLOUD123 -> s123
             CloudProvider.GUANGYA -> sGuangya
+            CloudProvider.PAN115 -> s115
         }
     }.stateIn(scope, SharingStarted.Eagerly, AuthState.Loading)
 
     private fun active(): AuthGateway = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
         CloudProvider.GUANGYA -> guangya
+        CloudProvider.PAN115 -> pan115
     }
 
     override fun takeStorageWarning(): String? = active().takeStorageWarning()
@@ -54,6 +58,7 @@ class MultiProviderAuthGateway(
     override suspend fun restore() {
         cloud123.restore()
         guangya.restore()
+        pan115.restore()
     }
 
     override fun currentTokenOrNull(): String? = active().currentTokenOrNull()

@@ -93,7 +93,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun LoginScreen() {
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val vm: LoginViewModel = viewModel(
-        factory = viewModelFactory { initializer { LoginViewModel(AppGraph.cloud123Auth, AppGraph.guangyaAuth) } },
+        factory = viewModelFactory { initializer { LoginViewModel(AppGraph.cloud123Auth, AppGraph.guangyaAuth, AppGraph.pan115Auth) } },
     )
     var passport by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -113,7 +113,7 @@ fun LoginScreen() {
         }
     }
 
-    LaunchedEffect(activeProvider, vm.guangyaMode) {
+    LaunchedEffect(activeProvider, vm.guangyaMode, vm.pan115Mode) {
         if (activeProvider == CloudProvider.GUANGYA && vm.guangyaMode == GuangyaLoginMode.QR) {
             if (vm.qrSession == null || vm.qrExpired) {
                 vm.startGuangyaQr()
@@ -121,10 +121,20 @@ fun LoginScreen() {
         } else {
             vm.stopGuangyaQr()
         }
+        if (activeProvider == CloudProvider.PAN115 && vm.pan115Mode == Pan115LoginMode.QR) {
+            if (vm.pan115QrSession == null || vm.pan115QrExpired) {
+                vm.startPan115Qr()
+            }
+        } else {
+            vm.stopPan115Qr()
+        }
     }
 
     DisposableEffect(Unit) {
-        onDispose { vm.stopGuangyaQr() }
+        onDispose {
+            vm.stopGuangyaQr()
+            vm.stopPan115Qr()
+        }
     }
 
     LoginContent(
@@ -318,13 +328,13 @@ internal fun LoginContent(
             )
             Spacer(Modifier.height(Space.xxs))
             Text(
-                text = "双网盘独立会话 · 点击下方切换数据源",
+                text = "三网盘独立会话 · 点击下方切换数据源",
                 fontSize = FontSize.caption,
                 color = colors.onSurfaceVariantSummary,
             )
             Spacer(Modifier.height(Space.md))
             TabRowWithContour(
-                tabs = CloudProvider.entries.map { it.displayName },
+                tabs = CloudProvider.entries.map { it.shortLabel },
                 selectedTabIndex = provider.ordinal,
                 maxWidth = 300.dp,
                 onTabSelected = { index -> onSelectProvider(CloudProvider.entries[index]) },
@@ -377,22 +387,28 @@ internal fun LoginContent(
                 CloudProvider.GUANGYA -> {
                     GuangyaLoginCard(vm = guangyaVm, compact = compact)
                 }
+
+                CloudProvider.PAN115 -> {
+                    Pan115LoginCard(vm = guangyaVm, compact = compact)
+                }
             }
 
-            Spacer(Modifier.height(Space.sm))
-            TextButton(
-                text = if (savedTokenCount > 0) {
-                    "通过 Token 登录 / 已存凭证（$savedTokenCount）"
-                } else {
-                    "通过 Token / token.json 快速登录"
-                },
-                onClick = onOpenTokenLogin,
-                colors = ButtonDefaults.textButtonColors(
-                    color = colors.secondaryContainer,
-                    textColor = colors.primary,
-                ),
-                insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.xs),
-            )
+            if (provider != CloudProvider.PAN115) {
+                Spacer(Modifier.height(Space.sm))
+                TextButton(
+                    text = if (savedTokenCount > 0) {
+                        "通过 Token 登录 / 已存凭证（$savedTokenCount）"
+                    } else {
+                        "通过 Token / token.json 快速登录"
+                    },
+                    onClick = onOpenTokenLogin,
+                    colors = ButtonDefaults.textButtonColors(
+                        color = colors.secondaryContainer,
+                        textColor = colors.primary,
+                    ),
+                    insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.xs),
+                )
+            }
 
             Spacer(Modifier.height(Space.md))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -415,7 +431,7 @@ internal fun LoginContent(
                     )
                 }
                 Text(
-                    text = "两个网盘的登录令牌均保存在本机私有存储，互相隔离，切换时不会退出已登录账号。",
+                    text = "各网盘登录凭证均保存在本机私有存储，互相隔离，切换时不会退出已登录账号。",
                     fontSize = FontSize.caption,
                     lineHeight = 18.sp,
                     color = colors.onSurfaceVariantSummary,
@@ -605,6 +621,149 @@ private fun QrMatrixCanvas(matrix: Array<BooleanArray>, modifier: Modifier = Mod
                         color = Color.Black,
                         topLeft = Offset(ox + c * cell, oy + r * cell),
                         size = Size(cell + 0.4f, cell + 0.4f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Pan115LoginCard(vm: LoginViewModel?, compact: Boolean) {
+    if (vm == null) return
+    val colors = MiuixTheme.colorScheme
+    val keyboard = LocalSoftwareKeyboardController.current
+    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(Space.md)) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Space.sm),
+        ) {
+            TabRowWithContour(
+                tabs = Pan115LoginMode.entries.map { it.label },
+                selectedTabIndex = vm.pan115Mode.ordinal,
+                onTabSelected = { idx -> vm.selectPan115Mode(Pan115LoginMode.entries[idx]) },
+            )
+            when (vm.pan115Mode) {
+                Pan115LoginMode.QR -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterHorizontally),
+                    ) {
+                        com.cloud123.app.core.Pan115QrApp.entries.forEach { app ->
+                            val selected = vm.pan115QrApp == app
+                            TextButton(
+                                text = app.label,
+                                onClick = { vm.selectPan115QrApp(app) },
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = if (selected) colors.primary.copy(alpha = 0.14f) else colors.secondaryContainer,
+                                    textColor = if (selected) colors.primary else colors.onSurfaceVariantSummary,
+                                ),
+                                insideMargin = PaddingValues(horizontal = Space.sm, vertical = Space.xxs),
+                                minWidth = 0.dp,
+                                minHeight = 30.dp,
+                            )
+                        }
+                    }
+                    val qr = vm.pan115QrSession
+                    val matrix = remember(qr?.qrPayload) {
+                        qr?.qrPayload?.let { payload ->
+                            runCatching { QrCodeEncoder.encode(payload) }.getOrNull()
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(if (compact) 168.dp else 196.dp)
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(Color.White)
+                            .clickable(enabled = vm.pan115QrExpired || vm.pan115QrError.isNotEmpty()) { vm.startPan115Qr() }
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            vm.pan115QrLoading -> CircularProgressIndicator(
+                                strokeWidth = 2.5.dp,
+                                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = colors.primary),
+                            )
+                            matrix != null -> {
+                                QrMatrixCanvas(matrix = matrix, modifier = Modifier.fillMaxSize())
+                                if (vm.pan115QrExpired) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.88f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "点击刷新",
+                                            fontSize = FontSize.sub,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                }
+                            }
+                            else -> Text(
+                                text = "点击重试",
+                                fontSize = FontSize.sub,
+                                color = colors.primary,
+                            )
+                        }
+                    }
+                    Text(
+                        text = vm.pan115QrStatusText,
+                        fontSize = FontSize.caption,
+                        color = colors.onSurfaceVariantSummary,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (vm.pan115QrError.isNotEmpty()) {
+                        ErrorBanner(vm.pan115QrError)
+                    }
+                    TextButton(
+                        text = "刷新二维码",
+                        onClick = { vm.startPan115Qr() },
+                        colors = ButtonDefaults.textButtonColors(
+                            color = colors.secondaryContainer,
+                            textColor = colors.primary,
+                        ),
+                        insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.xxs),
+                        minHeight = 34.dp,
+                    )
+                }
+
+                Pan115LoginMode.COOKIE -> {
+                    Text(
+                        text = "粘贴从浏览器获取的 115 Cookie（需含 UID、CID、SEID，KID 可选）。使用轻量校验，不会踢出其他设备。",
+                        fontSize = FontSize.caption,
+                        lineHeight = 17.sp,
+                        color = colors.onSurfaceVariantSummary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextField(
+                        value = vm.pan115CookieText,
+                        onValueChange = { vm.updatePan115CookieText(it) },
+                        label = "UID=...; CID=...; SEID=...; KID=...",
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = TextFieldDefaults.textFieldColors(labelColor = colors.onSurfaceVariantSummary),
+                        minLines = 3,
+                        maxLines = 5,
+                        singleLine = false,
+                    )
+                    if (vm.pan115CookieError.isNotEmpty()) {
+                        ErrorBanner(vm.pan115CookieError)
+                    }
+                    TextButton(
+                        text = if (vm.pan115CookieBusy) "校验并登录中…" else "验证 Cookie 并登录",
+                        modifier = Modifier.fillMaxWidth().height(Control.loginControlHeight),
+                        onClick = {
+                            keyboard?.hide()
+                            vm.submitPan115Cookie()
+                        },
+                        enabled = !vm.pan115CookieBusy && vm.pan115CookieText.isNotBlank(),
+                        colors = ButtonDefaults.textButtonColors(
+                            color = colors.primary,
+                            textColor = colors.onPrimary,
+                            disabledColor = lerp(colors.background, colors.primary, 0.14f),
+                            disabledTextColor = colors.onSurfaceVariantSummary,
+                        ),
                     )
                 }
             }

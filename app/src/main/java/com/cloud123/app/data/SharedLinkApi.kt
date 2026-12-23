@@ -470,6 +470,11 @@ private val GUANGYA_SHARE_URL = Regex(
     """https?://(?:www\.)?guangyapan\.com/s/([A-Za-z0-9_-]+)(?:\?[^\s]*)?""",
     RegexOption.IGNORE_CASE,
 )
+
+private val PAN115_SHARE_URL = Regex(
+    """https?://(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/([A-Za-z0-9]+)(?:\?([^\s#]*))?""",
+    RegexOption.IGNORE_CASE,
+)
 private val SHARE_DOMAIN_SUFFIX = Regex("(?i)^\\.[a-z]{2,}(?:\\.[a-z]{2,})*(?=$|[/:?#\\s),，。.;])")
 private val SHARE_QUERY_PARAM = Regex("[?&]([^=&#]+)=([^&#\\s]*)")
 private val SHARE_PASSWORD_PARAM_NAMES = setOf("pwd", "password", "passcode", "code", "secret", "p", "提取码")
@@ -516,16 +521,26 @@ private fun findGuangyaSharedLink(text: String): PositionedSharedLink? {
     return PositionedSharedLink(match.range.first, ref)
 }
 
-private fun detectAndParseSharedLink(text: String): Pair<com.cloud123.app.core.CloudProvider, SharedLinkRef>? {
-    val guangya = findGuangyaSharedLink(text)
-    val cloud123 = parse123SharedLinkMatch(text)
-    return when {
-        guangya == null && cloud123 == null -> null
-        guangya == null -> com.cloud123.app.core.CloudProvider.CLOUD123 to cloud123!!.ref
-        cloud123 == null -> com.cloud123.app.core.CloudProvider.GUANGYA to guangya.ref
-        cloud123.startIndex < guangya.startIndex -> com.cloud123.app.core.CloudProvider.CLOUD123 to cloud123.ref
-        else -> com.cloud123.app.core.CloudProvider.GUANGYA to guangya.ref
+private fun findPan115SharedLink(text: String): PositionedSharedLink? {
+    val match = PAN115_SHARE_URL.find(text) ?: return null
+    val key = match.groupValues[1].trim()
+    if (key.isEmpty()) return null
+    val query = match.groupValues.getOrNull(2).orEmpty()
+    val pwdFromQuery = Regex("""(?:^|&)password=([^&]+)""", RegexOption.IGNORE_CASE)
+        .find(query)?.groupValues?.getOrNull(1).orEmpty()
+    val pwdFromText = if (pwdFromQuery.isNotBlank()) pwdFromQuery else {
+        Regex("""(?:提取码|访问码|密码)[：:\s]*([A-Za-z0-9]{4,8})""").find(text)?.groupValues?.getOrNull(1).orEmpty()
     }
+    return PositionedSharedLink(match.range.first, SharedLinkRef(shareKey = key, sharePwd = pwdFromText))
+}
+
+private fun detectAndParseSharedLink(text: String): Pair<com.cloud123.app.core.CloudProvider, SharedLinkRef>? {
+    val candidates = listOfNotNull(
+        findGuangyaSharedLink(text)?.let { com.cloud123.app.core.CloudProvider.GUANGYA to it },
+        findPan115SharedLink(text)?.let { com.cloud123.app.core.CloudProvider.PAN115 to it },
+        parse123SharedLinkMatch(text)?.let { com.cloud123.app.core.CloudProvider.CLOUD123 to it },
+    )
+    return candidates.minByOrNull { it.second.startIndex }?.let { it.first to it.second.ref }
 }
 
 /**
@@ -541,6 +556,8 @@ fun detectSharedLinkProvider(text: String): com.cloud123.app.core.CloudProvider?
 fun parseSharedLinkForProvider(text: String, provider: com.cloud123.app.core.CloudProvider): SharedLinkRef? = when (provider) {
     com.cloud123.app.core.CloudProvider.GUANGYA ->
         com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(text)
+    com.cloud123.app.core.CloudProvider.PAN115 ->
+        findPan115SharedLink(text)?.ref
     com.cloud123.app.core.CloudProvider.CLOUD123 ->
         parse123SharedLinkMatch(text)?.ref
 }
@@ -551,7 +568,10 @@ private fun parse123SharedLinkMatch(text: String): PositionedSharedLink? {
         val ownerUrl = urls.firstOrNull { url ->
             match.range.first >= url.range.first && match.range.last <= url.range.last
         }
-        ownerUrl == null || com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(ownerUrl.value) == null
+        ownerUrl == null || (
+            com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(ownerUrl.value) == null &&
+                findPan115SharedLink(ownerUrl.value) == null
+            )
     }
         ?: SHARE_BARE.findAll(text).firstOrNull { match -> isBareShareCandidate(match, text) }
         ?: return null

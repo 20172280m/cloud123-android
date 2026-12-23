@@ -102,6 +102,11 @@ object MediaMetaRepository {
     }
 
     private fun probeHeadersFor(url: String): Map<String, String> {
+        if (com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PAN115 ||
+            com.cloud123.app.AppGraph.pan115Http.isPan115Url(url)
+        ) {
+            return com.cloud123.app.AppGraph.pan115Http.downloadHeaders()
+        }
         val headers = com.cloud123.app.core.DeviceIdentity.headers().toMutableMap()
         if (com.cloud123.app.AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA &&
             !url.contains("guangya", ignoreCase = true)

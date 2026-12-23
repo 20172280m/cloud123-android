@@ -79,25 +79,30 @@ fun SaveMagnetSheet(
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val cloud123State by AppGraph.authFor(CloudProvider.CLOUD123).state.collectAsStateWithLifecycle()
     val guangyaState by AppGraph.authFor(CloudProvider.GUANGYA).state.collectAsStateWithLifecycle()
+    val pan115State by AppGraph.authFor(CloudProvider.PAN115).state.collectAsStateWithLifecycle()
     val cloud123LoggedIn = cloud123State is AuthState.LoggedIn
     val guangyaLoggedIn = guangyaState is AuthState.LoggedIn
+    val pan115LoggedIn = pan115State is AuthState.LoggedIn
     val cloud123Namespace = remember(cloud123State) { AppGraph.verifiedNamespace(CloudProvider.CLOUD123).orEmpty() }
     val guangyaNamespace = remember(guangyaState) { AppGraph.verifiedNamespace(CloudProvider.GUANGYA).orEmpty() }
+    val pan115Namespace = remember(pan115State) { AppGraph.verifiedNamespace(CloudProvider.PAN115).orEmpty() }
 
     var targetProvider by remember {
         val saved = ResourceSourcePrefs.loadLastSaveProvider()
         val initial = when {
             saved == CloudProvider.GUANGYA && guangyaLoggedIn -> CloudProvider.GUANGYA
+            saved == CloudProvider.PAN115 && pan115LoggedIn -> CloudProvider.PAN115
             saved == CloudProvider.CLOUD123 && cloud123LoggedIn -> CloudProvider.CLOUD123
             else -> activeProvider
         }
         mutableStateOf(initial)
     }
-    var targetFolderByProvider by remember(cloud123Namespace, guangyaNamespace) {
+    var targetFolderByProvider by remember(cloud123Namespace, guangyaNamespace, pan115Namespace) {
         mutableStateOf(
             mapOf(
                 CloudProvider.CLOUD123 to ResourceSourcePrefs.loadLastSaveFolder(CloudProvider.CLOUD123, cloud123Namespace),
                 CloudProvider.GUANGYA to ResourceSourcePrefs.loadLastSaveFolder(CloudProvider.GUANGYA, guangyaNamespace),
+                CloudProvider.PAN115 to ResourceSourcePrefs.loadLastSaveFolder(CloudProvider.PAN115, pan115Namespace),
             ),
         )
     }
@@ -110,7 +115,11 @@ fun SaveMagnetSheet(
     var statusText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf("") }
 
-    val targetLoggedIn = if (targetProvider == CloudProvider.GUANGYA) guangyaLoggedIn else cloud123LoggedIn
+    val targetLoggedIn = when (targetProvider) {
+        CloudProvider.GUANGYA -> guangyaLoggedIn
+        CloudProvider.PAN115 -> pan115LoggedIn
+        CloudProvider.CLOUD123 -> cloud123LoggedIn
+    }
     val (targetDirId, targetDirName) = targetFolderByProvider[targetProvider] ?: ("0" to "根目录")
 
     // 若列表页未直接带磁力，打开面板时自动抓取详情页提取
@@ -140,7 +149,11 @@ fun SaveMagnetSheet(
                 val cleanId = id.ifBlank { "0" }
                 val cleanName = if (cleanId == "0") "根目录" else name.ifBlank { cleanId }
                 targetFolderByProvider = targetFolderByProvider + (targetProvider to (cleanId to cleanName))
-                val ns = if (targetProvider == CloudProvider.GUANGYA) guangyaNamespace else cloud123Namespace
+                val ns = when (targetProvider) {
+                    CloudProvider.GUANGYA -> guangyaNamespace
+                    CloudProvider.PAN115 -> pan115Namespace
+                    CloudProvider.CLOUD123 -> cloud123Namespace
+                }
                 ResourceSourcePrefs.saveLastSaveFolder(targetProvider, ns, cleanId, cleanName)
                 pickingFolder = false
             },
@@ -172,6 +185,10 @@ fun SaveMagnetSheet(
                         // 光鸭 create_task 支持直接携带 parentId 提交磁力
                         AppGraph.guangyaOffline.submitToFolder(cleanMagnet, emptyList(), dirId)
                     }
+                    CloudProvider.PAN115 -> {
+                        // 115 lixianssp / add_task_url 支持直接携带 wp_path_id 提交磁力
+                        AppGraph.pan115Offline.submitToFolder(cleanMagnet, emptyList(), dirId)
+                    }
                     CloudProvider.CLOUD123 -> {
                         val account = AppGraph.verifiedNamespace(CloudProvider.CLOUD123)
                             ?: error("123 云盘账号状态未验证，请重新登录后再试")
@@ -185,7 +202,11 @@ fun SaveMagnetSheet(
                     }
                 }
                 ResourceSourcePrefs.saveLastSaveProvider(selectedProvider)
-                val ns = if (selectedProvider == CloudProvider.GUANGYA) guangyaNamespace else cloud123Namespace
+                val ns = when (selectedProvider) {
+                    CloudProvider.GUANGYA -> guangyaNamespace
+                    CloudProvider.PAN115 -> pan115Namespace
+                    CloudProvider.CLOUD123 -> cloud123Namespace
+                }
                 ResourceSourcePrefs.saveLastSaveFolder(selectedProvider, ns, dirId, dirName)
                 onSaved(selectedProvider, "已提交至${selectedProvider.displayName}「$dirName」")
             } catch (cancel: CancellationException) {
@@ -208,6 +229,7 @@ fun SaveMagnetSheet(
         targetProvider = targetProvider,
         cloud123LoggedIn = cloud123LoggedIn,
         guangyaLoggedIn = guangyaLoggedIn,
+        pan115LoggedIn = pan115LoggedIn,
         targetDirName = targetDirName,
         resolvedInfo = resolvedInfo,
         busy = busy,
@@ -236,6 +258,7 @@ internal fun SaveMagnetSheetDialog(
     targetProvider: CloudProvider,
     cloud123LoggedIn: Boolean,
     guangyaLoggedIn: Boolean,
+    pan115LoggedIn: Boolean = false,
     targetDirName: String,
     resolvedInfo: OfflineApi.Resolved?,
     busy: Boolean,
@@ -247,7 +270,11 @@ internal fun SaveMagnetSheetDialog(
     onDismiss: () -> Unit,
     onSubmit: () -> Unit,
 ) {
-    val targetLoggedIn = if (targetProvider == CloudProvider.GUANGYA) guangyaLoggedIn else cloud123LoggedIn
+    val targetLoggedIn = when (targetProvider) {
+        CloudProvider.GUANGYA -> guangyaLoggedIn
+        CloudProvider.PAN115 -> pan115LoggedIn
+        CloudProvider.CLOUD123 -> cloud123LoggedIn
+    }
     OverlayDialog(
         show = true,
         title = "保存磁力到云盘",
@@ -314,6 +341,7 @@ internal fun SaveMagnetSheetDialog(
                     listOf(
                         CloudProvider.CLOUD123 to cloud123LoggedIn,
                         CloudProvider.GUANGYA to guangyaLoggedIn,
+                        CloudProvider.PAN115 to pan115LoggedIn,
                     ).forEach { (provider, loggedIn) ->
                         val selected = targetProvider == provider
                         val canSwitch = !busy && !resolvingMagnet

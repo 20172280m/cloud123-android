@@ -64,11 +64,23 @@ object PlaybackCache {
         }
         return current
     }
-    fun upstream(): OkHttpDataSource.Factory = OkHttpDataSource.Factory(AppGraph.http)
-        .setDefaultRequestProperties(DeviceIdentity.headers().toMutableMap().apply {
-            put("Referer", "https://www.123pan.com/")
-            put("Accept", "*/*")
-        })
+    fun upstream(): OkHttpDataSource.Factory {
+        val headers = when (AppGraph.provider.current) {
+            com.cloud123.app.core.CloudProvider.PAN115 ->
+                AppGraph.pan115Http.downloadHeaders().toMutableMap().apply { put("Accept", "*/*") }
+            com.cloud123.app.core.CloudProvider.GUANGYA ->
+                DeviceIdentity.headers().toMutableMap().apply {
+                    put("Referer", com.cloud123.app.core.GuangyaConfig.SHARE_REFERER)
+                    put("Accept", "*/*")
+                }
+            com.cloud123.app.core.CloudProvider.CLOUD123 ->
+                DeviceIdentity.headers().toMutableMap().apply {
+                    put("Referer", "https://www.123pan.com/")
+                    put("Accept", "*/*")
+                }
+        }
+        return OkHttpDataSource.Factory(AppGraph.http).setDefaultRequestProperties(headers)
+    }
 
     private fun cacheFactory(
         context: Context,

@@ -320,8 +320,10 @@ internal fun MineContent(
 ) {
     val profile = state.profile
     val panel = Modifier.fillMaxWidth().padding(horizontal = Space.md)
-    val isGuangya = profile?.provider == com.cloud123.app.core.CloudProvider.GUANGYA ||
-        com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.GUANGYA
+    val currentProvider = profile?.provider ?: com.cloud123.app.AppGraph.provider.current
+    val isCloud123 = currentProvider == com.cloud123.app.core.CloudProvider.CLOUD123
+    val isGuangya = currentProvider == com.cloud123.app.core.CloudProvider.GUANGYA
+    val isPan115 = currentProvider == com.cloud123.app.core.CloudProvider.PAN115
 
     Box(modifier.fillMaxSize()) {
         PageScaffold(
@@ -426,7 +428,11 @@ internal fun MineContent(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = profile?.nickname?.takeIf { it.isNotBlank() }
-                                    ?: if (isGuangya) "光鸭账号" else "123 账号",
+                                    ?: when {
+                                        isGuangya -> "光鸭账号"
+                                        isPan115 -> "115 账号"
+                                        else -> "123 账号"
+                                    },
                                 fontSize = FontSize.headline,
                                 fontWeight = FontWeight.Bold,
                                 color = MiuixTheme.colorScheme.onSurface,
@@ -518,7 +524,7 @@ internal fun MineContent(
 
             PreferenceGroup("媒体与播放") {
                 PreferenceEntry(MiuixIcons.Symbol.Music2, "音乐库", onClick = onOpenMusic)
-                if (!isGuangya) {
+                if (isCloud123) {
                     PreferenceEntry(MiuixIcons.Symbol.CinematicEffect, "臻影站点", onClick = onOpenZy)
                     PreferenceEntry(MiuixIcons.Symbol.MoreConnections, "社区搜索", onClick = onOpenCommunity)
                 }
@@ -533,7 +539,7 @@ internal fun MineContent(
                 PreferenceEntry(MiuixIcons.Symbol.Folder, "整理还原", onClick = onOpenOrganizeRestore)
                 PreferenceEntry(MiuixIcons.Symbol.Backup, "备份与还原", onClick = onOpenBackup)
             }
-            if (!isGuangya) {
+            if (isCloud123) {
                 PreferenceGroup("设备与连接") {
                     PreferenceEntry(MiuixIcons.Symbol.Computer, "设备管理", onClick = onOpenDevices)
                     PreferenceEntry(MiuixIcons.Symbol.MoreConnections, "第三方挂载", onClick = onOpenMount)

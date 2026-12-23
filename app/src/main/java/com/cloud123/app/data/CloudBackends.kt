@@ -105,8 +105,13 @@ class RoutingFileBackend(
     private val providerStore: CloudProviderStore,
     private val cloud123: CloudFileBackend,
     private val guangya: CloudFileBackend,
+    private val pan115: CloudFileBackend,
 ) : CloudFileBackend {
-    private fun active() = if (providerStore.current == CloudProvider.GUANGYA) guangya else cloud123
+    private fun active() = when (providerStore.current) {
+        CloudProvider.CLOUD123 -> cloud123
+        CloudProvider.GUANGYA -> guangya
+        CloudProvider.PAN115 -> pan115
+    }
     override suspend fun livePhotoLink(fileId: String) = active().livePhotoLink(fileId)
     override suspend fun list(parentId: String, page: Int, sortKey: SortKey, ascending: Boolean, filter: FileTypeFilter?, keyword: String) =
         active().list(parentId, page, sortKey, ascending, filter, keyword)
@@ -134,8 +139,13 @@ class RoutingUserBackend(
     private val providerStore: CloudProviderStore,
     private val cloud123: CloudUserBackend,
     private val guangya: CloudUserBackend,
+    private val pan115: CloudUserBackend,
 ) : CloudUserBackend {
-    private fun active() = if (providerStore.current == CloudProvider.GUANGYA) guangya else cloud123
+    private fun active() = when (providerStore.current) {
+        CloudProvider.CLOUD123 -> cloud123
+        CloudProvider.GUANGYA -> guangya
+        CloudProvider.PAN115 -> pan115
+    }
     override suspend fun logout() = active().logout()
     override suspend fun profile() = active().profile()
     override suspend fun modifyNickname(nickname: String) = active().modifyNickname(nickname)
@@ -155,8 +165,13 @@ class RoutingShareBackend(
     private val providerStore: CloudProviderStore,
     private val cloud123: CloudShareBackend,
     private val guangya: CloudShareBackend,
+    private val pan115: CloudShareBackend,
 ) : CloudShareBackend {
-    private fun active() = if (providerStore.current == CloudProvider.GUANGYA) guangya else cloud123
+    private fun active() = when (providerStore.current) {
+        CloudProvider.CLOUD123 -> cloud123
+        CloudProvider.GUANGYA -> guangya
+        CloudProvider.PAN115 -> pan115
+    }
     override suspend fun list(cursor: String, keyword: String, limit: Int) = active().list(cursor, keyword, limit)
     override suspend fun enrichStats(record: ShareRecord) = active().enrichStats(record)
     override suspend fun cancel(shareId: String) = active().cancel(shareId)
@@ -173,8 +188,13 @@ class RoutingSharedLinkBackend(
     private val providerStore: CloudProviderStore,
     private val cloud123: CloudSharedLinkBackend,
     private val guangya: CloudSharedLinkBackend,
+    private val pan115: CloudSharedLinkBackend,
 ) : CloudSharedLinkBackend {
-    private fun active() = if (providerStore.current == CloudProvider.GUANGYA) guangya else cloud123
+    private fun active() = when (providerStore.current) {
+        CloudProvider.CLOUD123 -> cloud123
+        CloudProvider.GUANGYA -> guangya
+        CloudProvider.PAN115 -> pan115
+    }
     override fun isSavePending(shareKey: String, account: String) = active().isSavePending(shareKey, account)
     override fun clearSavePending(shareKey: String, account: String) = active().clearSavePending(shareKey, account)
     override suspend fun info(ref: SharedLinkRef) = active().info(ref)
@@ -193,8 +213,13 @@ class RoutingOfflineBackend(
     private val providerStore: CloudProviderStore,
     private val cloud123: CloudOfflineBackend,
     private val guangya: CloudOfflineBackend,
+    private val pan115: CloudOfflineBackend,
 ) : CloudOfflineBackend {
-    private fun active() = if (providerStore.current == CloudProvider.GUANGYA) guangya else cloud123
+    private fun active() = when (providerStore.current) {
+        CloudProvider.CLOUD123 -> cloud123
+        CloudProvider.GUANGYA -> guangya
+        CloudProvider.PAN115 -> pan115
+    }
     override suspend fun listAll() = active().listAll()
     override suspend fun resolve(url: String) = active().resolve(url)
     override suspend fun resolveTorrent(fileName: String, bytes: ByteArray) = active().resolveTorrent(fileName, bytes)

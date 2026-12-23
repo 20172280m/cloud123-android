@@ -12,7 +12,8 @@ enum class CloudProvider(
     val shortLabel: String,
 ) {
     CLOUD123("cloud123", "123云盘", "123"),
-    GUANGYA("guangya", "光鸭云盘", "光鸭");
+    GUANGYA("guangya", "光鸭云盘", "光鸭"),
+    PAN115("pan115", "115网盘", "115");
 
     companion object {
         fun fromId(raw: String?): CloudProvider =
@@ -20,13 +21,13 @@ enum class CloudProvider(
     }
 }
 
-/** 校验云端文件/目录 ID：123 云盘为正整数（root="0"），光鸭云盘为非空安全字符串（root="0" 对应接口 ""）。 */
+/** 校验云端文件/目录 ID：123 云盘与 115 网盘为正整数（root="0"），光鸭云盘为非空安全字符串（root="0" 对应接口 ""）。 */
 internal fun validCloudFileId(
     id: String,
     provider: CloudProvider = CloudProvider.CLOUD123,
     rootAllowed: Boolean = false,
 ): Boolean = when (provider) {
-    CloudProvider.CLOUD123 ->
+    CloudProvider.CLOUD123, CloudProvider.PAN115 ->
         id.toLongOrNull()?.let { (it > 0L || (rootAllowed && it == 0L)) && id == it.toString() } == true
     CloudProvider.GUANGYA ->
         (rootAllowed && id == "0") ||

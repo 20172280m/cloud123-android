@@ -1,0 +1,115 @@
+package com.cloud123.app.core
+
+/** 115 网盘网页/浏览器端接口配置与凭据模型（遵循 115driver / 115drive-webdav 口径）。 */
+object Pan115Config {
+    const val USER_AGENT = "Mozilla/5.0 115Browser/23.9.3.2"
+    const val REFERER = "https://115.com/"
+    const val ORIGIN = "https://115.com"
+
+    // 扫码登录与会话校验
+    const val API_QRCODE_TOKEN = "https://qrcodeapi.115.com/api/1.0/web/1.0/token"
+    const val API_QRCODE_STATUS = "https://qrcodeapi.115.com/get/status/"
+    const val API_QRCODE_LOGIN_FMT = "https://passportapi.115.com/app/1.0/%s/1.0/login/qrcode"
+    const val API_STATUS_CHECK = "https://my.115.com/?ct=guide&ac=status"
+    const val API_USER_NAV = "https://my.115.com/?ct=ajax&ac=nav"
+    const val API_SPACE_INFO = "https://webapi.115.com/files/index_info"
+
+    // 文件与目录
+    const val API_FILES = "https://webapi.115.com/files"
+    const val API_FILES_SEARCH = "https://webapi.115.com/files/search"
+    const val API_FILE_INFO = "https://webapi.115.com/files/get_info"
+    const val API_DIR_ADD = "https://webapi.115.com/files/add"
+    const val API_FILE_MOVE = "https://webapi.115.com/files/move"
+    const val API_FILE_COPY = "https://webapi.115.com/files/copy"
+    const val API_FILE_RENAME = "https://webapi.115.com/files/batch_rename"
+    const val API_FILE_DELETE = "https://webapi.115.com/rb/delete"
+    const val API_CATEGORY_GET = "https://webapi.115.com/category/get"
+
+    // 回收站
+    const val API_RECYCLE_LIST = "https://webapi.115.com/rb"
+    const val API_RECYCLE_REVERT = "https://webapi.115.com/rb/revert"
+    const val API_RECYCLE_CLEAN = "https://webapi.115.com/rb/clean"
+
+    // 直链下载/播放
+    const val API_CHROME_DOWNURL = "https://proapi.115.com/app/chrome/downurl"
+
+    // 离线下载
+    const val API_OFFLINE_LIST = "https://lixian.115.com/lixian/?ct=lixian&ac=task_lists"
+    const val API_OFFLINE_ADD_URLS = "https://lixian.115.com/lixianssp/?ac=add_task_urls"
+    const val API_OFFLINE_DEL = "https://lixian.115.com/lixian/?ct=lixian&ac=task_del"
+    const val API_OFFLINE_CLEAR = "https://lixian.115.com/lixian/?ct=lixian&ac=task_clear"
+    const val API_OFFLINE_SPACE = "https://115.com/?ct=offline&ac=space"
+    const val API_OFFLINE_ADD_WEB = "https://115.com/web/lixian/?ct=lixian&ac=add_task_url"
+
+    // 分享与转存
+    const val API_SHARE_LIST = "https://webapi.115.com/share/slist"
+    const val API_SHARE_SEND = "https://webapi.115.com/share/send"
+    const val API_SHARE_UPDATE = "https://webapi.115.com/share/updateshare"
+    const val API_SHARE_SNAP = "https://115cdn.com/webapi/share/snap"
+    const val API_SHARE_RECEIVE = "https://webapi.115.com/share/receive"
+
+    const val OFFLINE_APP_VER = "27.0.0.7"
+    const val MIN_REQUEST_INTERVAL_MS = 120L
+
+    fun shareReferer(shareCode: String, receiveCode: String): String =
+        "https://115cdn.com/s/$shareCode?password=$receiveCode&"
+}
+
+/** 扫码登录对应的客户端类型（避免误踢常用设备）。 */
+enum class Pan115QrApp(val key: String, val label: String) {
+    WEB("web", "网页端"),
+    TV("tv", "TV端"),
+    WECHAT_MINI("wechatmini", "小程序");
+
+    companion object {
+        fun fromKey(raw: String?): Pan115QrApp =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: WEB
+    }
+}
+
+/** 115 Cookie 核心凭据：UID、CID、SEID 必填，KID 可选（兼容旧 Cookie）。 */
+data class Pan115Credential(
+    val uid: String = "",
+    val cid: String = "",
+    val seid: String = "",
+    val kid: String = "",
+) {
+    val isValid: Boolean get() = uid.isNotBlank() && cid.isNotBlank() && seid.isNotBlank()
+
+    /** 从 UID 中提取纯数字用户 ID（形如 `123456_A1_1700000000`）。 */
+    val numericUserId: String get() = uid.substringBefore('_').filter(Char::isDigit)
+
+    fun toCookieHeader(): String = buildList {
+        if (uid.isNotBlank()) add("UID=$uid")
+        if (cid.isNotBlank()) add("CID=$cid")
+        if (seid.isNotBlank()) add("SEID=$seid")
+        if (kid.isNotBlank()) add("KID=$kid")
+    }.joinToString("; ")
+
+    companion object {
+        /** 宽容解析完整浏览器 Cookie 串、分号/换行分隔片段或去前缀字符串。 */
+        fun fromCookieString(raw: String): Pan115Credential? {
+            val cleaned = raw.trim()
+                .removePrefix("Cookie:")
+                .removePrefix("cookie:")
+                .trim()
+            if (cleaned.isEmpty()) return null
+            val map = mutableMapOf<String, String>()
+            cleaned.split(';', '\n', '\r').forEach { segment ->
+                val part = segment.trim()
+                if (part.isEmpty()) return@forEach
+                val eq = part.indexOf('=')
+                if (eq <= 0 || eq >= part.lastIndex) return@forEach
+                val key = part.substring(0, eq).trim().uppercase()
+                val value = part.substring(eq + 1).trim()
+                if (value.isNotEmpty()) map[key] = value
+            }
+            val uid = map["UID"].orEmpty()
+            val cid = map["CID"].orEmpty()
+            val seid = map["SEID"].orEmpty()
+            val kid = map["KID"].orEmpty()
+            if (uid.isBlank() || cid.isBlank() || seid.isBlank()) return null
+            return Pan115Credential(uid = uid, cid = cid, seid = seid, kid = kid)
+        }
+    }
+}

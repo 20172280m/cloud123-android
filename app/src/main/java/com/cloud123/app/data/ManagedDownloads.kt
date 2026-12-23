@@ -294,13 +294,21 @@ internal class ManagedDownloads(context: Context) {
         // 仅有可靠源MD5时允许跨连接续传，否则重下而不拼接未知版本。
         val canResume=!source.liveVideo && source.total==source.file.size && Regex("[0-9a-fA-F]{32}").matches(source.file.etag)
         val offset=if(canResume)file.length().takeIf {it in 1 until source.total} ?: 0 else 0
-        val referer = if (com.cloud123.app.core.AccountStorage.provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
-            com.cloud123.app.core.GuangyaConfig.SHARE_REFERER
-        } else {
-            "https://www.123pan.com/"
+        val request = Request.Builder().url(url).header("Accept-Encoding", "identity").apply {
+            when (com.cloud123.app.core.AccountStorage.provider) {
+                com.cloud123.app.core.CloudProvider.PAN115 -> {
+                    com.cloud123.app.AppGraph.pan115Http.downloadHeaders().forEach { (k, v) -> header(k, v) }
+                }
+                com.cloud123.app.core.CloudProvider.GUANGYA -> {
+                    header("Referer", com.cloud123.app.core.GuangyaConfig.SHARE_REFERER)
+                    header("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
+                }
+                com.cloud123.app.core.CloudProvider.CLOUD123 -> {
+                    header("Referer", "https://www.123pan.com/")
+                    header("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
+                }
+            }
         }
-        val request=Request.Builder().url(url).header("Referer", referer)
-            .header("User-Agent",DeviceIdentity.headers()["user-agent"].orEmpty()).header("Accept-Encoding","identity")
         if(offset>0)request.header("Range","bytes=$offset-")
         val call=client.newCall(request.build());calls[id]=call
         coroutineScope {
