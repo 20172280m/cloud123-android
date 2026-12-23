@@ -96,6 +96,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -2191,6 +2192,9 @@ internal fun BoxScope.FilesContent(
     onToggleSelection: (PanFile) -> Unit,
     onEnterSelection: (PanFile) -> Unit,
 ) {
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var filterMenuOpen by remember { mutableStateOf(false) }
+
     PageScaffold(
         title = "文件",
         onBack = onClose,
@@ -2200,25 +2204,77 @@ internal fun BoxScope.FilesContent(
         actions = {
             if (!contentState.selectionMode) {
                 com.cloud123.app.ui.components.TopBarProviderSwitcher()
-                Spacer(Modifier.width(Space.xs))
-                PageIconButton(onClick = onOpenSearch) {
-                    Icon(MiuixSymbols.search, "搜索文件", Modifier.size(22.dp))
+                Spacer(Modifier.width(2.dp))
+                PageIconButton(
+                    onClick = onOpenSearch,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(MiuixSymbols.search, "搜索文件", Modifier.size(21.dp))
                 }
-                PageIconButton(onClick = onToggleDisplayMode) {
+                Box {
+                    PageIconButton(
+                        onClick = { sortMenuOpen = true },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            MiuixSymbols.sort1,
+                            "排序方式：${contentState.sortKey.label}${if (contentState.ascending) "升序" else "降序"}",
+                            Modifier.size(21.dp),
+                        )
+                    }
+                    if (sortMenuOpen) {
+                        OverlayListPopup(
+                            show = true,
+                            onDismissRequest = { sortMenuOpen = false },
+                            popupModifier = Modifier.width(240.dp),
+                        ) {
+                            ListPopupColumn {
+                                SortMenuPanel(
+                                    sortKey = contentState.sortKey,
+                                    ascending = contentState.ascending,
+                                    onPick = { key, asc ->
+                                        sortMenuOpen = false
+                                        onSetSort(key, asc)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                Box {
+                    PageIconButton(
+                        onClick = { filterMenuOpen = true },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            MiuixSymbols.filter,
+                            "筛选类型",
+                            Modifier.size(20.dp),
+                            tint = if (contentState.filter != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (filterMenuOpen) {
+                        OverlayListPopup(show = true, onDismissRequest = { filterMenuOpen = false }) {
+                            ListPopupColumn {
+                                FilterMenuPanel(contentState.filter) { type ->
+                                    filterMenuOpen = false
+                                    onSetFilter(type.takeUnless { it == contentState.filter })
+                                }
+                            }
+                        }
+                    }
+                }
+                PageIconButton(
+                    onClick = onToggleDisplayMode,
+                    modifier = Modifier.size(38.dp),
+                ) {
                     Icon(
                         if (contentState.displayMode == FileDisplayMode.LIST) MiuixSymbols.gridView else MiuixSymbols.listView,
                         if (contentState.displayMode == FileDisplayMode.LIST) "切换为平铺视图" else "切换为列表视图",
-                        Modifier.size(22.dp),
+                        Modifier.size(21.dp),
                     )
                 }
-                PageIconButton(onClick = onCreate) {
-                    Icon(
-                        MiuixSymbols.add,
-                        "新建",
-                        Modifier.size(23.dp),
-                        tint = MiuixTheme.colorScheme.primary,
-                    )
-                }
+                Spacer(Modifier.width(4.dp))
             }
         },
     ) {
@@ -2230,20 +2286,35 @@ internal fun BoxScope.FilesContent(
                 onToggleAll = onToggleSelectAll,
             )
         } else {
-            FileToolbar(
-                sortKey = contentState.sortKey,
-                ascending = contentState.ascending,
-                filter = contentState.filter,
-                onSort = onSetSort,
-                onFilter = onSetFilter,
-            )
+            val activeFilter = contentState.filter
+            if (activeFilter != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = Space.md, end = Space.md, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Radius.pill))
+                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .clickable(role = Role.Button) { onSetFilter(null) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text("类型 · ${activeFilter.label}", color = MiuixTheme.colorScheme.primary, fontSize = FontSize.caption)
+                        Icon(MiuixSymbols.close1, "清除类型筛选", Modifier.size(14.dp), tint = MiuixTheme.colorScheme.primary)
+                    }
+                }
+            }
         }
 
         if (contentState.crumbs.size > 1 && !contentState.selectionMode) {
             BreadcrumbBar(
                 items = contentState.crumbs.map { BreadcrumbItem(path = it.id, text = it.name) },
                 onItemClick = onJumpTo,
-                modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = Space.xxs),
+                modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = 2.dp),
             )
         }
 
@@ -2272,7 +2343,7 @@ internal fun BoxScope.FilesContent(
                         state = pageListState,
                         modifier = Modifier.fillMaxSize()
                             .then(listGesturesForFolder(pageFolderId, pageListState)),
-                        contentPadding = PaddingValues(bottom = bottomClearance + (if (page.selectionMode) 72.dp else Space.xl)),
+                        contentPadding = PaddingValues(bottom = bottomClearance + 84.dp),
                     ) {
                         if (page.crumbs.size == 1 && showSafeBoxEntry && !page.selectionMode) {
                             item(key = "safe_box_entry", contentType = "safe_box_entry") {
@@ -2318,7 +2389,7 @@ internal fun BoxScope.FilesContent(
                             start = Space.md,
                             end = Space.md,
                             top = Space.xs,
-                            bottom = bottomClearance + (if (page.selectionMode) 72.dp else Space.xl),
+                            bottom = bottomClearance + 84.dp,
                         ),
                         horizontalArrangement = Arrangement.spacedBy(Space.xs),
                         verticalArrangement = Arrangement.spacedBy(Space.sm),
@@ -2348,6 +2419,15 @@ internal fun BoxScope.FilesContent(
                 }
             }
         }
+    }
+
+    if (!contentState.selectionMode) {
+        FloatingAddButton(
+            onClick = onCreate,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = bottomClearance + 14.dp),
+        )
     }
 
     if (contentState.selectionMode) {
@@ -2387,5 +2467,35 @@ internal fun BoxScope.FilesContent(
                 Text("正在打开文件夹", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface)
             }
         }
+    }
+}
+
+/** 文件页右下角悬空新建按钮（蓝色圆形悬浮加号）。 */
+@Composable
+private fun FloatingAddButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val primary = MiuixTheme.colorScheme.primary
+    Box(
+        modifier = modifier
+            .size(54.dp)
+            .shadow(
+                elevation = 8.dp,
+                shape = CircleShape,
+                ambientColor = primary.copy(alpha = 0.35f),
+                spotColor = primary.copy(alpha = 0.35f),
+            )
+            .clip(CircleShape)
+            .background(primary)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = MiuixSymbols.add,
+            contentDescription = "新建",
+            tint = MiuixTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(26.dp),
+        )
     }
 }
