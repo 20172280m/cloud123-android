@@ -1608,6 +1608,41 @@ internal fun FileDetailContent(
                         }
                     }
 
+                    // 文件查重卡：置顶放在文件信息上方，无需下滑即可一键查重。
+                    if (onDuplicateCheck != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = Space.xs)
+                                .clip(RoundedCornerShape(Radius.lg))
+                                .background(MiuixTheme.colorScheme.surface)
+                                .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Radius.lg))
+                                .clickable(onClick = onDuplicateCheck)
+                                .padding(horizontal = Space.md, vertical = Space.xs),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("文件查重", fontSize = FontSize.headline, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
+                                    Text(
+                                        if (file.isFolder) "扫描此文件夹内的重复文件与空目录" else "检测同目录与全盘是否存在重复副本",
+                                        fontSize = FontSize.caption,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(Space.xs))
+                                TextButton(
+                                    text = "查重",
+                                    onClick = onDuplicateCheck,
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    minWidth = 0.dp,
+                                    minHeight = 32.dp,
+                                )
+                            }
+                        }
+                    }
+
                     Text(
                         "文件信息",
                         fontSize = FontSize.caption,
@@ -1684,41 +1719,6 @@ internal fun FileDetailContent(
                     }
 
                     mediaMeta?.takeIf { it.kind != MediaMeta.Kind.IMAGE }?.let { TrackListCard(it) }
-
-                    // 文件查重卡
-                    if (onDuplicateCheck != null) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = Space.sm)
-                                .clip(RoundedCornerShape(Radius.lg))
-                                .background(MiuixTheme.colorScheme.surface)
-                                .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Radius.lg))
-                                .clickable(onClick = onDuplicateCheck)
-                                .padding(horizontal = Space.md, vertical = Space.xs),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("文件查重", fontSize = FontSize.headline, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
-                                    Text(
-                                        if (file.isFolder) "扫描此文件夹内的重复文件与空目录" else "检测同目录与全盘是否存在重复副本",
-                                        fontSize = FontSize.caption,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    )
-                                }
-                                Spacer(Modifier.width(Space.xs))
-                                TextButton(
-                                    text = "查重",
-                                    onClick = onDuplicateCheck,
-                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    minWidth = 0.dp,
-                                    minHeight = 32.dp,
-                                )
-                            }
-                        }
-                    }
 
                     // 标签卡
                     DetailSimpleCard(
