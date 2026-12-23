@@ -611,16 +611,101 @@ private fun DetailInfoLine(
     chevron: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
-    BasicComponent(
-        title = label,
-        summary = value,
-        summaryColor = BasicComponentDefaults.summaryColor(
-            if (highlight) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        ),
-        onClick = onClick,
-        endActions = { if (chevron) Icon(MiuixSymbols.chevronForward, null) },
-        insideMargin = PaddingValues(vertical = 8.dp),
-    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.sm),
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.width(60.dp),
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            fontSize = 13.sp,
+            lineHeight = 17.sp,
+            fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal,
+            color = if (highlight) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (chevron) {
+            Icon(
+                MiuixSymbols.chevronForward,
+                contentDescription = null,
+                tint = if (highlight) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/** 两列横排信息单元：在一行内并排显示两组「标签 + 值」，大幅减少纵向滑动。 */
+@Composable
+private fun DetailInfoPairRow(
+    leftLabel: String,
+    leftValue: String,
+    rightLabel: String,
+    rightValue: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = Space.xs),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = leftLabel,
+                fontSize = 11.5.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+            )
+            Text(
+                text = leftValue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            Modifier
+                .width(Control.hairline)
+                .height(26.dp)
+                .background(MiuixTheme.colorScheme.dividerLine),
+        )
+        Column(
+            modifier = Modifier.weight(1f).padding(start = Space.sm),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = rightLabel,
+                fontSize = 11.5.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+            )
+            Text(
+                text = rightValue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 @Composable
@@ -629,35 +714,36 @@ private fun DetailInfoDivider() {
 }
 
 @Composable
-private fun DetailSimpleCard(
+private fun DetailCompactActionCard(
     title: String,
     actionIcon: ImageVector,
     onAction: () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = Space.sm)
+        modifier = modifier
             .clip(RoundedCornerShape(Radius.lg))
             .background(MiuixTheme.colorScheme.surface)
             .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Radius.lg))
-            .padding(horizontal = Space.md, vertical = Space.xs),
+            .clickable(onClick = onAction)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, fontSize = FontSize.headline, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(actionIcon, null, modifier = Modifier.size(15.dp), tint = MiuixTheme.colorScheme.primary)
+            Spacer(Modifier.width(5.dp))
+            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
             Spacer(Modifier.weight(1f))
-            Button(
-                onClick = onAction,
-                colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.surface),
-                insideMargin = PaddingValues(horizontal = Space.sm, vertical = 6.dp),
-                minWidth = 0.dp,
-                minHeight = 32.dp,
-            ) {
-                Icon(actionIcon, null, modifier = Modifier.size(16.dp), tint = MiuixTheme.colorScheme.onSurface)
-                Spacer(Modifier.width(4.dp))
-                Text("编辑", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface)
-            }
+            Icon(
+                MiuixSymbols.chevronForward,
+                null,
+                modifier = Modifier.size(14.dp),
+                tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
         }
         content()
     }
@@ -1550,61 +1636,57 @@ internal fun FileDetailContent(
         PageScaffold(
             title = "详细信息",
             onBack = onDismiss,
+            compact = true,
             modifier = Modifier.navigationBarsPadding(),
             actions = {
                 if (onRename != null) {
                     TextButton(
                         text = "重命名",
                         onClick = onRename,
-                        modifier = Modifier.height(Control.topControlSize),
-                        insideMargin = PaddingValues(horizontal = Space.md),
+                        modifier = Modifier.height(34.dp),
+                        insideMargin = PaddingValues(horizontal = 12.dp),
                         minWidth = 0.dp,
-                        minHeight = 32.dp,
+                        minHeight = 30.dp,
                     )
+                    Spacer(Modifier.width(Space.xs))
                 }
             },
         ) {
-            // 页头：返回圆钮 + 大标题 + 重命名胶囊。
-            Column(Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface)) {
-
-                Box(Modifier.fillMaxWidth().height(Control.hairline).background(MiuixTheme.colorScheme.dividerLine))
-            }
-
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(start = Space.md, end = Space.md, top = Space.xs, bottom = 190.dp),
+                        .padding(start = Space.md, end = Space.md, top = 4.dp, bottom = 160.dp),
                 ) {
-                    // 资料卡：大图标 + 名称 + 类型 · 大小。
+                    // 资料卡：紧凑图标 + 名称 + 类型 · 大小。
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(Radius.lg))
                             .background(MiuixTheme.colorScheme.surface)
                             .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Radius.lg))
-                            .padding(Space.md),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        FileTypeIcon(file = file, size = 80.dp)
+                        FileTypeIcon(file = file, size = 54.dp)
                         Spacer(Modifier.width(Space.sm))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 file.name,
-                                fontSize = 22.sp,
-                                lineHeight = 28.sp,
+                                fontSize = 17.sp,
+                                lineHeight = 22.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MiuixTheme.colorScheme.onSurface,
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(Space.xxs))
+                            Spacer(Modifier.height(2.dp))
                             Text(
                                 if (sizeText == "—") detailType else "$detailType · $sizeText",
-                                fontSize = FontSize.sub,
+                                fontSize = 12.5.sp,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -1612,45 +1694,45 @@ internal fun FileDetailContent(
 
                     // 文件查重卡：置顶放在文件信息上方，无需下滑即可一键查重。
                     if (onDuplicateCheck != null) {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = Space.xs)
+                                .padding(top = 8.dp)
                                 .clip(RoundedCornerShape(Radius.lg))
                                 .background(MiuixTheme.colorScheme.surface)
                                 .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Radius.lg))
                                 .clickable(onClick = onDuplicateCheck)
-                                .padding(horizontal = Space.md, vertical = Space.xs),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("文件查重", fontSize = FontSize.headline, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
-                                    Text(
-                                        if (file.isFolder) "扫描此文件夹内的重复文件与空目录" else "检测同目录与全盘是否存在重复副本",
-                                        fontSize = FontSize.caption,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    )
-                                }
-                                Spacer(Modifier.width(Space.xs))
-                                TextButton(
-                                    text = "查重",
-                                    onClick = onDuplicateCheck,
-                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                    minWidth = 0.dp,
-                                    minHeight = 32.dp,
+                            Column(Modifier.weight(1f)) {
+                                Text("文件查重", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
+                                Text(
+                                    if (file.isFolder) "扫描此文件夹内的重复文件与空目录" else "检测同目录与全盘是否存在重复副本",
+                                    fontSize = 11.5.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            Spacer(Modifier.width(Space.xs))
+                            TextButton(
+                                text = "查重",
+                                onClick = onDuplicateCheck,
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                insideMargin = PaddingValues(horizontal = 14.dp, vertical = 5.dp),
+                                minWidth = 0.dp,
+                                minHeight = 30.dp,
+                            )
                         }
                     }
 
                     Text(
                         "文件信息",
-                        fontSize = FontSize.caption,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.padding(start = Space.xxs, top = Space.xs, bottom = Space.xxs),
+                        modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 4.dp),
                     )
 
                     Column(
@@ -1659,11 +1741,14 @@ internal fun FileDetailContent(
                             .clip(RoundedCornerShape(Radius.lg))
                             .background(MiuixTheme.colorScheme.surface)
                             .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Radius.lg))
-                            .padding(horizontal = Space.md),
+                            .padding(horizontal = 12.dp),
                     ) {
-                        DetailInfoLine("类型", detailType)
-                        DetailInfoDivider()
-                        DetailInfoLine("大小", sizeText)
+                        DetailInfoPairRow(
+                            leftLabel = "类型",
+                            leftValue = detailType,
+                            rightLabel = "大小",
+                            rightValue = sizeText,
+                        )
                         DetailInfoDivider()
                         if (file.isFolder) {
                             val fileCount = file.folderFileCount
@@ -1680,38 +1765,51 @@ internal fun FileDetailContent(
                             )
                             DetailInfoDivider()
                         }
-                        DetailInfoLine(
-                            "创建时间",
-                            detailDateTime(file.createdAt),
+                        DetailInfoPairRow(
+                            leftLabel = "创建时间",
+                            leftValue = detailDateTime(file.createdAt),
+                            rightLabel = "修改时间",
+                            rightValue = detailDateTime(file.modifiedAt),
                         )
                         DetailInfoDivider()
                         DetailInfoLine(
-                            "修改时间",
-                            detailDateTime(file.modifiedAt),
+                            label = "位置",
+                            value = location,
+                            highlight = onOpenLocation != null,
+                            chevron = onOpenLocation != null,
+                            onClick = onOpenLocation,
                         )
                         DetailInfoDivider()
-                        DetailInfoLine("位置", location, highlight = onOpenLocation != null, chevron = onOpenLocation != null, onClick = onOpenLocation)
-                        DetailInfoDivider()
-                        DetailInfoLine("文件ID", file.id)
-                        DetailInfoDivider()
-                        DetailInfoLine("收藏", if (favorite) "已收藏" else "未收藏")
-                        DetailInfoDivider()
-                        DetailInfoLine(
-                            "直链",
-                            when (directState) {
+                        DetailInfoPairRow(
+                            leftLabel = "收藏",
+                            leftValue = if (favorite) "已收藏" else "未收藏",
+                            rightLabel = "直链",
+                            rightValue = when (directState) {
                                 1 -> "已开启"
                                 3 -> "已失效"
                                 else -> "未开启"
                             },
                         )
+                        DetailInfoDivider()
+                        DetailInfoLine("文件ID", file.id)
                         if (metaLoading) {
                             DetailInfoDivider()
                             DetailInfoLine("媒体信息", "读取中…")
                         }
                         mediaMeta?.let { meta ->
-                            metaRows(meta, file.size).forEach { (label, value) ->
+                            val rows = metaRows(meta, file.size)
+                            rows.chunked(2).forEach { pair ->
                                 DetailInfoDivider()
-                                DetailInfoLine(label, value)
+                                if (pair.size == 2) {
+                                    DetailInfoPairRow(
+                                        leftLabel = pair[0].first,
+                                        leftValue = pair[0].second,
+                                        rightLabel = pair[1].first,
+                                        rightValue = pair[1].second,
+                                    )
+                                } else {
+                                    DetailInfoLine(pair[0].first, pair[0].second)
+                                }
                             }
                         }
                         if (metaError.isNotEmpty()) {
@@ -1720,66 +1818,83 @@ internal fun FileDetailContent(
                         }
                     }
 
-                    mediaMeta?.takeIf { it.kind != MediaMeta.Kind.IMAGE }?.let { TrackListCard(it) }
-
-                    // 标签卡
-                    DetailSimpleCard(
-                        title = "标签",
-                        actionIcon = MiuixSymbols.bookmark,
-                        onAction = { onTags() },
+                    // 标签与备注并排双卡：一屏直接可见，点击编辑。
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
                     ) {
-                        if (tags.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = Space.xs),
-                                horizontalArrangement = Arrangement.spacedBy(Space.xxs),
-                            ) {
-                                tags.take(3).forEach { tag ->
-                                    val color = runCatching { Color(android.graphics.Color.parseColor(tag.color)) }
-                                        .getOrDefault(MiuixTheme.colorScheme.primary)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(Radius.pill))
-                                            .background(color.copy(alpha = 0.12f))
-                                            .padding(horizontal = Space.sm, vertical = 4.dp),
-                                    ) {
-                                        Text(tag.name, fontSize = FontSize.caption, color = color, maxLines = 1)
+                        DetailCompactActionCard(
+                            title = "标签",
+                            actionIcon = MiuixSymbols.bookmark,
+                            onAction = onTags,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (tags.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    tags.take(2).forEach { tag ->
+                                        val color = runCatching { Color(android.graphics.Color.parseColor(tag.color)) }
+                                            .getOrDefault(MiuixTheme.colorScheme.primary)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(Radius.pill))
+                                                .background(color.copy(alpha = 0.12f))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(tag.name, fontSize = 11.sp, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    if (tags.size > 2) {
+                                        Text("+${tags.size - 2}", fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                     }
                                 }
-                                if (tags.size > 3) {
-                                    Text("+${tags.size - 3}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                                }
+                            } else {
+                                Text(
+                                    "点击添加标签",
+                                    fontSize = 11.5.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                )
                             }
+                        }
+
+                        DetailCompactActionCard(
+                            title = "备注",
+                            actionIcon = MiuixSymbols.notes,
+                            onAction = onNote,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = note.trim().ifEmpty { "点击添加备注" },
+                                fontSize = 11.5.sp,
+                                color = if (note.isNotBlank()) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
 
                     favoriteCard()
 
-                    // 备注卡
-                    DetailSimpleCard(
-                        title = "备注",
-                        actionIcon = MiuixSymbols.notes,
-                        onAction = { onNote() },
-                    ) {
-                        if (note.isNotEmpty()) {
-                            NoteMarkdownContent(
-                                note,
-                                Modifier.padding(top = Space.xs),
-                            )
-                        }
-                    }
+                    mediaMeta?.takeIf { it.kind != MediaMeta.Kind.IMAGE }?.let { TrackListCard(it) }
                 }
 
                 // 先铺一层轻柔渐隐，避免滚动的文件信息透过底部操作区，增强文字可读性。
                 if (inline.isNotEmpty() || overflow.isNotEmpty() || onMore != null) {
                     Box(
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(236.dp).dockScrim(),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(172.dp).dockScrim(),
                     )
                     // 底部悬浮动作宫格：7 格 + 更多（玻璃胶囊，两行四列）。
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = Space.lg, vertical = Space.md),
+                            .padding(horizontal = Space.md, vertical = Space.xs),
                     ) {
                         Column(
                             modifier = Modifier
