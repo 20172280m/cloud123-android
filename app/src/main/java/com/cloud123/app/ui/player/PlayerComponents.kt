@@ -118,7 +118,7 @@ fun AudioArtwork(fileName: String) {
 private val HudPillFill = Color(0xA61C1D22)
 private val HudPillBorder = Color.White.copy(alpha = 0.14f)
 
-/** 顶部控制区：状态信息行 + 左侧（关闭 / 投屏 / 画面比例 / 旋转）+ 标题 + 右上功能栏（画中画 / 片头片尾 / 设置 / 播放信息）。 */
+/** 顶部控制区：控制栏置顶（关闭 / 投屏 / 画面比例 / 旋转 + 标题 + 画中画 / 片头片尾 / 设置 / 播放信息），其下右侧紧凑展示网速、时间与电量。 */
 @Composable
 fun PlayerTopBar(
     title: String,
@@ -144,49 +144,28 @@ fun PlayerTopBar(
 ) {
     val showSourceFallback = title.isBlank() && sourceLabel.isNotBlank()
     val effectiveTitle = if (title.isNotBlank()) title else if (showSourceFallback) sourceLabel else ""
+    val hasStatus = clockText.isNotEmpty() || bandwidth > 0 || batteryPercent >= 0
+    val statusStyle = androidx.compose.ui.text.TextStyle(
+        shadow = Shadow(
+            color = Color.Black.copy(alpha = 0.72f),
+            offset = Offset(0f, 1f),
+            blurRadius = 3f,
+        ),
+    )
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(MediaScrim.copy(alpha = 0.86f), Color.Transparent)))
+            .background(Brush.verticalGradient(listOf(MediaScrim.copy(alpha = 0.72f), Color.Transparent)))
             .statusBarsPadding()
-            .padding(horizontal = Space.md, vertical = Space.xs),
+            .padding(horizontal = Space.md, vertical = 4.dp),
     ) {
         val compact = maxWidth < 520.dp
-        val leftBtnSize = if (compact) 36.dp else 40.dp
-        val leftIconSize = if (compact) 18.dp else 20.dp
+        val leftBtnSize = if (compact) 32.dp else 34.dp
+        val actionIconBtnSize = if (compact) 28.dp else 30.dp
+        val leftIconSize = if (compact) 16.dp else 17.dp
         Column(Modifier.fillMaxWidth()) {
-            if (clockText.isNotEmpty() || bandwidth > 0 || batteryPercent >= 0) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.xs, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (clockText.isNotEmpty()) {
-                        Text(clockText, color = MediaText, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (bandwidth > 0) {
-                        Text(
-                            formatSpeed(bandwidth),
-                            color = MediaText,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(end = Space.xs),
-                        )
-                    }
-                    if (batteryPercent >= 0) {
-                        PlayerBatteryGlyph(percent = batteryPercent, charging = batteryCharging)
-                        Text(
-                            text = "$batteryPercent%",
-                            color = MediaText,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 5.dp),
-                        )
-                    }
-                }
-            }
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 HudCircleButton(
@@ -197,53 +176,53 @@ fun PlayerTopBar(
                     onClick = onClose,
                 )
                 if (showActions) {
-                    Spacer(Modifier.width(if (compact) 6.dp else 8.dp))
+                    Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
                     Row(
                         modifier = Modifier
                             .height(leftBtnSize)
                             .clip(CircleShape)
                             .background(HudPillFill)
                             .border(0.8.dp, HudPillBorder, CircleShape)
-                            .padding(horizontal = if (compact) 3.dp else 5.dp),
+                            .padding(horizontal = if (compact) 2.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 1.dp),
                     ) {
                         TopActionIcon(
                             icon = MiuixSymbols.castScreen,
                             label = if (castActive) "投屏中" else "投屏",
                             tint = if (castActive) Color(0xFF4C9BFF) else MediaText,
-                            size = if (compact) 32.dp else 36.dp,
+                            size = actionIconBtnSize,
                             iconSize = leftIconSize,
                             onClick = onCast,
                         )
                         TopActionIcon(
                             icon = MiuixSymbols.aspectRatioCircle,
                             label = "画面比例",
-                            size = if (compact) 32.dp else 36.dp,
+                            size = actionIconBtnSize,
                             iconSize = leftIconSize,
                             onClick = onScaleMenu,
                         )
                         TopActionIcon(
                             icon = MiuixSymbols.rotateScreen,
                             label = "旋转屏幕",
-                            size = if (compact) 32.dp else 36.dp,
+                            size = actionIconBtnSize,
                             iconSize = leftIconSize,
                             onClick = onRotate,
                         )
                     }
                 }
-                Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
+                Spacer(Modifier.width(if (compact) 6.dp else 10.dp))
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .then(if (onToggle != null) Modifier.clickable { onToggle() } else Modifier)
-                        .padding(end = if (compact) 4.dp else Space.sm),
+                        .padding(end = if (compact) 4.dp else Space.xs),
                 ) {
                     if (!compact && effectiveTitle.isNotBlank()) {
                         Text(
                             text = effectiveTitle,
                             color = MediaText,
-                            fontSize = 16.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -257,48 +236,105 @@ fun PlayerTopBar(
                             .clip(CircleShape)
                             .background(HudPillFill)
                             .border(0.8.dp, HudPillBorder, CircleShape)
-                            .padding(horizontal = if (compact) 3.dp else 5.dp),
+                            .padding(horizontal = if (compact) 2.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 1.dp),
                     ) {
                         TopActionIcon(
                             icon = MiuixSymbols.pictureInPicture,
                             label = "画中画",
-                            size = if (compact) 32.dp else 36.dp,
+                            size = actionIconBtnSize,
                             iconSize = leftIconSize,
                             onClick = onPip,
                         )
                         TopActionIcon(
                             icon = MiuixSymbols.skipBoltCircle,
                             label = "片头片尾",
-                            size = if (compact) 32.dp else 36.dp,
+                            size = actionIconBtnSize,
                             iconSize = leftIconSize,
                         ) { onOpenMenu(PlayerMenu.INTRO_OUTRO_QUICK) }
                         TopActionIcon(
                             icon = MiuixSymbols.settings,
                             label = "播放设置",
-                            size = if (compact) 32.dp else 36.dp,
+                            size = actionIconBtnSize,
                             iconSize = leftIconSize,
                         ) { onOpenMenu(PlayerMenu.SETTINGS) }
                         TopActionIcon(
                             icon = MiuixSymbols.info,
                             label = "播放信息",
-                            size = if (compact) 32.dp else 36.dp,
+                            size = actionIconBtnSize,
                             iconSize = leftIconSize,
                         ) { onOpenMenu(PlayerMenu.MEDIA_INFO) }
                     }
                 }
             }
-            if (compact && effectiveTitle.isNotBlank()) {
-                Text(
-                    text = effectiveTitle,
-                    color = MediaText,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp),
-                )
+            if ((compact && effectiveTitle.isNotBlank()) || hasStatus) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 3.dp, start = 2.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (compact && effectiveTitle.isNotBlank()) {
+                        Text(
+                            text = effectiveTitle,
+                            color = MediaText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = Space.xs),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (hasStatus) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (bandwidth > 0) {
+                                Text(
+                                    text = formatSpeed(bandwidth),
+                                    color = MediaText.copy(alpha = 0.88f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    style = statusStyle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (clockText.isNotEmpty()) {
+                                Text(
+                                    text = clockText,
+                                    color = MediaText.copy(alpha = 0.88f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    style = statusStyle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (batteryPercent >= 0) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    PlayerBatteryGlyph(percent = batteryPercent, charging = batteryCharging)
+                                    Text(
+                                        text = "$batteryPercent%",
+                                        color = MediaText.copy(alpha = 0.88f),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        style = statusStyle,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -352,17 +388,17 @@ private fun PlayerBatteryGlyph(percent: Int, charging: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .width(22.dp)
-                .height(11.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.80f), RoundedCornerShape(3.dp))
-                .padding(1.5.dp),
+                .width(18.dp)
+                .height(9.dp)
+                .clip(RoundedCornerShape(2.5.dp))
+                .border(0.9.dp, Color.White.copy(alpha = 0.80f), RoundedCornerShape(2.5.dp))
+                .padding(1.2.dp),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(clamped / 100f)
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(1.5.dp))
+                    .height(6.6.dp)
+                    .clip(RoundedCornerShape(1.2.dp))
                     .background(fillColor),
             )
         }
@@ -370,7 +406,7 @@ private fun PlayerBatteryGlyph(percent: Int, charging: Boolean) {
             modifier = Modifier
                 .padding(start = 1.dp)
                 .width(1.5.dp)
-                .height(4.dp)
+                .height(3.5.dp)
                 .clip(RoundedCornerShape(1.dp))
                 .background(Color.White.copy(alpha = 0.80f)),
         )
@@ -507,19 +543,19 @@ fun PlayerControlBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.88f))))
+            .background(Brush.verticalGradient(listOf(Color.Transparent, MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.78f))))
             .navigationBarsPadding()
-            .padding(bottom = Space.sm),
+            .padding(bottom = 4.dp),
     ) {
         if (mediaTitle.isNotBlank()) {
             Text(
                 text = mediaTitle,
-                color = MediaText,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                color = MediaText.copy(alpha = 0.90f),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = Space.md, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = Space.md, vertical = 1.dp),
             )
         }
         VideoProgressRow(
@@ -535,16 +571,16 @@ fun PlayerControlBar(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Space.md, vertical = 4.dp),
+                .padding(horizontal = Space.md, vertical = 2.dp),
         ) {
             val compactBar = maxWidth <= 400.dp
-            val chipGap = if (compactBar) 5.dp else 8.dp
-            val chipPadH = if (compactBar) 10.dp else 16.dp
-            val chipFontSize = if (compactBar) 12.sp else 13.5.sp
-            val chipHeight = if (compactBar) 32.dp else 36.dp
-            val pillHeight = if (compactBar) 38.dp else 42.dp
-            val pillPadH = if (compactBar) 4.dp else 8.dp
-            val iconBtnSize = if (compactBar) 34.dp else 38.dp
+            val chipGap = if (compactBar) 4.dp else 6.dp
+            val chipPadH = if (compactBar) 9.dp else 12.dp
+            val chipFontSize = if (compactBar) 11.5.sp else 12.sp
+            val chipHeight = if (compactBar) 28.dp else 30.dp
+            val pillHeight = if (compactBar) 30.dp else 32.dp
+            val pillPadH = if (compactBar) 3.dp else 5.dp
+            val iconBtnSize = if (compactBar) 28.dp else 30.dp
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -567,7 +603,7 @@ fun PlayerControlBar(
                                     icon = MiuixSymbols.nextEpisode,
                                     label = "下一集",
                                     size = chipHeight,
-                                    iconSize = 16.dp,
+                                    iconSize = 15.dp,
                                     onClick = { onStepEpisode(1) },
                                 )
                             } else {
@@ -587,7 +623,7 @@ fun PlayerControlBar(
                         .border(0.8.dp, HudPillBorder, CircleShape)
                         .padding(horizontal = pillPadH),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (compactBar) 1.dp else 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactBar) 0.dp else 2.dp),
                 ) {
                     if (showTrackButtons) {
                         ControlIcon(icon = MiuixSymbols.subtitleCard, label = "字幕", size = iconBtnSize) { onOpenMenu(PlayerMenu.SUBTITLE) }
@@ -599,21 +635,21 @@ fun PlayerControlBar(
                             .clip(CircleShape)
                             .clickable { onOpenMenu(PlayerMenu.SPEED) }
                             .semantics { contentDescription = "播放倍速 ${speedChipLabel(speed)}" }
-                            .padding(horizontal = if (compactBar) 5.dp else 8.dp),
+                            .padding(horizontal = if (compactBar) 4.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Icon(
                             imageVector = MiuixSymbols.speedGauge,
                             contentDescription = null,
                             tint = MediaText,
-                            modifier = Modifier.size(if (compactBar) 18.dp else 20.dp),
+                            modifier = Modifier.size(if (compactBar) 16.dp else 17.dp),
                         )
                         if (speed != 1f) {
                             Text(
                                 text = "${formatSpeedValue(speed)}x",
                                 color = MediaText,
-                                fontSize = if (compactBar) 11.sp else 12.sp,
+                                fontSize = if (compactBar) 10.5.sp else 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false,
@@ -663,8 +699,8 @@ private fun ControlIcon(
     size: androidx.compose.ui.unit.Dp = 38.dp,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(size)) {
-        Icon(icon, label, Modifier.size(if (size < 36.dp) 19.dp else 21.dp), tint = if (enabled) MediaText else MediaText.copy(alpha = 0.38f))
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(size), minWidth = 0.dp) {
+        Icon(icon, label, Modifier.size(if (size <= 30.dp) 17.dp else 19.dp), tint = if (enabled) MediaText else MediaText.copy(alpha = 0.38f))
     }
 }
 
@@ -700,14 +736,14 @@ fun VideoProgressRow(
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = formatClock(ui.positionMs),
             color = MediaText,
-            fontSize = 12.5.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.defaultMinSize(minWidth = 42.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 38.dp),
         )
         VideoProgressBar(
             positionMs = ui.positionMs,
@@ -723,10 +759,10 @@ fun VideoProgressRow(
         Text(
             text = tailText,
             color = MediaTextSecondary,
-            fontSize = 12.5.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.End,
-            modifier = Modifier.defaultMinSize(minWidth = 44.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 40.dp),
         )
     }
 }
@@ -749,8 +785,8 @@ private fun VideoProgressBar(
     val played = if (dragging) dragValue else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
     val buffered = (bufferedMs.toFloat() / duration).coerceIn(0f, 1f)
     val density = LocalDensity.current
-    val thumbRadius = with(density) { (if (dragging) 7.dp else 5.5.dp).toPx() }
-    val trackHeight = with(density) { 4.dp.toPx() }
+    val thumbRadius = with(density) { (if (dragging) 6.5.dp else 5.dp).toPx() }
+    val trackHeight = with(density) { 3.5.dp.toPx() }
     val playedColor = MediaText
     val thumbOutlineColor = MediaText
     val trackColor = MediaTrack
@@ -766,7 +802,7 @@ private fun VideoProgressBar(
 
     Box(
         modifier = modifier
-            .height(30.dp)
+            .height(24.dp)
             .clearAndSetSemantics {
                 contentDescription = "播放进度"
                 if (durationMs > 0) {
@@ -813,7 +849,7 @@ private fun VideoProgressBar(
                 )
             },
     ) {
-        Canvas(Modifier.fillMaxWidth().height(30.dp).align(Alignment.Center)) {
+        Canvas(Modifier.fillMaxWidth().height(24.dp).align(Alignment.Center)) {
             val inset = thumbRadius.coerceAtMost(size.width / 2f)
             val trackWidth = (size.width - inset * 2f).coerceAtLeast(0f)
             val centerY = size.height / 2f

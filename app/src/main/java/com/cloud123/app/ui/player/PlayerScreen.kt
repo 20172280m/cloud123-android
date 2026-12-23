@@ -1747,7 +1747,7 @@ private fun PlayerRuntime(
                     onLongPressProgress = { openMenu(PlayerMenu.INTRO_OUTRO_QUICK) },
                     showTrackButtons = !audioOnly,
                     chips = if (menu == PlayerMenu.NONE) mediaChips else emptyList(),
-                    mediaTitle = mediaDisplayTitle,
+                    mediaTitle = "",
                     techSummary = playerTechSummary(ui, file.name, hwdec),
                     fillMode = fillMode,
                     onToggleFill = toggleFillModeAction,
