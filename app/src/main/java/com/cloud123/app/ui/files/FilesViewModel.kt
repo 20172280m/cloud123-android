@@ -10,9 +10,11 @@ import com.cloud123.app.ui.userMessage
 import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.data.FileApi
 import com.cloud123.app.data.FolderSizeStore
+import com.cloud123.app.data.StorageCleanupScanner
 import com.cloud123.app.model.Crumb
 import com.cloud123.app.model.FilePage
 import com.cloud123.app.model.FileTypeFilter
+import com.cloud123.app.model.FolderNavigationTarget
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.SortKey
 import com.cloud123.app.model.rootCrumb
@@ -35,6 +37,18 @@ internal fun folderNavigationDirection(
     next.size > previous.size -> FolderNavigationDirection.FORWARD
     next.size < previous.size -> FolderNavigationDirection.BACKWARD
     else -> FolderNavigationDirection.NONE
+}
+
+/** 规范化目标面包屑：始终以「根目录(0)」开头，并去掉空白或重复层级。 */
+internal fun normalizeTargetCrumbs(crumbs: List<Crumb>): List<Crumb> {
+    val result = mutableListOf(rootCrumb())
+    val seen = HashSet<String>().apply { add("0") }
+    for (c in crumbs) {
+        val id = c.id.trim()
+        if (id.isEmpty() || id == "0" || !seen.add(id)) continue
+        result += Crumb(id, c.name.trim().ifBlank { id })
+    }
+    return result
 }
 
 data class FilesUiState(
@@ -70,6 +84,7 @@ class FilesViewModel(
     private var page = 1
     private var job: Job? = null
     private var moreJob: Job? = null
+    private var resolveFolderJob: Job? = null
     private var generation = 0
     private val folderSizeSemaphore = Semaphore(3)
     private val folderSizePending = mutableSetOf<String>()
@@ -160,6 +175,7 @@ class FilesViewModel(
 
     fun open(file: PanFile) {
         if (!file.isFolder) return
+        resolveFolderJob?.cancel()
         // 目录切换时由 FilesScreen 的透明拦截层吸收点击；这里再做一次保护，
         // 防止同一帧内的连续点击重复推进面包屑。
         if (state.navigationPending || file.id == currentFolderId()) return
@@ -176,8 +192,57 @@ class FilesViewModel(
         navigate()
     }
 
+    /** 直接按完整面包屑跳转到任意目录（用于查重结果/文件属性页「位置」直达目录）。 */
+    fun navigateToCrumbs(targetCrumbs: List<Crumb>) {
+        if (isolatedRoot != null) return
+        resolveFolderJob?.cancel()
+        val normalized = normalizeTargetCrumbs(targetCrumbs)
+        val targetId = normalized.last().id
+        if (targetId == currentFolderId() && normalized == state.crumbs && state.filter == null) return
+        saveFolderSort()
+        val previousCrumbs = state.crumbs
+        state = state.copy(
+            crumbs = normalized,
+            filter = null,
+            navigationPending = true,
+            navigationDirection = folderNavigationDirection(previousCrumbs, normalized),
+        )
+        restoreFolderSort(targetId)
+        navigate()
+    }
+
+    /** 按目录 ID（及可选预解析面包屑）直接跳入目标目录；缺少祖先链时自动补齐。 */
+    fun openFolderById(target: FolderNavigationTarget) {
+        if (isolatedRoot != null) return
+        val cleanId = target.folderId.trim().ifBlank { "0" }
+        if (cleanId == "0") {
+            navigateToCrumbs(listOf(rootCrumb()))
+            return
+        }
+        val normalizedPre = normalizeTargetCrumbs(target.crumbs)
+        if (normalizedPre.last().id == cleanId) {
+            navigateToCrumbs(normalizedPre)
+            return
+        }
+        val existingIdx = state.crumbs.indexOfFirst { it.id == cleanId }
+        if (existingIdx >= 0) {
+            navigateToCrumbs(state.crumbs.take(existingIdx + 1))
+            return
+        }
+        resolveFolderJob?.cancel()
+        resolveFolderJob = viewModelScope.launch {
+            val resolved = StorageCleanupScanner.resolveFolderCrumbs(
+                backend = api,
+                folderId = cleanId,
+                fallbackName = target.folderName,
+            )
+            navigateToCrumbs(resolved)
+        }
+    }
+
     fun jumpTo(index: Int) {
         if (state.navigationPending || index < 0 || index >= state.crumbs.size - 1) return
+        resolveFolderJob?.cancel()
         saveFolderSort()
         val previousCrumbs = state.crumbs
         val target = state.crumbs[index]
@@ -193,6 +258,7 @@ class FilesViewModel(
 
     fun back(): Boolean {
         if (state.navigationPending || state.crumbs.size <= 1) return false
+        resolveFolderJob?.cancel()
         saveFolderSort()
         val previousCrumbs = state.crumbs
         val target = state.crumbs[state.crumbs.size - 2]

@@ -66,6 +66,13 @@ data class Crumb(val id: String, val name: String)
 
 fun rootCrumb(): Crumb = Crumb("0", "根目录")
 
+/** 跨目录直达导航目标（用于查重/搜索/详情页点击位置直达目标目录并恢复完整面包屑）。 */
+data class FolderNavigationTarget(
+    val folderId: String,
+    val folderName: String = "",
+    val crumbs: List<Crumb> = emptyList(),
+)
+
 private val SYSTEM_FOLDER_NAMES = listOf("保险箱", "我的123备份")
 
 fun isSystemFolder(name: String): Boolean = SYSTEM_FOLDER_NAMES.contains(name)

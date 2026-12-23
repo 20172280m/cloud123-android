@@ -1,6 +1,9 @@
 package com.cloud123.app.data
 
+import com.cloud123.app.model.Crumb
+import com.cloud123.app.model.FolderNavigationTarget
 import com.cloud123.app.model.PanFile
+import com.cloud123.app.model.rootCrumb
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -24,7 +27,58 @@ enum class KeepStrategy(val label: String) {
 data class IndexedCloudFile(
     val file: PanFile,
     val path: String,
-)
+    val parentLocation: String = "",
+    val parentCrumbs: List<Crumb> = emptyList(),
+) {
+    /** 重复文件列表用紧凑目录文案（如 `/新刮削整理/港台电影/灵气逼人` 或 `/根目录`）。 */
+    fun displayFolderPath(): String {
+        val crumbSegs = parentCrumbs.drop(1).map { it.name.trim() }.filter { it.isNotEmpty() }
+        val locSegs = parentLocation
+            .split('/', '>')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "根目录" }
+        val bestSegs = when {
+            locSegs.size > crumbSegs.size -> locSegs
+            crumbSegs.isNotEmpty() -> crumbSegs
+            locSegs.isNotEmpty() -> locSegs
+            else -> emptyList()
+        }
+        if (bestSegs.isNotEmpty()) return "/" + bestSegs.joinToString("/")
+        if (parentCrumbs.isNotEmpty() || parentLocation.trim() == "根目录") return "/根目录"
+        val slash = path.lastIndexOf('/')
+        val folderPart = if (slash > 0) path.substring(0, slash).trim() else ""
+        return when {
+            folderPart.isEmpty() || folderPart == "根目录" -> "/根目录"
+            else -> "/" + folderPart.trimStart('/')
+        }
+    }
+
+    /** 文件属性页用完整面包屑路径（如 `根目录 > 新刮削整理 > 港台电影`）。 */
+    fun detailLocation(): String {
+        if (parentLocation.isNotBlank()) return parentLocation.trim()
+        if (parentCrumbs.isNotEmpty()) return parentCrumbs.joinToString(" > ") { it.name }
+        val slash = path.lastIndexOf('/')
+        val folderPart = if (slash > 0) path.substring(0, slash).trim() else ""
+        return when {
+            folderPart.isEmpty() || folderPart == "根目录" -> "根目录"
+            else -> "根目录 > " + folderPart.split('/').filter { it.isNotBlank() }.joinToString(" > ")
+        }
+    }
+
+    /** 目录名称（用于跳转目标显示）。 */
+    fun parentFolderName(): String {
+        parentCrumbs.lastOrNull()?.name?.takeIf { it.isNotBlank() }?.let { return it }
+        val display = displayFolderPath().removePrefix("/")
+        return display.substringAfterLast('/').ifBlank { "根目录" }
+    }
+
+    /** 构造直达该文件所在父目录的导航目标。 */
+    fun toFolderTarget(): FolderNavigationTarget = FolderNavigationTarget(
+        folderId = file.parentId.ifBlank { "0" },
+        folderName = parentFolderName(),
+        crumbs = parentCrumbs,
+    )
+}
 
 data class DuplicateGroup(
     val key: String,
@@ -41,7 +95,14 @@ data class EmptyFolderEntry(
     val path: String,
     val depth: Int,
     val hasEmptySubfolders: Boolean,
-)
+    val crumbs: List<Crumb> = emptyList(),
+) {
+    fun toFolderTarget(): FolderNavigationTarget = FolderNavigationTarget(
+        folderId = file.id.ifBlank { "0" },
+        folderName = file.name.ifBlank { "根目录" },
+        crumbs = crumbs,
+    )
+}
 
 data class StorageCleanupProgress(
     val scannedFolders: Int,
@@ -79,6 +140,8 @@ data class SingleFileDuplicateResult(
     val scannedCandidates: Int,
     val truncated: Boolean = false,
     val errorNote: String = "",
+    val targetLocation: String = "",
+    val targetCrumbs: List<Crumb> = emptyList(),
 ) {
     val totalMatches: Int get() = exactMatches.size + suspectedMatches.size
 }
@@ -117,6 +180,11 @@ object StorageCleanupScanner {
 
         val cleanRootId = rootId.ifBlank { "0" }
         val cleanRootLabel = rootName.ifBlank { if (cleanRootId == "0") "根目录" else cleanRootId }
+        val rootCrumbs = if (cleanRootId == "0") {
+            listOf(rootCrumb())
+        } else {
+            resolveFolderCrumbs(backend, cleanRootId, cleanRootLabel)
+        }
         folderPaths[cleanRootId] = if (cleanRootId == "0") "" else cleanRootLabel
         visited.add(cleanRootId)
 
@@ -196,7 +264,56 @@ object StorageCleanupScanner {
             skippedSystemFolders = skippedSystem.get(),
             providerLabel = providerLabel,
             fingerprintLabel = fingerprintLabel,
+            rootCrumbs = rootCrumbs,
         )
+    }
+
+    /**
+     * 沿 parentId 向上回溯目录祖先链，构造从「根目录」开始的完整面包屑（含防环与最大深度保护）。
+     */
+    suspend fun resolveFolderCrumbs(
+        backend: CloudFileBackend,
+        folderId: String,
+        fallbackName: String = "",
+        infoCache: MutableMap<String, PanFile?> = HashMap(),
+        maxDepth: Int = 30,
+    ): List<Crumb> {
+        val cleanId = folderId.trim()
+        if (cleanId.isEmpty() || cleanId == "0") return listOf(rootCrumb())
+
+        val chain = mutableListOf<Crumb>()
+        val visited = HashSet<String>()
+        var curId = cleanId
+        var steps = 0
+        while (curId.isNotEmpty() && curId != "0" && visited.add(curId) && steps < maxDepth) {
+            steps += 1
+            currentCoroutineContext().ensureActive()
+            val node = if (infoCache.containsKey(curId)) {
+                infoCache[curId]
+            } else {
+                val fetched = try {
+                    backend.info(curId)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    null
+                }
+                infoCache[curId] = fetched
+                fetched
+            }
+            if (node == null) {
+                if (chain.isEmpty()) {
+                    chain += Crumb(curId, fallbackName.trim().ifBlank { "目录 $curId" })
+                }
+                break
+            }
+            val label = node.name.trim().ifBlank {
+                if (chain.isEmpty()) fallbackName.trim().ifBlank { curId } else curId
+            }
+            chain += Crumb(node.id.ifBlank { curId }, label)
+            curId = node.parentId.trim()
+        }
+        return listOf(rootCrumb()) + chain.asReversed()
     }
 
     /**
@@ -212,31 +329,43 @@ object StorageCleanupScanner {
         skippedSystemFolders: Int = 0,
         providerLabel: String = "",
         fingerprintLabel: String = "哈希",
+        rootCrumbs: List<Crumb> = emptyList(),
     ): StorageCleanupResult {
         val cleanRootId = rootId.ifBlank { "0" }
         val basePath = if (cleanRootId == "0") "" else rootName.ifBlank { cleanRootId }
+        val initialCrumbs = when {
+            rootCrumbs.isNotEmpty() -> rootCrumbs
+            cleanRootId == "0" -> listOf(rootCrumb())
+            else -> listOf(rootCrumb(), Crumb(cleanRootId, basePath))
+        }
 
         val indexedFiles = mutableListOf<IndexedCloudFile>()
         val seenFileIds = HashSet<String>()
         val traversedFolders = HashSet<String>()
         var totalFoldersScanned = 0
 
-        fun collectFiles(folderId: String, path: String) {
+        fun collectFiles(folderId: String, path: String, crumbs: List<Crumb>) {
             if (!traversedFolders.add(folderId)) return
             val children = childrenByParent[folderId] ?: return
             totalFoldersScanned += 1
+            val parentLoc = crumbs.joinToString(" > ") { it.name }
             for (child in children) {
                 val childPath = joinPath(path, child.name)
                 if (child.isFolder) {
-                    if (!child.isSystem) collectFiles(child.id, childPath)
+                    if (!child.isSystem) collectFiles(child.id, childPath, crumbs + Crumb(child.id, child.name))
                 } else {
                     if (seenFileIds.add(child.id)) {
-                        indexedFiles += IndexedCloudFile(file = child, path = childPath)
+                        indexedFiles += IndexedCloudFile(
+                            file = child,
+                            path = childPath,
+                            parentLocation = parentLoc,
+                            parentCrumbs = crumbs,
+                        )
                     }
                 }
             }
         }
-        collectFiles(cleanRootId, basePath)
+        collectFiles(cleanRootId, basePath, initialCrumbs)
 
         // 1. 盘内查重分组（忽略 0 字节文件）
         val exactBuckets = LinkedHashMap<String, MutableList<IndexedCloudFile>>()
@@ -278,7 +407,7 @@ object StorageCleanupScanner {
         val emptyCache = HashMap<String, Boolean>()
         val evalStack = HashSet<String>()
 
-        fun evaluateEmpty(folderId: String, path: String, depth: Int): Boolean {
+        fun evaluateEmpty(folderId: String, path: String, depth: Int, crumbs: List<Crumb>): Boolean {
             emptyCache[folderId]?.let { return it }
             if (folderId in incompleteFolderIds) return false
             val meta = folderMeta[folderId]
@@ -294,7 +423,11 @@ object StorageCleanupScanner {
                     } else {
                         hasSubfolder = true
                         val childPath = joinPath(path, child.name)
-                        val childEmpty = if (child.isSystem) false else evaluateEmpty(child.id, childPath, depth + 1)
+                        val childEmpty = if (child.isSystem) {
+                            false
+                        } else {
+                            evaluateEmpty(child.id, childPath, depth + 1, crumbs + Crumb(child.id, child.name))
+                        }
                         if (!childEmpty) allSubfoldersEmpty = false
                     }
                 }
@@ -305,6 +438,7 @@ object StorageCleanupScanner {
                         path = path,
                         depth = depth,
                         hasEmptySubfolders = hasSubfolder,
+                        crumbs = crumbs,
                     )
                 }
                 emptyCache[folderId] = isEmpty
@@ -313,7 +447,7 @@ object StorageCleanupScanner {
                 evalStack.remove(folderId)
             }
         }
-        evaluateEmpty(cleanRootId, basePath, 0)
+        evaluateEmpty(cleanRootId, basePath, 0, initialCrumbs)
 
         val sortedEmpty = emptyList.sortedWith(
             compareByDescending<EmptyFolderEntry> { it.depth }.thenBy { it.path },
@@ -466,6 +600,7 @@ object StorageCleanupScanner {
         target: PanFile,
         candidates: List<PanFile>,
         locationByParentId: Map<String, String>,
+        crumbsByParentId: Map<String, List<Crumb>> = emptyMap(),
         providerLabel: String = "",
         fingerprintLabel: String = "哈希",
         scannedCandidates: Int = candidates.size,
@@ -493,9 +628,23 @@ object StorageCleanupScanner {
             if (cand.isFolder || cand.trashed || cand.id == target.id || !seen.add(cand.id)) continue
             if (cand.size != target.size) continue
             val candHash = cand.etag.trim().lowercase(Locale.ROOT)
-            val parentPath = locationByParentId[cand.parentId]
-                ?: if (cand.parentId.isBlank() || cand.parentId == "0") "根目录" else "目录 ${cand.parentId}"
-            val entry = IndexedCloudFile(file = cand, path = joinPath(parentPath, cand.name))
+            val parentIdKey = cand.parentId.ifBlank { "0" }
+            val parentCrumbs = crumbsByParentId[parentIdKey].orEmpty()
+            val parentPath = locationByParentId[parentIdKey]
+                ?: if (parentIdKey == "0") "根目录" else "目录 $parentIdKey"
+            val parentDetailLocation = if (parentCrumbs.isNotEmpty()) {
+                parentCrumbs.joinToString(" > ") { it.name }
+            } else if (parentPath == "根目录") {
+                "根目录"
+            } else {
+                "根目录 > " + parentPath.split('/').filter { it.isNotBlank() }.joinToString(" > ")
+            }
+            val entry = IndexedCloudFile(
+                file = cand,
+                path = joinPath(parentPath, cand.name),
+                parentLocation = parentDetailLocation,
+                parentCrumbs = parentCrumbs,
+            )
             when {
                 targetHash.isNotEmpty() && candHash.isNotEmpty() && targetHash == candHash -> {
                     exact += entry
@@ -602,14 +751,55 @@ object StorageCleanupScanner {
             .take(20)
 
         val locationMap = HashMap<String, String>()
+        val crumbsMap = HashMap<String, List<Crumb>>()
+        val infoCache = HashMap<String, PanFile?>()
         locationMap["0"] = "根目录"
+        crumbsMap["0"] = listOf(rootCrumb())
+
         val cleanCurrentLoc = currentLocation.trim().ifBlank { "当前目录" }
-        if (target.parentId.isNotBlank()) locationMap[target.parentId] = cleanCurrentLoc
+        val currentLocSegments = cleanCurrentLoc
+            .split('/', '>')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "根目录" }
+        val targetParentId = target.parentId.ifBlank { "0" }
+        if (targetParentId != "0") {
+            val targetLeafName = currentLocSegments.lastOrNull().orEmpty().ifBlank { cleanCurrentLoc }
+            val resolvedTargetCrumbs = resolveFolderCrumbs(
+                backend = backend,
+                folderId = targetParentId,
+                fallbackName = targetLeafName,
+                infoCache = infoCache,
+            )
+            crumbsMap[targetParentId] = resolvedTargetCrumbs
+            val resolvedSegments = resolvedTargetCrumbs.drop(1).map { it.name }.filter { it.isNotBlank() }
+            locationMap[targetParentId] = when {
+                infoCache[targetParentId] != null && resolvedSegments.size >= currentLocSegments.size && resolvedSegments.isNotEmpty() -> {
+                    resolvedSegments.joinToString("/")
+                }
+                currentLocSegments.isNotEmpty() -> currentLocSegments.joinToString("/")
+                else -> cleanCurrentLoc
+            }
+        }
+
         for (pid in matchedParentIds) {
             if (pid in locationMap) continue
             currentCoroutineContext().ensureActive()
-            runCatching { backend.info(pid) }.getOrNull()?.name?.takeIf { it.isNotBlank() }?.let {
-                locationMap[pid] = it
+            val crumbs = resolveFolderCrumbs(backend = backend, folderId = pid, infoCache = infoCache)
+            crumbsMap[pid] = crumbs
+            val relPath = crumbs.drop(1).joinToString("/") { it.name }
+            if (relPath.isNotBlank()) {
+                locationMap[pid] = relPath
+            }
+        }
+
+        val resolvedTargetLoc = run {
+            val resolvedSegs = crumbsMap[targetParentId]?.drop(1)?.map { it.name }?.filter { it.isNotBlank() }.orEmpty()
+            when {
+                resolvedSegs.size >= currentLocSegments.size && resolvedSegs.isNotEmpty() -> {
+                    (listOf("根目录") + resolvedSegs).joinToString(" > ")
+                }
+                currentLocSegments.isNotEmpty() -> (listOf("根目录") + currentLocSegments).joinToString(" > ")
+                else -> "根目录"
             }
         }
 
@@ -617,11 +807,15 @@ object StorageCleanupScanner {
             target = target,
             candidates = candidates.values.toList(),
             locationByParentId = locationMap,
+            crumbsByParentId = crumbsMap,
             providerLabel = providerLabel,
             fingerprintLabel = fingerprintLabel,
             scannedCandidates = candidates.size,
             truncated = truncated,
             errorNote = notes.distinct().joinToString("；"),
+        ).copy(
+            targetLocation = resolvedTargetLoc,
+            targetCrumbs = crumbsMap[targetParentId].orEmpty(),
         )
     }
 

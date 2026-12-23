@@ -9,15 +9,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,14 +44,21 @@ import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.IndexedCloudFile
 import com.cloud123.app.data.SingleFileDuplicateResult
 import com.cloud123.app.data.StorageCleanupScanner
+import com.cloud123.app.model.FolderNavigationTarget
 import com.cloud123.app.model.PanFile
+import com.cloud123.app.ui.components.FileRowThumb
+import com.cloud123.app.ui.components.FullScreenLayer
+import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.theme.Control
+import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -62,9 +72,10 @@ private val DupSuspectFg = Color(0xFFB45309)
 private val DupSuspectBg = Color(0x18F59E0B)
 
 /**
- * 文件详情页内嵌「单文件查重」弹窗：
- * - 自动比对同目录兄弟文件 + 云盘全局关键词检索结果；
- * - 命中副本支持直接移入回收站（可还原），也可一键跳转所在目录或全盘深度查重。
+ * 文件详情页发起的「重复文件」整页视图（参考 115 重复文件页）：
+ * - 顶部列出当前文件，下方列出全部重复副本，展示缩略图、文件名、匹配标记与完整目录位置；
+ * - 点击任意条目直接进入对应目录；点击右侧 ⓘ 按钮进入该副本的「详细信息」属性页；
+ * - 支持一键移入回收站（可还原）、重新检查，以及快速进入所在目录扫描或全盘深度查重。
  */
 @Composable
 fun FileDuplicateCheckDialog(
@@ -72,6 +83,7 @@ fun FileDuplicateCheckDialog(
     currentLocation: String,
     onDismiss: () -> Unit,
     onOpenDeepScan: (rootId: String, rootName: String) -> Unit,
+    onOpenDirectory: ((FolderNavigationTarget) -> Unit)? = null,
     onFilesChanged: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -84,6 +96,7 @@ fun FileDuplicateCheckDialog(
     var toast by remember(target.id) { mutableStateOf("") }
     var pendingTrash by remember { mutableStateOf<IndexedCloudFile?>(null) }
     var trashingId by remember { mutableStateOf("") }
+    var inspectedEntry by remember { mutableStateOf<IndexedCloudFile?>(null) }
 
     fun runCheck() {
         loading = true
@@ -112,6 +125,82 @@ fun FileDuplicateCheckDialog(
 
     LaunchedEffect(target.id, provider) {
         runCheck()
+    }
+
+    fun removeFromResult(fileId: String) {
+        result = result?.let { cur ->
+            cur.copy(
+                exactMatches = cur.exactMatches.filter { it.file.id != fileId },
+                suspectedMatches = cur.suspectedMatches.filter { it.file.id != fileId },
+            )
+        }
+    }
+
+    fun renameInResult(fileId: String, newName: String) {
+        fun updateList(list: List<IndexedCloudFile>) = list.map { entry ->
+            if (entry.file.id != fileId) entry
+            else {
+                val slash = entry.path.lastIndexOf('/')
+                val nextPath = if (slash >= 0) entry.path.substring(0, slash + 1) + newName else newName
+                entry.copy(file = entry.file.copy(name = newName), path = nextPath)
+            }
+        }
+        result = result?.let { cur ->
+            cur.copy(
+                exactMatches = updateList(cur.exactMatches),
+                suspectedMatches = updateList(cur.suspectedMatches),
+            )
+        }
+    }
+
+    FullScreenLayer(
+        onClose = {
+            when {
+                inspectedEntry != null -> inspectedEntry = null
+                pendingTrash != null && trashingId.isEmpty() -> pendingTrash = null
+                else -> onDismiss()
+            }
+        },
+    ) {
+        FileDuplicateCheckContent(
+            target = target,
+            currentLocation = currentLocation,
+            fingerprintLabel = fingerprintLabel,
+            loading = loading,
+            result = result,
+            errorText = errorText,
+            toast = toast,
+            onRetry = ::runCheck,
+            onOpenTargetDirectory = onOpenDirectory?.let { openDir ->
+                {
+                    val crumbs = result?.targetCrumbs.orEmpty()
+                    val folderId = target.parentId.ifBlank { "0" }
+                    val folderName = crumbs.lastOrNull()?.name
+                        ?: currentLocation.substringAfterLast('>').substringAfterLast('/').trim()
+                    openDir(FolderNavigationTarget(folderId = folderId, folderName = folderName, crumbs = crumbs))
+                }
+            },
+            onOpenDuplicateDirectory = onOpenDirectory?.let { openDir ->
+                { entry -> openDir(entry.toFolderTarget()) }
+            },
+            onInspectTarget = onDismiss,
+            onInspectDuplicate = { inspectedEntry = it },
+            onRequestTrash = { pendingTrash = it },
+            onScanCurrentFolder = {
+                val pid = target.parentId.ifBlank { "0" }
+                val name = if (pid == "0") {
+                    "全盘（根目录）"
+                } else {
+                    result?.targetCrumbs?.lastOrNull()?.name
+                        ?: currentLocation.substringAfterLast('>').substringAfterLast('/').trim().ifBlank { "当前目录" }
+                }
+                onOpenDeepScan(pid, name)
+            },
+            onScanAllDrive = {
+                onOpenDeepScan("0", "全盘（根目录）")
+            },
+            onDismiss = onDismiss,
+        )
     }
 
     val confirmTarget = pendingTrash
@@ -156,12 +245,7 @@ fun FileDuplicateCheckDialog(
                             scope.launch {
                                 try {
                                     AppGraph.files.trash(listOf(victim.file.id))
-                                    result = result?.let { cur ->
-                                        cur.copy(
-                                            exactMatches = cur.exactMatches.filter { it.file.id != victim.file.id },
-                                            suspectedMatches = cur.suspectedMatches.filter { it.file.id != victim.file.id },
-                                        )
-                                    }
+                                    removeFromResult(victim.file.id)
                                     toast = "已将「${victim.file.name}」移入回收站"
                                     onFilesChanged()
                                 } catch (cancel: CancellationException) {
@@ -178,182 +262,287 @@ fun FileDuplicateCheckDialog(
                 }
             }
         }
-        return
     }
 
-    FileDuplicateCheckDialogContent(
-        target = target,
-        fingerprintLabel = fingerprintLabel,
-        loading = loading,
-        result = result,
-        errorText = errorText,
-        toast = toast,
-        onRetry = ::runCheck,
-        onRequestTrash = { pendingTrash = it },
-        onScanCurrentFolder = {
-            val pid = target.parentId.ifBlank { "0" }
-            val name = if (pid == "0") "全盘（根目录）" else currentLocation.substringAfterLast('/').trim().ifBlank { "当前目录" }
-            onOpenDeepScan(pid, name)
-        },
-        onScanAllDrive = {
-            onOpenDeepScan("0", "全盘（根目录）")
-        },
-        onDismiss = onDismiss,
-    )
+    inspectedEntry?.let { entry ->
+        DuplicateFileDetailOverlay(
+            entry = entry,
+            onDismiss = { inspectedEntry = null },
+            onOpenDirectory = onOpenDirectory,
+            onRenamed = ::renameInResult,
+            onTrashed = ::removeFromResult,
+            onFilesChanged = onFilesChanged,
+            onToast = { toast = it },
+        )
+    }
 }
 
 @Composable
-internal fun FileDuplicateCheckDialogContent(
+internal fun FileDuplicateCheckContent(
     target: PanFile,
+    currentLocation: String,
     fingerprintLabel: String,
     loading: Boolean,
     result: SingleFileDuplicateResult?,
     errorText: String,
     toast: String,
     onRetry: () -> Unit,
+    onOpenTargetDirectory: (() -> Unit)?,
+    onOpenDuplicateDirectory: ((IndexedCloudFile) -> Unit)?,
+    onInspectTarget: () -> Unit,
+    onInspectDuplicate: (IndexedCloudFile) -> Unit,
     onRequestTrash: (IndexedCloudFile) -> Unit,
     onScanCurrentFolder: () -> Unit,
     onScanAllDrive: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    OverlayDialog(
-        show = true,
-        title = "文件查重",
-        onDismissRequest = onDismiss,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(Space.sm),
+    val targetEntry = remember(target, currentLocation, result?.targetLocation, result?.targetCrumbs) {
+        IndexedCloudFile(
+            file = target,
+            path = currentLocation,
+            parentLocation = result?.targetLocation?.ifBlank { currentLocation } ?: currentLocation,
+            parentCrumbs = result?.targetCrumbs.orEmpty(),
+        )
+    }
+    val allMatches = remember(result, fingerprintLabel) {
+        if (result == null) emptyList()
+        else buildList {
+            result.exactMatches.forEach { add(DuplicateDisplayRow(it, "$fingerprintLabel 一致", exact = true)) }
+            result.suspectedMatches.forEach { add(DuplicateDisplayRow(it, "同名同大小", exact = false)) }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+        PageScaffold(
+            title = "重复文件",
+            onBack = onDismiss,
+            modifier = Modifier.fillMaxSize(),
+            actions = {
+                TextButton(
+                    text = "重新检查",
+                    enabled = !loading,
+                    onClick = onRetry,
+                    modifier = Modifier.height(Control.topControlSize),
+                    insideMargin = PaddingValues(horizontal = Space.sm),
+                    minWidth = 0.dp,
+                    minHeight = 32.dp,
+                )
+            },
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(Radius.md))
-                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.05f))
-                    .padding(horizontal = Space.sm, vertical = Space.xs),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(top = Space.xs, bottom = 92.dp),
             ) {
-                Text(
-                    text = target.name,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val hashText = target.etag.trim().takeIf { it.isNotEmpty() }?.let { "$fingerprintLabel: ${it.take(12)}…" } ?: "$fingerprintLabel: 缺失"
-                Text(
-                    text = "${formatSize(target.size)} · $hashText",
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 11.5.sp,
-                )
-            }
-
-            if (toast.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(DupExactBg)
-                        .padding(horizontal = Space.sm, vertical = Space.xs),
-                ) {
-                    Text(toast, color = DupExactFg, fontSize = 12.sp)
-                }
-            }
-
-            if (errorText.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
-                        .padding(horizontal = Space.sm, vertical = Space.xs),
-                ) {
-                    Text(errorText, color = MiuixTheme.colorScheme.error, fontSize = 12.sp, lineHeight = 17.sp)
-                }
-            }
-
-            when {
-                loading -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
-                        Spacer(Modifier.width(Space.xs))
-                        Text("正在检索同目录与全盘副本…", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 13.sp)
+                if (toast.isNotBlank()) {
+                    item(key = "toast") {
+                        PageMessage(message = toast, modifier = Modifier.padding(horizontal = Space.md))
+                        Spacer(Modifier.height(Space.xs))
                     }
                 }
-                result != null -> {
-                    val hasAny = result.totalMatches > 0
-                    if (!hasAny) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(MiuixSymbols.ok, null, tint = DupExactFg, modifier = Modifier.size(30.dp))
-                            Text(
-                                text = "未发现重复副本",
-                                color = MiuixTheme.colorScheme.onSurface,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = "已比对 ${result.scannedCandidates} 个候选文件。如需按哈希彻底扫描（含完全改名的副本），可使用下方「全盘查重」。",
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = buildString {
-                                append("共发现 ${result.totalMatches} 份重复")
-                                if (result.exactMatches.isNotEmpty()) append("（精确 ${result.exactMatches.size}")
-                                if (result.exactMatches.isNotEmpty() && result.suspectedMatches.isNotEmpty()) append(" / ")
-                                if (result.suspectedMatches.isNotEmpty()) {
-                                    if (result.exactMatches.isEmpty()) append("（")
-                                    append("疑似 ${result.suspectedMatches.size}")
-                                }
-                                if (result.exactMatches.isNotEmpty() || result.suspectedMatches.isNotEmpty()) append("）")
-                                append(" · 已比对 ${result.scannedCandidates} 项")
-                            },
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            fontSize = 12.sp,
-                        )
-                        if (result.exactMatches.isNotEmpty()) {
-                            result.exactMatches.forEach { dup ->
-                                DuplicateMatchRow(
-                                    entry = dup,
-                                    badge = "$fingerprintLabel 一致",
-                                    badgeFg = DupExactFg,
-                                    badgeBg = DupExactBg,
-                                    onTrash = { onRequestTrash(dup) },
-                                )
-                            }
-                        }
-                        if (result.suspectedMatches.isNotEmpty()) {
-                            result.suspectedMatches.forEach { dup ->
-                                DuplicateMatchRow(
-                                    entry = dup,
-                                    badge = "同名同大小",
-                                    badgeFg = DupSuspectFg,
-                                    badgeBg = DupSuspectBg,
-                                    onTrash = { onRequestTrash(dup) },
-                                )
-                            }
-                        }
-                    }
 
-                    if (result.truncated || result.errorNote.isNotBlank()) {
+                if (errorText.isNotBlank()) {
+                    item(key = "error") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(horizontal = Space.md)
+                                .clip(RoundedCornerShape(Radius.md))
+                                .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
+                                .padding(horizontal = Space.sm, vertical = Space.xs),
+                        ) {
+                            Text(errorText, color = MiuixTheme.colorScheme.error, fontSize = 12.sp, lineHeight = 17.sp)
+                        }
+                        Spacer(Modifier.height(Space.xs))
+                    }
+                }
+
+                // 当前文件与重复副本列表卡片（115 风格）
+                item(key = "current_file_card") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Space.md),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            DuplicateFileListItem(
+                                file = target,
+                                locationText = targetEntry.displayFolderPath(),
+                                metaText = buildString {
+                                    append("当前文件 · ")
+                                    append(formatSize(target.size))
+                                    val hash = target.etag.trim()
+                                    if (hash.isNotEmpty()) append(" · $fingerprintLabel: ${hash.take(10)}…")
+                                },
+                                badge = null,
+                                badgeFg = DupExactFg,
+                                badgeBg = DupExactBg,
+                                highlightAsDuplicate = false,
+                                onOpenDirectory = onOpenTargetDirectory,
+                                onInspect = onInspectTarget,
+                                onTrash = null,
+                            )
+
+                            if (!loading && allMatches.isNotEmpty()) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = Space.md)
+                                        .height(Control.hairline)
+                                        .background(MiuixTheme.colorScheme.dividerLine),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f))
+                                        .padding(horizontal = Space.md, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = buildString {
+                                            append("发现 ${result!!.totalMatches} 份重复")
+                                            if (result.exactMatches.isNotEmpty()) append("（精确 ${result.exactMatches.size}")
+                                            if (result.exactMatches.isNotEmpty() && result.suspectedMatches.isNotEmpty()) append(" / ")
+                                            if (result.suspectedMatches.isNotEmpty()) {
+                                                if (result.exactMatches.isEmpty()) append("（")
+                                                append("疑似 ${result.suspectedMatches.size}")
+                                            }
+                                            if (result.exactMatches.isNotEmpty() || result.suspectedMatches.isNotEmpty()) append("）")
+                                            append(" · 已比对 ${result.scannedCandidates} 项")
+                                        },
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                when {
+                    loading -> {
+                        item(key = "loading") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 44.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(size = 20.dp, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(Space.xs))
+                                Text(
+                                    "正在检索同目录与全盘副本…",
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = 13.5.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    result != null && allMatches.isEmpty() -> {
+                        item(key = "empty") {
+                            Spacer(Modifier.height(Space.sm))
+                            Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = Space.md, vertical = 28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(MiuixSymbols.ok, null, tint = DupExactFg, modifier = Modifier.size(34.dp))
+                                    Text(
+                                        text = "未发现重复副本",
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "已比对 ${result.scannedCandidates} 个候选文件。如需按哈希彻底扫描（含完全改名的副本），可使用下方「全盘查重」。",
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 18.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    result != null -> {
+                        item(key = "hint") {
+                            Text(
+                                text = "点击条目直接进入所在目录 · 点击 ⓘ 查看文件属性",
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.padding(
+                                    start = Space.md + 4.dp,
+                                    end = Space.md,
+                                    top = Space.sm,
+                                    bottom = Space.xs,
+                                ),
+                            )
+                        }
+
+                        itemsIndexed(
+                            items = allMatches,
+                            key = { _, row -> row.entry.file.id },
+                        ) { idx, row ->
+                            val isFirst = idx == 0
+                            val isLast = idx == allMatches.lastIndex
+                            val shape = RoundedCornerShape(
+                                topStart = if (isFirst) Radius.lg else 0.dp,
+                                topEnd = if (isFirst) Radius.lg else 0.dp,
+                                bottomStart = if (isLast) Radius.lg else 0.dp,
+                                bottomEnd = if (isLast) Radius.lg else 0.dp,
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = Space.md)
+                                    .clip(shape)
+                                    .background(MiuixTheme.colorScheme.surface),
+                            ) {
+                                DuplicateFileListItem(
+                                    file = row.entry.file,
+                                    locationText = row.entry.displayFolderPath(),
+                                    metaText = buildString {
+                                        append(formatSize(row.entry.file.size))
+                                        if (row.entry.file.modifiedAt > 0L) {
+                                            append(" · ")
+                                            append(formatShortDateTime(row.entry.file.modifiedAt))
+                                        }
+                                    },
+                                    badge = row.badge,
+                                    badgeFg = if (row.exact) DupExactFg else DupSuspectFg,
+                                    badgeBg = if (row.exact) DupExactBg else DupSuspectBg,
+                                    highlightAsDuplicate = true,
+                                    onOpenDirectory = onOpenDuplicateDirectory?.let { open -> { open(row.entry) } },
+                                    onInspect = { onInspectDuplicate(row.entry) },
+                                    onTrash = { onRequestTrash(row.entry) },
+                                )
+                                if (!isLast) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = Space.md)
+                                            .height(Control.hairline)
+                                            .background(MiuixTheme.colorScheme.dividerLine),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (result != null && (result.truncated || result.errorNote.isNotBlank())) {
+                    item(key = "warn_note") {
+                        Spacer(Modifier.height(Space.sm))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Space.md)
                                 .clip(RoundedCornerShape(Radius.md))
                                 .background(DupSuspectBg)
                                 .padding(horizontal = Space.sm, vertical = Space.xs),
@@ -371,123 +560,169 @@ internal fun FileDuplicateCheckDialogContent(
                     }
                 }
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space.xs),
-            ) {
-                TextButton(
-                    text = "扫描所在目录",
-                    colors = ButtonDefaults.textButtonColors(),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
-                    modifier = Modifier.weight(1f),
-                    onClick = onScanCurrentFolder,
-                )
-                TextButton(
-                    text = "全盘查重",
-                    colors = ButtonDefaults.textButtonColors(),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
-                    modifier = Modifier.weight(1f),
-                    onClick = onScanAllDrive,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space.sm),
-            ) {
-                TextButton(
-                    text = "重新检查",
-                    enabled = !loading,
-                    colors = ButtonDefaults.textButtonColors(),
-                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
-                    modifier = Modifier.weight(1f),
-                    onClick = onRetry,
-                )
-                TextButton(
-                    text = "完成",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
-                    modifier = Modifier.weight(1f),
-                    onClick = onDismiss,
-                )
-            }
+        // 底部固定快捷深度扫描栏
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(MiuixTheme.colorScheme.surface)
+                .border(Control.hairline, MiuixTheme.colorScheme.dividerLine)
+                .navigationBarsPadding()
+                .padding(horizontal = Space.md, vertical = Space.sm),
+            horizontalArrangement = Arrangement.spacedBy(Space.sm),
+        ) {
+            TextButton(
+                text = "扫描所在目录",
+                colors = ButtonDefaults.textButtonColors(),
+                insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
+                modifier = Modifier.weight(1f),
+                onClick = onScanCurrentFolder,
+            )
+            TextButton(
+                text = "全盘查重",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
+                modifier = Modifier.weight(1f),
+                onClick = onScanAllDrive,
+            )
         }
     }
 }
 
+private data class DuplicateDisplayRow(
+    val entry: IndexedCloudFile,
+    val badge: String,
+    val exact: Boolean,
+)
+
 @Composable
-private fun DuplicateMatchRow(
-    entry: IndexedCloudFile,
-    badge: String,
+private fun DuplicateFileListItem(
+    file: PanFile,
+    locationText: String,
+    metaText: String,
+    badge: String?,
     badgeFg: Color,
     badgeBg: Color,
-    onTrash: () -> Unit,
+    highlightAsDuplicate: Boolean,
+    onOpenDirectory: (() -> Unit)?,
+    onInspect: () -> Unit,
+    onTrash: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.md))
-            .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Radius.md))
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Space.xs),
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text(
-                    text = badge,
-                    color = badgeFg,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(badgeBg)
-                        .padding(horizontal = 5.dp, vertical = 1.5.dp),
-                )
-                Text(
-                    text = formatSize(entry.file.size),
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 11.sp,
-                )
-                if (entry.file.modifiedAt > 0L) {
-                    Text(
-                        text = formatShortDateTime(entry.file.modifiedAt),
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Text(
-                text = entry.file.name,
-                color = MiuixTheme.colorScheme.onSurface,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            .then(
+                if (onOpenDirectory != null) {
+                    Modifier.clickable(role = Role.Button, onClick = onOpenDirectory)
+                } else {
+                    Modifier
+                },
             )
+            .padding(start = Space.md, end = Space.sm, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.sm),
+    ) {
+        FileRowThumb(file = file, size = 44.dp)
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
             Text(
-                text = entry.path,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                fontSize = 11.sp,
+                text = file.name,
+                color = if (highlightAsDuplicate) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurface,
+                fontSize = 14.5.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (!badge.isNullOrBlank()) {
+                    Text(
+                        text = badge,
+                        color = badgeFg,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(badgeBg)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+                Text(
+                    text = metaText,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = "位置:$locationText",
+                    color = if (onOpenDirectory != null) {
+                        MiuixTheme.colorScheme.primary
+                    } else {
+                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    },
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (onOpenDirectory != null) {
+                    Icon(
+                        MiuixSymbols.chevronForward,
+                        contentDescription = null,
+                        tint = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
         }
-        Text(
-            text = "清理",
-            color = MiuixTheme.colorScheme.error,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier
-                .clip(RoundedCornerShape(Radius.pill))
-                .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
-                .clickable(onClick = onTrash)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (onTrash != null) {
+                Text(
+                    text = "清理",
+                    color = MiuixTheme.colorScheme.error,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(MiuixTheme.colorScheme.error.copy(alpha = 0.10f))
+                        .clickable(onClick = onTrash)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onInspect),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MiuixSymbols.info,
+                    contentDescription = "文件属性",
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+        }
     }
 }

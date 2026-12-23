@@ -2,6 +2,7 @@ package com.cloud123.app.ui.files
 
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.model.FolderNavigationTarget
 import com.cloud123.app.ui.dockScrim
 import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.lazy.LazyListState
@@ -195,6 +196,8 @@ fun FilesScreen(
     onPlayMedia: (PanFile, String) -> Unit = { _, _ -> },
     pendingFolder: PanFile? = null,
     onPendingFolderConsumed: () -> Unit = {},
+    pendingFolderTarget: FolderNavigationTarget? = null,
+    onPendingFolderTargetConsumed: () -> Unit = {},
     pendingOpenFile: PanFile? = null,
     onPendingOpenFileConsumed: () -> Unit = {},
     refreshSignal: Int = 0,
@@ -230,6 +233,11 @@ fun FilesScreen(
         val folder = pendingFolder ?: return@LaunchedEffect
         vm.open(folder)
         onPendingFolderConsumed()
+    }
+    LaunchedEffect(pendingFolderTarget) {
+        val target = pendingFolderTarget ?: return@LaunchedEffect
+        vm.openFolderById(target)
+        onPendingFolderTargetConsumed()
     }
     val folderId = state.crumbs.lastOrNull()?.id ?: "0"
     // Do not share a lazy state between the outgoing and incoming folder: an
@@ -798,7 +806,15 @@ fun FilesScreen(
                     val target = current.file
                     val index = state.crumbs.indexOfFirst { it.id == target.parentId }
                     sheet = null
-                    if (index >= 0) vm.jumpTo(index)
+                    if (index >= 0) {
+                        vm.jumpTo(index)
+                    } else {
+                        vm.openFolderById(FolderNavigationTarget(folderId = target.parentId.ifBlank { "0" }))
+                    }
+                },
+                onOpenDirectory = { target ->
+                    sheet = null
+                    vm.openFolderById(target)
                 },
                 onFilesChanged = { vm.refreshSilently() },
                 directLinkBusy = directLinkBusy,

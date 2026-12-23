@@ -86,7 +86,10 @@ import com.cloud123.app.data.detectSharedLinkProvider
 import com.cloud123.app.data.parseSharedLinkForProvider
 import com.cloud123.app.data.isDefinitiveShareLinkFailure
 import com.cloud123.app.core.GuangyaConfig
+import com.cloud123.app.data.StorageCleanupScanner
+import com.cloud123.app.model.Crumb
 import com.cloud123.app.model.FileTypeFilter
+import com.cloud123.app.model.FolderNavigationTarget
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.rootCrumb
 import com.cloud123.app.ui.components.FileListRow
@@ -135,6 +138,7 @@ private sealed interface SearchSheet {
 fun SearchScreen(
     onClose: () -> Unit,
     onOpenFolder: (PanFile) -> Unit = {},
+    onOpenDirectory: (FolderNavigationTarget) -> Unit = {},
     onOrganize: (List<PanFile>) -> Unit = {},
     onOpenSharedLink: (String) -> Unit = {},
     initialCommunityQuery: String? = null,
@@ -439,23 +443,50 @@ fun SearchScreen(
             } else null,
         )
 
-        is SearchSheet.Detail -> FileDetailSheet(
-            file = target.file,
-            location = "搜索结果",
-            onDismiss = ::closeSheet,
-            onFastlink = {
-                val file = target.file
-                closeSheet()
-                fastlinkTargets = listOf(file)
-            },
-            onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
-                {
+        is SearchSheet.Detail -> {
+            var resolvedCrumbs by remember(target.file.id) { mutableStateOf<List<Crumb>>(emptyList()) }
+            var resolvedLocation by remember(target.file.id) { mutableStateOf("搜索结果") }
+            LaunchedEffect(target.file.id) {
+                val pid = target.file.parentId.ifBlank { "0" }
+                val crumbs = StorageCleanupScanner.resolveFolderCrumbs(AppGraph.files, pid)
+                resolvedCrumbs = crumbs
+                resolvedLocation = crumbs.joinToString(" > ") { it.name }.ifBlank { "根目录" }
+            }
+            FileDetailSheet(
+                file = target.file,
+                location = resolvedLocation,
+                onDismiss = ::closeSheet,
+                onOpenLocation = {
+                    val pid = target.file.parentId.ifBlank { "0" }
+                    val crumbs = resolvedCrumbs
+                    closeSheet()
+                    onOpenDirectory(
+                        FolderNavigationTarget(
+                            folderId = pid,
+                            folderName = crumbs.lastOrNull()?.name.orEmpty(),
+                            crumbs = crumbs,
+                        ),
+                    )
+                },
+                onOpenDirectory = { folderTarget ->
+                    closeSheet()
+                    onOpenDirectory(folderTarget)
+                },
+                onFilesChanged = { vm.search() },
+                onFastlink = {
                     val file = target.file
                     closeSheet()
-                    transferTo123Targets = listOf(file)
-                }
-            } else null,
-        )
+                    fastlinkTargets = listOf(file)
+                },
+                onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
+                    {
+                        val file = target.file
+                        closeSheet()
+                        transferTo123Targets = listOf(file)
+                    }
+                } else null,
+            )
+        }
 
         is SearchSheet.Share -> ShareSheet(
             files = listOf(target.file),

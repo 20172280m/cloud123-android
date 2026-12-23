@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,10 +52,13 @@ import com.cloud123.app.core.formatShortDateTime
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.DuplicateGroup
 import com.cloud123.app.data.EmptyFolderEntry
+import com.cloud123.app.data.IndexedCloudFile
 import com.cloud123.app.data.KeepStrategy
 import com.cloud123.app.data.StorageCleanupProgress
 import com.cloud123.app.data.StorageCleanupResult
 import com.cloud123.app.data.StorageCleanupScanner
+import com.cloud123.app.model.FolderNavigationTarget
+import com.cloud123.app.ui.components.FileRowThumb
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.organize.OrganizeFolderPicker
@@ -99,6 +103,7 @@ private val WarnAmberBg = Color(0x18F59E0B)
 fun StorageCleanupScreen(
     onClose: () -> Unit,
     onFilesChanged: () -> Unit = {},
+    onOpenDirectory: ((FolderNavigationTarget) -> Unit)? = null,
     initialRootId: String = "0",
     initialRootName: String = "全盘（根目录）",
     autoStart: Boolean = false,
@@ -131,12 +136,14 @@ fun StorageCleanupScreen(
 
     var trashing by remember { mutableStateOf(false) }
     var showConfirmTrash by remember { mutableStateOf(false) }
+    var inspectedDup by remember { mutableStateOf<IndexedCloudFile?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { scanJob?.cancel() }
     }
     BackHandler {
-        if (showFolderPicker) showFolderPicker = false
+        if (inspectedDup != null) inspectedDup = null
+        else if (showFolderPicker) showFolderPicker = false
         else if (showConfirmTrash && !trashing) showConfirmTrash = false
         else onClose()
     }
@@ -355,6 +362,8 @@ fun StorageCleanupScreen(
         onToggleDupFile = { fileId ->
             selectedDupIds = if (fileId in selectedDupIds) selectedDupIds - fileId else selectedDupIds + fileId
         },
+        onOpenDirectory = onOpenDirectory,
+        onInspectDupFile = { entry -> inspectedDup = entry },
         onSelectAllEmpty = {
             selectedFolderIds = result?.emptyFolders?.map { it.file.id }?.toSet().orEmpty()
         },
@@ -373,6 +382,56 @@ fun StorageCleanupScreen(
         onDismissTrash = { if (!trashing) showConfirmTrash = false },
         onConfirmTrash = ::executeTrash,
     )
+
+    inspectedDup?.let { entry ->
+        DuplicateFileDetailOverlay(
+            entry = entry,
+            onDismiss = { inspectedDup = null },
+            onOpenDirectory = onOpenDirectory?.let { openDir ->
+                { target ->
+                    inspectedDup = null
+                    openDir(target)
+                }
+            },
+            onRenamed = { fileId, newName ->
+                fun updateGroups(groups: List<DuplicateGroup>) = groups.map { g ->
+                    g.copy(
+                        items = g.items.map { item ->
+                            if (item.file.id != fileId) item
+                            else {
+                                val slash = item.path.lastIndexOf('/')
+                                val nextPath = if (slash >= 0) item.path.substring(0, slash + 1) + newName else newName
+                                item.copy(file = item.file.copy(name = newName), path = nextPath)
+                            }
+                        },
+                    )
+                }
+                result = result?.let { cur ->
+                    cur.copy(
+                        exactDuplicates = updateGroups(cur.exactDuplicates),
+                        suspectedDuplicates = updateGroups(cur.suspectedDuplicates),
+                    )
+                }
+            },
+            onTrashed = { fileId ->
+                result = result?.let { cur ->
+                    cur.copy(
+                        exactDuplicates = cur.exactDuplicates.mapNotNull { g ->
+                            val left = g.items.filter { it.file.id != fileId }
+                            if (left.size >= 2) g.copy(items = left) else null
+                        },
+                        suspectedDuplicates = cur.suspectedDuplicates.mapNotNull { g ->
+                            val left = g.items.filter { it.file.id != fileId }
+                            if (left.size >= 2) g.copy(items = left) else null
+                        },
+                    )
+                }
+                selectedDupIds = selectedDupIds - fileId
+            },
+            onFilesChanged = onFilesChanged,
+            onToast = { toast = it },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -405,6 +464,8 @@ internal fun StorageCleanupContent(
     onSmartSelect: (KeepStrategy) -> Unit,
     onClearDupSelection: () -> Unit,
     onToggleDupFile: (String) -> Unit,
+    onOpenDirectory: ((FolderNavigationTarget) -> Unit)? = null,
+    onInspectDupFile: (IndexedCloudFile) -> Unit = {},
     onSelectAllEmpty: () -> Unit,
     onSelectLeafEmpty: () -> Unit,
     onClearEmptySelection: () -> Unit,
@@ -683,6 +744,16 @@ internal fun StorageCleanupContent(
                                 }
                             }
 
+                            if (onOpenDirectory != null) {
+                                Spacer(Modifier.height(Space.xs))
+                                Text(
+                                    text = "勾选移入回收站 · 点击条目进入所在目录 · 点击 ⓘ 查看属性",
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(horizontal = Space.md),
+                                )
+                            }
+
                             Spacer(Modifier.height(Space.sm))
                         }
 
@@ -699,6 +770,8 @@ internal fun StorageCleanupContent(
                                     group = group,
                                     selectedIds = effectiveSelectedDupIds,
                                     onToggleFile = onToggleDupFile,
+                                    onOpenDirectory = onOpenDirectory,
+                                    onInspectFile = onInspectDupFile,
                                     modifier = Modifier.padding(horizontal = Space.md, vertical = 5.dp),
                                 )
                             }
@@ -749,6 +822,7 @@ internal fun StorageCleanupContent(
                                         entry = entry,
                                         selected = entry.file.id in selectedFolderIds,
                                         onToggle = { onToggleEmptyFolder(entry.file.id) },
+                                        onOpenDirectory = onOpenDirectory?.let { openDir -> { openDir(entry.toFolderTarget()) } },
                                     )
                                     if (!isLast) {
                                         Box(
@@ -871,6 +945,8 @@ private fun DuplicateGroupCard(
     group: DuplicateGroup,
     selectedIds: Set<String>,
     onToggleFile: (String) -> Unit,
+    onOpenDirectory: ((FolderNavigationTarget) -> Unit)? = null,
+    onInspectFile: (IndexedCloudFile) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val allSelected = group.items.all { it.file.id in selectedIds }
@@ -929,28 +1005,92 @@ private fun DuplicateGroupCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onToggleFile(item.file.id) }
-                        .padding(horizontal = Space.md, vertical = 10.dp),
+                        .padding(start = Space.sm, end = Space.xs, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Checkbox(
-                        state = ToggleableState(checked),
-                        onClick = { onToggleFile(item.file.id) },
-                    )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = item.path,
-                            color = MiuixTheme.colorScheme.onSurface,
-                            fontSize = 13.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable { onToggleFile(item.file.id) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Checkbox(
+                            state = ToggleableState(checked),
+                            onClick = { onToggleFile(item.file.id) },
                         )
-                        val timeText = if (item.file.modifiedAt > 0L) formatShortDateTime(item.file.modifiedAt) else "未知时间"
-                        Text(
-                            text = if (checked) "$timeText · 将移入回收站" else "$timeText · 保留",
-                            color = if (checked) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            fontSize = 11.5.sp,
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(Radius.sm))
+                            .clickable {
+                                if (onOpenDirectory != null) {
+                                    onOpenDirectory(item.toFolderTarget())
+                                } else {
+                                    onToggleFile(item.file.id)
+                                }
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FileRowThumb(file = item.file, size = 36.dp)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = item.file.name,
+                                color = if (checked) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "位置:${item.displayFolderPath()}",
+                                    color = if (onOpenDirectory != null) {
+                                        MiuixTheme.colorScheme.primary
+                                    } else {
+                                        MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    },
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (onOpenDirectory != null) {
+                                    Icon(
+                                        MiuixSymbols.chevronForward,
+                                        contentDescription = null,
+                                        tint = MiuixTheme.colorScheme.primary,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                            }
+                            val timeText = if (item.file.modifiedAt > 0L) formatShortDateTime(item.file.modifiedAt) else "未知时间"
+                            Text(
+                                text = if (checked) "$timeText · 将移入回收站" else "$timeText · 保留",
+                                color = if (checked) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable { onInspectFile(item) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = MiuixSymbols.info,
+                            contentDescription = "文件属性",
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
@@ -973,51 +1113,77 @@ private fun EmptyFolderRow(
     entry: EmptyFolderEntry,
     selected: Boolean,
     onToggle: () -> Unit,
+    onOpenDirectory: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(horizontal = Space.md, vertical = 10.dp),
+            .padding(start = Space.sm, end = Space.md, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Checkbox(
-            state = ToggleableState(selected),
-            onClick = onToggle,
-        )
-        Icon(MiuixSymbols.folder, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.size(20.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onToggle),
+            contentAlignment = Alignment.Center,
+        ) {
+            Checkbox(
+                state = ToggleableState(selected),
+                onClick = onToggle,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(Radius.sm))
+                .clickable(onClick = onOpenDirectory ?: onToggle)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(MiuixSymbols.folder, null, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.size(20.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = entry.file.name,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(
+                        text = if (entry.hasEmptySubfolders) "含空子目录" else "空目录",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(MiuixTheme.colorScheme.surfaceContainer)
+                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                    )
+                }
                 Text(
-                    text = entry.file.name,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
+                    text = entry.path,
+                    color = if (onOpenDirectory != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Text(
-                    text = if (entry.hasEmptySubfolders) "含空子目录" else "空目录",
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 10.5.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(MiuixTheme.colorScheme.surfaceContainer)
-                        .padding(horizontal = 5.dp, vertical = 1.5.dp),
                 )
             }
-            Text(
-                text = entry.path,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (onOpenDirectory != null) {
+                Icon(
+                    MiuixSymbols.chevronForward,
+                    contentDescription = "进入目录",
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }

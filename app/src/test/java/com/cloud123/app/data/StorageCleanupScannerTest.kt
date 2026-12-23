@@ -1,9 +1,11 @@
 package com.cloud123.app.data
 
+import com.cloud123.app.model.Crumb
 import com.cloud123.app.model.FilePage
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.SortKey
+import com.cloud123.app.ui.files.normalizeTargetCrumbs
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -302,5 +304,75 @@ class StorageCleanupScannerTest {
         assertEquals(2, partial.trashedCount)
         assertEquals(2, partial.failedCount)
         assertEquals(setOf("1", "2"), partial.trashedIds)
+    }
+
+    @Test
+    fun resolvesFullAncestorCrumbsWithCycleGuardAndFormatsDisplayAndDetailPaths() = runBlocking {
+        val rootChild = file("d1", "新刮削整理", "0", isFolder = true)
+        val midDir = file("d2", "港台电影", "d1", isFolder = true)
+        val leafDir = file("d3", "灵气逼人-1984-[tmdb=64309]", "d2", isFolder = true)
+        val loopA = file("loopA", "LoopA", "loopB", isFolder = true)
+        val loopB = file("loopB", "LoopB", "loopA", isFolder = true)
+
+        val backend = object : CloudFileBackend {
+            override suspend fun info(fileId: String): PanFile? = when (fileId) {
+                "d1" -> rootChild
+                "d2" -> midDir
+                "d3" -> leafDir
+                "loopA" -> loopA
+                "loopB" -> loopB
+                else -> null
+            }
+            override suspend fun livePhotoLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun list(parentId: String, page: Int, sortKey: SortKey, ascending: Boolean, filter: FileTypeFilter?, keyword: String): FilePage = throw UnsupportedOperationException()
+            override suspend fun listAll(parentId: String, maxPages: Int, maxEntries: Int): List<PanFile> = emptyList()
+            override suspend fun browseFolders(parentId: String, page: Int): FolderBrowser.Page = throw UnsupportedOperationException()
+            override suspend fun mkdir(parentId: String, name: String) = throw UnsupportedOperationException()
+            override suspend fun copyBatch(files: List<PanFile>, targetParentId: String) = throw UnsupportedOperationException()
+            override suspend fun rename(fileId: String, name: String) = throw UnsupportedOperationException()
+            override suspend fun trash(fileIds: List<String>) = throw UnsupportedOperationException()
+            override suspend fun move(fileIds: List<String>, targetParentId: String) = throw UnsupportedOperationException()
+            override suspend fun trashList(page: Int): FilePage = throw UnsupportedOperationException()
+            override suspend fun restore(fileIds: List<String>) = throw UnsupportedOperationException()
+            override suspend fun deleteForever(fileIds: List<String>, vCode: String) = throw UnsupportedOperationException()
+            override suspend fun clearTrash(vCode: String) = throw UnsupportedOperationException()
+            override suspend fun filesByIds(fileIds: List<String>): List<PanFile> = emptyList()
+            override suspend fun enableDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun disableDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun shortDirectLink(fileId: String) = throw UnsupportedOperationException()
+            override suspend fun folderStats(fileId: String): FolderStats = throw UnsupportedOperationException()
+            override suspend fun directDownloadUrls(file: PanFile): List<String> = emptyList()
+        }
+
+        val crumbs = StorageCleanupScanner.resolveFolderCrumbs(backend, "d3")
+        assertEquals(listOf("0", "d1", "d2", "d3"), crumbs.map { it.id })
+        assertEquals(listOf("根目录", "新刮削整理", "港台电影", "灵气逼人-1984-[tmdb=64309]"), crumbs.map { it.name })
+
+        val entry = IndexedCloudFile(
+            file = file("v1", "The.Occupant.1984.mkv", "d3", size = 1000L, etag = "h1"),
+            path = "新刮削整理/港台电影/灵气逼人-1984-[tmdb=64309]/The.Occupant.1984.mkv",
+            parentLocation = crumbs.joinToString(" > ") { it.name },
+            parentCrumbs = crumbs,
+        )
+        assertEquals("/新刮削整理/港台电影/灵气逼人-1984-[tmdb=64309]", entry.displayFolderPath())
+        assertEquals("根目录 > 新刮削整理 > 港台电影 > 灵气逼人-1984-[tmdb=64309]", entry.detailLocation())
+        assertEquals("d3", entry.toFolderTarget().folderId)
+        assertEquals(crumbs, entry.toFolderTarget().crumbs)
+
+        // 环形父引用不会死循环
+        val cyclic = StorageCleanupScanner.resolveFolderCrumbs(backend, "loopA")
+        assertEquals(listOf("0", "loopB", "loopA"), cyclic.map { it.id })
+
+        // 缺失 info 时优雅回落到 fallbackName
+        val missing = StorageCleanupScanner.resolveFolderCrumbs(backend, "unknown99", fallbackName = "老目录")
+        assertEquals(listOf("0", "unknown99"), missing.map { it.id })
+        assertEquals(listOf("根目录", "老目录"), missing.map { it.name })
+
+        // 面包屑规范化：始终以根目录开头并去重
+        val normalized = normalizeTargetCrumbs(
+            listOf(Crumb("d1", "电影"), Crumb("0", "根目录"), Crumb("d1", "重复"), Crumb("d2", "港台")),
+        )
+        assertEquals(listOf("0", "d1", "d2"), normalized.map { it.id })
+        assertEquals(listOf("根目录", "电影", "港台"), normalized.map { it.name })
     }
 }

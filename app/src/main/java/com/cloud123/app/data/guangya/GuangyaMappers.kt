@@ -73,7 +73,8 @@ internal object GuangyaMappers {
             .coerceAtLeast(0L)
         val gcid = JsonDeep.findString(json, listOf("gcid", "gcId", "gcidValue", "hash", "etag", "eTag", "md5"))
             .orEmpty()
-        val parentRaw = directString(json, listOf("parentId", "parent_id", "parentID"))
+        val parentRaw = directString(json, listOf("parentId", "parent_id", "parentID", "parentFileId", "parent_file_id"))
+            ?: JsonDeep.findString(json, listOf("parentId", "parent_id", "parentID", "parentFileId", "parent_file_id"))
         val parentId = normalizeParentId(parentRaw)
         val modifiedAt = parseTimestampMillis(
             json,

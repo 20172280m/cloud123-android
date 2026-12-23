@@ -94,6 +94,7 @@ import com.cloud123.app.ui.mine.AccountSecurityScreen
 import com.cloud123.app.ui.mine.MineScreen
 import com.cloud123.app.ui.community.CommunityScreen
 import com.cloud123.app.ui.organize.OrganizeScreen
+import com.cloud123.app.model.FolderNavigationTarget
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.archive.ArchiveScreen
 import com.cloud123.app.ui.backup.BackupScreen
@@ -345,6 +346,7 @@ private fun MainScreen(
     var organizeDoneSignal by remember { mutableIntStateOf(0) }
     var archiveFile by remember { mutableStateOf<PanFile?>(null) }
     var pendingFolder by remember { mutableStateOf<PanFile?>(null) }
+    var pendingFolderTarget by remember { mutableStateOf<FolderNavigationTarget?>(null) }
     var pendingOpenFile by remember { mutableStateOf<PanFile?>(null) }
     var filesRefresh by remember { mutableIntStateOf(0) }
     var mediaLibraryRefresh by remember { mutableIntStateOf(0) }
@@ -587,6 +589,10 @@ private fun MainScreen(
                         pendingFolder = folder
                         navigateTo(HomeTab.FILES, "files")
                     },
+                    onOpenDirectory = { target ->
+                        pendingFolderTarget = target
+                        navigateTo(HomeTab.FILES, "files")
+                    },
                     onOrganize = { entries ->
                         organizeFromSettings = false
                         organizeEntries = entries
@@ -769,6 +775,10 @@ private fun MainScreen(
                 "storageCleanup" -> StorageCleanupScreen(
                     onClose = { overlay = "" },
                     onFilesChanged = { filesRefresh++ },
+                    onOpenDirectory = { target ->
+                        pendingFolderTarget = target
+                        navigateTo(HomeTab.FILES, "files")
+                    },
                 )
                 "devices" -> DevicesScreen(onClose = { overlay = devicesReturn })
                 "mount" -> MountScreen(onClose = { overlay = mountReturn })
@@ -834,6 +844,8 @@ private fun MainScreen(
                 },
                 pendingFolder = pendingFolder,
                 onPendingFolderConsumed = { pendingFolder = null },
+                pendingFolderTarget = pendingFolderTarget,
+                onPendingFolderTargetConsumed = { pendingFolderTarget = null },
                 pendingOpenFile = pendingOpenFile,
                 onPendingOpenFileConsumed = { pendingOpenFile = null },
                 topRequest = filesTopRequest,
@@ -909,6 +921,8 @@ private fun MainScreen(
                     },
                     pendingFolder = pendingFolder,
                     onPendingFolderConsumed = { pendingFolder = null },
+                    pendingFolderTarget = pendingFolderTarget,
+                    onPendingFolderTargetConsumed = { pendingFolderTarget = null },
                     pendingOpenFile = pendingOpenFile,
                     onPendingOpenFileConsumed = { pendingOpenFile = null },
                     topRequest = filesTopRequest,

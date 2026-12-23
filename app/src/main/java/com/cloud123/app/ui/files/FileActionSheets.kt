@@ -355,6 +355,7 @@ fun FileDetailSheet(
     onFastlink: (() -> Unit)? = null,
     onTransferTo123: (() -> Unit)? = null,
     onOpenLocation: (() -> Unit)? = null,
+    onOpenDirectory: ((com.cloud123.app.model.FolderNavigationTarget) -> Unit)? = null,
     enableDuplicateCheck: Boolean = true,
     onFilesChanged: (() -> Unit)? = null,
 ) {
@@ -365,6 +366,7 @@ fun FileDetailSheet(
     var deepScanTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var favoriteRevision by remember { mutableStateOf(0) }
     var detailFile by remember(file.id) { mutableStateOf(file) }
+    LaunchedEffect(file) { detailFile = file }
     var mediaMeta by remember(file.id) { mutableStateOf<MediaMeta?>(null) }
     var metaLoading by remember(file.id) { mutableStateOf(false) }
     var metaError by remember(file.id) { mutableStateOf("") }
@@ -500,6 +502,12 @@ fun FileDetailSheet(
                 showDuplicateCheck = false
                 deepScanTarget = rootId to rootName
             },
+            onOpenDirectory = onOpenDirectory?.let { openDir ->
+                { folderTarget ->
+                    showDuplicateCheck = false
+                    openDir(folderTarget)
+                }
+            },
             onFilesChanged = { onFilesChanged?.invoke() },
         )
     }
@@ -508,6 +516,12 @@ fun FileDetailSheet(
             StorageCleanupScreen(
                 onClose = { deepScanTarget = null },
                 onFilesChanged = { onFilesChanged?.invoke() },
+                onOpenDirectory = onOpenDirectory?.let { openDir ->
+                    { folderTarget ->
+                        deepScanTarget = null
+                        openDir(folderTarget)
+                    }
+                },
                 initialRootId = rootId,
                 initialRootName = rootName,
                 autoStart = true,
