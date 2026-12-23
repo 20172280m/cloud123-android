@@ -544,91 +544,102 @@ internal fun MagnetSearchListContent(
         item(key = "section_header") {
             headerContent()
         }
-        // 搜索卡：站点下拉 + 关键字输入框 + 搜索按钮 + 快捷操作栏
+        // 搜索栏：与「观影」一致的 36dp 紧凑单行胶囊（站点下拉 + 输入框 + 搜索按钮 + 快捷操作条）
         item(key = "search_card") {
-                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(Space.sm),
-                            verticalArrangement = Arrangement.spacedBy(Space.xs),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(Radius.pill))
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                .clickable { onToggleMenu(true) }
+                                .padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                            ) {
-                                Box {
-                                    Row(
-                                        modifier = Modifier
-                                            .height(44.dp)
-                                            .clip(RoundedCornerShape(Radius.md))
-                                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-                                            .clickable { onToggleMenu(true) }
-                                            .padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = activeSource.name,
-                                            color = MiuixTheme.colorScheme.onSurface,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                        )
-                                        Text("▾", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
-                                    }
-                                    AnchoredActionMenu(
-                                        expanded = menuOpen,
-                                        onDismissRequest = { onToggleMenu(false) },
-                                        title = "选择搜索站点",
-                                    ) {
-                                        sources.forEach { src ->
-                                            AnchoredActionMenuItem(
-                                                text = src.name,
-                                                icon = MiuixSymbols.search,
-                                                selected = src.id == activeSource.id,
-                                                onClick = { onSelectSource(src) },
-                                            )
-                                        }
-                                    }
-                                }
-
-                                TextField(
-                                    value = query,
-                                    onValueChange = onQueryChange,
-                                    label = "请输入搜索关键字",
-                                    useLabelAsPlaceholder = true,
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                                    modifier = Modifier.weight(1f),
+                            Text(
+                                text = activeSource.name,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                            Text("▾", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 11.sp)
+                        }
+                        AnchoredActionMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { onToggleMenu(false) },
+                            title = "选择搜索站点",
+                        ) {
+                            sources.forEach { src ->
+                                AnchoredActionMenuItem(
+                                    text = src.name,
+                                    icon = MiuixSymbols.search,
+                                    selected = src.id == activeSource.id,
+                                    onClick = { onSelectSource(src) },
                                 )
-
-                                TextButton(
-                                    text = if (searching) "搜…" else "搜索",
-                                    enabled = !searching,
-                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                    onClick = onSearch,
-                                )
-                            }
-
-                            // 工具栏（对齐参考图：上一页 / 下一页 / 刷新 / 复制链接 / 浏览器）
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                ToolbarPill("‹ 上一页", enabled = searchedOnce && page > 1 && !searching, onClick = onPrevPage)
-                                ToolbarPill("下一页 ›", enabled = searchedOnce && hasNext && !searching, onClick = onNextPage)
-                                ToolbarPill("刷新", enabled = searchedOnce && !searching, onClick = onRefresh)
-                                ToolbarPill("复制链接", enabled = pageUrl.isNotBlank() || query.isNotBlank(), onClick = onCopyPageUrl)
-                                ToolbarPill("浏览器", enabled = pageUrl.isNotBlank() || query.isNotBlank(), onClick = onOpenBrowser)
                             }
                         }
                     }
+
+                    HgemeCompactSearchInput(
+                        value = query,
+                        placeholder = "搜索磁力资源",
+                        onValueChange = onQueryChange,
+                        onSearch = onSearch,
+                        onClear = { onQueryChange("") },
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(Radius.pill))
+                            .background(
+                                if (!searching) MiuixTheme.colorScheme.primary
+                                else MiuixTheme.colorScheme.primary.copy(alpha = 0.5f),
+                            )
+                            .clickable(enabled = !searching, onClick = onSearch)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (searching) "搜…" else "搜索",
+                            color = MiuixTheme.colorScheme.onPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
                 }
+
+                // 工具栏（上一页 / 下一页 / 刷新 / 复制链接 / 浏览器）
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ToolbarPill("‹ 上一页", enabled = searchedOnce && page > 1 && !searching, onClick = onPrevPage)
+                    ToolbarPill("下一页 ›", enabled = searchedOnce && hasNext && !searching, onClick = onNextPage)
+                    ToolbarPill("刷新", enabled = searchedOnce && !searching, onClick = onRefresh)
+                    ToolbarPill("复制链接", enabled = pageUrl.isNotBlank() || query.isNotBlank(), onClick = onCopyPageUrl)
+                    ToolbarPill("浏览器", enabled = pageUrl.isNotBlank() || query.isNotBlank(), onClick = onOpenBrowser)
+                }
+            }
+        }
 
                 if (toast.isNotBlank()) {
                     item(key = "toast") {

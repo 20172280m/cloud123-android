@@ -1726,7 +1726,7 @@ private fun HgemeTopChip(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun HgemeCompactSearchInput(
+internal fun HgemeCompactSearchInput(
     value: String,
     placeholder: String,
     onValueChange: (String) -> Unit,
