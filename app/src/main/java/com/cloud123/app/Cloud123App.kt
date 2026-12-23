@@ -301,6 +301,11 @@ object AppGraph {
     val cloud123Offline: com.cloud123.app.data.OfflineApi by lazy { com.cloud123.app.data.OfflineApi(api, if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
     val guangyaOffline: GuangyaOfflineBackend by lazy { GuangyaOfflineBackend(guangyaHttp) }
     val pan115Offline: Pan115OfflineBackend by lazy { Pan115OfflineBackend(pan115Http) { pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty() } }
+    val pan115Chat: com.cloud123.app.data.pan115.Pan115ChatBackend by lazy {
+        com.cloud123.app.data.pan115.Pan115ChatBackend(pan115Http) {
+            pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty()
+        }
+    }
     val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline, pan115Offline) }
     val offlineBatch: com.cloud123.app.data.OfflineBatchRunner by lazy { com.cloud123.app.data.OfflineBatchRunner(offline) }
     private val playbackStores = mutableMapOf<String, PlaybackStore>()

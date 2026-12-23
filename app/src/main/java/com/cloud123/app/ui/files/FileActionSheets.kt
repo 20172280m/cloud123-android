@@ -156,6 +156,7 @@ fun FileActionSheet(
     onToggleDirectLink: ((Boolean) -> Unit)? = null,
     onCopyDirectLink: (() -> Unit)? = null,
     onTransferTo123: (() -> Unit)? = null,
+    onGenerateEd2k: (() -> Unit)? = null,
     moveLabel: String = "移动到",
 ) {
     AppSheet(onDismiss = onDismiss, scrollable = true) {
@@ -179,6 +180,7 @@ fun FileActionSheet(
             onToggleDirectLink = onToggleDirectLink,
             onCopyDirectLink = onCopyDirectLink,
             onTransferTo123 = onTransferTo123,
+            onGenerateEd2k = onGenerateEd2k,
             moveLabel = moveLabel,
         )
     }
@@ -354,6 +356,7 @@ fun FileDetailSheet(
     onDelete: (() -> Unit)? = null,
     onFastlink: (() -> Unit)? = null,
     onTransferTo123: (() -> Unit)? = null,
+    onGenerateEd2k: (() -> Unit)? = null,
     onOpenLocation: (() -> Unit)? = null,
     onOpenDirectory: ((com.cloud123.app.model.FolderNavigationTarget) -> Unit)? = null,
     enableDuplicateCheck: Boolean = true,
@@ -426,6 +429,7 @@ fun FileDetailSheet(
             )
         }
         if (onTransferTo123 != null) add(DetailAction("秒传到 123", MiuixSymbols.uploadCloud, false, onTransferTo123))
+        if (onGenerateEd2k != null && !file.isFolder) add(DetailAction("ED2K", MiuixSymbols.link, false, onGenerateEd2k))
         if (file.isFolder && (directState == 1 || directState == 2 || directState == 3) && onToggleDirectLink != null) {
             add(
                 DetailAction(
@@ -906,6 +910,7 @@ fun BatchMoreSheet(
     onOrganize: (() -> Unit)? = null,
     onFastlink: (() -> Unit)? = null,
     onTransferTo123: (() -> Unit)? = null,
+    onGenerateEd2k: (() -> Unit)? = null,
     onWrapFolder: (() -> Unit)? = null,
 ) {
     // 收藏状态和直链开关都按当前勾选集实时推导，与鸿蒙 FilesSelectionBar 的“全部已收藏才显示取消收藏”一致。
@@ -934,6 +939,7 @@ fun BatchMoreSheet(
             onOrganize = onOrganize,
             onFastlink = onFastlink,
             onTransferTo123 = onTransferTo123,
+            onGenerateEd2k = onGenerateEd2k,
             onWrapFolder = onWrapFolder,
         )
     }
@@ -1100,6 +1106,7 @@ internal fun ColumnScope.FileActionsContent(
     onToggleDirectLink: ((Boolean) -> Unit)? = null,
     onCopyDirectLink: (() -> Unit)? = null,
     onTransferTo123: (() -> Unit)? = null,
+    onGenerateEd2k: (() -> Unit)? = null,
     moveLabel: String = "移动到",
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1140,6 +1147,7 @@ internal fun ColumnScope.FileActionsContent(
         }
         if (onCopy != null) add(MiuixSymbols.copy to ("复制到" to onCopy))
         if (onTransferTo123 != null) add(MiuixSymbols.uploadCloud to ("秒传到 123" to onTransferTo123))
+        if (onGenerateEd2k != null && !file.isFolder) add(MiuixSymbols.link to ("生成 ED2K" to onGenerateEd2k))
         if (onMoveToSafeBox != null) add(MiuixSymbols.security1 to ("移入保险箱" to onMoveToSafeBox))
         if (onUnzip != null) add(MiuixSymbols.compress to ("云解压" to onUnzip))
         if (onFavorite != null) add((if (isFavorite) MiuixSymbols.favoritesFill else MiuixSymbols.favorites) to ((if (isFavorite) "取消收藏" else "收藏") to onFavorite))
@@ -1988,6 +1996,7 @@ internal fun FileBatchActionsContent(
     onOrganize: (() -> Unit)? = null,
     onFastlink: (() -> Unit)?,
     onTransferTo123: (() -> Unit)? = null,
+    onGenerateEd2k: (() -> Unit)? = null,
     onWrapFolder: (() -> Unit)? = null,
     selectedFile: PanFile? = null,
 ) {
@@ -1995,6 +2004,7 @@ internal fun FileBatchActionsContent(
         if (onOrganize != null) add(MiuixSymbols.ai to ("整理" to onOrganize))
         if (onFastlink != null) add(MiuixSymbols.rocket to ("秒传" to onFastlink))
         if (onTransferTo123 != null) add(MiuixSymbols.uploadCloud to ("秒传到 123" to onTransferTo123))
+        if (onGenerateEd2k != null) add(MiuixSymbols.link to ("生成 ED2K" to onGenerateEd2k))
         if (onCopy != null) add(MiuixSymbols.copy to ("复制" to onCopy))
         if (onMoveToSafeBox != null) add(MiuixSymbols.lock to ("移入保险箱" to onMoveToSafeBox))
         if (onTags != null) add(MiuixSymbols.tags to ("标签" to onTags))

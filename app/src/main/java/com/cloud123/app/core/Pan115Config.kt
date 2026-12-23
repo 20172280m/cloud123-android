@@ -48,6 +48,28 @@ object Pan115Config {
     const val API_SHARE_SNAP = "https://115cdn.com/webapi/share/snap"
     const val API_SHARE_RECEIVE = "https://webapi.115.com/share/receive"
 
+    // 老乡（https://115.com/chat）
+    const val CHAT_REFERER = "https://115.com/chat"
+    const val PMSG_BASE = "https://pmsg.115.com"
+    const val MSG_BASE = "https://msg.115.com"
+    const val HOME_BASE = "https://home.115.com/"
+    const val API_CHAT_CONTACTS = "$PMSG_BASE/api/1.0/web/2.0/contact/ls"
+    const val API_CHAT_FRIENDS = "$PMSG_BASE/api/1.0/web/26.0/friend/list"
+    const val API_CHAT_FRIEND_SEARCH = "$PMSG_BASE/api/1.0/web/26.0/friend/search"
+    const val API_CHAT_FRIEND_ADD_REQ = "$PMSG_BASE/api/1.0/web/2.0/friend/add_friend_request"
+    const val API_CHAT_FRIEND_ACCEPT = "$PMSG_BASE/api/1.0/web/2.0/friend/add_friend"
+    const val API_CHAT_FRIEND_CHECK_LIST = "$PMSG_BASE/api/1.0/web/26.0/friend/check_list"
+    const val API_CHAT_GROUP_LIST = "$PMSG_BASE/api/1.0/web/26.0/round_table/list"
+    const val API_CHAT_HISTORY = "$PMSG_BASE/api/1.0/web/1.0/chat_history/ls"
+    const val API_CHAT_SEARCH = "$PMSG_BASE/api/1.0/web/26.0/message_history/search"
+    const val API_CHAT_SEND = "$PMSG_BASE/api/1.0/web/1.0/chat/send"
+    const val API_CHAT_RECEIVE_FILES = "$PMSG_BASE/api/1.0/web/26.0/chat_history/receive_files"
+    const val API_CHAT_SET_READ = "$PMSG_BASE/api/1.0/web/1.0/chat/set_read"
+    const val API_CHAT_RECALL = "$PMSG_BASE/api/1.0/web/2.0/chat_history/take_back"
+    const val API_CHAT_DELETE_HISTORY = "$PMSG_BASE/api/1.0/web/1.0/chat_history/delete"
+    const val API_CHAT_NOTICE_CHANNELS = "$PMSG_BASE/api/1.0/web/26.0/notice/channels"
+    const val API_CHAT_NOTICES_GETS = "$MSG_BASE/api/1.0/web/1.0/notices/gets"
+
     const val OFFLINE_APP_VER = "27.0.0.7"
     const val MIN_REQUEST_INTERVAL_MS = 120L
 

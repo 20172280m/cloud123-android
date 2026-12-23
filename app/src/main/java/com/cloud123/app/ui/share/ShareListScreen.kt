@@ -452,6 +452,7 @@ fun ShareListScreen(
     onClose: (() -> Unit)? = null,
     bottomClearance: Dp = 0.dp,
     onOpenSharedLink: (() -> Unit)? = null,
+    onOpenPan115Chat: (() -> Unit)? = null,
     active: Boolean = true,
 ) {
     val vm: ShareListViewModel = viewModel(
@@ -494,6 +495,7 @@ fun ShareListScreen(
         onClose = onClose,
         bottomClearance = bottomClearance,
         onOpenSharedLink = onOpenSharedLink,
+        onOpenPan115Chat = onOpenPan115Chat,
         onSetFilter = vm::setFilter,
         onSetSort = vm::setSort,
         onExport = {
@@ -954,6 +956,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
     onClose: (() -> Unit)? = null,
     bottomClearance: Dp = 0.dp,
     onOpenSharedLink: (() -> Unit)? = null,
+    onOpenPan115Chat: (() -> Unit)? = null,
     onSetFilter: (ShareStatusFilter) -> Unit = {},
     onSetSort: (ShareSortMode) -> Unit = {},
     onExport: () -> Unit,
@@ -984,6 +987,16 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
             if (embedded && !state.selecting) {
                 TopBarProviderSwitcher()
                 Spacer(Modifier.width(Space.xs))
+            }
+            if (onOpenPan115Chat != null && !state.selecting) {
+                PageIconButton(onClick = onOpenPan115Chat) {
+                    Icon(
+                        MiuixSymbols.profile,
+                        contentDescription = "115 老乡",
+                        modifier = Modifier.size(20.dp),
+                        tint = MiuixTheme.colorScheme.onSurface,
+                    )
+                }
             }
             if (onOpenSharedLink != null && !state.selecting) {
                 PageIconButton(onClick = onOpenSharedLink) {

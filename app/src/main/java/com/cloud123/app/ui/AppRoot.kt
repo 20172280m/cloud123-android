@@ -315,6 +315,7 @@ private fun MainScreen(
     var sharedLinkReturnOverlay by rememberSaveable { mutableStateOf("") }
     var pendingSearchCommunityQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCommunityQuery by rememberSaveable { mutableStateOf("") }
+    var pan115ChatDraft by rememberSaveable { mutableStateOf("") }
     var homeNavReturn by rememberSaveable { mutableStateOf("settings") }
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var tokenManagerReturn by rememberSaveable { mutableStateOf("") }
@@ -563,6 +564,13 @@ private fun MainScreen(
         ) {
             when (overlay) {
                 "zy" -> com.cloud123.app.ui.zy.ZySettings { overlay = zyReturn }
+                "pan115Chat" -> com.cloud123.app.ui.pan115.Pan115ChatScreen(
+                    onClose = {
+                        pan115ChatDraft = ""
+                        overlay = ""
+                    },
+                    initialDraftText = pan115ChatDraft,
+                )
                 "community" -> CommunityScreen(
                     onClose = {
                         pendingCommunityQuery = ""
@@ -938,6 +946,10 @@ private fun MainScreen(
                         downloadRequest++
                         navigateTo(HomeTab.TRANSFER, "transfer")
                     },
+                    onOpenPan115Chat = { draft ->
+                        pan115ChatDraft = draft
+                        overlay = "pan115Chat"
+                    },
                     pendingFolder = pendingFolder,
                     onPendingFolderConsumed = { pendingFolder = null },
                     pendingFolderTarget = pendingFolderTarget,
@@ -993,6 +1005,12 @@ private fun MainScreen(
                         sharedLinkReturnOverlay = ""
                         overlay = "sharedLink"
                     },
+                    onOpenPan115Chat = if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PAN115) {
+                        {
+                            pan115ChatDraft = ""
+                            overlay = "pan115Chat"
+                        }
+                    } else null,
                     active = page == tab,
                 )
                 HomeTab.RESOURCES -> ResourceLibraryScreen(
@@ -1054,6 +1072,10 @@ private fun MainScreen(
                         overlay = "zy"
                     },
                     onOpenCommunity = { overlay = "community" },
+                    onOpenPan115Chat = {
+                        pan115ChatDraft = ""
+                        overlay = "pan115Chat"
+                    },
                     active = active,
                 )
             }

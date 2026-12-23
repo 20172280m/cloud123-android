@@ -61,6 +61,7 @@ class Pan115HttpClient {
         url: String,
         query: Map<String, String> = emptyMap(),
         referer: String = Pan115Config.REFERER,
+        origin: String = Pan115Config.ORIGIN,
         authenticated: Boolean = true,
         credentialOverride: Pan115Credential? = null,
         checkState: Boolean = true,
@@ -70,6 +71,7 @@ class Pan115HttpClient {
         val raw = execute(
             builder = Request.Builder().url(fullUrl).get(),
             referer = referer,
+            origin = origin,
             authenticated = authenticated,
             credentialOverride = credentialOverride,
             longPoll = longPoll,
@@ -82,6 +84,7 @@ class Pan115HttpClient {
         form: List<Pair<String, String>> = emptyList(),
         query: Map<String, String> = emptyMap(),
         referer: String = Pan115Config.REFERER,
+        origin: String = Pan115Config.ORIGIN,
         authenticated: Boolean = true,
         credentialOverride: Pan115Credential? = null,
         checkState: Boolean = true,
@@ -93,6 +96,7 @@ class Pan115HttpClient {
         val raw = execute(
             builder = Request.Builder().url(fullUrl).post(body),
             referer = referer,
+            origin = origin,
             authenticated = authenticated,
             credentialOverride = credentialOverride,
         )
@@ -103,11 +107,13 @@ class Pan115HttpClient {
         url: String,
         query: Map<String, String> = emptyMap(),
         referer: String = Pan115Config.REFERER,
+        origin: String = Pan115Config.ORIGIN,
         authenticated: Boolean = true,
     ): String = withContext(Dispatchers.IO) {
         execute(
             builder = Request.Builder().url(appendQuery(url, query)).get(),
             referer = referer,
+            origin = origin,
             authenticated = authenticated,
             credentialOverride = null,
         )
@@ -116,6 +122,7 @@ class Pan115HttpClient {
     private suspend fun execute(
         builder: Request.Builder,
         referer: String,
+        origin: String = Pan115Config.ORIGIN,
         authenticated: Boolean,
         credentialOverride: Pan115Credential?,
         longPoll: Boolean = false,
@@ -129,7 +136,7 @@ class Pan115HttpClient {
             .header("User-Agent", Pan115Config.USER_AGENT)
             .header("Accept", "application/json, text/plain, */*")
             .header("Referer", referer)
-            .header("Origin", Pan115Config.ORIGIN)
+            .header("Origin", origin)
         if (cred != null && cred.isValid) {
             builder.header("Cookie", cred.toCookieHeader())
         }

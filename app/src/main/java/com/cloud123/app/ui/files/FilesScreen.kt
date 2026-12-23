@@ -194,6 +194,7 @@ fun FilesScreen(
     onOpenOrganize: (List<PanFile>) -> Unit = {},
     onOpenOffline: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenPan115Chat: (String) -> Unit = {},
     onPlayMedia: (PanFile, String) -> Unit = { _, _ -> },
     pendingFolder: PanFile? = null,
     onPendingFolderConsumed: () -> Unit = {},
@@ -351,6 +352,7 @@ fun FilesScreen(
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var transferTo123Targets by remember { mutableStateOf<List<PanFile>?>(null) }
+    var ed2kTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var safeBoxTarget by remember { mutableStateOf<PanFile?>(null) }
     var safeBoxTargets by remember { mutableStateOf<List<PanFile>>(emptyList()) }
     var batchRename by remember { mutableStateOf<List<PanFile>>(emptyList()) }
@@ -760,6 +762,13 @@ fun FilesScreen(
                         transferTo123Targets = listOf(target)
                     }
                 } else null,
+                onGenerateEd2k = if (activeProvider == CloudProvider.PAN115 && !current.file.isFolder) {
+                    {
+                        val target = current.file
+                        sheet = null
+                        ed2kTargets = listOf(target)
+                    }
+                } else null,
                 onMoveToSafeBox = if (showSafeBoxEntry) {
                     {
                         if (remoteActionBusy()) {
@@ -811,6 +820,13 @@ fun FilesScreen(
                         val target = current.file
                         sheet = null
                         transferTo123Targets = listOf(target)
+                    }
+                } else null,
+                onGenerateEd2k = if (activeProvider == CloudProvider.PAN115 && !current.file.isFolder) {
+                    {
+                        val target = current.file
+                        sheet = null
+                        ed2kTargets = listOf(target)
                     }
                 } else null,
                 onOpenLocation = {
@@ -1173,6 +1189,13 @@ fun FilesScreen(
                         transferTo123Targets = targets
                     }
                 } else null,
+                onGenerateEd2k = if (activeProvider == CloudProvider.PAN115 && current.files.any { !it.isFolder }) {
+                    {
+                        val targets = current.files.filter { !it.isFolder }
+                        sheet = null
+                        ed2kTargets = targets
+                    }
+                } else null,
                 onWrapFolder = {
                     val targets = current.files.filter { !it.isFolder }
                     sheet = null
@@ -1377,6 +1400,15 @@ fun FilesScreen(
                 files = targets,
                 onDismiss = { transferTo123Targets = null },
                 onToast = { toast(it) },
+            )
+        }
+
+        ed2kTargets?.let { targets ->
+            Ed2kSheet(
+                files = targets,
+                onDismiss = { ed2kTargets = null },
+                onToast = { toast(it) },
+                onSendToPan115Chat = if (activeProvider == CloudProvider.PAN115) onOpenPan115Chat else null,
             )
         }
 

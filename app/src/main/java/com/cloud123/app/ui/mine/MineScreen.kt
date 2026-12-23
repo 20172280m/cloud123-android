@@ -127,6 +127,7 @@ fun MineScreen(
     onOpenMusic: () -> Unit = {},
     onOpenZy: () -> Unit = {},
     onOpenCommunity: () -> Unit = {},
+    onOpenPan115Chat: () -> Unit = {},
     modifier: Modifier = Modifier,
     active: Boolean = true,
 ) {
@@ -176,6 +177,7 @@ fun MineScreen(
         onOpenMusic = onOpenMusic,
         onOpenZy = onOpenZy,
         onOpenCommunity = onOpenCommunity,
+        onOpenPan115Chat = onOpenPan115Chat,
         scrollState = scrollState,
     )
 }
@@ -316,6 +318,7 @@ internal fun MineContent(
     onOpenMusic: () -> Unit,
     onOpenZy: () -> Unit,
     onOpenCommunity: () -> Unit,
+    onOpenPan115Chat: () -> Unit = {},
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
 ) {
     val profile = state.profile
@@ -499,6 +502,54 @@ internal fun MineContent(
             }
 
             Spacer(Modifier.height(Space.sm))
+
+            if (isPan115) {
+                Card(
+                    modifier = panel,
+                    onClick = onOpenPan115Chat,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MiuixTheme.colorScheme.secondaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                MiuixSymbols.profile,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MiuixTheme.colorScheme.primary,
+                            )
+                        }
+                        Spacer(Modifier.width(Space.sm))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "115 老乡",
+                                fontSize = FontSize.headline,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "会话、群聊、文件转存与通知频道",
+                                fontSize = FontSize.caption,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                        Text(
+                            text = "进入",
+                            fontSize = FontSize.sub,
+                            color = MiuixTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(Space.sm))
+            }
 
             // 快捷入口独立卡
             Card(modifier = panel) {

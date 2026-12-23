@@ -1,0 +1,104 @@
+package com.cloud123.app.data.pan115
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class Pan115ChatTest {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun parsesConversationFriendGroupAndRequest() {
+        val convObj = json.parseToJsonElement(
+            """{"c_id":"T9876","c_n":"影视交流群","m_b":"{\"b\":\"晚上好\"}","m_t":"1700000100","n":"3","f":"1","d":"0"}""",
+        ) as JsonObject
+        val conv = Pan115ChatParsers.parseConversation(convObj)
+        assertNotNull(conv)
+        assertTrue(conv!!.isGroup)
+        assertTrue(conv.isPinned)
+        assertEquals(3, conv.unreadCount)
+        assertEquals("晚上好", conv.lastMessagePreview)
+        assertEquals("影视交流群", conv.name)
+
+        val friendObj = json.parseToJsonElement(
+            """{"uid":"10086","name":"张三","note_name":"老张","face_s":"https://example.com/a.jpg"}""",
+        ) as JsonObject
+        val friend = Pan115ChatParsers.parseFriend(friendObj)!!
+        assertEquals("老张", friend.displayName)
+
+        val groupObj = json.parseToJsonElement(
+            """{"tid":"555","tname":"4K资源组","member_num":"18"}""",
+        ) as JsonObject
+        val group = Pan115ChatParsers.parseGroup(groupObj)!!
+        assertEquals("T555", group.contactId)
+        assertEquals(18, group.memberCount)
+
+        val reqObj = json.parseToJsonElement(
+            """{"fid":"2001","name":"李四","context":"你好，交个朋友","status":0}""",
+        ) as JsonObject
+        val req = Pan115ChatParsers.parseFriendRequest(reqObj)!!
+        assertEquals("2001", req.uid)
+        assertEquals("你好，交个朋友", req.context)
+    }
+
+    @Test
+    fun parsesTextAndFileMessages() {
+        val textMsgObj = json.parseToJsonElement(
+            """{"mid":"101","from":"1000","t":"1700000200","b":"{\"b\":\"hello 115\"}"}""",
+        ) as JsonObject
+        val textMsg = Pan115ChatParsers.parseMessage(textMsgObj, "2000", "1000")!!
+        assertTrue(textMsg.isSelf)
+        assertEquals(Pan115ChatMsgType.TEXT, textMsg.type)
+        assertEquals("hello 115", textMsg.text)
+
+        val fileMsgObj = json.parseToJsonElement(
+            """{"mid":"102","from":"2000","from_name":"老王","t":"1700000300","b":{"file":[{"snap_id":"9988","pickcode":"pcabc","n":"Movie.mkv","s":"1048576","folder":0,"sha1":"AABB"}]}}""",
+        ) as JsonObject
+        val fileMsg = Pan115ChatParsers.parseMessage(fileMsgObj, "2000", "1000")!!
+        assertFalse(fileMsg.isSelf)
+        assertEquals(Pan115ChatMsgType.FILE, fileMsg.type)
+        assertEquals(1, fileMsg.files.size)
+        assertEquals("9988", fileMsg.files.first().snapId)
+        assertEquals("Movie.mkv", fileMsg.files.first().name)
+        assertEquals(1048576L, fileMsg.files.first().size)
+
+        // 115 chat_history/ls 实际使用 body 字段 + send_time
+        val bodyMsgObj = json.parseToJsonElement(
+            """{"mid":"103","from_id":"2000","send_time":"1700000500","body":"{\"b\":\"  你好老乡  \"}"}""",
+        ) as JsonObject
+        val bodyMsg = Pan115ChatParsers.parseMessage(bodyMsgObj, "2000", "1000")!!
+        assertEquals(Pan115ChatMsgType.TEXT, bodyMsg.type)
+        assertEquals("你好老乡", bodyMsg.text)
+        assertTrue(bodyMsg.sendTimeMs > 1_699_000_000_000L)
+
+        // contact/ls 使用 send_time 而非 t（t 为 user_type）
+        val convWithUserType = json.parseToJsonElement(
+            """{"c_id":"123","c_n":"客服","t":1,"send_time":1700000600,"b":"{\"b\":\"欢迎\"}"}""",
+        ) as JsonObject
+        val conv2 = Pan115ChatParsers.parseConversation(convWithUserType)!!
+        assertTrue(conv2.lastMessageTimeMs > 1_699_000_000_000L)
+        assertEquals("欢迎", conv2.lastMessagePreview)
+    }
+
+    @Test
+    fun parsesNoticeChannelAndSystemNotice() {
+        val chObj = json.parseToJsonElement(
+            """{"id":"sys_notice","title":"系统通知","desc":"您有新的通知","unread":2}""",
+        ) as JsonObject
+        val ch = Pan115ChatParsers.parseNoticeChannel(chObj)!!
+        assertEquals("sys_notice", ch.id)
+        assertEquals(2, ch.unreadCount)
+
+        val itemObj = json.parseToJsonElement(
+            """{"nid":"5001","title":"空间变动","content":"您的会员已续期","create_time":"1700000400","is_read":0}""",
+        ) as JsonObject
+        val item = Pan115ChatParsers.parseNoticeItem(itemObj, "系统通知")!!
+        assertEquals("5001", item.id)
+        assertEquals("您的会员已续期", item.content)
+        assertFalse(item.isRead)
+    }
+}
