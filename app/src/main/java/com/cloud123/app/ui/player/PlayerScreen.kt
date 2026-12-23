@@ -293,6 +293,7 @@ private fun PlayerRuntime(
     var pendingSelectSubtitleLabel by remember(fileIdentity) { mutableStateOf<String?>(null) }
     var isInPipMode by remember { mutableStateOf(activity?.isInPictureInPictureMode == true) }
     var progressAlways by remember { mutableStateOf(PlayerSettings.progressAlways) }
+    var showCenterSeekButtons by remember { mutableStateOf(PlayerSettings.showCenterSeekButtons) }
     // 片头/片尾自动跳过分别生效，不再合并成一个开关。
     var autoSkipIntro by remember { mutableStateOf(PlayerSettings.autoSkipIntro) }
     var autoSkipOutro by remember { mutableStateOf(PlayerSettings.autoSkipOutro) }
@@ -1717,6 +1718,7 @@ private fun PlayerRuntime(
                     onTogglePlay = { togglePlay() },
                     onSeekForward = { seekBy(forwardSeconds * 1000L) },
                     modifier = Modifier.align(Alignment.Center),
+                    showSeekButtons = showCenterSeekButtons,
                 )
             }
 
@@ -1865,6 +1867,7 @@ private fun PlayerRuntime(
                     autoSkipIntro = autoSkipIntro,
                     autoSkipOutro = autoSkipOutro,
                     progressAlways = progressAlways,
+                    showCenterSeekButtons = showCenterSeekButtons,
                     subtitleFontSize = subtitleFontSize,
                     subtitlePosition = subtitlePosition,
                     subtitleDelay = subtitleDelay,
@@ -2490,6 +2493,10 @@ private fun PlayerRuntime(
                 onToggleProgress = {
                     progressAlways = !progressAlways
                     PlayerSettings.progressAlways = progressAlways
+                },
+                onToggleCenterSeekButtons = {
+                    showCenterSeekButtons = !showCenterSeekButtons
+                    PlayerSettings.showCenterSeekButtons = showCenterSeekButtons
                 },
                 onOpenMenu = { openMenu(it) },
                 onShowNotice = { showNotice(it) },

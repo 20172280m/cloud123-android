@@ -119,6 +119,11 @@ object PlayerSettings {
         get() = store.getInt("seekForward", 30)
         set(value) = store.edit().putInt("seekForward", value).apply()
 
+    /** 是否在播放页中央显示快退 / 快进按钮（默认关闭，仅保留播放/暂停按钮；双击与横滑仍可使用）。 */
+    var showCenterSeekButtons: Boolean
+        get() = store.getBoolean("showCenterSeekButtons", false)
+        set(value) = store.edit().putBoolean("showCenterSeekButtons", value).apply()
+
     /** 0 = 不自动隐藏。 */
     var controlsAutoHideSeconds: Int
         get() = store.getInt("autoHide", 3)

@@ -84,6 +84,7 @@ data class PlayerSettingsSnapshot(
     val autoSkipIntro: Boolean = true,
     val autoSkipOutro: Boolean = true,
     val progressAlways: Boolean = false,
+    val showCenterSeekButtons: Boolean = false,
     val subtitleFontSize: Int = 38,
     val subtitlePosition: Int = 10,
     val subtitleDelay: Int = 0,
@@ -213,6 +214,7 @@ fun PlayerMenuOverlay(
     onToggleAutoSkipIntro: () -> Unit,
     onToggleAutoSkipOutro: () -> Unit,
     onToggleProgress: () -> Unit,
+    onToggleCenterSeekButtons: () -> Unit = {},
     onOpenMenu: (PlayerMenu) -> Unit = {},
     onShowNotice: (String) -> Unit = {},
     onFfmpegAudioPrefer: (Boolean) -> Unit = {},
@@ -307,6 +309,7 @@ fun PlayerMenuOverlay(
             onClose = onClose,
             onOpenMenu = onOpenMenu,
             onToggleProgress = onToggleProgress,
+            onToggleCenterSeekButtons = onToggleCenterSeekButtons,
         )
         PlayerMenu.DECODE -> CornerSubMenuScaffold("解码方式", onBack = { onOpenMenu(PlayerMenu.SETTINGS) }, onClose = onClose) { accent ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1170,6 +1173,7 @@ private fun SettingsHubCornerOverlay(
     onClose: () -> Unit,
     onOpenMenu: (PlayerMenu) -> Unit,
     onToggleProgress: () -> Unit,
+    onToggleCenterSeekButtons: () -> Unit = {},
 ) {
     CornerSubMenuScaffold(
         title = "播放设置",
@@ -1232,6 +1236,17 @@ private fun SettingsHubCornerOverlay(
                     selected = settings.progressAlways,
                     accentColor = accentColor,
                     onClick = onToggleProgress,
+                )
+            }
+            item { PopoverHairlineDivider() }
+            item {
+                DarkCornerIconActionRow(
+                    icon = MiuixSymbols.seekForwardCircle,
+                    title = "中央快退/快进按钮",
+                    trailingText = if (settings.showCenterSeekButtons) "开" else "关",
+                    selected = settings.showCenterSeekButtons,
+                    accentColor = accentColor,
+                    onClick = onToggleCenterSeekButtons,
                 )
             }
             item { PopoverHairlineDivider() }

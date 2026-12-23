@@ -91,6 +91,7 @@ fun PlaybackSettingsScreen(
         orientation = PlaybackPreference(PlayerSettings.orientation) { PlayerSettings.orientation = it; touch() },
         seekBackSeconds = PlaybackPreference(PlayerSettings.seekBackSeconds) { PlayerSettings.seekBackSeconds = it; touch() },
         seekForwardSeconds = PlaybackPreference(PlayerSettings.seekForwardSeconds) { PlayerSettings.seekForwardSeconds = it; touch() },
+        showCenterSeekButtons = PlaybackPreference(PlayerSettings.showCenterSeekButtons) { PlayerSettings.showCenterSeekButtons = it; touch() },
         controlsAutoHideSeconds = PlaybackPreference(PlayerSettings.controlsAutoHideSeconds) { PlayerSettings.controlsAutoHideSeconds = it; touch() },
         progressTimeRemaining = PlaybackPreference(PlayerSettings.progressTimeRemaining) { PlayerSettings.progressTimeRemaining = it; touch() },
         cacheLevel = PlaybackPreference(PlayerSettings.cacheLevel) { PlayerSettings.cacheLevel = it; touch() },
@@ -143,6 +144,7 @@ internal fun PlaybackSettingsContent(
     orientation: PlaybackPreference<PlayerOrientation>,
     seekBackSeconds: PlaybackPreference<Int>,
     seekForwardSeconds: PlaybackPreference<Int>,
+    showCenterSeekButtons: PlaybackPreference<Boolean> = PlaybackPreference(false) {},
     controlsAutoHideSeconds: PlaybackPreference<Int>,
     progressTimeRemaining: PlaybackPreference<Boolean>,
     cacheLevel: PlaybackPreference<PlayerCacheLevel>,
@@ -205,6 +207,14 @@ internal fun PlaybackSettingsContent(
                 ChoiceRow("快进时间", listOf("关闭" to "0") + PlayerSettings.SEEK_STEPS.map { "${it} 秒" to it.toString() }, seekForwardSeconds.value.toString()) {
                     seekForwardSeconds.change(it.toInt())
                 }
+                SwitchPreference(
+                    title = "显示中央快退/快进按钮",
+                    summary = "关闭后中央仅保留播放/暂停按钮，仍可双击或横滑调整进度",
+                    checked = showCenterSeekButtons.value,
+                    onCheckedChange = {
+                        showCenterSeekButtons.change(it)
+                    },
+                )
                 ChoiceRow("控制层自动隐藏", PlayerSettings.AUTO_HIDE_STEPS.map { if (it == 0) "不隐藏" to "0" else "${it} 秒" to it.toString() }, controlsAutoHideSeconds.value.toString()) {
                     controlsAutoHideSeconds.change(it.toInt())
                 }
