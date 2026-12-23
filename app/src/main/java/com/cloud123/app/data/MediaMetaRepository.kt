@@ -51,9 +51,15 @@ object MediaMetaRepository {
     private val epoch = java.util.concurrent.atomic.AtomicLong()
     fun clearSession() = synchronized(cacheLock) { epoch.incrementAndGet(); cache.clear() }
 
+    private fun cacheKey(file: PanFile): String =
+        "${com.cloud123.app.AppGraph.auth.loginUuid()}|${file.id}|${file.etag}|${file.size}|${file.modifiedAt}"
+
+    /** 仅读取内存缓存，不发起任何网络请求。 */
+    fun peekCached(file: PanFile): MediaMeta? = cache[cacheKey(file)]
+
     suspend fun probe(file: PanFile): MediaMeta? = withContext(Dispatchers.IO) {
         val generation = epoch.get()
-        val key = "${com.cloud123.app.AppGraph.auth.loginUuid()}|${file.id}|${file.etag}|${file.size}|${file.modifiedAt}"
+        val key = cacheKey(file)
         cache[key]?.let { return@withContext it }
         val kind = when (fileCategoryOf(file.name)) {
             FileCategory.IMAGE -> MediaMeta.Kind.IMAGE
@@ -61,12 +67,74 @@ object MediaMetaRepository {
             FileCategory.AUDIO -> MediaMeta.Kind.AUDIO
             else -> return@withContext null
         }
-        val url = file.downloadUrl.takeIf(MediaSourceRepository::isDirectMediaUrl)
-            ?: MediaSourceRepository.downloadInfo(file)
-        val meta = if (kind == MediaMeta.Kind.IMAGE) probeImage(url) else probeTracks(url, kind, file.name)
+        val initialUrl = file.downloadUrl.takeIf(MediaSourceRepository::isDirectMediaUrl)
+        val meta = try {
+            val url = initialUrl ?: MediaSourceRepository.downloadInfo(file)
+            probeWithUrl(url, kind, file.name)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (firstErr: Exception) {
+            if (initialUrl == null) throw firstErr
+            // 列表中携带的临时直链可能已过期，仅在直链失效时刷新一次直链重试。
+            val freshUrl = MediaSourceRepository.freshDownloadUrl(file, forceRefresh = true)
+            probeWithUrl(freshUrl, kind, file.name)
+        }
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         synchronized(cacheLock) { if (generation == epoch.get()) { if (cache.size >= 256) cache.clear(); cache[key] = meta } }
         meta
+    }
+
+    private suspend fun probeWithUrl(url: String, kind: MediaMeta.Kind, fileName: String): MediaMeta {
+        if (kind == MediaMeta.Kind.IMAGE) return probeImage(url)
+        // MKV / WebM 优先使用轻量 Range 头部解析（仅拉取约 256KB 头部/Tracks），
+        // 完整识别 TrueHD / DTS-HD / AC-3 / ASS / SRT / PGS / VobSub 等系统 MediaExtractor 容易丢失的内封轨道。
+        if (MkvHeaderProbe.isMatroskaName(fileName)) {
+            val mkv = runCatching {
+                MkvHeaderProbe.probe(fileName, kind) { start, length ->
+                    fetchByteRange(url, start, length)
+                }
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull()
+            if (mkv != null && (mkv.tracks.isNotEmpty() || mkv.width > 0 || mkv.durationMs > 0L)) {
+                return mkv
+            }
+        }
+        return probeTracks(url, kind, fileName)
+    }
+
+    private fun probeHeadersFor(url: String): Map<String, String> {
+        val headers = com.cloud123.app.core.DeviceIdentity.headers().toMutableMap()
+        if (com.cloud123.app.AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA &&
+            !url.contains("guangya", ignoreCase = true)
+        ) {
+            headers["Referer"] = "https://www.123pan.com/"
+        }
+        return headers
+    }
+
+    internal suspend fun fetchByteRange(url: String, start: Long, length: Int): ByteArray {
+        val safeStart = start.coerceAtLeast(0L)
+        val safeLen = length.coerceIn(1024, 512 * 1024)
+        val end = safeStart + safeLen - 1L
+        val builder = okhttp3.Request.Builder()
+            .url(url)
+            .header("Range", "bytes=$safeStart-$end")
+            .header("Accept-Encoding", "identity")
+        probeHeadersFor(url).forEach { (k, v) -> if (v.isNotEmpty()) builder.header(k, v) }
+        return com.cloud123.app.core.CancellableHttp.use(imageClient.newCall(builder.build())) { response, job ->
+            require(response.code == 200 || response.code == 206) { "媒体探测请求失败（HTTP ${response.code}）" }
+            val input = response.body?.byteStream() ?: error("媒体探测响应为空")
+            input.use {
+                val out = java.io.ByteArrayOutputStream(minOf(safeLen, 64 * 1024))
+                val buffer = ByteArray(16 * 1024)
+                while (out.size() < safeLen) {
+                    job.ensureActive()
+                    val count = it.read(buffer, 0, minOf(buffer.size, safeLen - out.size()))
+                    if (count < 0) break
+                    if (count > 0) out.write(buffer, 0, count)
+                }
+                out.toByteArray()
+            }
+        }
     }
 
     private suspend fun probeImage(url: String): MediaMeta {
@@ -102,7 +170,7 @@ object MediaMetaRepository {
     private suspend fun probeTracks(url: String, kind: MediaMeta.Kind, fileName: String): MediaMeta {
         val extractor = MediaExtractor()
         try {
-            extractor.setDataSource(url, com.cloud123.app.core.DeviceIdentity.headers().toMutableMap().apply { put("Referer", "https://www.123pan.com/") })
+            extractor.setDataSource(url, probeHeadersFor(url))
             var duration = 0L
             var width = 0
             var height = 0
@@ -224,6 +292,9 @@ object MediaMetaRepository {
     }
 
     private fun audioCodecLabel(mime: String): String = when {
+        mime.contains("true-hd") || mime.contains("truehd") -> "TrueHD"
+        mime.contains("dts-hd") || mime.contains("dtshd") -> "DTS-HD"
+        mime.contains("dts") -> "DTS"
         mime.contains("mp4a") || mime.contains("aac") -> "AAC"
         mime.contains("mpeg") -> "MP3"
         mime.contains("flac") -> "FLAC"
@@ -231,7 +302,6 @@ object MediaMetaRepository {
         mime.contains("vorbis") -> "Vorbis"
         mime.contains("eac3") -> "E-AC-3"
         mime.contains("ac3") -> "AC-3"
-        mime.contains("dts") -> "DTS"
         mime.contains("raw") -> "PCM"
         else -> ""
     }

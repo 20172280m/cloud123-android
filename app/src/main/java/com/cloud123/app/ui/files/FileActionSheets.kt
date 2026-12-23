@@ -367,12 +367,15 @@ fun FileDetailSheet(
     var favoriteRevision by remember { mutableStateOf(0) }
     var detailFile by remember(file.id) { mutableStateOf(file) }
     LaunchedEffect(file) { detailFile = file }
-    var mediaMeta by remember(file.id) { mutableStateOf<MediaMeta?>(null) }
+    var mediaMeta by remember(file.id) { mutableStateOf(MediaMetaRepository.peekCached(file)) }
     var metaLoading by remember(file.id) { mutableStateOf(false) }
     var metaError by remember(file.id) { mutableStateOf("") }
+    var metaProbeAttempt by remember(file.id) { mutableStateOf(0) }
 
-    LaunchedEffect(file.id) {
+    // 仅在打开当前文件详情页时按需探测单个文件的媒体信息与内封轨道，命中缓存直接复用，不给网盘列表增加额外负担。
+    LaunchedEffect(file.id, metaProbeAttempt) {
         if (file.isFolder) return@LaunchedEffect
+        if (mediaMeta != null) return@LaunchedEffect
         val category = fileCategoryOf(file.name)
         if (category != FileCategory.IMAGE && category != FileCategory.VIDEO && category != FileCategory.AUDIO) {
             return@LaunchedEffect
@@ -382,9 +385,9 @@ fun FileDetailSheet(
         runCatching { MediaMetaRepository.probe(file) }
             .onSuccess { meta ->
                 mediaMeta = meta
-                if (meta == null) metaError = "无法读取媒体信息"
+                if (meta == null) metaError = "无法读取媒体信息（点击重试）"
             }
-            .onFailure { metaError = "无法读取媒体信息（网络或格式不支持）" }
+            .onFailure { metaError = "无法读取媒体信息，点击重试" }
         metaLoading = false
     }
 
@@ -466,6 +469,11 @@ fun FileDetailSheet(
             metaLoading = metaLoading,
             metaError = metaError,
             mediaMeta = mediaMeta,
+            onRetryMediaMeta = {
+                mediaMeta = null
+                metaError = ""
+                metaProbeAttempt += 1
+            },
             tags = tags,
             note = note,
             inline = inline,
@@ -1621,6 +1629,7 @@ internal fun FileDetailContent(
     metaLoading: Boolean,
     metaError: String,
     mediaMeta: MediaMeta?,
+    onRetryMediaMeta: (() -> Unit)? = null,
     tags: List<TagRecord>,
     note: String,
     inline: List<DetailAction>,
@@ -1814,7 +1823,12 @@ internal fun FileDetailContent(
                         }
                         if (metaError.isNotEmpty()) {
                             DetailInfoDivider()
-                            DetailInfoLine("媒体信息", metaError)
+                            DetailInfoLine(
+                                label = "媒体信息",
+                                value = metaError,
+                                highlight = onRetryMediaMeta != null,
+                                onClick = onRetryMediaMeta,
+                            )
                         }
                     }
 

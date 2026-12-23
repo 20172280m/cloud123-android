@@ -21,13 +21,17 @@ data class MediaTrack(
             "cea-608", "cea-708", "webvtt", "vobsub", "dvbsubs", "pgs", "x-ass", "x-ssa").any { it in mime }
 
         internal fun language(code: String): String = when (val lower = code.lowercase().replace('_', '-')) {
-            "zh-hant", "zh-tw", "zh-hk", "cht", "zht" -> "繁中"
-            "zh-hans", "zh-cn", "chs", "zhs" -> "简中"
+            "zh-hant", "zh-tw", "zh-hk", "zh-mo", "cht", "zht", "tc" -> "繁中"
+            "zh-hans", "zh-cn", "zh-sg", "chs", "zhs", "sc" -> "简中"
             "zho", "chi", "zh", "cmn", "zh-cmn" -> "中文"
             "yue", "zh-yue" -> "粤语"
-            "en", "eng" -> "英语"
+            "en", "eng", "en-us", "en-gb" -> "英语"
             "ja", "jpn" -> "日语"
             "ko", "kor" -> "韩语"
+            "fr", "fra", "fre" -> "法语"
+            "de", "deu", "ger" -> "德语"
+            "es", "spa" -> "西班牙语"
+            "ru", "rus" -> "俄语"
             "", "und", "unk" -> "未标注"
             else -> Locale.forLanguageTag(lower).getDisplayLanguage(Locale.SIMPLIFIED_CHINESE).ifBlank { code }
         }
