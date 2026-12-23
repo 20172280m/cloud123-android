@@ -209,7 +209,7 @@ internal fun PlaybackSettingsContent(
                 }
                 SwitchPreference(
                     title = "显示中央快退/快进按钮",
-                    summary = "关闭后中央仅保留播放/暂停按钮，仍可双击或横滑调整进度",
+                    summary = "关闭后画面中央不显示按钮，可通过左下角播放/暂停及双击或横滑控制",
                     checked = showCenterSeekButtons.value,
                     onCheckedChange = {
                         showCenterSeekButtons.change(it)

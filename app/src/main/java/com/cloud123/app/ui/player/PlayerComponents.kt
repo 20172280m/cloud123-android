@@ -427,7 +427,7 @@ fun PlayerActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
 
 internal fun shouldShowRightEdgeActions(menu: PlayerMenu): Boolean = false
 
-/** 中央圆形控制区：默认仅显示播放/暂停，可在设置中开启快退/快进按钮。 */
+/** 中央快退/快进按钮区：仅在设置开启时显示（播放/暂停已移至底栏左下角）。 */
 @Composable
 internal fun PlayerCenterControls(
     playing: Boolean,
@@ -439,35 +439,25 @@ internal fun PlayerCenterControls(
     modifier: Modifier = Modifier,
     showSeekButtons: Boolean = false,
 ) {
+    if (!showSeekButtons) return
     BoxWithConstraints(modifier = modifier) {
         val wide = maxWidth.value >= 560f
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (wide) 52.dp else 32.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (wide) 120.dp else 72.dp),
         ) {
-            if (showSeekButtons) {
-                SeekStepCircleButton(
-                    icon = MiuixSymbols.seekBackCircle,
-                    seconds = seekBackSeconds,
-                    label = "快退 ${seekBackSeconds} 秒",
-                    onClick = onSeekBack,
-                )
-            }
-            HudCircleButton(
-                icon = if (playing) MiuixSymbols.pause else MiuixSymbols.play,
-                label = if (playing) "暂停" else "播放",
-                size = 64.dp,
-                iconSize = 28.dp,
-                onClick = onTogglePlay,
+            SeekStepCircleButton(
+                icon = MiuixSymbols.seekBackCircle,
+                seconds = seekBackSeconds,
+                label = "快退 ${seekBackSeconds} 秒",
+                onClick = onSeekBack,
             )
-            if (showSeekButtons) {
-                SeekStepCircleButton(
-                    icon = MiuixSymbols.seekForwardCircle,
-                    seconds = seekForwardSeconds,
-                    label = "快进 ${seekForwardSeconds} 秒",
-                    onClick = onSeekForward,
-                )
-            }
+            SeekStepCircleButton(
+                icon = MiuixSymbols.seekForwardCircle,
+                seconds = seekForwardSeconds,
+                label = "快进 ${seekForwardSeconds} 秒",
+                onClick = onSeekForward,
+            )
         }
     }
 }

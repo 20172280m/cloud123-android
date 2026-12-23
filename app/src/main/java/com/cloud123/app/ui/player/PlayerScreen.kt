@@ -1701,7 +1701,8 @@ private fun PlayerRuntime(
                 )
             }
 
-            if ((controlsVisible || !ui.playing) &&
+            if (showCenterSeekButtons &&
+                (controlsVisible || !ui.playing) &&
                 !ui.completed &&
                 !ui.loading &&
                 !(ui.buffering && !ui.playing) &&
