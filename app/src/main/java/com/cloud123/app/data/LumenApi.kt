@@ -1,0 +1,555 @@
+package com.cloud123.app.data
+
+import android.content.Context
+import com.cloud123.app.core.CancellableHttp
+import com.cloud123.app.core.Http
+import com.cloud123.app.core.LumenCredentialStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+import okhttp3.FormBody
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+enum class LumenCategory(val key: String, val label: String) {
+    ALL("all", "全部"),
+    MOVIE("movie", "电影"),
+    TV("tv", "电视剧"),
+    ANIME("anime", "动漫"),
+    KIDS("kids", "少儿"),
+    DOC("doc", "纪录片"),
+    VARIETY("variety", "综艺"),
+    CONCERT("concert", "演唱会"),
+}
+
+enum class LumenSort(val label: String) {
+    NEWEST("最新入库"),
+    RATING("评分优先"),
+    YEAR("年份优先"),
+}
+
+data class LumenRatings(
+    val douban: Double = 0.0,
+    val imdb: Double = 0.0,
+    val tmdb: Double = 0.0,
+) {
+    val primaryScore: Double
+        get() = when {
+            douban > 0.0 -> douban
+            imdb > 0.0 -> imdb
+            tmdb > 0.0 -> tmdb
+            else -> 0.0
+        }
+
+    val primaryLabel: String
+        get() = when {
+            douban > 0.0 -> "豆瓣 %.1f".format(douban)
+            imdb > 0.0 -> "IMDb %.1f".format(imdb)
+            tmdb > 0.0 -> "TMDB %.1f".format(tmdb)
+            else -> ""
+        }
+}
+
+data class LumenShareInfo(
+    val fileCount: Int = 0,
+    val totalBytes: Long = 0L,
+    val totalSize: String = "",
+    val quality: String = "",
+)
+
+data class LumenItem(
+    val id: String,
+    val titleZh: String,
+    val titleEn: String = "",
+    val titleOriginal: String = "",
+    val pinyin: String = "",
+    val year: Int = 0,
+    val mediaType: String = "",
+    val cat: String = "",
+    val genres: List<String> = emptyList(),
+    val originCountry: String = "",
+    val episodes: Int = 0,
+    val seasons: Int = 0,
+    val addedAt: String = "",
+    val addedAtTs: Long = 0L,
+    val posterRaw: String = "",
+    val backdropRaw: String = "",
+    val overview: String = "",
+    val cast: String = "",
+    val directors: String = "",
+    val ratings: LumenRatings = LumenRatings(),
+    val share: LumenShareInfo = LumenShareInfo(),
+) {
+    val displayTitle: String get() = titleZh.ifBlank { titleEn }.ifBlank { titleOriginal }.ifBlank { id }
+    val cardPosterUrl: String get() = LumenUrls.cardPoster(posterRaw)
+    val cardPosterFallback: String get() = LumenUrls.fallback(posterRaw)
+    val detailPosterUrl: String get() = LumenUrls.detailPoster(posterRaw)
+    val backdropUrl: String get() = LumenUrls.backdrop(backdropRaw)
+    val backdropFallback: String get() = LumenUrls.fallback(backdropRaw)
+    val catLabel: String get() = LumenCategory.entries.firstOrNull { it.key == cat }?.label ?: ""
+}
+
+data class LumenMediaInfo(
+    val fileName: String = "",
+    val fullText: String = "",
+    val note: String = "",
+    val rows: List<Pair<String, String>> = emptyList(),
+)
+
+data class LumenDetail(
+    val overview: String = "",
+    val cast: String = "",
+    val directors: String = "",
+    val ratings: LumenRatings = LumenRatings(),
+    val share: LumenShareInfo = LumenShareInfo(),
+    val mediaInfo: LumenMediaInfo? = null,
+    val originCountryLabel: String = "",
+    val originalLanguageLabel: String = "",
+    val firstAirDate: String = "",
+    val lastAirDate: String = "",
+    val episodeRunTimeMin: Int = 0,
+    val status: String = "",
+    val networks: List<String> = emptyList(),
+    val stills: List<String> = emptyList(),
+)
+
+data class LumenTransferResult(
+    val url: String,
+    val reused: Boolean = false,
+)
+
+class LumenAuthRequiredException(message: String = "请先输入光影阁访问口令") : Exception(message)
+
+/** 光影阁海报/背景图地址解析（优先走站方 img.wg4k.com CDN，失败回退 TMDB）。 */
+object LumenUrls {
+    private const val IMG_HOST = "https://img.wg4k.com"
+    private const val TMDB_HOST = "https://image.tmdb.org/t/p"
+    private val prefixRegex = Regex("^([pba]):(.+)$")
+    private val extRegex = Regex("\\.(jpe?g|png)$", RegexOption.IGNORE_CASE)
+
+    fun cardPoster(raw: String, useCdn: Boolean = true): String {
+        val m = prefixRegex.matchEntire(raw.trim()) ?: return raw.trim()
+        val (kind, file) = m.destructured
+        if (!useCdn) return "$TMDB_HOST/w500/$file"
+        return if (kind == "p") {
+            val base = file.replace(extRegex, "")
+            "$IMG_HOST/img/w342/$base.webp"
+        } else {
+            val size = if (kind == "b") "w1280" else "w185"
+            "$IMG_HOST/img/$size/$file"
+        }
+    }
+
+    fun detailPoster(raw: String, useCdn: Boolean = true): String {
+        val m = prefixRegex.matchEntire(raw.trim()) ?: return raw.trim()
+        val (kind, file) = m.destructured
+        val size = when (kind) {
+            "b" -> "w1280"
+            "a" -> "w185"
+            else -> "w500"
+        }
+        return if (useCdn) "$IMG_HOST/img/$size/$file" else "$TMDB_HOST/$size/$file"
+    }
+
+    fun backdrop(raw: String, useCdn: Boolean = true): String = detailPoster(raw, useCdn)
+
+    fun fallback(raw: String): String {
+        val m = prefixRegex.matchEntire(raw.trim()) ?: return raw.trim()
+        val (kind, file) = m.destructured
+        val size = when (kind) {
+            "b" -> "w1280"
+            "a" -> "w185"
+            else -> "w500"
+        }
+        return "$TMDB_HOST/$size/$file"
+    }
+}
+
+/**
+ * 光影阁 · LUMEN（默认 `https://lumen.wg4k.com`）轻量客户端：
+ * - 认证：`POST /api/login` (`passcode`) → 提取 `__Host-pw_auth` Cookie 加密存储；
+ * - 全部业务接口携带 `x-lumen: 1` 头；遇 401/403 自动用已保存口令静默重登一次；
+ * - 片库 `data.json` 按 `/api/version` 做本机缓存，二次打开秒开。
+ */
+object LumenApi {
+    private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
+    private const val CACHE_DATA_FILE = "lumen_data_v1.json"
+    private const val CACHE_VER_FILE = "lumen_ver_v1.txt"
+    private const val MAX_JSON_BYTES = 16L * 1024 * 1024
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val noRedirectClient by lazy {
+        Http.client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .build()
+    }
+    private val apiClient by lazy {
+        Http.client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Volatile
+    private var memoryItems: List<LumenItem>? = null
+
+    fun clearMemoryCache(context: Context? = null) {
+        memoryItems = null
+        if (context != null) {
+            runCatching { File(context.cacheDir, CACHE_DATA_FILE).delete() }
+            runCatching { File(context.cacheDir, CACHE_VER_FILE).delete() }
+        }
+    }
+
+    suspend fun login(passcode: String, baseUrl: String = LumenCredentialStore.loadBaseUrl()): String =
+        withContext(Dispatchers.IO) {
+            val cleanCode = passcode.trim()
+            if (cleanCode.isEmpty()) throw LumenAuthRequiredException("请输入访问口令")
+            val base = LumenCredentialStore.normalizeBaseUrl(baseUrl)
+            val body = FormBody.Builder().add("passcode", cleanCode).build()
+            val req = Request.Builder()
+                .url("$base/api/login")
+                .header("User-Agent", UA)
+                .header("Origin", base)
+                .header("Referer", "$base/")
+                .post(body)
+                .build()
+            val (code, cookie, text) = CancellableHttp.use(noRedirectClient.newCall(req)) { res, _ ->
+                val ck = parseSetCookies(res.headers.values("Set-Cookie"))
+                val bodyText = if (res.code == 200) {
+                    res.body?.byteStream()?.use { BoundedInput.read(it, 128L * 1024) }
+                        ?.toString(Charsets.UTF_8).orEmpty()
+                } else {
+                    ""
+                }
+                Triple(res.code, ck, bodyText)
+            }
+            if (cookie.isBlank()) {
+                val wrongPass = text.contains("口令") || code == 401 || code == 403
+                throw LumenAuthRequiredException(if (wrongPass) "访问口令错误，请重试" else "登录失败（HTTP $code）")
+            }
+            LumenCredentialStore.saveBaseUrl(base)
+            LumenCredentialStore.saveSession(passcode = cleanCode, cookie = cookie)
+            cookie
+        }
+
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        val base = LumenCredentialStore.loadBaseUrl()
+        val cookie = LumenCredentialStore.loadCookie()
+        if (!cookie.isNullOrBlank()) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("$base/api/logout")
+                    .header("User-Agent", UA)
+                    .header("Referer", "$base/")
+                    .header("Origin", base)
+                    .header("x-lumen", "1")
+                    .header("Cookie", cookie)
+                    .post(ByteArray(0).toRequestBody(null))
+                    .build()
+                CancellableHttp.use(apiClient.newCall(req)) { _, _ -> }
+            }
+        }
+        LumenCredentialStore.clearAll()
+        memoryItems = null
+    }
+
+    suspend fun loadCatalog(context: Context, forceRefresh: Boolean = false): List<LumenItem> =
+        withContext(Dispatchers.IO) {
+            if (!forceRefresh) {
+                memoryItems?.let { if (it.isNotEmpty()) return@withContext it }
+            }
+            val dataFile = File(context.cacheDir, CACHE_DATA_FILE)
+            val verFile = File(context.cacheDir, CACHE_VER_FILE)
+
+            if (!LumenCredentialStore.hasCredentials()) {
+                throw LumenAuthRequiredException()
+            }
+
+            val remoteVer = runCatching {
+                val rawVer = authedGet("/api/version")
+                parseVersion(rawVer)
+            }.getOrElse { err ->
+                if (err is LumenAuthRequiredException) throw err
+                ""
+            }
+
+            if (!forceRefresh && remoteVer.isNotEmpty() && dataFile.exists() && verFile.exists()) {
+                val cachedVer = runCatching { verFile.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+                if (cachedVer == remoteVer) {
+                    val cached = runCatching { parseCatalogJson(dataFile.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+                    if (cached.isNotEmpty()) {
+                        memoryItems = cached
+                        return@withContext cached
+                    }
+                }
+            }
+
+            val rawJson = try {
+                authedGet(if (forceRefresh) "/data.json?fresh=1" else "/data.json")
+            } catch (err: Exception) {
+                if (err is LumenAuthRequiredException) throw err
+                // 离线或瞬时故障时回退本地缓存
+                if (dataFile.exists()) {
+                    val cached = runCatching { parseCatalogJson(dataFile.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+                    if (cached.isNotEmpty()) {
+                        memoryItems = cached
+                        return@withContext cached
+                    }
+                }
+                throw err
+            }
+
+            val parsed = parseCatalogJson(rawJson)
+            if (parsed.isEmpty()) {
+                throw IllegalStateException("光影阁片库返回为空")
+            }
+            memoryItems = parsed
+            runCatching {
+                dataFile.writeText(rawJson, Charsets.UTF_8)
+                if (remoteVer.isNotEmpty()) verFile.writeText(remoteVer, Charsets.UTF_8)
+            }
+            parsed
+        }
+
+    suspend fun fetchDetail(id: String): LumenDetail = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(id, "UTF-8")
+        val raw = authedGet("/api/detail?id=$encoded")
+        parseDetailJson(raw)
+    }
+
+    suspend fun requestTransfer(id: String): LumenTransferResult = withContext(Dispatchers.IO) {
+        val encoded = URLEncoder.encode(id, "UTF-8")
+        val raw = authedPost("/api/transfer?id=$encoded")
+        parseTransferJson(raw)
+    }
+
+    private suspend fun authedGet(path: String): String = authedRequest(path, isPost = false)
+    private suspend fun authedPost(path: String): String = authedRequest(path, isPost = true)
+
+    private suspend fun authedRequest(path: String, isPost: Boolean): String {
+        val base = LumenCredentialStore.loadBaseUrl()
+        var cookie = LumenCredentialStore.loadCookie()
+        if (cookie.isNullOrBlank()) {
+            val savedCode = LumenCredentialStore.loadPasscode() ?: throw LumenAuthRequiredException()
+            cookie = login(savedCode, base)
+        }
+        val first = exec(base, path, cookie, isPost)
+        if (first.first == 401 || first.first == 403) {
+            val savedCode = LumenCredentialStore.loadPasscode()
+            if (!savedCode.isNullOrBlank()) {
+                LumenCredentialStore.clearCookie()
+                val refreshed = login(savedCode, base)
+                val second = exec(base, path, refreshed, isPost)
+                if (second.first in 200..299) return second.second
+                if (second.first == 401 || second.first == 403) {
+                    throw LumenAuthRequiredException("访问口令已失效，请重新输入")
+                }
+                throw IllegalStateException("光影阁请求失败（HTTP ${second.first}）")
+            }
+            throw LumenAuthRequiredException("登录状态已过期，请重新输入访问口令")
+        }
+        if (first.first !in 200..299) {
+            throw IllegalStateException("光影阁请求失败（HTTP ${first.first}）")
+        }
+        return first.second
+    }
+
+    private suspend fun exec(base: String, path: String, cookie: String, isPost: Boolean): Pair<Int, String> {
+        val builder = Request.Builder()
+            .url("$base$path")
+            .header("User-Agent", UA)
+            .header("Referer", "$base/")
+            .header("Origin", base)
+            .header("x-lumen", "1")
+            .header("Cookie", cookie)
+        if (isPost) {
+            builder.post(ByteArray(0).toRequestBody(null))
+        } else {
+            builder.get()
+        }
+        return CancellableHttp.use(apiClient.newCall(builder.build())) { res, _ ->
+            val text = res.body?.byteStream()?.use { BoundedInput.read(it, MAX_JSON_BYTES) }
+                ?.toString(Charsets.UTF_8).orEmpty()
+            res.code to text
+        }
+    }
+
+    internal fun parseSetCookies(setCookieHeaders: List<String>): String =
+        setCookieHeaders.mapNotNull { line ->
+            val pair = line.substringBefore(';').trim()
+            if (pair.contains('=')) pair else null
+        }.joinToString("; ")
+
+    internal fun parseVersion(raw: String): String {
+        val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return ""
+        return obj.str("v")
+    }
+
+    internal fun parseCatalogJson(raw: String): List<LumenItem> {
+        val arr = json.parseToJsonElement(raw) as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val id = obj.str("id")
+            if (id.isBlank()) return@mapNotNull null
+            LumenItem(
+                id = id,
+                titleZh = obj.str("titleZh"),
+                titleEn = obj.str("titleEn"),
+                titleOriginal = obj.str("titleOriginal"),
+                pinyin = obj.str("py"),
+                year = obj.int("year"),
+                mediaType = obj.str("mediaType"),
+                cat = obj.str("cat"),
+                genres = obj.strList("genres"),
+                originCountry = obj.str("originCountry"),
+                episodes = obj.int("episodes"),
+                seasons = obj.int("seasons"),
+                addedAt = obj.str("addedAt"),
+                addedAtTs = obj.long("addedAtTs"),
+                posterRaw = obj.str("posterUrl"),
+                backdropRaw = obj.str("backdropUrl"),
+                overview = obj.str("overview"),
+                cast = obj.str("cast"),
+                directors = obj.str("directors"),
+                ratings = parseRatings(obj["ratings"] as? JsonObject),
+                share = parseShare(obj["share"] as? JsonObject),
+            )
+        }
+    }
+
+    internal fun parseDetailJson(raw: String): LumenDetail {
+        val obj = json.parseToJsonElement(raw) as? JsonObject ?: return LumenDetail()
+        val mi = obj["mediaInfo"] as? JsonObject
+        val mediaInfo = mi?.let {
+            val rows = (it["rows"] as? JsonArray).orEmpty().mapNotNull { r ->
+                val pair = r as? JsonArray ?: return@mapNotNull null
+                if (pair.size < 2) return@mapNotNull null
+                val k = (pair[0] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val v = (pair[1] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (k.isBlank() && v.isBlank()) null else k to v
+            }
+            LumenMediaInfo(
+                fileName = it.str("fileName"),
+                fullText = it.str("fullText"),
+                note = it.str("note"),
+                rows = rows,
+            )
+        }
+        return LumenDetail(
+            overview = obj.str("overview"),
+            cast = obj.str("cast"),
+            directors = obj.str("directors"),
+            ratings = parseRatings(obj["ratings"] as? JsonObject),
+            share = parseShare(obj["share"] as? JsonObject),
+            mediaInfo = mediaInfo,
+            originCountryLabel = obj.str("originCountryLabel"),
+            originalLanguageLabel = obj.str("originalLanguageLabel"),
+            firstAirDate = obj.str("firstAirDate"),
+            lastAirDate = obj.str("lastAirDate"),
+            episodeRunTimeMin = obj.int("episodeRunTimeMin"),
+            status = obj.str("status"),
+            networks = obj.strList("networks"),
+            stills = obj.strList("stills"),
+        )
+    }
+
+    internal fun parseTransferJson(raw: String): LumenTransferResult {
+        val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+            ?: throw IllegalStateException("转存接口返回异常")
+        val url = obj.str("url")
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            val msg = obj.str("error").ifBlank { obj.str("message") }.ifBlank { "未能获取 123 云盘转存链接" }
+            throw IllegalStateException(msg)
+        }
+        val reused = (obj["reused"] as? JsonPrimitive)?.contentOrNull.equals("true", ignoreCase = true)
+        return LumenTransferResult(url = url, reused = reused)
+    }
+
+    fun filterAndSort(
+        items: List<LumenItem>,
+        category: LumenCategory,
+        query: String,
+        sort: LumenSort,
+    ): List<LumenItem> {
+        val kw = query.trim().lowercase()
+        val filtered = items.asSequence()
+            .filter { category == LumenCategory.ALL || it.cat == category.key }
+            .filter { item ->
+                if (kw.isEmpty()) true
+                else item.titleZh.lowercase().contains(kw) ||
+                    item.titleEn.lowercase().contains(kw) ||
+                    item.titleOriginal.lowercase().contains(kw) ||
+                    item.pinyin.lowercase().contains(kw) ||
+                    item.cast.lowercase().contains(kw) ||
+                    item.directors.lowercase().contains(kw) ||
+                    item.genres.any { it.lowercase().contains(kw) } ||
+                    (item.year > 0 && item.year.toString() == kw)
+            }
+            .toList()
+        return when (sort) {
+            LumenSort.NEWEST -> filtered.sortedWith(
+                compareByDescending<LumenItem> { it.addedAtTs }
+                    .thenByDescending { it.addedAt },
+            )
+            LumenSort.RATING -> filtered.sortedWith(
+                compareByDescending<LumenItem> { it.ratings.primaryScore }
+                    .thenByDescending { it.addedAtTs },
+            )
+            LumenSort.YEAR -> filtered.sortedWith(
+                compareByDescending<LumenItem> { it.year }
+                    .thenByDescending { it.ratings.primaryScore },
+            )
+        }
+    }
+
+    private fun parseRatings(obj: JsonObject?): LumenRatings {
+        if (obj == null) return LumenRatings()
+        return LumenRatings(
+            douban = ((obj["douban"] as? JsonObject)?.get("score") as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            imdb = ((obj["imdb"] as? JsonObject)?.get("score") as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            tmdb = ((obj["tmdb"] as? JsonObject)?.get("score") as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+        )
+    }
+
+    private fun parseShare(obj: JsonObject?): LumenShareInfo {
+        if (obj == null) return LumenShareInfo()
+        return LumenShareInfo(
+            fileCount = obj.int("fileCount"),
+            totalBytes = obj.long("totalBytes"),
+            totalSize = obj.str("totalSize"),
+            quality = obj.str("quality"),
+        )
+    }
+
+    private fun JsonObject.str(key: String): String =
+        (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+
+    private fun JsonObject.int(key: String): Int {
+        val p = this[key] as? JsonPrimitive ?: return 0
+        return p.intOrNull ?: p.contentOrNull?.toIntOrNull() ?: 0
+    }
+
+    private fun JsonObject.long(key: String): Long {
+        val p = this[key] as? JsonPrimitive ?: return 0L
+        return p.longOrNull ?: p.contentOrNull?.toLongOrNull() ?: 0L
+    }
+
+    private fun JsonObject.strList(key: String): List<String> =
+        (this[key] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+            .filter { it.isNotEmpty() }
+}

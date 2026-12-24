@@ -55,7 +55,9 @@ import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.ResourceSiteParser
 import com.cloud123.app.core.ResourceSource
 import com.cloud123.app.core.ResourceSourcePrefs
+import com.cloud123.app.core.SharedLinkInbox
 import com.cloud123.app.data.HgemeItem
+import com.cloud123.app.data.LumenItem
 import com.cloud123.app.data.MikanBangumi
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
@@ -90,6 +92,7 @@ import java.util.UUID
 enum class ResourceSectionTab(val id: String, val label: String) {
     MIKAN("mikan", "蜜柑计划"),
     HGEME("hgeme", "观影"),
+    LUMEN("lumen", "光影阁"),
     MAGNET("magnet", "磁力搜索");
 
     companion object {
@@ -132,6 +135,7 @@ fun ResourceLibraryScreen(
     var showSourceSettings by remember { mutableStateOf(false) }
     var detailBangumi by remember { mutableStateOf<MikanBangumi?>(null) }
     var detailHgeme by remember { mutableStateOf<HgemeItem?>(null) }
+    var detailLumen by remember { mutableStateOf<LumenItem?>(null) }
     var openHgemeWebSignal by remember { mutableIntStateOf(0) }
     var hgemeMounted by remember { mutableStateOf(activeSection == ResourceSectionTab.HGEME) }
 
@@ -198,7 +202,7 @@ fun ResourceLibraryScreen(
 
     val openDetail = detailBangumi
     val hgemeOverlayActive = activeSection == ResourceSectionTab.HGEME &&
-        !showSourceSettings && openDetail == null && detailHgeme == null
+        !showSourceSettings && openDetail == null && detailHgeme == null && detailLumen == null
     val switcherBar: @Composable () -> Unit = {
         ResourceSectionSwitcher(
             active = activeSection,
@@ -256,6 +260,16 @@ fun ResourceLibraryScreen(
                         }
                     }
                     ResourceSectionTab.HGEME -> Unit
+                    ResourceSectionTab.LUMEN -> {
+                        Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+                            LumenSection(
+                                bottomClearance = bottomClearance,
+                                headerContent = switcherBar,
+                                onOpenDetail = { detailLumen = it },
+                                onShowToast = { toast = it },
+                            )
+                        }
+                    }
                     ResourceSectionTab.MAGNET -> {
                         Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
                             MagnetSearchListContent(
@@ -316,6 +330,7 @@ fun ResourceLibraryScreen(
             }
         }
         val openHgemeDetail = detailHgeme
+        val openLumenDetail = detailLumen
         if (showSourceSettings) {
             ResourceSourcesScreen(
                 onClose = { showSourceSettings = false },
@@ -350,6 +365,26 @@ fun ResourceLibraryScreen(
                     detailHgeme = null
                     openHgemeWebSignal += 1
                 },
+            )
+            if (toast.isNotBlank()) {
+                PageMessage(
+                    message = toast,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = Space.md, vertical = Space.md),
+                )
+            }
+        } else if (openLumenDetail != null) {
+            LumenDetailScreen(
+                item = openLumenDetail,
+                bottomClearance = bottomClearance,
+                onClose = { detailLumen = null },
+                onOpenShareLink = { link ->
+                    detailLumen = null
+                    SharedLinkInbox.offer(link)
+                },
+                onShowToast = { toast = it },
             )
             if (toast.isNotBlank()) {
                 PageMessage(
@@ -419,9 +454,10 @@ internal fun ResourceSectionSwitcher(
                 Text(
                     text = tab.label,
                     color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
