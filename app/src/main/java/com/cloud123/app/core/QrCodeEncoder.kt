@@ -2,7 +2,7 @@ package com.cloud123.app.core
 
 /**
  * 纯 Kotlin ISO-18004 二维码矩阵生成（Byte 模式、EC 等级 M，支持 Version 1..15，最高约 412 字节）。
- * 专用于光鸭云盘 OAuth 设备扫码登录二维码渲染，无外部依赖、可离线运行。
+ * 专用于光鸭云盘 OAuth 与 115 网盘扫码登录二维码渲染，无外部依赖、可离线运行。
  */
 internal object QrCodeEncoder {
     private val EXP = IntArray(512)
@@ -197,15 +197,21 @@ internal object QrCodeEncoder {
             setFixed(i, 6, dark)
         }
 
-        // Alignment patterns
+        // Alignment patterns (only skip the three corners overlapping finder patterns;
+        // timing pattern at row/col 6 shares valid modules with v7+ edge alignment patterns)
         val centers = ALIGNMENT_CENTERS[version - 1]
-        for (r in centers) {
-            for (c in centers) {
-                if (reserved[r][c]) continue
-                for (dr in -2..2) {
-                    for (dc in -2..2) {
-                        val dark = maxOf(kotlin.math.abs(dr), kotlin.math.abs(dc)) != 1
-                        setFixed(r + dr, c + dc, dark)
+        if (centers.isNotEmpty()) {
+            val first = centers.first()
+            val last = centers.last()
+            for (r in centers) {
+                for (c in centers) {
+                    val hitsFinderCorner = (r == first && (c == first || c == last)) || (r == last && c == first)
+                    if (hitsFinderCorner) continue
+                    for (dr in -2..2) {
+                        for (dc in -2..2) {
+                            val dark = maxOf(kotlin.math.abs(dr), kotlin.math.abs(dc)) != 1
+                            setFixed(r + dr, c + dc, dark)
+                        }
                     }
                 }
             }
@@ -272,19 +278,24 @@ internal object QrCodeEncoder {
         }
 
         // Format info: EC Level M = 00 -> data = (0b00 shl 3) or mask
+        // ISO/IEC 18004 Figure 25: bit 0 (LSB) 位于 (0,8) 与 (8,size-1)，bit 14 (MSB) 位于 (8,0) 与 (size-1,8)，
+        // 并保留 (size-8, 8) 固定暗模块不被格式信息覆盖。
         val fmtData = mask and 0x7
         val fmtBits = encodeBch(fmtData, 0x537, 10, 5) xor 0x5412
         for (i in 0 until 15) {
             val dark = ((fmtBits shr i) and 1) != 0
+            // 副本 1（左上定位角外围）：i=0..5 -> (i,8), i=6 -> (7,8), i=7 -> (8,8), i=8 -> (8,7), i=9..14 -> (8,14-i)
             when {
-                i < 6 -> modules[8][i] = dark
-                i < 8 -> modules[8][i + 1] = dark
-                else -> modules[8][size - 15 + i] = dark
+                i < 6 -> modules[i][8] = dark
+                i < 8 -> modules[i + 1][8] = dark
+                i == 8 -> modules[8][7] = dark
+                else -> modules[8][14 - i] = dark
             }
-            when {
-                i < 8 -> modules[size - 1 - i][8] = dark
-                i < 9 -> modules[15 - i][8] = dark
-                else -> modules[14 - i][8] = dark
+            // 副本 2（右上横条 + 左下竖条，避开固定暗模块 (size-8, 8)）
+            if (i < 8) {
+                modules[8][size - 1 - i] = dark
+            } else {
+                modules[size - 15 + i][8] = dark
             }
         }
         return modules

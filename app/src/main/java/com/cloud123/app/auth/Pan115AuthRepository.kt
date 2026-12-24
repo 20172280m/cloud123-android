@@ -124,18 +124,27 @@ class Pan115AuthRepository(
     suspend fun startQrLogin(app: Pan115QrApp = current.qrApp): Result<Pan115QrInit> = withContext(Dispatchers.IO) {
         runCatching {
             val resp = http.getJson(
-                url = Pan115Config.API_QRCODE_TOKEN,
+                url = Pan115Config.API_QRCODE_TOKEN_FMT.format(app.key),
                 authenticated = false,
             )
             val data = resp["data"] as? JsonObject ?: resp
+            parseQrInit(data, app)
+        }
+    }
+
+    internal companion object {
+        fun parseQrInit(data: JsonObject, app: Pan115QrApp): Pan115QrInit {
             val uid = JsonDeep.findString(data, listOf("uid")).orEmpty()
             val time = JsonDeep.findLong(data, listOf("time")) ?: 0L
             val sign = JsonDeep.findString(data, listOf("sign")).orEmpty()
-            val qrcode = JsonDeep.findString(data, listOf("qrcode")).orEmpty()
+            // 部分扫码端（如 tv/1.0/token）不返回 qrcode 字段，按 115 通用扫码协议由 uid 拼接。
+            val qrcode = JsonDeep.findString(data, listOf("qrcode"))
+                ?.takeIf { it.isNotBlank() }
+                ?: if (uid.isNotBlank()) Pan115Config.API_QRCODE_URL_FMT.format(uid) else ""
             require(uid.isNotBlank() && time > 0L && sign.isNotBlank() && qrcode.isNotBlank()) {
                 "115 未返回有效的二维码信息，请重试"
             }
-            Pan115QrInit(uid = uid, time = time, sign = sign, qrPayload = qrcode, app = app)
+            return Pan115QrInit(uid = uid, time = time, sign = sign, qrPayload = qrcode, app = app)
         }
     }
 

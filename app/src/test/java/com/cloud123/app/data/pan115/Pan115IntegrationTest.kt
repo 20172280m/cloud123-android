@@ -1,8 +1,11 @@
 package com.cloud123.app.data.pan115
 
+import com.cloud123.app.auth.Pan115AuthRepository
 import com.cloud123.app.core.AccountStorageKeys
 import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.Pan115Config
 import com.cloud123.app.core.Pan115Credential
+import com.cloud123.app.core.Pan115QrApp
 import com.cloud123.app.core.validCloudFileId
 import com.cloud123.app.data.detectSharedLinkProvider
 import com.cloud123.app.data.parseSharedLinkForProvider
@@ -127,5 +130,34 @@ class Pan115IntegrationTest {
         val failed = Pan115Mappers.toOfflineTask(failedObj)!!
         assertEquals(1, failed.status)
         assertEquals("资源链接无效", failed.failReason)
+    }
+
+    @Test
+    fun qrInit_formatsPerAppEndpointAndFallsBackWhenTvOmitsQrcode() {
+        assertEquals(
+            "https://qrcodeapi.115.com/api/1.0/web/1.0/token",
+            Pan115Config.API_QRCODE_TOKEN_FMT.format(Pan115QrApp.WEB.key),
+        )
+        assertEquals(
+            "https://qrcodeapi.115.com/api/1.0/tv/1.0/token",
+            Pan115Config.API_QRCODE_TOKEN_FMT.format(Pan115QrApp.TV.key),
+        )
+        assertEquals(
+            "https://qrcodeapi.115.com/api/1.0/wechatmini/1.0/token",
+            Pan115Config.API_QRCODE_TOKEN_FMT.format(Pan115QrApp.WECHAT_MINI.key),
+        )
+
+        val tvJson = json.parseToJsonElement(
+            """{"uid":"484ef9db93cc8f310288ea9379514ed210eaafb9","time":1798083100,"sign":"sig-tv"}""",
+        ) as JsonObject
+        val tvInit = Pan115AuthRepository.parseQrInit(tvJson, Pan115QrApp.TV)
+        assertEquals(Pan115QrApp.TV, tvInit.app)
+        assertEquals("https://115.com/scan/dg-484ef9db93cc8f310288ea9379514ed210eaafb9", tvInit.qrPayload)
+
+        val webJson = json.parseToJsonElement(
+            """{"uid":"0e64fe","time":1798083100,"sign":"sig-web","qrcode":"https://115.com/scan/custom-0e64fe"}""",
+        ) as JsonObject
+        val webInit = Pan115AuthRepository.parseQrInit(webJson, Pan115QrApp.WEB)
+        assertEquals("https://115.com/scan/custom-0e64fe", webInit.qrPayload)
     }
 }

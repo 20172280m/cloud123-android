@@ -470,11 +470,11 @@ private fun GuangyaLoginCard(vm: LoginViewModel?, compact: Boolean) {
                     }
                     Box(
                         modifier = Modifier
-                            .size(if (compact) 168.dp else 196.dp)
+                            .size(if (compact) 180.dp else 212.dp)
                             .clip(RoundedCornerShape(Radius.md))
                             .background(Color.White)
                             .clickable(enabled = vm.qrExpired || vm.qrError.isNotEmpty()) { vm.startGuangyaQr() }
-                            .padding(12.dp),
+                            .padding(4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         when {
@@ -610,17 +610,24 @@ private fun QrMatrixCanvas(matrix: Array<BooleanArray>, modifier: Modifier = Mod
     Canvas(modifier = modifier) {
         val count = matrix.size
         if (count == 0) return@Canvas
-        val cell = minOf(size.width, size.height) / count.toFloat()
-        val ox = (size.width - cell * count) / 2f
-        val oy = (size.height - cell * count) / 2f
+        // 严格预留 ISO/IEC 18004 要求的 4 模块白色静区，确保任意版本与深色模式下均可快速识别。
+        val quietModules = 4
+        val total = count + quietModules * 2
+        val cell = minOf(size.width, size.height) / total.toFloat()
+        val ox = (size.width - cell * total) / 2f + quietModules * cell
+        val oy = (size.height - cell * total) / 2f + quietModules * cell
         drawRect(Color.White, Offset.Zero, size)
         for (r in 0 until count) {
+            val y0 = kotlin.math.round(oy + r * cell)
+            val y1 = kotlin.math.round(oy + (r + 1) * cell)
             for (c in 0 until count) {
                 if (matrix[r][c]) {
+                    val x0 = kotlin.math.round(ox + c * cell)
+                    val x1 = kotlin.math.round(ox + (c + 1) * cell)
                     drawRect(
                         color = Color.Black,
-                        topLeft = Offset(ox + c * cell, oy + r * cell),
-                        size = Size(cell + 0.4f, cell + 0.4f),
+                        topLeft = Offset(x0, y0),
+                        size = Size(x1 - x0, y1 - y0),
                     )
                 }
             }
@@ -673,11 +680,11 @@ private fun Pan115LoginCard(vm: LoginViewModel?, compact: Boolean) {
                     }
                     Box(
                         modifier = Modifier
-                            .size(if (compact) 168.dp else 196.dp)
+                            .size(if (compact) 180.dp else 212.dp)
                             .clip(RoundedCornerShape(Radius.md))
                             .background(Color.White)
                             .clickable(enabled = vm.pan115QrExpired || vm.pan115QrError.isNotEmpty()) { vm.startPan115Qr() }
-                            .padding(12.dp),
+                            .padding(4.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         when {

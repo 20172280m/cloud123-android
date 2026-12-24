@@ -7,7 +7,8 @@ object Pan115Config {
     const val ORIGIN = "https://115.com"
 
     // 扫码登录与会话校验
-    const val API_QRCODE_TOKEN = "https://qrcodeapi.115.com/api/1.0/web/1.0/token"
+    const val API_QRCODE_TOKEN_FMT = "https://qrcodeapi.115.com/api/1.0/%s/1.0/token"
+    const val API_QRCODE_URL_FMT = "https://115.com/scan/dg-%s"
     const val API_QRCODE_STATUS = "https://qrcodeapi.115.com/get/status/"
     const val API_QRCODE_LOGIN_FMT = "https://passportapi.115.com/app/1.0/%s/1.0/login/qrcode"
     const val API_STATUS_CHECK = "https://my.115.com/?ct=guide&ac=status"
