@@ -61,6 +61,9 @@ import com.cloud123.app.data.pan115.Pan115Conversation
 import com.cloud123.app.data.pan115.Pan115Friend
 import com.cloud123.app.data.pan115.Pan115FriendRequest
 import com.cloud123.app.data.pan115.Pan115Group
+import com.cloud123.app.data.pan115.Pan115LocalGroup
+import com.cloud123.app.data.pan115.Pan115LocalGroupMember
+import com.cloud123.app.data.pan115.Pan115LocalGroupRecord
 import com.cloud123.app.data.pan115.Pan115NoticeChannel
 import com.cloud123.app.data.pan115.Pan115NoticeItem
 import com.cloud123.app.model.Crumb
@@ -105,7 +108,13 @@ fun Pan115ChatScreen(
     val vm: Pan115ChatViewModel = viewModel(
         key = "pan115_chat",
         factory = viewModelFactory {
-            initializer { Pan115ChatViewModel(AppGraph.pan115Chat, initialDraftText = initialDraftText) }
+            initializer {
+                Pan115ChatViewModel(
+                    backend = AppGraph.pan115Chat,
+                    initialDraftText = initialDraftText,
+                    localGroupStore = AppGraph.pan115LocalGroups,
+                )
+            }
         },
     )
     LaunchedEffect(initialDraftText) {
@@ -121,18 +130,23 @@ fun Pan115ChatScreen(
         }
     }
 
+    var groupEditorVisible by remember { mutableStateOf(false) }
+    var editingGroup by remember { mutableStateOf<Pan115LocalGroup?>(null) }
+
     val active = state.activeConversation
+    val activeLocalGroup = state.activeLocalGroup
     BackHandler {
         when {
             active != null && state.historySearchOpen -> vm.toggleHistorySearch()
             active != null -> vm.closeConversation()
+            activeLocalGroup != null -> vm.closeLocalGroup()
             else -> onClose()
         }
     }
 
     Box(modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
-        if (active != null) {
-            ConversationThreadView(
+        when {
+            active != null -> ConversationThreadView(
                 conv = active,
                 state = state,
                 onBack = vm::closeConversation,
@@ -149,11 +163,29 @@ fun Pan115ChatScreen(
                 onRecall = vm::recallMessage,
                 onDelete = vm::deleteMessage,
             )
-        } else {
-            ChatHomeView(
+            activeLocalGroup != null -> LocalGroupThreadView(
+                group = activeLocalGroup,
+                state = state,
+                onBack = vm::closeLocalGroup,
+                onEdit = {
+                    editingGroup = activeLocalGroup
+                    groupEditorVisible = true
+                },
+                onUpdateDraft = vm::updateDraft,
+                onSendText = vm::sendLocalGroupText,
+                onSendFiles = vm::sendLocalGroupFiles,
+                onRetryFailed = vm::retryLocalGroupFailed,
+                onCancelSend = vm::cancelBroadcast,
+            )
+            else -> ChatHomeView(
                 state = state,
                 onClose = onClose,
                 onRefresh = vm::refreshAll,
+                onCreateLocalGroup = {
+                    editingGroup = null
+                    groupEditorVisible = true
+                },
+                onOpenLocalGroup = vm::openLocalGroup,
                 onSelectTab = vm::selectTab,
                 onOpenConversation = vm::openConversation,
                 onOpenFriend = vm::openFriend,
@@ -162,6 +194,32 @@ fun Pan115ChatScreen(
                 onSearchUsers = vm::searchUsers,
                 onSendFriendRequest = vm::sendFriendRequest,
                 onAcceptFriendRequest = vm::acceptFriendRequest,
+            )
+        }
+
+        if (groupEditorVisible) {
+            LocalGroupEditorSheet(
+                existing = editingGroup,
+                candidates = remember(state.conversations, state.friends, state.groups) {
+                    vm.availableBroadcastMembers()
+                },
+                onDismiss = {
+                    groupEditorVisible = false
+                    editingGroup = null
+                },
+                onSave = { name, members ->
+                    if (vm.saveLocalGroup(editingGroup?.id, name, members)) {
+                        groupEditorVisible = false
+                        editingGroup = null
+                    }
+                },
+                onDelete = editingGroup?.let { target ->
+                    {
+                        vm.deleteLocalGroup(target.id)
+                        groupEditorVisible = false
+                        editingGroup = null
+                    }
+                },
             )
         }
 
@@ -182,6 +240,8 @@ private fun ChatHomeView(
     state: Pan115ChatUiState,
     onClose: () -> Unit,
     onRefresh: () -> Unit,
+    onCreateLocalGroup: () -> Unit,
+    onOpenLocalGroup: (String) -> Unit,
     onSelectTab: (Pan115ChatTab) -> Unit,
     onOpenConversation: (Pan115Conversation) -> Unit,
     onOpenFriend: (Pan115Friend) -> Unit,
@@ -197,6 +257,9 @@ private fun ChatHomeView(
         title = "115 老乡",
         onBack = onClose,
         actions = {
+            PageIconButton(onClick = onCreateLocalGroup) {
+                Icon(MiuixSymbols.add, "新建本地群发组", Modifier.size(22.dp), tint = MiuixTheme.colorScheme.onSurface)
+            }
             PageIconButton(onClick = onRefresh, enabled = !state.loading) {
                 Icon(MiuixSymbols.refresh, "刷新", Modifier.size(20.dp), tint = MiuixTheme.colorScheme.onSurface)
             }
@@ -265,7 +328,7 @@ private fun ChatHomeView(
             return@PageScaffold
         }
 
-        if (state.error.isNotEmpty() && state.conversations.isEmpty() && state.friends.isEmpty()) {
+        if (state.error.isNotEmpty() && state.conversations.isEmpty() && state.friends.isEmpty() && !(state.tab == Pan115ChatTab.CONVERSATIONS && state.localGroups.isNotEmpty())) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(Space.xl),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -287,9 +350,28 @@ private fun ChatHomeView(
                 contentPadding = PaddingValues(horizontal = Space.md, vertical = Space.xs),
                 verticalArrangement = Arrangement.spacedBy(Space.xs),
             ) {
+                if (state.localGroups.isNotEmpty()) {
+                    item(key = "_local_groups_header") {
+                        SectionLabel("本地群发组（${state.localGroups.size}）")
+                    }
+                    items(state.localGroups, key = { "local_${it.id}" }) { group ->
+                        LocalGroupRow(group = group, onClick = { onOpenLocalGroup(group.id) })
+                    }
+                    if (state.conversations.isNotEmpty()) {
+                        item(key = "_conv_header") {
+                            SectionLabel("会话")
+                        }
+                    }
+                }
                 if (state.conversations.isEmpty()) {
-                    item {
-                        EmptyHint("暂无会话记录", "可在「老乡」标签里选择联系人或群聊发起对话")
+                    if (state.localGroups.isEmpty()) {
+                        item {
+                            EmptyHint("暂无会话记录", "可在「老乡」选择联系人或点右上角 + 建本地群发组")
+                        }
+                    } else if (state.error.isNotEmpty()) {
+                        item {
+                            EmptyHint("线上会话暂不可用", state.error)
+                        }
                     }
                 } else {
                     items(state.conversations, key = { it.contactId }) { conv ->
@@ -680,7 +762,7 @@ private fun ConversationThreadView(
 
     if (showSendPicker) {
         Pan115PickFilesSheet(
-            title = "选择要发送的 115 文件",
+            title = "选择要发送的 115 文件 / 文件夹",
             folderOnly = false,
             onDismiss = { showSendPicker = false },
             onConfirmFiles = { files ->
@@ -957,7 +1039,7 @@ private fun Pan115PickFilesSheet(
         Spacer(Modifier.height(Space.xs))
         HgemeCompactSearchInput(
             value = query,
-            placeholder = if (folderOnly) "搜索目标文件夹" else "搜索要发送的 115 文件",
+            placeholder = if (folderOnly) "搜索目标文件夹" else "搜索 115 文件或文件夹",
             onValueChange = { query = it },
             onSearch = {
                 activeKeyword = query.trim()
@@ -1045,6 +1127,13 @@ private fun Pan115PickFilesSheet(
                 ) {
                     items(items, key = { it.id }) { file ->
                         val checked = file.id in selectedFiles
+                        val toggleSelect = {
+                            selectedFiles = if (checked) {
+                                selectedFiles - file.id
+                            } else {
+                                selectedFiles + (file.id to file)
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1054,14 +1143,10 @@ private fun Pan115PickFilesSheet(
                                         query = ""
                                         activeKeyword = ""
                                     } else {
-                                        selectedFiles = if (checked) {
-                                            selectedFiles - file.id
-                                        } else {
-                                            selectedFiles + (file.id to file)
-                                        }
+                                        toggleSelect()
                                     }
                                 }
-                                .padding(vertical = 10.dp),
+                                .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
@@ -1073,18 +1158,31 @@ private fun Pan115PickFilesSheet(
                             Spacer(Modifier.width(Space.xs))
                             Column(Modifier.weight(1f)) {
                                 Text(file.name, fontSize = FontSize.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (!file.isFolder) {
-                                    Text(formatSize(file.size), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                                }
-                            }
-                            if (!file.isFolder && !folderOnly) {
                                 Text(
-                                    text = if (checked) "已选" else "选择",
+                                    text = if (file.isFolder) "文件夹 · 点名称进入" else formatSize(file.size),
                                     fontSize = FontSize.caption,
-                                    color = if (checked) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.padding(start = Space.xs),
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 )
+                            }
+                            if (!folderOnly) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = Space.xs)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (checked) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer,
+                                        )
+                                        .clickable(onClick = toggleSelect)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (checked) "已选" else "选择",
+                                        fontSize = FontSize.caption,
+                                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (checked) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                                    )
+                                }
                             }
                         }
                         HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
@@ -1104,6 +1202,38 @@ private fun Pan115PickFilesSheet(
                         }
                     }
                 }
+            }
+        }
+        if (!folderOnly && selectedFiles.isNotEmpty()) {
+            val folderCount = selectedFiles.values.count { it.isFolder }
+            val fileCount = selectedFiles.size - folderCount
+            val summary = buildList {
+                if (folderCount > 0) add("$folderCount 个文件夹")
+                if (fileCount > 0) add("$fileCount 个文件")
+            }.joinToString("、")
+            Spacer(Modifier.height(Space.xs))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "已选 $summary",
+                    fontSize = FontSize.caption,
+                    color = MiuixTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(
+                    text = "清空",
+                    onClick = { selectedFiles = emptyMap() },
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    ),
+                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    minWidth = 0.dp,
+                )
             }
         }
         Spacer(Modifier.height(Space.sm))
@@ -1127,6 +1257,408 @@ private fun Pan115PickFilesSheet(
                         color = if (selectedFiles.isNotEmpty()) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalGroupRow(group: Pan115LocalGroup, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.defaultColors(color = MiuixTheme.colorScheme.surfaceContainer),
+        cornerRadius = 14.dp,
+        onClick = onClick,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(Space.sm), verticalAlignment = Alignment.CenterVertically) {
+            AvatarView("", group.name, 44.dp)
+            Spacer(Modifier.width(Space.sm))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        group.name,
+                        fontSize = FontSize.sub,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    BadgeChip("本地群发")
+                    Text("${group.members.size} 人", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = group.lastPreview,
+                    fontSize = FontSize.caption,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (group.updatedAtMs > 0L) {
+                Spacer(Modifier.width(Space.xs))
+                Text(formatShortDateTime(group.updatedAtMs), fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalGroupThreadView(
+    group: Pan115LocalGroup,
+    state: Pan115ChatUiState,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    onUpdateDraft: (String) -> Unit,
+    onSendText: () -> Unit,
+    onSendFiles: (List<PanFile>) -> Unit,
+    onRetryFailed: (Pan115LocalGroupRecord) -> Unit,
+    onCancelSend: () -> Unit,
+) {
+    val listState = rememberLazyListState()
+    var showSendPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(group.records.size) {
+        if (group.records.isNotEmpty()) {
+            listState.scrollToItem(group.records.lastIndex)
+        }
+    }
+
+    PageScaffold(
+        title = "${group.name}（${group.members.size}人）",
+        onBack = onBack,
+        actions = {
+            TextButton(
+                text = "成员",
+                onClick = onEdit,
+                enabled = !state.sending,
+                colors = ButtonDefaults.textButtonColors(
+                    color = Color.Transparent,
+                    textColor = MiuixTheme.colorScheme.primary,
+                ),
+                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                minWidth = 0.dp,
+            )
+        },
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            if (state.broadcastProgress.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MiuixTheme.colorScheme.secondaryContainer)
+                        .padding(horizontal = Space.md, vertical = Space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = state.broadcastProgress,
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        text = "取消",
+                        onClick = onCancelSend,
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color.Transparent,
+                            textColor = MiuixTheme.colorScheme.error,
+                        ),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        minWidth = 0.dp,
+                    )
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (group.records.isEmpty()) {
+                    EmptyHint(
+                        "本地群发组",
+                        "发送文字、115 文件或文件夹，将逐一送达 ${group.members.size} 位成员（彼此不可见）",
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = Space.md, vertical = Space.sm),
+                        verticalArrangement = Arrangement.spacedBy(Space.sm),
+                    ) {
+                        items(group.records, key = { it.id }) { record ->
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = 290.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MiuixTheme.colorScheme.primary)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    if (record.files.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                                            record.files.forEach { file ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                                ) {
+                                                    Icon(
+                                                        if (file.isFolder) MiuixSymbols.folder else MiuixSymbols.document,
+                                                        null,
+                                                        Modifier.size(18.dp),
+                                                        tint = MiuixTheme.colorScheme.onPrimary,
+                                                    )
+                                                    Text(
+                                                        text = file.name,
+                                                        fontSize = FontSize.sub,
+                                                        color = MiuixTheme.colorScheme.onPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Text(record.text, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onPrimary)
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                ) {
+                                    val statusText = if (record.failed.isEmpty()) {
+                                        "已发 ${record.successIds.size}/${record.totalCount} 人"
+                                    } else {
+                                        "成功 ${record.successIds.size}/${record.totalCount} · 失败 ${record.failed.size}"
+                                    }
+                                    Text(
+                                        text = "${formatShortDateTime(record.timeMs)} · $statusText",
+                                        fontSize = 11.sp,
+                                        color = if (record.failed.isEmpty()) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.error,
+                                    )
+                                    if (record.failed.isNotEmpty() && !state.sending) {
+                                        TextButton(
+                                            text = "重试失败项",
+                                            onClick = { onRetryFailed(record) },
+                                            colors = ButtonDefaults.textButtonColors(
+                                                color = Color.Transparent,
+                                                textColor = MiuixTheme.colorScheme.primary,
+                                            ),
+                                            insideMargin = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                            minWidth = 0.dp,
+                                        )
+                                    }
+                                }
+                                if (record.failed.isNotEmpty()) {
+                                    val memberNames = group.members.associate { it.contactId to it.name }
+                                    val failedDetail = record.failed.entries.joinToString("、") { (id, reason) ->
+                                        "${memberNames[id] ?: id}($reason)"
+                                    }
+                                    Text(
+                                        text = "未送达：$failedDetail",
+                                        fontSize = 11.sp,
+                                        color = MiuixTheme.colorScheme.error,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MiuixTheme.colorScheme.surface)
+                    .navigationBarsPadding()
+                    .padding(horizontal = Space.sm, vertical = Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                PageIconButton(onClick = { showSendPicker = true }, enabled = !state.sending) {
+                    Icon(MiuixSymbols.folder, "群发文件或文件夹", Modifier.size(22.dp), tint = MiuixTheme.colorScheme.primary)
+                }
+                TextField(
+                    value = state.draftText,
+                    onValueChange = onUpdateDraft,
+                    label = "输入群发内容…",
+                    modifier = Modifier.weight(1f),
+                    maxLines = 4,
+                )
+                Button(
+                    onClick = onSendText,
+                    enabled = !state.sending && state.draftText.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
+                ) {
+                    val sendEnabled = !state.sending && state.draftText.isNotBlank()
+                    Text(
+                        if (state.sending) "发送中" else "群发",
+                        color = if (sendEnabled) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSendPicker) {
+        Pan115PickFilesSheet(
+            title = "选择要群发的文件 / 文件夹",
+            folderOnly = false,
+            onDismiss = { showSendPicker = false },
+            onConfirmFiles = { files ->
+                showSendPicker = false
+                onSendFiles(files)
+            },
+            onConfirmFolder = {},
+        )
+    }
+}
+
+@Composable
+private fun LocalGroupEditorSheet(
+    existing: Pan115LocalGroup?,
+    candidates: List<Pan115LocalGroupMember>,
+    onDismiss: () -> Unit,
+    onSave: (String, List<Pan115LocalGroupMember>) -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    var filter by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var selectedMap by remember(existing?.id) {
+        mutableStateOf(existing?.members?.associateBy { it.contactId } ?: emptyMap())
+    }
+
+    // 合并已有成员与线上联系人列表（离线时仍可编辑已保存成员）
+    val merged = remember(candidates, existing) {
+        val map = linkedMapOf<String, Pan115LocalGroupMember>()
+        existing?.members?.forEach { map[it.contactId] = it }
+        candidates.forEach { map.putIfAbsent(it.contactId, it) }
+        map.values.toList()
+    }
+    val visibleList = remember(merged, filter) {
+        val kw = filter.trim()
+        if (kw.isEmpty()) merged else merged.filter { it.name.contains(kw, ignoreCase = true) || it.contactId.contains(kw) }
+    }
+
+    AppSheet(onDismiss = onDismiss, scrollable = false) {
+        Text(
+            if (existing == null) "新建本地群发组" else "编辑本地群发组",
+            fontSize = FontSize.title,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            "仅保存在本机；发送时逐一送达成员（彼此不可见）",
+            fontSize = FontSize.caption,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        Spacer(Modifier.height(Space.xs))
+        TextField(
+            value = name,
+            onValueChange = { name = it.take(30) },
+            label = "群发组名称（如：电影分享组）",
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(Space.xs))
+        HgemeCompactSearchInput(
+            value = filter,
+            placeholder = "筛选老乡或群聊",
+            onValueChange = { filter = it },
+            onSearch = {},
+            onClear = { filter = "" },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(Space.xs))
+        HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 140.dp, max = 300.dp),
+        ) {
+            if (visibleList.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (merged.isEmpty()) "暂无可选老乡，请先联网刷新会话列表" else "未找到匹配成员",
+                        fontSize = FontSize.sub,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(visibleList, key = { it.contactId }) { member ->
+                        val checked = member.contactId in selectedMap
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedMap = if (checked) {
+                                        selectedMap - member.contactId
+                                    } else {
+                                        selectedMap + (member.contactId to member)
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AvatarView(member.avatar, member.name, 34.dp)
+                            Spacer(Modifier.width(Space.xs))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(member.name, fontSize = FontSize.sub, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    if (member.isGroup) BadgeChip("群聊")
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .padding(start = Space.xs)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (checked) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (checked) "已选" else "选择",
+                                    fontSize = FontSize.caption,
+                                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (checked) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(Space.sm))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalAlignment = Alignment.CenterVertically) {
+            if (onDelete != null) {
+                TextButton(
+                    text = if (confirmDelete) "确认删除" else "删除",
+                    onClick = { if (confirmDelete) onDelete() else confirmDelete = true },
+                    colors = ButtonDefaults.textButtonColors(
+                        color = Color.Transparent,
+                        textColor = MiuixTheme.colorScheme.error,
+                    ),
+                    insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    minWidth = 0.dp,
+                )
+            }
+            TextButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
+            val canSave = name.isNotBlank() && selectedMap.isNotEmpty()
+            Button(
+                onClick = { onSave(name.trim(), selectedMap.values.toList()) },
+                enabled = canSave,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
+            ) {
+                Text(
+                    "保存 (${selectedMap.size}人)",
+                    color = if (canSave) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
             }
         }
     }

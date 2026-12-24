@@ -6,6 +6,7 @@ import com.cloud123.app.core.Pan115Config
 import com.cloud123.app.core.fileCategoryOf
 import com.cloud123.app.data.remote.Pan115HttpClient
 import com.cloud123.app.model.PanFile
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
@@ -27,6 +28,7 @@ data class Pan115ChatSearchResult(
 class Pan115ChatBackend(
     private val http: Pan115HttpClient,
     private val userIdProvider: () -> String,
+    private val pickCodeResolver: suspend (PanFile) -> String = { it.s3KeyFlag },
 ) {
     fun currentUserId(): String = userIdProvider().trim()
 
@@ -224,6 +226,25 @@ class Pan115ChatBackend(
                 hasMore = hasMoreFlag && nextCursor != null,
             )
         }
+
+        fun buildSendFilesPayload(filesWithPickCodes: List<Pair<PanFile, String>>): String = buildJsonObject {
+            putJsonArray("file") {
+                filesWithPickCodes.forEach { (file, pickCode) ->
+                    addJsonObject {
+                        put("pickcode", pickCode)
+                        put("pid", Pan115Mappers.normalizeParentId(file.parentId))
+                        put("t", (file.modifiedAt / 1000L).coerceAtLeast(0L).toString())
+                        put("n", file.name)
+                        put("s", if (file.isFolder) 0L else file.size.coerceAtLeast(0L))
+                        put("folder", if (file.isFolder) 1 else 0)
+                        put("sha1", file.etag)
+                        put("video", if (!file.isFolder && fileCategoryOf(file.name) == FileCategory.VIDEO) 1 else 0)
+                    }
+                }
+            }
+        }.toString()
+
+        const val MAX_FILES_PER_MESSAGE = 10
     }
 
     suspend fun sendText(contactId: String, text: String): String {
@@ -244,41 +265,36 @@ class Pan115ChatBackend(
         return data?.let { Pan115Mappers.directString(it, "mid") } ?: Pan115Mappers.directString(resp, "mid").orEmpty()
     }
 
-    /** 发送 115 网盘文件（使用 `pmsg.115.com` 普通会话字段 `pickcode` / `pid`）。 */
+    /** 发送 115 网盘文件或文件夹（支持多选分批，缺失 `pickCode` 时按需调用解析器补齐）。 */
     suspend fun sendFiles(contactId: String, files: List<PanFile>): String {
-        require(files.isNotEmpty()) { "请至少选择一个文件" }
-        val missingPickCode = files.firstOrNull { it.s3KeyFlag.isBlank() }
-        if (missingPickCode != null) {
-            throw ApiException("文件「${missingPickCode.name}」缺少 115 pickCode，无法发送")
-        }
-        val payload = buildJsonObject {
-            putJsonArray("file") {
-                files.forEach { file ->
-                    addJsonObject {
-                        put("pickcode", file.s3KeyFlag)
-                        put("pid", Pan115Mappers.normalizeParentId(file.parentId))
-                        put("t", (file.modifiedAt / 1000L).coerceAtLeast(0L).toString())
-                        put("n", file.name)
-                        put("s", if (file.isFolder) 0L else file.size.coerceAtLeast(0L))
-                        put("folder", if (file.isFolder) 1 else 0)
-                        put("sha1", file.etag)
-                        put("video", if (!file.isFolder && fileCategoryOf(file.name) == FileCategory.VIDEO) 1 else 0)
-                    }
-                }
+        require(files.isNotEmpty()) { "请至少选择一个文件或文件夹" }
+        val resolved = files.map { file ->
+            val pickCode = file.s3KeyFlag.ifBlank { pickCodeResolver(file).trim() }
+            if (pickCode.isBlank()) {
+                val kind = if (file.isFolder) "文件夹" else "文件"
+                throw ApiException("${kind}「${file.name}」缺少 115 pickCode，无法发送")
             }
-        }.toString()
-        val resp = http.postForm(
-            url = Pan115Config.API_CHAT_SEND,
-            referer = Pan115Config.CHAT_REFERER,
-            form = listOf(
-                "contact_id" to contactId,
-                "from" to "0",
-                "message" to payload,
-                "session_id" to System.currentTimeMillis().toString(),
-            ),
-        )
-        val data = resp["data"] as? JsonObject
-        return data?.let { Pan115Mappers.directString(it, "mid") } ?: Pan115Mappers.directString(resp, "mid").orEmpty()
+            file to pickCode
+        }
+        val batches = resolved.chunked(MAX_FILES_PER_MESSAGE)
+        var lastMid = ""
+        batches.forEachIndexed { idx, batch ->
+            val payload = buildSendFilesPayload(batch)
+            val resp = http.postForm(
+                url = Pan115Config.API_CHAT_SEND,
+                referer = Pan115Config.CHAT_REFERER,
+                form = listOf(
+                    "contact_id" to contactId,
+                    "from" to "0",
+                    "message" to payload,
+                    "session_id" to System.currentTimeMillis().toString(),
+                ),
+            )
+            val data = resp["data"] as? JsonObject
+            lastMid = data?.let { Pan115Mappers.directString(it, "mid") } ?: Pan115Mappers.directString(resp, "mid").orEmpty()
+            if (idx < batches.lastIndex) delay(200L)
+        }
+        return lastMid
     }
 
     suspend fun receiveFiles(

@@ -11,6 +11,11 @@ import com.cloud123.app.data.pan115.Pan115Conversation
 import com.cloud123.app.data.pan115.Pan115Friend
 import com.cloud123.app.data.pan115.Pan115FriendRequest
 import com.cloud123.app.data.pan115.Pan115Group
+import com.cloud123.app.data.pan115.Pan115LocalGroup
+import com.cloud123.app.data.pan115.Pan115LocalGroupFileItem
+import com.cloud123.app.data.pan115.Pan115LocalGroupMember
+import com.cloud123.app.data.pan115.Pan115LocalGroupRecord
+import com.cloud123.app.data.pan115.Pan115LocalGroupStore
 import com.cloud123.app.data.pan115.Pan115NoticeChannel
 import com.cloud123.app.data.pan115.Pan115NoticeItem
 import com.cloud123.app.model.PanFile
@@ -59,17 +64,31 @@ data class Pan115ChatUiState(
     val historySearchError: String = "",
     val historySearchCursor: String? = null,
     val historySearchHasMore: Boolean = false,
-)
+    // 本地群发组
+    val localGroups: List<Pan115LocalGroup> = emptyList(),
+    val activeLocalGroupId: String? = null,
+    val broadcastProgress: String = "",
+) {
+    val activeLocalGroup: Pan115LocalGroup?
+        get() = activeLocalGroupId?.let { id -> localGroups.firstOrNull { it.id == id } }
+}
 
 class Pan115ChatViewModel(
     private val backend: Pan115ChatBackend,
     initialDraftText: String = "",
+    private val localGroupStore: Pan115LocalGroupStore? = null,
 ) : ViewModel() {
-    var state by mutableStateOf(Pan115ChatUiState(draftText = initialDraftText))
+    var state by mutableStateOf(
+        Pan115ChatUiState(
+            draftText = initialDraftText,
+            localGroups = localGroupStore?.load().orEmpty(),
+        ),
+    )
         private set
 
     private var historySearchJob: Job? = null
     private var historySearchSeq: Int = 0
+    private var broadcastJob: Job? = null
 
     init {
         refreshAll()
@@ -201,6 +220,7 @@ class Pan115ChatViewModel(
         historySearchSeq += 1
         state = state.copy(
             activeConversation = conv,
+            activeLocalGroupId = null,
             messages = emptyList(),
             messagesLoading = true,
             messagesError = "",
@@ -462,7 +482,7 @@ class Pan115ChatViewModel(
             state = state.copy(sending = true)
             runCatching { backend.sendFiles(conv.contactId, files) }
                 .onSuccess {
-                    state = state.copy(sending = false, toast = "已发送 ${files.size} 项文件")
+                    state = state.copy(sending = false, toast = "已发送 ${formatSelectionSummary(files)}")
                     loadHistory(conv.contactId, loadOlder = false)
                 }
                 .onFailure { err ->
@@ -470,6 +490,236 @@ class Pan115ChatViewModel(
                     state = state.copy(sending = false, toast = err.userMessage("发送文件失败"))
                 }
         }
+    }
+
+    // —— 本地群发组 ——
+
+    fun availableBroadcastMembers(): List<Pan115LocalGroupMember> {
+        val map = linkedMapOf<String, Pan115LocalGroupMember>()
+        state.friends.forEach { f ->
+            if (!isSystemContact(f.uid)) {
+                map[f.uid] = Pan115LocalGroupMember(
+                    contactId = f.uid,
+                    name = f.displayName,
+                    avatar = f.avatar,
+                    isGroup = false,
+                )
+            }
+        }
+        state.groups.forEach { g ->
+            val cid = g.contactId
+            if (!isSystemContact(cid)) {
+                map[cid] = Pan115LocalGroupMember(
+                    contactId = cid,
+                    name = g.name,
+                    avatar = g.avatar,
+                    isGroup = true,
+                )
+            }
+        }
+        state.conversations.forEach { c ->
+            if (!c.isSystem && !isSystemContact(c.contactId)) {
+                map.putIfAbsent(
+                    c.contactId,
+                    Pan115LocalGroupMember(
+                        contactId = c.contactId,
+                        name = c.name,
+                        avatar = c.avatar,
+                        isGroup = c.isGroup,
+                    ),
+                )
+            }
+        }
+        return map.values.toList()
+    }
+
+    fun openLocalGroup(groupId: String) {
+        state = state.copy(
+            activeConversation = null,
+            activeLocalGroupId = groupId,
+            messages = emptyList(),
+            messagesError = "",
+            historySearchOpen = false,
+        )
+    }
+
+    fun closeLocalGroup() {
+        cancelBroadcast()
+        state = state.copy(activeLocalGroupId = null, broadcastProgress = "")
+    }
+
+    fun saveLocalGroup(existingId: String?, name: String, members: List<Pan115LocalGroupMember>): Boolean {
+        val store = localGroupStore ?: return false
+        return runCatching {
+            val next = store.saveGroup(existingId = existingId, name = name, members = members)
+            val err = store.storageError
+            state = state.copy(
+                localGroups = next,
+                toast = err.ifBlank { if (existingId == null) "已创建本地群发组" else "已更新群发组" },
+            )
+            err.isBlank()
+        }.getOrElse { err ->
+            state = state.copy(toast = err.message ?: "保存群发组失败")
+            false
+        }
+    }
+
+    fun deleteLocalGroup(groupId: String) {
+        val store = localGroupStore ?: return
+        val next = store.deleteGroup(groupId)
+        val closing = state.activeLocalGroupId == groupId
+        if (closing) cancelBroadcast()
+        state = state.copy(
+            localGroups = next,
+            activeLocalGroupId = if (closing) null else state.activeLocalGroupId,
+            toast = store.storageError.ifBlank { "已删除本地群发组" },
+        )
+    }
+
+    fun sendLocalGroupText() {
+        val group = state.activeLocalGroup ?: return
+        val text = state.draftText.trim()
+        if (text.isEmpty() || state.sending) return
+        val record = Pan115LocalGroupRecord(
+            text = text,
+            timeMs = System.currentTimeMillis(),
+            totalCount = group.members.size,
+        )
+        runBroadcast(
+            group = group,
+            targets = group.members,
+            baseRecord = record,
+            clearDraftOnStart = true,
+            sendOne = { member -> backend.sendText(member.contactId, text) },
+        )
+    }
+
+    fun sendLocalGroupFiles(files: List<PanFile>) {
+        val group = state.activeLocalGroup ?: return
+        if (files.isEmpty() || state.sending) return
+        val record = Pan115LocalGroupRecord(
+            files = files.map(Pan115LocalGroupFileItem::fromPanFile),
+            timeMs = System.currentTimeMillis(),
+            totalCount = group.members.size,
+        )
+        runBroadcast(
+            group = group,
+            targets = group.members,
+            baseRecord = record,
+            clearDraftOnStart = false,
+            sendOne = { member -> backend.sendFiles(member.contactId, files) },
+        )
+    }
+
+    fun retryLocalGroupFailed(record: Pan115LocalGroupRecord) {
+        val group = state.activeLocalGroup ?: return
+        if (record.failed.isEmpty() || state.sending) return
+        val memberById = group.members.associateBy { it.contactId }
+        val targets = record.failed.keys.map { id ->
+            memberById[id] ?: Pan115LocalGroupMember(contactId = id, name = id)
+        }
+        val files = record.files.map(Pan115LocalGroupFileItem::toPanFile)
+        runBroadcast(
+            group = group,
+            targets = targets,
+            baseRecord = record,
+            clearDraftOnStart = false,
+            sendOne = { member ->
+                if (files.isNotEmpty()) {
+                    backend.sendFiles(member.contactId, files)
+                } else {
+                    backend.sendText(member.contactId, record.text)
+                }
+            },
+        )
+    }
+
+    fun cancelBroadcast() {
+        broadcastJob?.cancel()
+        broadcastJob = null
+    }
+
+    private fun runBroadcast(
+        group: Pan115LocalGroup,
+        targets: List<Pan115LocalGroupMember>,
+        baseRecord: Pan115LocalGroupRecord,
+        clearDraftOnStart: Boolean,
+        sendOne: suspend (Pan115LocalGroupMember) -> Unit,
+    ) {
+        val store = localGroupStore ?: return
+        if (targets.isEmpty()) return
+        val successIds = baseRecord.successIds.toMutableSet()
+        val failedMap = linkedMapOf<String, String>()
+        // 先保留非本次重试的失败项为空，仅重新统计本次 targets
+        baseRecord.failed.forEach { (id, reason) ->
+            if (targets.none { it.contactId == id }) failedMap[id] = reason
+        }
+        state = state.copy(
+            sending = true,
+            draftText = if (clearDraftOnStart) "" else state.draftText,
+            broadcastProgress = "准备发送给 ${targets.size} 位成员…",
+        )
+        broadcastJob = viewModelScope.launch {
+            var attempted = 0
+            try {
+                for ((idx, member) in targets.withIndex()) {
+                    state = state.copy(
+                        broadcastProgress = "正在发送 ${idx + 1}/${targets.size}：${member.name}",
+                    )
+                    attempted = idx + 1
+                    try {
+                        sendOne(member)
+                        successIds += member.contactId
+                        failedMap.remove(member.contactId)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (err: Exception) {
+                        failedMap[member.contactId] = err.userMessage("发送失败")
+                    }
+                    if (idx < targets.lastIndex) delay(250L)
+                }
+            } catch (cancel: CancellationException) {
+                for (j in (attempted - 1).coerceAtLeast(0) until targets.size) {
+                    val m = targets[j]
+                    if (m.contactId !in successIds && m.contactId !in failedMap) {
+                        failedMap[m.contactId] = "已取消"
+                    }
+                }
+                throw cancel
+            } finally {
+                val updatedRecord = baseRecord.copy(
+                    timeMs = System.currentTimeMillis(),
+                    totalCount = maxOf(baseRecord.totalCount, successIds.size + failedMap.size),
+                    successIds = successIds.toList(),
+                    failed = failedMap.toMap(),
+                )
+                val nextGroups = store.upsertRecord(group.id, updatedRecord)
+                val toast = if (failedMap.isEmpty()) {
+                    "已群发给 ${successIds.size} 位成员"
+                } else {
+                    "群发完成：成功 ${successIds.size}，失败/未发 ${failedMap.size}"
+                }
+                state = state.copy(
+                    localGroups = nextGroups,
+                    sending = false,
+                    broadcastProgress = "",
+                    toast = toast,
+                )
+                broadcastJob = null
+            }
+        }
+    }
+
+    private fun isSystemContact(contactId: String): Boolean =
+        contactId.isBlank() || contactId == "S" || contactId == "0" || contactId.startsWith("SYS", ignoreCase = true)
+
+    private fun formatSelectionSummary(files: List<PanFile>): String {
+        val folderCount = files.count { it.isFolder }
+        val fileCount = files.size - folderCount
+        return buildList {
+            if (folderCount > 0) add("$folderCount 个文件夹")
+            if (fileCount > 0) add("$fileCount 个文件")
+        }.joinToString("、").ifBlank { "${files.size} 项" }
     }
 
     fun receiveFile(msg: Pan115ChatMessage, snapId: String, targetFolderId: String) {

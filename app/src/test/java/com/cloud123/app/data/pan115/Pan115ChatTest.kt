@@ -1,7 +1,12 @@
 package com.cloud123.app.data.pan115
 
+import com.cloud123.app.model.PanFile
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -132,5 +137,118 @@ class Pan115ChatTest {
         val emptyPage = Pan115ChatBackend.parseSearchHistoryResponse(noCursorResp, "T9876", "1000")
         assertTrue(emptyPage.messages.isEmpty())
         assertFalse(emptyPage.hasMore)
+    }
+
+    @Test
+    fun buildsSendFilesPayloadForFoldersAndMultipleFiles() {
+        val folder = PanFile(
+            id = "cid_10",
+            name = "4K 剧集",
+            isFolder = true,
+            size = 999L,
+            downloadSize = 0L,
+            modifiedAt = 1_700_000_000_000L,
+            createdAt = 1_700_000_000_000L,
+            isSystem = false,
+            parentId = "0",
+            etag = "",
+            s3KeyFlag = "pc_folder",
+            downloadUrl = "",
+            thumbnail = "",
+            directLink = 0,
+            liveSize = 0L,
+            liveLink = "",
+        )
+        val video = PanFile(
+            id = "fid_20",
+            name = "demo.mkv",
+            isFolder = false,
+            size = 2048L,
+            downloadSize = 2048L,
+            modifiedAt = 1_700_000_100_000L,
+            createdAt = 1_700_000_100_000L,
+            isSystem = false,
+            parentId = "cid_10",
+            etag = "SHA1VAL",
+            s3KeyFlag = "pc_video",
+            downloadUrl = "",
+            thumbnail = "",
+            directLink = 0,
+            liveSize = 0L,
+            liveLink = "",
+        )
+        val payload = Pan115ChatBackend.buildSendFilesPayload(
+            listOf(folder to "pc_folder_resolved", video to "pc_video"),
+        )
+        val root = json.parseToJsonElement(payload) as JsonObject
+        val arr = root["file"] as JsonArray
+        assertEquals(2, arr.size)
+
+        val fObj = arr[0] as JsonObject
+        assertEquals("pc_folder_resolved", fObj["pickcode"]!!.jsonPrimitive.content)
+        assertEquals("0", fObj["pid"]!!.jsonPrimitive.content)
+        assertEquals("4K 剧集", fObj["n"]!!.jsonPrimitive.content)
+        assertEquals(1, fObj["folder"]!!.jsonPrimitive.int)
+        assertEquals(0L, fObj["s"]!!.jsonPrimitive.long)
+        assertEquals(0, fObj["video"]!!.jsonPrimitive.int)
+
+        val vObj = arr[1] as JsonObject
+        assertEquals("pc_video", vObj["pickcode"]!!.jsonPrimitive.content)
+        assertEquals("cid_10", vObj["pid"]!!.jsonPrimitive.content)
+        assertEquals(0, vObj["folder"]!!.jsonPrimitive.int)
+        assertEquals(2048L, vObj["s"]!!.jsonPrimitive.long)
+        assertEquals(1, vObj["video"]!!.jsonPrimitive.int)
+        assertEquals("SHA1VAL", vObj["sha1"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun localGroupStoreSupportsCrudRetryUpdateAndCorruptProtection() {
+        var backing: String? = null
+        val store = Pan115LocalGroupStore(
+            readRaw = { backing },
+            writeRaw = { backing = it; true },
+        )
+        val m1 = Pan115LocalGroupMember("1001", "张三")
+        val m2 = Pan115LocalGroupMember("T2002", "资源群", isGroup = true)
+
+        val created = store.saveGroup(existingId = null, name = "影视分享", members = listOf(m1, m2, m1), nowMs = 100L)
+        assertEquals(1, created.size)
+        assertEquals(2, created.first().members.size)
+        val gid = created.first().id
+
+        val r1 = Pan115LocalGroupRecord(
+            id = "rec_1",
+            text = "ed2k://...",
+            timeMs = 200L,
+            totalCount = 2,
+            successIds = listOf("1001"),
+            failed = mapOf("T2002" to "超时"),
+        )
+        val afterRecord = store.upsertRecord(gid, r1)
+        assertEquals(1, afterRecord.first().records.size)
+        assertEquals("ed2k://...", afterRecord.first().lastPreview)
+
+        val r1Retried = r1.copy(timeMs = 300L, successIds = listOf("1001", "T2002"), failed = emptyMap())
+        val afterRetry = store.upsertRecord(gid, r1Retried)
+        assertEquals(1, afterRetry.first().records.size)
+        assertTrue(afterRetry.first().records.first().failed.isEmpty())
+
+        // 模拟重启重新读取
+        val reloaded = Pan115LocalGroupStore(readRaw = { backing }, writeRaw = { backing = it; true }).load()
+        assertEquals(1, reloaded.size)
+        assertEquals("影视分享", reloaded.first().name)
+        assertEquals(2, reloaded.first().records.first().successIds.size)
+
+        val afterDelete = store.deleteGroup(gid)
+        assertTrue(afterDelete.isEmpty())
+
+        // 损坏 JSON 不得覆盖原始数据
+        var writes = 0
+        val corruptRaw = "{not-valid-json"
+        val corruptStore = Pan115LocalGroupStore(readRaw = { corruptRaw }, writeRaw = { writes++; true })
+        assertTrue(corruptStore.load().isEmpty())
+        assertTrue(corruptStore.storageError.isNotBlank())
+        corruptStore.saveGroup(null, "新组", listOf(m1))
+        assertEquals(0, writes)
     }
 }

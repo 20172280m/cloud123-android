@@ -302,10 +302,19 @@ object AppGraph {
     val guangyaOffline: GuangyaOfflineBackend by lazy { GuangyaOfflineBackend(guangyaHttp) }
     val pan115Offline: Pan115OfflineBackend by lazy { Pan115OfflineBackend(pan115Http) { pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty() } }
     val pan115Chat: com.cloud123.app.data.pan115.Pan115ChatBackend by lazy {
-        com.cloud123.app.data.pan115.Pan115ChatBackend(pan115Http) {
-            pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty()
-        }
+        com.cloud123.app.data.pan115.Pan115ChatBackend(
+            http = pan115Http,
+            userIdProvider = { pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty() },
+            pickCodeResolver = { file -> pan115Files.info(file.id)?.s3KeyFlag.orEmpty() },
+        )
     }
+    private val pan115LocalGroupStores = mutableMapOf<String, com.cloud123.app.data.pan115.Pan115LocalGroupStore>()
+    val pan115LocalGroups: com.cloud123.app.data.pan115.Pan115LocalGroupStore
+        get() = synchronized(pan115LocalGroupStores) {
+            pan115LocalGroupStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) {
+                com.cloud123.app.data.pan115.Pan115LocalGroupStore(appContext)
+            }
+        }
     val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline, pan115Offline) }
     val offlineBatch: com.cloud123.app.data.OfflineBatchRunner by lazy { com.cloud123.app.data.OfflineBatchRunner(offline) }
     private val playbackStores = mutableMapOf<String, PlaybackStore>()
