@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -55,6 +57,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +68,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.cloud123.app.AppGraph
 import com.cloud123.app.R
 import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.Pan115QrApp
+import com.cloud123.app.core.Pan115QrGroup
 import com.cloud123.app.core.QrCodeEncoder
 import com.cloud123.app.ui.components.PublicDisclosureDialog
 import com.cloud123.app.ui.components.PublicDisclosureDocument
@@ -85,6 +91,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
+import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -653,24 +660,63 @@ private fun Pan115LoginCard(vm: LoginViewModel?, compact: Boolean) {
             )
             when (vm.pan115Mode) {
                 Pan115LoginMode.QR -> {
+                    var showAppPicker by remember { mutableStateOf(false) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
                     ) {
-                        com.cloud123.app.core.Pan115QrApp.entries.forEach { app ->
+                        Pan115QrApp.QUICK_PICKS.forEach { app ->
                             val selected = vm.pan115QrApp == app
+                            val shortText = if (app == Pan115QrApp.ALIPAY_MINI) "支付宝" else app.label
                             TextButton(
-                                text = app.label,
+                                text = shortText,
+                                modifier = Modifier.weight(1f),
                                 onClick = { vm.selectPan115QrApp(app) },
                                 colors = ButtonDefaults.textButtonColors(
                                     color = if (selected) colors.primary.copy(alpha = 0.14f) else colors.secondaryContainer,
                                     textColor = if (selected) colors.primary else colors.onSurfaceVariantSummary,
                                 ),
-                                insideMargin = PaddingValues(horizontal = Space.sm, vertical = Space.xxs),
+                                insideMargin = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
                                 minWidth = 0.dp,
-                                minHeight = 30.dp,
+                                minHeight = 32.dp,
                             )
                         }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(Radius.sm))
+                            .background(colors.secondaryContainer)
+                            .clickable { showAppPicker = true }
+                            .padding(horizontal = Space.sm, vertical = Space.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "当前：${vm.pan115QrApp.officialName}（${vm.pan115QrApp.key}）",
+                            fontSize = FontSize.caption,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(Space.xs))
+                        Text(
+                            text = "全部 ${Pan115QrApp.entries.size} 端 ›",
+                            fontSize = FontSize.caption,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.primary,
+                        )
+                    }
+                    if (showAppPicker) {
+                        Pan115QrAppPickerSheet(
+                            selected = vm.pan115QrApp,
+                            onSelect = { app ->
+                                showAppPicker = false
+                                vm.selectPan115QrApp(app)
+                            },
+                            onDismiss = { showAppPicker = false },
+                        )
                     }
                     val qr = vm.pan115QrSession
                     val matrix = remember(qr?.qrPayload) {
@@ -774,6 +820,94 @@ private fun Pan115LoginCard(vm: LoginViewModel?, compact: Boolean) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun Pan115QrAppPickerSheet(
+    selected: Pan115QrApp,
+    onSelect: (Pan115QrApp) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    OverlayBottomSheet(
+        show = true,
+        allowDismiss = true,
+        onDismissRequest = onDismiss,
+        insideMargin = DpSize(16.dp, 16.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 540.dp)
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Space.sm),
+        ) {
+            Text(
+                text = "选择 115 扫码登录端（${Pan115QrApp.entries.size} 个）",
+                fontSize = FontSize.title,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+            Text(
+                text = "同一端同时登录可能互相顶号；推荐优先使用小程序、管理端或大屏端。",
+                fontSize = FontSize.caption,
+                color = colors.onSurfaceVariantSummary,
+            )
+            Pan115QrGroup.entries.forEach { group ->
+                val items = remember(group) { Pan115QrApp.entries.filter { it.group == group } }
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    Text(
+                        text = group.label,
+                        fontSize = FontSize.caption,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(top = Space.xxs),
+                    )
+                    items.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                        ) {
+                            pair.forEach { app ->
+                                val isCurrent = app == selected
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(Radius.sm))
+                                        .background(
+                                            if (isCurrent) colors.primary.copy(alpha = 0.14f) else colors.secondaryContainer,
+                                        )
+                                        .clickable { onSelect(app) }
+                                        .padding(horizontal = Space.sm, vertical = Space.xs + 2.dp),
+                                ) {
+                                    Text(
+                                        text = if (isCurrent) "✓ ${app.label}" else app.label,
+                                        fontSize = FontSize.sub,
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (isCurrent) colors.primary else colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = app.key,
+                                        fontSize = FontSize.caption,
+                                        color = if (isCurrent) colors.primary.copy(alpha = 0.85f) else colors.onSurfaceVariantSummary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(Space.xs))
         }
     }
 }

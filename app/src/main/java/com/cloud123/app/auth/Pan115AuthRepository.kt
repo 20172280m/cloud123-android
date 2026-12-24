@@ -137,9 +137,10 @@ class Pan115AuthRepository(
             val uid = JsonDeep.findString(data, listOf("uid")).orEmpty()
             val time = JsonDeep.findLong(data, listOf("time")) ?: 0L
             val sign = JsonDeep.findString(data, listOf("sign")).orEmpty()
-            // 部分扫码端（如 tv/1.0/token）不返回 qrcode 字段，按 115 通用扫码协议由 uid 拼接。
+            // 部分扫码端（如 tv/apple_tv/ipad/qipad/os_*）不返回 qrcode 字段，且官方 PNG 均使用 yun.115.com/scan/dg-。
             val qrcode = JsonDeep.findString(data, listOf("qrcode"))
                 ?.takeIf { it.isNotBlank() }
+                ?.replace("https://115.com/scan/", "https://yun.115.com/scan/")
                 ?: if (uid.isNotBlank()) Pan115Config.API_QRCODE_URL_FMT.format(uid) else ""
             require(uid.isNotBlank() && time > 0L && sign.isNotBlank() && qrcode.isNotBlank()) {
                 "115 未返回有效的二维码信息，请重试"

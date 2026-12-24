@@ -244,6 +244,7 @@ class QrCodeEncoderTest {
     fun encode_roundTripsAllVersionsAndRealLoginUrls() {
         val cases = listOf(
             "https://115.com",
+            "https://yun.115.com/scan/dg-635fce2796afc34e2eb624de9092a10304a4e21f",
             "https://115.com/scan/dg-cc61b93617ef143af05e307b8c3103d6223cd896",
             "https://115.com/scan/dg-484ef9db93cc8f310288ea9379514ed210eaafb9",
             "https://account.guangyapan.com/oauth/device?user_code=ABCD-1234",

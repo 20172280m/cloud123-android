@@ -8,7 +8,7 @@ object Pan115Config {
 
     // 扫码登录与会话校验
     const val API_QRCODE_TOKEN_FMT = "https://qrcodeapi.115.com/api/1.0/%s/1.0/token"
-    const val API_QRCODE_URL_FMT = "https://115.com/scan/dg-%s"
+    const val API_QRCODE_URL_FMT = "https://yun.115.com/scan/dg-%s"
     const val API_QRCODE_STATUS = "https://qrcodeapi.115.com/get/status/"
     const val API_QRCODE_LOGIN_FMT = "https://passportapi.115.com/app/1.0/%s/1.0/login/qrcode"
     const val API_STATUS_CHECK = "https://my.115.com/?ct=guide&ac=status"
@@ -78,13 +78,59 @@ object Pan115Config {
         "https://115cdn.com/s/$shareCode?password=$receiveCode&"
 }
 
-/** 扫码登录对应的客户端类型（避免误踢常用设备）。 */
-enum class Pan115QrApp(val key: String, val label: String) {
-    WEB("web", "网页端"),
-    TV("tv", "TV端"),
-    WECHAT_MINI("wechatmini", "小程序");
+/** 115 扫码登录端分组。 */
+enum class Pan115QrGroup(val label: String) {
+    RECOMMENDED("网页与小程序（推荐）"),
+    TV("电视大屏"),
+    MANAGE("115 管理（独立通道）"),
+    MOBILE("手机与平板"),
+    DESKTOP("桌面客户端"),
+}
+
+/**
+ * 扫码登录对应的客户端类型（完整覆盖 115 官方现行 20 个可用登录端，口径同 p115client AVAILABLE_APPS）。
+ * 选择不同端可避免与手机/网页等常用会话互相顶号。
+ */
+enum class Pan115QrApp(
+    val key: String,
+    val label: String,
+    val group: Pan115QrGroup,
+    val officialName: String,
+) {
+    // 网页与小程序（推荐）
+    WEB("web", "网页端", Pan115QrGroup.RECOMMENDED, "115生活_网页端"),
+    ALIPAY_MINI("alipaymini", "支付宝小程序", Pan115QrGroup.RECOMMENDED, "115生活_支付宝小程序"),
+    WECHAT_MINI("wechatmini", "微信小程序", Pan115QrGroup.RECOMMENDED, "115生活_微信小程序端"),
+
+    // 电视大屏
+    TV("tv", "安卓TV", Pan115QrGroup.TV, "115生活_安卓电视端"),
+    APPLE_TV("apple_tv", "Apple TV", Pan115QrGroup.TV, "115生活_苹果电视端"),
+
+    // 115 管理（独立通道）
+    QANDROID("qandroid", "管理·安卓", Pan115QrGroup.MANAGE, "115管理_安卓端"),
+    QIOS("qios", "管理·iOS", Pan115QrGroup.MANAGE, "115管理_苹果端"),
+    QIPAD("qipad", "管理·iPad", Pan115QrGroup.MANAGE, "115管理_苹果平板端"),
+    QHARMONY("qharmony", "管理·鸿蒙", Pan115QrGroup.MANAGE, "115管理_鸿蒙端"),
+
+    // 手机与平板
+    ANDROID("android", "安卓端", Pan115QrGroup.MOBILE, "115生活_安卓端"),
+    APP_115_ANDROID("115android", "115·安卓", Pan115QrGroup.MOBILE, "115_安卓端"),
+    IOS("ios", "iOS端", Pan115QrGroup.MOBILE, "115生活_苹果端"),
+    APP_115_IOS("115ios", "115·iOS", Pan115QrGroup.MOBILE, "115_苹果端"),
+    IPAD("ipad", "iPad端", Pan115QrGroup.MOBILE, "115生活_苹果平板端"),
+    APP_115_IPAD("115ipad", "115·iPad", Pan115QrGroup.MOBILE, "115_苹果平板端"),
+    HARMONY("harmony", "鸿蒙端", Pan115QrGroup.MOBILE, "115_鸿蒙端"),
+
+    // 桌面客户端
+    OS_WINDOWS("os_windows", "Windows", Pan115QrGroup.DESKTOP, "115生活_Windows端"),
+    OS_MAC("os_mac", "macOS", Pan115QrGroup.DESKTOP, "115生活_macOS端"),
+    OS_LINUX("os_linux", "Linux", Pan115QrGroup.DESKTOP, "115生活_Linux端"),
+    OS_HARMONY("os_harmony", "鸿蒙电脑", Pan115QrGroup.DESKTOP, "115生活_鸿蒙电脑端");
 
     companion object {
+        /** 卡片顶部展示的 3 个高频快捷端。 */
+        val QUICK_PICKS: List<Pan115QrApp> = listOf(WEB, ALIPAY_MINI, TV)
+
         fun fromKey(raw: String?): Pan115QrApp =
             entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: WEB
     }

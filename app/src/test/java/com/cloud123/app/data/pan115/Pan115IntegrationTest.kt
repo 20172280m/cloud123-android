@@ -133,31 +133,48 @@ class Pan115IntegrationTest {
     }
 
     @Test
-    fun qrInit_formatsPerAppEndpointAndFallsBackWhenTvOmitsQrcode() {
-        assertEquals(
-            "https://qrcodeapi.115.com/api/1.0/web/1.0/token",
-            Pan115Config.API_QRCODE_TOKEN_FMT.format(Pan115QrApp.WEB.key),
+    fun qrInit_supportsAll20AppsNormalizesScanHostAndFallsBackWithoutQrcode() {
+        val expectedKeys = setOf(
+            "web", "alipaymini", "wechatmini",
+            "tv", "apple_tv",
+            "qandroid", "qios", "qipad", "qharmony",
+            "android", "115android", "ios", "115ios", "ipad", "115ipad", "harmony",
+            "os_windows", "os_mac", "os_linux", "os_harmony",
         )
-        assertEquals(
-            "https://qrcodeapi.115.com/api/1.0/tv/1.0/token",
-            Pan115Config.API_QRCODE_TOKEN_FMT.format(Pan115QrApp.TV.key),
-        )
-        assertEquals(
-            "https://qrcodeapi.115.com/api/1.0/wechatmini/1.0/token",
-            Pan115Config.API_QRCODE_TOKEN_FMT.format(Pan115QrApp.WECHAT_MINI.key),
-        )
+        assertEquals(20, Pan115QrApp.entries.size)
+        assertEquals(expectedKeys, Pan115QrApp.entries.map { it.key }.toSet())
 
-        val tvJson = json.parseToJsonElement(
-            """{"uid":"484ef9db93cc8f310288ea9379514ed210eaafb9","time":1798083100,"sign":"sig-tv"}""",
-        ) as JsonObject
-        val tvInit = Pan115AuthRepository.parseQrInit(tvJson, Pan115QrApp.TV)
-        assertEquals(Pan115QrApp.TV, tvInit.app)
-        assertEquals("https://115.com/scan/dg-484ef9db93cc8f310288ea9379514ed210eaafb9", tvInit.qrPayload)
+        Pan115QrApp.entries.forEach { app ->
+            assertEquals(app, Pan115QrApp.fromKey(app.key.uppercase()))
+            assertEquals(
+                "https://qrcodeapi.115.com/api/1.0/${app.key}/1.0/token",
+                Pan115Config.API_QRCODE_TOKEN_FMT.format(app.key),
+            )
+            assertEquals(
+                "https://passportapi.115.com/app/1.0/${app.key}/1.0/login/qrcode",
+                Pan115Config.API_QRCODE_LOGIN_FMT.format(app.key),
+            )
+        }
+        assertEquals(Pan115QrApp.WEB, Pan115QrApp.fromKey("unknown_app"))
+
+        val noQrcodeApps = listOf(
+            Pan115QrApp.TV, Pan115QrApp.APPLE_TV, Pan115QrApp.IPAD, Pan115QrApp.APP_115_IPAD,
+            Pan115QrApp.QIPAD, Pan115QrApp.OS_WINDOWS, Pan115QrApp.OS_MAC,
+            Pan115QrApp.OS_LINUX, Pan115QrApp.OS_HARMONY,
+        )
+        noQrcodeApps.forEach { app ->
+            val raw = json.parseToJsonElement(
+                """{"uid":"484ef9db93cc8f310288ea9379514ed210eaafb9","time":1798083100,"sign":"sig"}""",
+            ) as JsonObject
+            val init = Pan115AuthRepository.parseQrInit(raw, app)
+            assertEquals(app, init.app)
+            assertEquals("https://yun.115.com/scan/dg-484ef9db93cc8f310288ea9379514ed210eaafb9", init.qrPayload)
+        }
 
         val webJson = json.parseToJsonElement(
-            """{"uid":"0e64fe","time":1798083100,"sign":"sig-web","qrcode":"https://115.com/scan/custom-0e64fe"}""",
+            """{"uid":"0e64fe","time":1798083100,"sign":"sig-web","qrcode":"https://115.com/scan/dg-0e64fe"}""",
         ) as JsonObject
         val webInit = Pan115AuthRepository.parseQrInit(webJson, Pan115QrApp.WEB)
-        assertEquals("https://115.com/scan/custom-0e64fe", webInit.qrPayload)
+        assertEquals("https://yun.115.com/scan/dg-0e64fe", webInit.qrPayload)
     }
 }
