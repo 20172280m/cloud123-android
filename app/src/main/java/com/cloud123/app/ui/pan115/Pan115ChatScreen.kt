@@ -29,12 +29,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -69,11 +72,14 @@ import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.files.AppSheet
+import com.cloud123.app.ui.resource.HgemeCompactSearchInput
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -117,7 +123,11 @@ fun Pan115ChatScreen(
 
     val active = state.activeConversation
     BackHandler {
-        if (active != null) vm.closeConversation() else onClose()
+        when {
+            active != null && state.historySearchOpen -> vm.toggleHistorySearch()
+            active != null -> vm.closeConversation()
+            else -> onClose()
+        }
     }
 
     Box(modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
@@ -131,6 +141,7 @@ fun Pan115ChatScreen(
                 onToggleSearch = vm::toggleHistorySearch,
                 onUpdateKeyword = vm::updateHistoryKeyword,
                 onRunSearch = vm::runHistorySearch,
+                onLoadMoreSearch = vm::loadMoreHistorySearch,
                 onUpdateDraft = vm::updateDraft,
                 onSendText = vm::sendText,
                 onSendFiles = vm::sendFiles,
@@ -262,7 +273,10 @@ private fun ChatHomeView(
             ) {
                 Text(state.error, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 Spacer(Modifier.height(Space.sm))
-                Button(onClick = onRefresh) { Text("重试", color = MiuixTheme.colorScheme.onPrimary) }
+                Button(
+                    onClick = onRefresh,
+                    colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
+                ) { Text("重试", color = MiuixTheme.colorScheme.onPrimary) }
             }
             return@PageScaffold
         }
@@ -435,6 +449,7 @@ private fun ConversationThreadView(
     onToggleSearch: () -> Unit,
     onUpdateKeyword: (String) -> Unit,
     onRunSearch: () -> Unit,
+    onLoadMoreSearch: () -> Unit,
     onUpdateDraft: (String) -> Unit,
     onSendText: () -> Unit,
     onSendFiles: (List<PanFile>) -> Unit,
@@ -444,14 +459,27 @@ private fun ConversationThreadView(
 ) {
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
+    val searchListState = rememberLazyListState()
+    val searchFocusRequester = remember { FocusRequester() }
     var showSendPicker by remember { mutableStateOf(false) }
     var receiveTarget by remember { mutableStateOf<Pair<Pan115ChatMessage, Pan115ChatFile>?>(null) }
     var menuMessage by remember { mutableStateOf<Pan115ChatMessage?>(null) }
 
-    val displayMessages = if (state.historySearchOpen && state.historyKeyword.isNotBlank()) {
-        state.historySearchResults
+    val trimmedKeyword = state.historyKeyword.trim()
+    val showingSearch = state.historySearchOpen && trimmedKeyword.isNotEmpty()
+    val searchSynced = state.historySearchQuery == trimmedKeyword
+    val waitingForSearch = showingSearch && state.historySearchError.isEmpty() && (state.historySearchLoading || !searchSynced)
+    val displayMessages = if (showingSearch) {
+        if (searchSynced) state.historySearchResults else emptyList()
     } else {
         state.messages
+    }
+
+    LaunchedEffect(state.historySearchOpen) {
+        if (state.historySearchOpen) {
+            delay(80L)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
     }
 
     LaunchedEffect(state.messages.lastOrNull()?.mid, state.historySearchOpen) {
@@ -460,8 +488,15 @@ private fun ConversationThreadView(
         }
     }
 
+    LaunchedEffect(state.historySearchQuery, state.historySearchResults.firstOrNull()?.mid) {
+        if (showingSearch && state.historySearchResults.isNotEmpty()) {
+            searchListState.scrollToItem(0)
+        }
+    }
+
     PageScaffold(
         title = conv.name,
+        showTitle = !state.historySearchOpen,
         onBack = onBack,
         actions = {
             PageIconButton(onClick = onToggleSearch) {
@@ -475,34 +510,69 @@ private fun ConversationThreadView(
         Column(Modifier.fillMaxSize().imePadding()) {
             if (state.historySearchOpen) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xs),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MiuixTheme.colorScheme.surface)
+                        .padding(horizontal = Space.xs, vertical = Space.xs),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                    horizontalArrangement = Arrangement.spacedBy(Space.xxs),
                 ) {
-                    Box(Modifier.weight(1f)) {
-                        CloudSearch(
-                            query = state.historyKeyword,
-                            onQueryChange = onUpdateKeyword,
-                            label = "搜索当前会话记录",
-                            onSearch = { onRunSearch() },
+                    PageIconButton(onClick = onToggleSearch) {
+                        Icon(
+                            MiuixSymbols.chevronBackward,
+                            "退出搜索",
+                            Modifier.size(22.dp),
+                            tint = MiuixTheme.colorScheme.onSurface,
                         )
                     }
-                    Button(
+                    HgemeCompactSearchInput(
+                        value = state.historyKeyword,
+                        placeholder = "搜索当前会话记录",
+                        onValueChange = onUpdateKeyword,
+                        onSearch = onRunSearch,
+                        onClear = { onUpdateKeyword("") },
+                        focusRequester = searchFocusRequester,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = "搜索",
                         onClick = onRunSearch,
-                        enabled = !state.historySearchLoading,
-                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
-                    ) { Text("搜索", color = MiuixTheme.colorScheme.onPrimary) }
+                        enabled = !state.historySearchLoading && trimmedKeyword.isNotEmpty(),
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color.Transparent,
+                            textColor = MiuixTheme.colorScheme.primary,
+                            disabledColor = Color.Transparent,
+                            disabledTextColor = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f),
+                        ),
+                        insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        minWidth = 0.dp,
+                    )
                 }
+                HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    (state.messagesLoading && displayMessages.isEmpty()) || state.historySearchLoading -> {
+                    (!showingSearch && state.messagesLoading && displayMessages.isEmpty()) || waitingForSearch -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(size = 26.dp)
                         }
                     }
-                    state.messagesError.isNotEmpty() && displayMessages.isEmpty() -> {
+                    showingSearch && state.historySearchError.isNotEmpty() -> {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(Space.xl),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text(state.historySearchError, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            Spacer(Modifier.height(Space.xs))
+                            Button(
+                                onClick = onRunSearch,
+                                colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
+                            ) { Text("重试", color = MiuixTheme.colorScheme.onPrimary) }
+                        }
+                    }
+                    !showingSearch && state.messagesError.isNotEmpty() && displayMessages.isEmpty() -> {
                         Column(
                             modifier = Modifier.fillMaxSize().padding(Space.xl),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -510,24 +580,36 @@ private fun ConversationThreadView(
                         ) {
                             Text(state.messagesError, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             Spacer(Modifier.height(Space.xs))
-                            Button(onClick = onRefresh) { Text("重试", color = MiuixTheme.colorScheme.onPrimary) }
+                            Button(
+                    onClick = onRefresh,
+                    colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
+                ) { Text("重试", color = MiuixTheme.colorScheme.onPrimary) }
                         }
                     }
                     displayMessages.isEmpty() -> {
                         EmptyHint(
-                            if (state.historySearchOpen) "未找到相关消息" else "暂无消息",
-                            if (state.historySearchOpen) "换个关键词试试" else "发送第一条文字或 115 网盘文件",
+                            if (showingSearch) "未找到相关消息" else "暂无消息",
+                            if (showingSearch) "换个关键词试试" else "发送第一条文字或 115 网盘文件",
                         )
                     }
                     else -> {
                         LazyColumn(
-                            state = listState,
+                            state = if (showingSearch) searchListState else listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(horizontal = Space.md, vertical = Space.sm),
                             verticalArrangement = Arrangement.spacedBy(Space.xs),
                         ) {
-                            if (!state.historySearchOpen && state.hasMoreHistory) {
-                                item {
+                            if (showingSearch) {
+                                item(key = "_search_summary") {
+                                    Text(
+                                        text = "「$trimmedKeyword」共匹配 ${displayMessages.size} 条${if (state.historySearchHasMore) "+" else ""}",
+                                        fontSize = FontSize.caption,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                }
+                            } else if (state.hasMoreHistory) {
+                                item(key = "_load_older") {
                                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                         TextButton(
                                             text = if (state.messagesLoading) "正在加载…" else "加载更早消息",
@@ -544,6 +626,17 @@ private fun ConversationThreadView(
                                     onLongPress = { menuMessage = msg },
                                     onReceiveFile = { file -> receiveTarget = msg to file },
                                 )
+                            }
+                            if (showingSearch && state.historySearchHasMore) {
+                                item(key = "_load_more_search") {
+                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                        TextButton(
+                                            text = if (state.historySearchLoadingMore) "正在加载…" else "加载更多结果",
+                                            onClick = onLoadMoreSearch,
+                                            enabled = !state.historySearchLoadingMore,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -770,29 +863,112 @@ private fun Pan115PickFilesSheet(
     onConfirmFiles: (List<PanFile>) -> Unit,
     onConfirmFolder: (String) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var crumbs by remember { mutableStateOf(listOf(Crumb("0", "根目录"))) }
+    var query by remember { mutableStateOf("") }
+    var activeKeyword by remember { mutableStateOf("") }
+    var reloadTick by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf<List<PanFile>>(emptyList()) }
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedFiles by remember { mutableStateOf<Map<String, PanFile>>(emptyMap()) }
+    var nextPage by remember { mutableIntStateOf(1) }
+    var hasMore by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
+    var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val currentId = crumbs.last().id
 
-    LaunchedEffect(currentId) {
+    // 输入停顿后自动触发当前目录/全盘递归搜索
+    LaunchedEffect(query) {
+        val kw = query.trim()
+        if (kw == activeKeyword) return@LaunchedEffect
+        if (kw.isEmpty()) {
+            activeKeyword = ""
+            return@LaunchedEffect
+        }
+        delay(350L)
+        activeKeyword = kw
+    }
+
+    LaunchedEffect(currentId, activeKeyword, reloadTick) {
         loading = true
+        loadingMore = false
         error = ""
+        hasMore = false
+        nextPage = 1
+        val reqFolder = currentId
+        val reqKeyword = activeKeyword
         runCatching {
-            AppGraph.pan115Files.list(currentId, page = 1, sortKey = SortKey.NAME, ascending = true)
+            AppGraph.pan115Files.list(
+                parentId = reqFolder,
+                page = 1,
+                sortKey = SortKey.NAME,
+                ascending = true,
+                keyword = reqKeyword,
+            )
         }.onSuccess { res ->
+            if (currentId != reqFolder || activeKeyword != reqKeyword) return@onSuccess
             items = if (folderOnly) res.files.filter { it.isFolder } else res.files
+            hasMore = res.hasMore
+            nextPage = res.nextPage
             loading = false
+            listState.scrollToItem(0)
         }.onFailure { err ->
-            error = err.message ?: "读取目录失败"
+            if (err is CancellationException) throw err
+            if (currentId != reqFolder || activeKeyword != reqKeyword) return@onFailure
+            error = err.message ?: if (reqKeyword.isNotEmpty()) "搜索文件失败" else "读取目录失败"
             loading = false
         }
     }
 
-    AppSheet(onDismiss = onDismiss, scrollable = true) {
+    fun loadMore() {
+        if (loading || loadingMore || !hasMore) return
+        val reqFolder = currentId
+        val reqKeyword = activeKeyword
+        val reqPage = nextPage
+        loadingMore = true
+        scope.launch {
+            runCatching {
+                AppGraph.pan115Files.list(
+                    parentId = reqFolder,
+                    page = reqPage,
+                    sortKey = SortKey.NAME,
+                    ascending = true,
+                    keyword = reqKeyword,
+                )
+            }.onSuccess { res ->
+                if (currentId != reqFolder || activeKeyword != reqKeyword) return@onSuccess
+                val incoming = if (folderOnly) res.files.filter { it.isFolder } else res.files
+                items = (items + incoming).distinctBy { it.id }
+                hasMore = res.hasMore
+                nextPage = res.nextPage
+                loadingMore = false
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                if (currentId != reqFolder || activeKeyword != reqKeyword) return@onFailure
+                loadingMore = false
+            }
+        }
+    }
+
+    // 必须关闭外层 AppSheet 的 verticalScroll，由内部 LazyColumn 独立承接上下滑动
+    AppSheet(onDismiss = onDismiss, scrollable = false) {
         Text(title, fontSize = FontSize.title, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(Space.xs))
+        HgemeCompactSearchInput(
+            value = query,
+            placeholder = if (folderOnly) "搜索目标文件夹" else "搜索要发送的 115 文件",
+            onValueChange = { query = it },
+            onSearch = {
+                activeKeyword = query.trim()
+                reloadTick += 1
+            },
+            onClear = {
+                query = ""
+                activeKeyword = ""
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
         Spacer(Modifier.height(Space.xs))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -802,13 +978,21 @@ private fun Pan115PickFilesSheet(
             if (crumbs.size > 1) {
                 TextButton(
                     text = "返回上级",
-                    onClick = { crumbs = crumbs.dropLast(1) },
+                    onClick = {
+                        crumbs = crumbs.dropLast(1)
+                        query = ""
+                        activeKeyword = ""
+                    },
                     insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     minWidth = 0.dp,
                 )
             }
             Text(
-                text = crumbs.joinToString(" / ") { it.name },
+                text = if (activeKeyword.isNotEmpty()) {
+                    "搜索「$activeKeyword」· ${crumbs.last().name}"
+                } else {
+                    crumbs.joinToString(" / ") { it.name }
+                },
                 fontSize = FontSize.caption,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 maxLines = 1,
@@ -816,54 +1000,109 @@ private fun Pan115PickFilesSheet(
                 modifier = Modifier.weight(1f),
             )
         }
-        Spacer(Modifier.height(Space.xs))
-        when {
-            loading -> Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(size = 24.dp)
-            }
-            error.isNotEmpty() -> Text(error, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.error)
-            items.isEmpty() -> Text("此目录暂无可选项目", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            else -> Column(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                items.take(60).forEach { file ->
-                    val checked = file.id in selected
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                if (file.isFolder && folderOnly) {
-                                    crumbs = crumbs + Crumb(file.id, file.name)
-                                } else if (file.isFolder) {
-                                    crumbs = crumbs + Crumb(file.id, file.name)
-                                } else {
-                                    selected = if (checked) selected - file.id else selected + file.id
+        Spacer(Modifier.height(Space.xxs))
+        HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 180.dp, max = 360.dp),
+        ) {
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(size = 24.dp)
+                }
+                error.isNotEmpty() -> Column(
+                    modifier = Modifier.fillMaxSize().padding(Space.md),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(error, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.error)
+                    Spacer(Modifier.height(Space.xs))
+                    TextButton(text = "重试", onClick = { reloadTick += 1 })
+                }
+                items.isEmpty() -> Column(
+                    modifier = Modifier.fillMaxSize().padding(Space.md),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = if (activeKeyword.isNotEmpty()) "未找到匹配项目" else "此目录暂无可选项目",
+                        fontSize = FontSize.sub,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    if (hasMore) {
+                        Spacer(Modifier.height(Space.xs))
+                        TextButton(
+                            text = if (loadingMore) "正在加载…" else "继续加载下一页",
+                            onClick = { loadMore() },
+                            enabled = !loadingMore,
+                        )
+                    }
+                }
+                else -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(items, key = { it.id }) { file ->
+                        val checked = file.id in selectedFiles
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (file.isFolder) {
+                                        crumbs = crumbs + Crumb(file.id, file.name)
+                                        query = ""
+                                        activeKeyword = ""
+                                    } else {
+                                        selectedFiles = if (checked) {
+                                            selectedFiles - file.id
+                                        } else {
+                                            selectedFiles + (file.id to file)
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                if (file.isFolder) MiuixSymbols.folder else MiuixSymbols.document,
+                                null,
+                                Modifier.size(20.dp),
+                                tint = if (file.isFolder) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            Spacer(Modifier.width(Space.xs))
+                            Column(Modifier.weight(1f)) {
+                                Text(file.name, fontSize = FontSize.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (!file.isFolder) {
+                                    Text(formatSize(file.size), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                 }
                             }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (file.isFolder) MiuixSymbols.folder else MiuixSymbols.document,
-                            null,
-                            Modifier.size(20.dp),
-                            tint = if (file.isFolder) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                        Spacer(Modifier.width(Space.xs))
-                        Column(Modifier.weight(1f)) {
-                            Text(file.name, fontSize = FontSize.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (!file.isFolder) {
-                                Text(formatSize(file.size), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            if (!file.isFolder && !folderOnly) {
+                                Text(
+                                    text = if (checked) "已选" else "选择",
+                                    fontSize = FontSize.caption,
+                                    color = if (checked) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.padding(start = Space.xs),
+                                )
                             }
                         }
-                        if (!file.isFolder && !folderOnly) {
-                            Text(
-                                text = if (checked) "已选" else "选择",
-                                fontSize = FontSize.caption,
-                                color = if (checked) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                            )
+                        HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
+                    }
+                    if (hasMore) {
+                        item(key = "_load_more") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = Space.xs),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                TextButton(
+                                    text = if (loadingMore) "正在加载…" else "加载更多",
+                                    onClick = { loadMore() },
+                                    enabled = !loadingMore,
+                                )
+                            }
                         }
                     }
-                    HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
                 }
             }
         }
@@ -878,11 +1117,16 @@ private fun Pan115PickFilesSheet(
                 ) { Text("转存到此目录", color = MiuixTheme.colorScheme.onPrimary) }
             } else {
                 Button(
-                    onClick = { onConfirmFiles(items.filter { it.id in selected }) },
-                    enabled = selected.isNotEmpty(),
+                    onClick = { onConfirmFiles(selectedFiles.values.toList()) },
+                    enabled = selectedFiles.isNotEmpty(),
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
-                ) { Text("发送 (${selected.size})", color = MiuixTheme.colorScheme.onPrimary) }
+                ) {
+                    Text(
+                        "发送 (${selectedFiles.size})",
+                        color = if (selectedFiles.isNotEmpty()) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
             }
         }
     }

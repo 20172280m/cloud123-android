@@ -16,8 +16,10 @@ import com.cloud123.app.data.pan115.Pan115NoticeItem
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.userMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class Pan115ChatTab(val label: String) {
@@ -50,8 +52,13 @@ data class Pan115ChatUiState(
     val sending: Boolean = false,
     val historySearchOpen: Boolean = false,
     val historyKeyword: String = "",
+    val historySearchQuery: String = "",
     val historySearchResults: List<Pan115ChatMessage> = emptyList(),
     val historySearchLoading: Boolean = false,
+    val historySearchLoadingMore: Boolean = false,
+    val historySearchError: String = "",
+    val historySearchCursor: String? = null,
+    val historySearchHasMore: Boolean = false,
 )
 
 class Pan115ChatViewModel(
@@ -60,6 +67,9 @@ class Pan115ChatViewModel(
 ) : ViewModel() {
     var state by mutableStateOf(Pan115ChatUiState(draftText = initialDraftText))
         private set
+
+    private var historySearchJob: Job? = null
+    private var historySearchSeq: Int = 0
 
     init {
         refreshAll()
@@ -187,6 +197,8 @@ class Pan115ChatViewModel(
     }
 
     fun openConversation(conv: Pan115Conversation) {
+        historySearchJob?.cancel()
+        historySearchSeq += 1
         state = state.copy(
             activeConversation = conv,
             messages = emptyList(),
@@ -195,7 +207,13 @@ class Pan115ChatViewModel(
             hasMoreHistory = false,
             historySearchOpen = false,
             historyKeyword = "",
+            historySearchQuery = "",
             historySearchResults = emptyList(),
+            historySearchLoading = false,
+            historySearchLoadingMore = false,
+            historySearchError = "",
+            historySearchCursor = null,
+            historySearchHasMore = false,
         )
         loadHistory(conv.contactId, loadOlder = false)
     }
@@ -225,13 +243,21 @@ class Pan115ChatViewModel(
     }
 
     fun closeConversation() {
+        historySearchJob?.cancel()
+        historySearchSeq += 1
         state = state.copy(
             activeConversation = null,
             messages = emptyList(),
             messagesError = "",
             historySearchOpen = false,
             historyKeyword = "",
+            historySearchQuery = "",
             historySearchResults = emptyList(),
+            historySearchLoading = false,
+            historySearchLoadingMore = false,
+            historySearchError = "",
+            historySearchCursor = null,
+            historySearchHasMore = false,
         )
     }
 
@@ -278,34 +304,135 @@ class Pan115ChatViewModel(
     }
 
     fun toggleHistorySearch() {
+        historySearchJob?.cancel()
+        historySearchSeq += 1
         val next = !state.historySearchOpen
         state = state.copy(
             historySearchOpen = next,
             historyKeyword = if (next) state.historyKeyword else "",
+            historySearchQuery = if (next) state.historySearchQuery else "",
             historySearchResults = if (next) state.historySearchResults else emptyList(),
+            historySearchLoading = false,
+            historySearchLoadingMore = false,
+            historySearchError = "",
+            historySearchCursor = if (next) state.historySearchCursor else null,
+            historySearchHasMore = if (next) state.historySearchHasMore else false,
         )
     }
 
     fun updateHistoryKeyword(text: String) {
-        state = state.copy(historyKeyword = text)
+        historySearchJob?.cancel()
+        historySearchSeq += 1
+        val kw = text.trim()
+        if (kw.isEmpty()) {
+            state = state.copy(
+                historyKeyword = text,
+                historySearchQuery = "",
+                historySearchResults = emptyList(),
+                historySearchLoading = false,
+                historySearchLoadingMore = false,
+                historySearchError = "",
+                historySearchCursor = null,
+                historySearchHasMore = false,
+            )
+            return
+        }
+        state = state.copy(
+            historyKeyword = text,
+            historySearchError = "",
+        )
+        val seq = historySearchSeq
+        historySearchJob = viewModelScope.launch {
+            delay(350L)
+            if (seq == historySearchSeq && state.historySearchOpen) {
+                executeHistorySearch(loadMore = false)
+            }
+        }
     }
 
     fun runHistorySearch() {
+        historySearchJob?.cancel()
+        historySearchSeq += 1
+        executeHistorySearch(loadMore = false)
+    }
+
+    fun loadMoreHistorySearch() {
+        if (state.historySearchLoading || state.historySearchLoadingMore || !state.historySearchHasMore) return
+        if (state.historySearchCursor.isNullOrBlank()) return
+        executeHistorySearch(loadMore = true)
+    }
+
+    private fun executeHistorySearch(loadMore: Boolean) {
         val conv = state.activeConversation ?: return
-        val kw = state.historyKeyword.trim()
+        val kw = if (loadMore) state.historySearchQuery else state.historyKeyword.trim()
         if (kw.isEmpty()) {
-            state = state.copy(historySearchResults = emptyList())
+            state = state.copy(
+                historySearchQuery = "",
+                historySearchResults = emptyList(),
+                historySearchLoading = false,
+                historySearchLoadingMore = false,
+                historySearchError = "",
+                historySearchCursor = null,
+                historySearchHasMore = false,
+            )
             return
         }
-        viewModelScope.launch {
-            state = state.copy(historySearchLoading = true)
-            runCatching { backend.searchHistory(conv.contactId, kw) }
-                .onSuccess { list ->
-                    state = state.copy(historySearchLoading = false, historySearchResults = list)
+        val reqSeq = if (loadMore) historySearchSeq else {
+            historySearchSeq += 1
+            historySearchSeq
+        }
+        val cursor = if (loadMore) state.historySearchCursor else null
+        state = if (loadMore) {
+            state.copy(historySearchLoadingMore = true)
+        } else {
+            state.copy(
+                historySearchQuery = kw,
+                historySearchLoading = true,
+                historySearchLoadingMore = false,
+                historySearchError = "",
+                historySearchResults = emptyList(),
+                historySearchCursor = null,
+                historySearchHasMore = false,
+            )
+        }
+        historySearchJob = viewModelScope.launch {
+            runCatching { backend.searchHistoryPage(conv.contactId, kw, cursor = cursor) }
+                .onSuccess { page ->
+                    if (reqSeq != historySearchSeq || state.activeConversation?.contactId != conv.contactId || !state.historySearchOpen) {
+                        return@onSuccess
+                    }
+                    val merged = if (loadMore) {
+                        (state.historySearchResults + page.messages).distinctBy { it.mid }
+                    } else {
+                        page.messages
+                    }
+                    state = state.copy(
+                        historySearchQuery = kw,
+                        historySearchResults = merged,
+                        historySearchLoading = false,
+                        historySearchLoadingMore = false,
+                        historySearchError = "",
+                        historySearchCursor = page.nextCursor,
+                        historySearchHasMore = page.hasMore,
+                    )
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
-                    state = state.copy(historySearchLoading = false, toast = err.userMessage("搜索记录失败"))
+                    if (reqSeq != historySearchSeq || state.activeConversation?.contactId != conv.contactId || !state.historySearchOpen) {
+                        return@onFailure
+                    }
+                    if (loadMore) {
+                        state = state.copy(
+                            historySearchLoadingMore = false,
+                            toast = err.userMessage("加载更多搜索结果失败"),
+                        )
+                    } else {
+                        state = state.copy(
+                            historySearchLoading = false,
+                            historySearchLoadingMore = false,
+                            historySearchError = err.userMessage("搜索记录失败"),
+                        )
+                    }
                 }
         }
     }

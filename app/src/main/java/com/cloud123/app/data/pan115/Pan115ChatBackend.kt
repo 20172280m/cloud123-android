@@ -13,6 +13,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
+/** 115 聊天记录搜索分页结果。 */
+data class Pan115ChatSearchResult(
+    val messages: List<Pan115ChatMessage>,
+    val nextCursor: String? = null,
+    val hasMore: Boolean = false,
+)
+
 /**
  * 115「老乡」（网页端 `https://115.com/chat`）原生数据后端。
  * 复用现有 115 Cookie（`UID`/`CID`/`SEID`/`KID`）访问 `pmsg.115.com`、`msg.115.com`、`home.115.com`。
@@ -144,21 +151,79 @@ class Pan115ChatBackend(
         return messages to hasMore
     }
 
-    suspend fun searchHistory(contactId: String, keyword: String, limit: Int = 30): List<Pan115ChatMessage> {
+    suspend fun searchHistory(contactId: String, keyword: String, limit: Int = 25): List<Pan115ChatMessage> =
+        searchHistoryPage(contactId = contactId, keyword = keyword, limit = limit).messages
+
+    /**
+     * 按 115 网页端 `message_history/search` 实际契约查询（关键词参数名为 `key`，携带 `order=0` 与可选游标 `cursor`）。
+     */
+    suspend fun searchHistoryPage(
+        contactId: String,
+        keyword: String,
+        limit: Int = 25,
+        cursor: String? = null,
+    ): Pan115ChatSearchResult {
         val kw = keyword.trim()
-        if (kw.isEmpty()) return emptyList()
-        val query = mutableMapOf(
-            "contact_id" to contactId,
-            "keyword" to kw,
-            "limit" to limit.coerceIn(1, 100).toString(),
+        if (kw.isEmpty()) return Pan115ChatSearchResult(emptyList())
+        val query = buildSearchHistoryQuery(
+            contactId = contactId,
+            keyword = kw,
+            limit = limit,
+            cursor = cursor,
         )
         val resp = http.getJson(
             url = Pan115Config.API_CHAT_SEARCH,
             referer = Pan115Config.CHAT_REFERER,
             query = query,
         )
-        val me = currentUserId()
-        return extractList(resp).mapNotNull { Pan115ChatParsers.parseMessage(it, contactId, me) }
+        return parseSearchHistoryResponse(resp = resp, contactId = contactId, currentUserId = currentUserId())
+    }
+
+    internal companion object {
+        fun buildSearchHistoryQuery(
+            contactId: String,
+            keyword: String,
+            limit: Int = 25,
+            cursor: String? = null,
+        ): Map<String, String> = buildMap {
+            put("contact_id", contactId)
+            put("key", keyword.trim())
+            put("limit", limit.coerceIn(1, 100).toString())
+            put("order", "0")
+            if (!cursor.isNullOrBlank()) {
+                put("cursor", cursor)
+            }
+        }
+
+        fun parseSearchHistoryResponse(
+            resp: JsonObject,
+            contactId: String,
+            currentUserId: String,
+        ): Pan115ChatSearchResult {
+            val data = resp["data"] as? JsonObject
+            val rows = when {
+                resp["list"] is JsonArray -> (resp["list"] as JsonArray).mapNotNull { it as? JsonObject }
+                resp["data"] is JsonArray -> (resp["data"] as JsonArray).mapNotNull { it as? JsonObject }
+                data?.get("list") is JsonArray -> (data["list"] as JsonArray).mapNotNull { it as? JsonObject }
+                data?.get("items") is JsonArray -> (data["items"] as JsonArray).mapNotNull { it as? JsonObject }
+                else -> emptyList()
+            }
+            val messages = rows.mapNotNull { Pan115ChatParsers.parseMessage(it, contactId, currentUserId) }
+            val nextCursor = data?.let { Pan115Mappers.directString(it, "next_cursor") }?.takeIf { it.isNotBlank() }
+            val hasMoreFlag = data?.let {
+                val hasMoreStr = it["has_more"]?.toString()?.trim('"')
+                val leftStr = it["left"]?.toString()?.trim('"')
+                (Pan115Mappers.directInt(it, "has_more") ?: 0) > 0 ||
+                    hasMoreStr == "true" ||
+                    (Pan115Mappers.directInt(it, "left") ?: 0) > 0 ||
+                    leftStr == "true"
+            } ?: false
+            return Pan115ChatSearchResult(
+                messages = messages,
+                nextCursor = nextCursor,
+                hasMore = hasMoreFlag && nextCursor != null,
+            )
+        }
     }
 
     suspend fun sendText(contactId: String, text: String): String {

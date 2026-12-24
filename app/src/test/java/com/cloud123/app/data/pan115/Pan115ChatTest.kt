@@ -101,4 +101,36 @@ class Pan115ChatTest {
         assertEquals("您的会员已续期", item.content)
         assertFalse(item.isRead)
     }
+
+    @Test
+    fun buildsAndParsesSearchHistoryMatchingWebContract() {
+        val q1 = Pan115ChatBackend.buildSearchHistoryQuery("T9876", "  4K  ", limit = 25)
+        assertEquals("T9876", q1["contact_id"])
+        assertEquals("4K", q1["key"])
+        assertFalse(q1.containsKey("keyword"))
+        assertEquals("25", q1["limit"])
+        assertEquals("0", q1["order"])
+        assertFalse(q1.containsKey("cursor"))
+
+        val q2 = Pan115ChatBackend.buildSearchHistoryQuery("T9876", "4K", cursor = "cur_2")
+        assertEquals("cur_2", q2["cursor"])
+
+        val resp = json.parseToJsonElement(
+            """{"state":true,"data":{"list":[{"mid":"201","from_id":"1000","send_time":"1700001000","body":"{\"b\":\"找到4K资源\"}"}],"next_cursor":"next_abc","has_more":true}}""",
+        ) as JsonObject
+        val page = Pan115ChatBackend.parseSearchHistoryResponse(resp, "T9876", "1000")
+        assertEquals(1, page.messages.size)
+        assertEquals("201", page.messages.first().mid)
+        assertEquals("找到4K资源", page.messages.first().text)
+        assertTrue(page.messages.first().isSelf)
+        assertEquals("next_abc", page.nextCursor)
+        assertTrue(page.hasMore)
+
+        val noCursorResp = json.parseToJsonElement(
+            """{"state":true,"data":{"list":[],"left":1}}""",
+        ) as JsonObject
+        val emptyPage = Pan115ChatBackend.parseSearchHistoryResponse(noCursorResp, "T9876", "1000")
+        assertTrue(emptyPage.messages.isEmpty())
+        assertFalse(emptyPage.hasMore)
+    }
 }
