@@ -24,6 +24,8 @@ import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.CloudFill
 import top.yukonga.miuix.kmp.icon.symbol.Compress
 import top.yukonga.miuix.kmp.icon.symbol.Computer
+import top.yukonga.miuix.kmp.icon.symbol.Community
+import top.yukonga.miuix.kmp.icon.symbol.Contacts
 import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Cycle
 import top.yukonga.miuix.kmp.icon.symbol.Delete
@@ -92,6 +94,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Show
 import top.yukonga.miuix.kmp.icon.symbol.Sleep
 import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.icon.symbol.Sort2
+import top.yukonga.miuix.kmp.icon.symbol.SubtractSetCircleBottom
 import top.yukonga.miuix.kmp.icon.symbol.Tags
 import top.yukonga.miuix.kmp.icon.symbol.Tasks
 import top.yukonga.miuix.kmp.icon.symbol.Theme
@@ -418,8 +421,40 @@ internal object MiuixSymbols {
     val notes by lazy { MiuixIcons.Symbol.Notes.toImageVector() }
     val ok by lazy { MiuixIcons.Symbol.Ok.toImageVector() }
     val paste by lazy { MiuixIcons.Symbol.Paste.toImageVector() }
+    // Miuix 的 SubtractSetCircleBottom 图形实际是居中的横线减号（真正的缩小/分隔线符号）。
+    val minus by lazy { MiuixIcons.Symbol.SubtractSetCircleBottom.toImageVector() }
     val pause by lazy { MiuixIcons.Symbol.Pause.toImageVector() }
-    val phone by lazy { MiuixIcons.Symbol.Phone.toImageVector() }
+    // Miuix 原生 Phone 是电话听筒，设备与「跟随系统」需要手机轮廓；按 2f 线宽自绘线框手机。
+    val phone by lazy {
+        ImageVector.Builder("PhoneMobile", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(8.2f, 2.5f); lineTo(15.8f, 2.5f)
+                arcToRelative(2.8f, 2.8f, 0f, false, true, 2.8f, 2.8f)
+                lineTo(18.6f, 18.7f)
+                arcToRelative(2.8f, 2.8f, 0f, false, true, -2.8f, 2.8f)
+                lineTo(8.2f, 21.5f)
+                arcToRelative(2.8f, 2.8f, 0f, false, true, -2.8f, -2.8f)
+                lineTo(5.4f, 5.3f)
+                arcToRelative(2.8f, 2.8f, 0f, false, true, 2.8f, -2.8f)
+                close()
+                moveTo(10f, 18.2f); lineTo(14f, 18.2f)
+            }
+        }.build()
+    }
+    // Miuix 原生 Profile 是卡通吉祥物头（带尖耳），Contacts 才是线框人形轮廓。
+    val profileOutline by lazy { MiuixIcons.Symbol.Contacts.toImageVector() }
+    val community by lazy { MiuixIcons.Symbol.Community.toImageVector() }
+    // 线框弯月（深色模式）：与浅色太阳 displayBrightness 配对。
+    val moon by lazy {
+        ImageVector.Builder("Moon", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(21f, 12.79f)
+                arcToRelative(9f, 9f, 0f, true, true, -9.79f, -9.79f)
+                arcToRelative(7f, 7f, 0f, false, false, 9.79f, 9.79f)
+                close()
+            }
+        }.build()
+    }
     val photos by lazy { MiuixIcons.Symbol.Photos.toImageVector() }
     val play by lazy { MiuixIcons.Symbol.Play.toImageVector() }
     val playbackSpeed by lazy { MiuixIcons.Symbol.PlaybackSpeed.toImageVector() }

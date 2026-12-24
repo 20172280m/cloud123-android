@@ -59,12 +59,25 @@ object Control {
 
 object FontSize {
     val display = 26.sp
+    /** 22sp：弹层/详情页大标题。 */
+    val displaySmall = 22.sp
+    /** 24sp：个人页已用空间等大数字。 */
+    val metric = 24.sp
+    /** 23sp：播放器歌曲标题。 */
+    val trackTitle = 23.sp
     val title = 20.sp
+    val titleCompact = 17.sp
     val headline = 16.sp
     val body = 16.sp
     val callout = 15.sp
     val sub = 14.sp
+    val footnote = 13.sp
+    /** 12.5sp：等宽阅读正文。 */
+    val code = 12.5.sp
     val caption = 12.sp
+    /** 18sp：幻灯片标题、加减号等强调符号。 */
+    val heading = 18.sp
+    val micro = 11.sp
     val dockLabel = 10.sp
 }
 

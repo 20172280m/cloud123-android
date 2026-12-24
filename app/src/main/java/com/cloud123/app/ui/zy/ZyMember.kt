@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.cloud123.app.data.zy.ZySite
 import com.cloud123.app.ui.theme.MiuixSymbols
+import com.cloud123.app.ui.theme.FontSize
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -413,7 +414,7 @@ internal class ZyMember {
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun MemberPane(member: ZyMember) {
+internal fun MemberPane(member: ZyMember, showActions: Boolean = true) {
     val colors = MiuixTheme.colorScheme
     DisposableEffect(member) {
         onDispose { member.disposePage() }
@@ -428,12 +429,14 @@ internal fun MemberPane(member: ZyMember) {
         }
     }
     if (!member.visible) {
-        MemberActions(
-            status = member.status, ready = member.ready, visible = false,
-            busy = member.busy || member.checking || member.loading,
-            onToggle = { member.visible = true },
-            onRefresh = { member.refresh() },
-        )
+        if (showActions) {
+            MemberActions(
+                status = member.status, ready = member.ready, visible = false,
+                busy = member.busy || member.checking || member.loading,
+                onToggle = { member.visible = true },
+                onRefresh = { member.refresh() },
+            )
+        }
         AndroidView(
             modifier = Modifier.size(1.dp),
             factory = { ctx -> obtainMemberPage(ctx, member) },
@@ -481,15 +484,15 @@ private fun ZyMemberLoginDialog(member: ZyMember) {
                     Icon(MiuixSymbols.close1, "关闭臻影登录", tint = colors.onSurfaceVariantSummary)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("臻影官网登录", fontSize = 15.sp, color = colors.onSurfaceVariantSummary)
-                    Text("仅在臻影官网登录", fontSize = 11.sp, color = colors.onSurfaceVariantSummary)
+                    Text("臻影官网登录", fontSize = FontSize.callout, color = colors.onSurfaceVariantSummary)
+                    Text("仅在臻影官网登录", fontSize = FontSize.micro, color = colors.onSurfaceVariantSummary)
                 }
                 IconButton(
                     onClick = member::zoomOut,
                     enabled = member.zoomPercent > 50,
                     modifier = Modifier.size(40.dp),
                 ) {
-                    Icon(MiuixSymbols.remove1, "缩小网页", tint = colors.onSurfaceVariantSummary)
+                    Icon(MiuixSymbols.minus, "缩小网页", tint = colors.onSurfaceVariantSummary)
                 }
                 TextButton(
                     text = "${member.zoomPercent}%",
@@ -526,7 +529,7 @@ private fun ZyMemberLoginDialog(member: ZyMember) {
                     member.status,
                     Modifier.weight(1f).padding(start = 8.dp),
                     color = if (member.ready) colors.primary else colors.onSurfaceVariantSummary,
-                    fontSize = 12.sp,
+                    fontSize = FontSize.caption,
                     maxLines = 1,
                 )
                 TextButton(
@@ -564,7 +567,7 @@ private fun ZyMemberLoginDialog(member: ZyMember) {
                 },
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 color = colors.onSurfaceVariantSummary,
-                fontSize = 11.sp,
+                fontSize = FontSize.micro,
                 maxLines = 1,
             )
         }
@@ -656,7 +659,7 @@ internal fun MemberActions(
     val colors = MiuixTheme.colorScheme
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text(status, Modifier.weight(1f), fontSize = 14.sp, color = if (ready) colors.primary else colors.onSurfaceVariantSummary)
+            Text(status, Modifier.weight(1f), fontSize = FontSize.sub, color = if (ready) colors.primary else colors.onSurfaceVariantSummary)
             TextButton(
                 text = when { visible -> "收起"; ready -> "官网"; else -> "登录" },
                 onClick = onToggle,

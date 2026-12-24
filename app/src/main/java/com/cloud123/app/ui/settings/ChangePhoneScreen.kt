@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -283,20 +284,24 @@ internal fun ChangePhoneContent(
                     verticalArrangement = Arrangement.spacedBy(Space.lg),
                 ) {
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(MiuixTheme.colorScheme.tertiaryContainer)
+                            .padding(horizontal = Space.md, vertical = Space.sm),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Icon(
-                            MiuixSymbols.error1,
+                            MiuixSymbols.info,
                             contentDescription = null,
-                            modifier = Modifier.size(Control.iconMd).padding(top = Space.xxxs),
-                            tint = Warning,
+                            modifier = Modifier.size(Control.iconMd),
+                            tint = MiuixTheme.colorScheme.primary,
                         )
                         Spacer(Modifier.width(Space.xs))
                         Text(
                             "根据法律法规要求，换绑手机号需为同一实名用户",
                             fontSize = FontSize.sub,
-                            color = Warning,
+                            lineHeight = 20.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -352,7 +357,7 @@ internal fun ChangePhoneContent(
                         colors = ButtonDefaults.buttonColorsPrimary(),
                         insideMargin = PaddingValues(0.dp),
                         minWidth = 0.dp,
-                        minHeight = 32.dp,
+                        minHeight = Control.touch,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (submitting) {
@@ -390,7 +395,7 @@ internal fun ChangePhoneContent(
                             ),
                             insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             minWidth = 0.dp,
-                            minHeight = 34.dp,
+                            minHeight = Control.touch,
                         )
                     }
 

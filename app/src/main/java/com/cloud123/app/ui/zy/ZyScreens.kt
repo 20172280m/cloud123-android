@@ -1,22 +1,22 @@
 package com.cloud123.app.ui.zy
 
 import com.cloud123.app.ui.theme.MiuixSymbols
+import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.Control
+import com.cloud123.app.ui.theme.Radius
+import com.cloud123.app.ui.theme.Space
 import androidx.compose.ui.text.style.TextOverflow
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.components.FullScreenLayer
+import com.cloud123.app.ui.components.PageIconButton
+import com.cloud123.app.ui.components.CloudSearch
+import com.cloud123.app.ui.components.SelectionCheck
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -42,7 +45,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -53,7 +55,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,18 +64,34 @@ import com.cloud123.app.data.SaveResultPending
 import com.cloud123.app.data.SharedLinkRef
 import com.cloud123.app.data.zy.*
 import com.cloud123.app.ui.organize.OrganizeFolderPicker
+import com.cloud123.app.ui.files.CloudFolderPickerSheet
 import kotlinx.coroutines.*
 
 private const val UNKNOWN_SAVE_TASK = "未知"
 
 @Composable
-internal fun ZyWindow(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    FullScreenLayer(onClose = close) {
+internal fun ZyWindow(
+    title: String,
+    close: () -> Unit,
+    actions: @Composable RowScope.() -> Unit = {},
+    useFullScreenLayer: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val page: @Composable () -> Unit = {
         ZyPageContent(
             title = title,
             close = close,
+            actions = actions,
             content = content,
         )
+    }
+    if (!useFullScreenLayer) {
+        BackHandler { close() }
+    }
+    if (useFullScreenLayer) {
+        FullScreenLayer(onClose = close) { page() }
+    } else {
+        page()
     }
 }
 
@@ -104,7 +121,28 @@ internal fun Points(value: String, update: (String) -> Unit) {
 }
 
 @Composable
-internal fun ZySettings(onClose: () -> Unit) {
+internal fun ZyScreen(
+    onClose: () -> Unit,
+    initialQuery: String = "",
+    useFullScreenLayer: Boolean = true,
+) {
+    var showSettings by remember { mutableStateOf(false) }
+    var keyword by remember { mutableStateOf(initialQuery.trim()) }
+    if (showSettings) {
+        ZySettingsPage(onClose = { showSettings = false })
+    } else {
+        ZySearch(
+            keyword = keyword,
+            onKeyword = { keyword = it },
+            onClose = onClose,
+            onOpenSettings = { showSettings = true },
+            useFullScreenLayer = useFullScreenLayer,
+        )
+    }
+}
+
+@Composable
+private fun ZySettingsPage(onClose: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { ZyPreferences(context) }
     var name by remember { mutableStateOf(prefs.name) }
@@ -114,7 +152,6 @@ internal fun ZySettings(onClose: () -> Unit) {
     var note by remember { mutableStateOf(prefs.note) }
     var semi by remember { mutableStateOf(prefs.semiAuto) }
     val member = remember { ZyMember() }
-    var search by remember { mutableStateOf(false) }
     BackHandler { if (picking) picking = false else onClose() }
     if (picking) {
         OrganizeFolderPicker("选择转存目录", { picking = false }) { id, title ->
@@ -122,28 +159,33 @@ internal fun ZySettings(onClose: () -> Unit) {
         }
         return
     }
-    ZySettingsContent(
-        name = name,
-        points = points,
-        status = status,
-        note = note,
-        semi = semi,
-        onClose = onClose,
-        onSearch = { search = true },
-        onPick = { picking = true },
-        onSemi = { semi = it },
-        onPoints = { points = it },
-        onStatus = { status = it },
-        onNote = { note = it.take(500) },
-        onSave = { prefs.save(points.toInt(), status, semi, note); onClose() },
-        memberPane = { MemberPane(member) },
-    )
-    if (search) ZySearch("") { search = false }
+    FullScreenLayer(onClose = onClose) {
+        ZySettingsContent(
+            name = name,
+            points = points,
+            status = status,
+            note = note,
+            semi = semi,
+            onClose = onClose,
+            onPick = { picking = true },
+            onSemi = { semi = it },
+            onPoints = { points = it },
+            onStatus = { status = it },
+            onNote = { note = it.take(500) },
+            onSave = { prefs.save(points.toInt(), status, semi, note); onClose() },
+            memberPane = { MemberPane(member) },
+        )
+    }
 }
 
 @Composable
-internal fun ZySearch(initial: String, onClose: () -> Unit) {
-    var keyword by remember { mutableStateOf(initial.trim()) }
+internal fun ZySearch(
+    keyword: String,
+    onKeyword: (String) -> Unit,
+    onClose: () -> Unit,
+    onOpenSettings: () -> Unit,
+    useFullScreenLayer: Boolean = true,
+) {
     var query by remember { mutableStateOf(keyword) }
     var attempt by remember { mutableIntStateOf(0) }
     var film by remember { mutableStateOf<Film?>(null) }
@@ -158,13 +200,22 @@ internal fun ZySearch(initial: String, onClose: () -> Unit) {
             if (results.isEmpty()) message = "没有找到相关影片"
         } catch (e: CancellationException) { throw e } catch (_: Exception) { message = "臻影搜索失败，请检查网络后重试" } finally { loading = false }
     }
-    ZyWindow("臻影搜索", onClose) {
+    ZyWindow(
+        title = "臻影搜索",
+        close = onClose,
+        useFullScreenLayer = useFullScreenLayer,
+        actions = {
+            PageIconButton(onClick = onOpenSettings) {
+                Icon(MiuixSymbols.settings, "臻影设置", Modifier.size(23.dp))
+            }
+        },
+    ) {
         ZySearchContent(
             keyword = keyword,
             loading = loading,
             message = message,
             results = results,
-            onKeyword = { keyword = it.take(120) },
+            onKeyword = { onKeyword(it.take(120)) },
             onSearch = { query = keyword.trim(); attempt++ },
             onFilm = { film = it },
             itemFor = { result ->
@@ -182,18 +233,13 @@ internal fun ZySearch(initial: String, onClose: () -> Unit) {
 @Composable
 private fun FilmShares(film: Film, close: () -> Unit) {
     val colors = MiuixTheme.colorScheme
-    val context = LocalContext.current
-    val prefs = remember { ZyPreferences(context) }
     val member = remember { ZyMember() }
     val scope = rememberCoroutineScope()
     var resources by remember { mutableStateOf<List<PanResource>>(emptyList()) }
     var message by remember { mutableStateOf("正在读取分享…") }
     var attempt by remember { mutableIntStateOf(0) }
-    var pick by remember { mutableStateOf(false) }
-    var target by remember { mutableStateOf(prefs.folder) }
-    var name by remember { mutableStateOf(prefs.name) }
-    var confirm by remember { mutableStateOf<PanResource?>(null) }
-    var saving by remember { mutableStateOf<Long?>(null) }
+    var pick by remember { mutableStateOf<PanResource?>(null) }
+    var saving by remember { mutableStateOf<Pair<Long, String>?>(null) }
     val unlocked = remember { mutableStateMapOf<Long, SharedLinkRef>() }
     val pending = remember { mutableStateMapOf<Pair<Long, String>, String>() }
     val saved = remember { mutableStateMapOf<Pair<Long, String>, Boolean>() }
@@ -207,48 +253,64 @@ private fun FilmShares(film: Film, close: () -> Unit) {
         }
     }
 
-    fun transfer(row: PanResource) {
+    fun transfer(row: PanResource, destinationId: String, destinationName: String) {
         if (saving != null) return
-        val id = row.id to target
-        if (saved[id] == true) return
-        val taskId = pending[id]
+        val key = row.id to destinationId
+        if (saved[key] == true) {
+            message = "已转存到「$destinationName」"
+            return
+        }
+        val taskId = pending[key]
         if (taskId == UNKNOWN_SAVE_TASK) {
             message = "该目录上次转存结果不明，请检查目标目录后再决定是否重试"
             return
         }
-        val folderName = name
-        saving = row.id
+        saving = key
         scope.launch {
             try {
                 if (taskId != null) {
                     message = "正在查询转存进度…"
                     AppGraph.sharedLinks.awaitSave(taskId)
-                    unlocked[row.id]?.let { clearConfirmedPending(id, it) }
-                    message = "已转存到「$folderName」"
+                    unlocked[row.id]?.let { clearConfirmedPending(key, it) }
+                    message = "已转存到「$destinationName」"
                 } else {
-                    message = "正在读取分享…"
-                    val ref = unlocked[row.id] ?: ZySite.ref(member.request("pan_unlock", listOf("post_id" to row.id.toString())))
-                        .also { unlocked[row.id] = it }
-                    message = "正在转存到「$folderName」…"
-                    val count = ZySite.save(ref, id.second)
-                    clearConfirmedPending(id, ref)
-                    message = "已转存 $count 项到「$folderName」"
+                    message = "正在解锁分享…"
+                    val ref = unlocked[row.id] ?: ZySite.ref(
+                        member.request("pan_unlock", listOf("post_id" to row.id.toString())),
+                    ).also { unlocked[row.id] = it }
+                    message = "正在转存到「$destinationName」…"
+                    val count = ZySite.save(ref, destinationId)
+                    clearConfirmedPending(key, ref)
+                    message = "已转存 $count 项到「$destinationName」"
                 }
-                pending.remove(id)
-                saved[id] = true
+                pending.remove(key)
+                saved[key] = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SaveResultPending) {
-                pending[id] = e.taskId
-                message = "转存已受理，结果尚未确认。可查询进度或查看「$folderName」。"
+                pending[key] = e.taskId
+                message = "转存已受理，结果尚未确认。请检查「$destinationName」后再决定是否重试。"
             } catch (e: Exception) {
-                if (pending[id] == null && row.id in unlocked) {
-                    pending[id] = UNKNOWN_SAVE_TASK
+                if (pending[key] == null && row.id in unlocked) {
+                    pending[key] = UNKNOWN_SAVE_TASK
                 }
-                message = if (row.id in unlocked) "已解锁，转存结果未确认，请先检查「$folderName」后再决定是否重试" else e.message?.take(120) ?: "解锁失败"
-            } finally { saving = null }
+                message = if (row.id in unlocked) {
+                    "已解锁，转存结果未确认，请先检查「$destinationName」后再决定是否重试"
+                } else {
+                    e.message?.take(120) ?: "解锁失败"
+                }
+            } finally {
+                saving = null
+            }
         }
     }
+
+    fun selectDestination(row: PanResource, destinationId: String, destinationName: String) {
+        pick = null
+        transfer(row, destinationId, destinationName)
+    }
+
+    MemberPane(member, showActions = false)
 
     LaunchedEffect(attempt) {
         try {
@@ -256,97 +318,169 @@ private fun FilmShares(film: Film, close: () -> Unit) {
             message = if (resources.isEmpty()) "该影片暂无 123 云盘分享" else "${resources.size} 条分享"
         } catch (e: CancellationException) { throw e } catch (_: Exception) { message = "读取分享失败，请重试" }
     }
-    ZyWindow(film.title, { if (saving == null) close() }) {
-        MemberPane(member)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                text = "转存至「$name」",
-                onClick = { pick = true },
-                enabled = saving == null,
-                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                minWidth = 0.dp,
+    ZyWindow(
+        title = "臻影详情",
+        close = { if (saving == null && pick == null) close() },
+        actions = {
+            PageIconButton(onClick = { attempt++ }, enabled = saving == null) {
+                Icon(MiuixSymbols.refresh, "刷新分享", Modifier.size(23.dp))
+            }
+        },
+    ) {
+        Text(
+            text = film.title,
+            modifier = Modifier.fillMaxWidth().padding(top = Space.sm),
+            fontSize = FontSize.title,
+            fontWeight = FontWeight.Bold,
+            color = colors.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (resources.isNotEmpty()) {
+            Text(
+                "${resources.size} 条分享",
+                modifier = Modifier.padding(top = Space.md, bottom = Space.xxs),
+                fontSize = FontSize.sub,
+                color = colors.onSurfaceVariantSummary,
             )
-            Spacer(Modifier.weight(1f))
-            TextButton(
-                text = "刷新",
-                onClick = { attempt++ },
-                enabled = saving == null,
-                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                minWidth = 0.dp,
-            )
-        }
-        Text(message, color = colors.onSurfaceVariantSummary, fontSize = 14.sp)
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(resources, key = { it.id }) { row ->
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.surface).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(row.title.ifBlank { film.title }, color = colors.onSurface, fontWeight = FontWeight.Bold)
-                    if (row.detail.isNotEmpty()) Text(row.detail, color = colors.primary)
-                    if (row.note.isNotEmpty()) Text(row.note, color = colors.onSurface, fontSize = 14.sp)
-                    Text(listOf(row.author, row.date, row.points).filter { it.isNotBlank() }.joinToString(" · "), color = colors.onSurfaceVariantSummary, fontSize = 13.sp)
-                    val id = row.id to target
-                    Button(
-                        onClick = { if (id in pending) transfer(row) else confirm = row },
-                        enabled = saving == null && saved[id] != true && (id in pending || member.ready || row.id in unlocked),
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColorsPrimary(),
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text(when {
-                            saving == row.id -> if (id in pending) "查询中…" else "转存中…"
-                            saved[id] == true -> "已转存"
-                            pending[id] == UNKNOWN_SAVE_TASK -> "结果不明"
-                            id in pending -> "查询转存进度"
-                            row.id in unlocked -> "转存"
-                            else -> "解锁并转存"
-                        }, color = MiuixTheme.colorScheme.onPrimary)
+            if (message != "${resources.size} 条分享") {
+                Text(message, fontSize = FontSize.footnote, color = colors.onSurfaceVariantSummary)
+            }
+            LazyColumn(
+                Modifier.weight(1f),
+                contentPadding = PaddingValues(top = Space.xs, bottom = Space.md),
+                verticalArrangement = Arrangement.spacedBy(Space.sm),
+            ) {
+                items(resources, key = { it.id }) { row ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(Space.md),
+                            verticalArrangement = Arrangement.spacedBy(Space.sm),
+                        ) {
+                            Text(
+                                row.title.ifBlank { film.title },
+                                color = colors.onSurface,
+                                fontSize = FontSize.headline,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (row.detail.isNotBlank()) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(Radius.pill))
+                                        .background(colors.tertiaryContainer)
+                                        .padding(horizontal = Space.sm, vertical = Space.xxs),
+                                ) {
+                                    Text(
+                                        row.detail,
+                                        color = colors.primary,
+                                        fontSize = FontSize.caption,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (row.note.isNotBlank()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                                    Text("备注", fontSize = FontSize.caption, color = colors.onSurfaceVariantSummary)
+                                    Text(row.note, color = colors.onSurface, fontSize = FontSize.sub)
+                                }
+                            }
+                            // 站点 date 自带「发布于 …」、points 自带「N 积分」，这里直接拼接，避免「日期 发布于」「积分 3 积分」重复。
+                            val metadata = listOf(
+                                row.author.takeIf { it.isNotBlank() }?.let { "发布者 $it" },
+                                row.date.takeIf { it.isNotBlank() },
+                                row.points.takeIf { it.isNotBlank() },
+                            ).filterNotNull().joinToString(" · ")
+                            if (metadata.isNotBlank()) {
+                                Text(
+                                    metadata,
+                                    color = colors.onSurfaceVariantSummary,
+                                    fontSize = FontSize.footnote,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            val hasSaved = saved.entries.any { it.key.first == row.id && it.value }
+                            val hasUnknown = pending.entries.any { it.key.first == row.id && it.value == UNKNOWN_SAVE_TASK }
+                            val hasPending = pending.entries.any { it.key.first == row.id && it.value != UNKNOWN_SAVE_TASK }
+                            Button(
+                                onClick = {
+                                    if (member.ready || row.id in unlocked) pick = row else member.visible = true
+                                },
+                                enabled = saving == null,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColorsPrimary(),
+                                insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.xs),
+                            ) {
+                                Text(
+                                    when {
+                                        saving?.first == row.id -> if (hasPending) "查询中…" else "转存中…"
+                                        hasUnknown -> "结果不明（可重选目录）"
+                                        hasPending -> "查询或转存到其他目录"
+                                        hasSaved -> "已转存（可另存他处）"
+                                        row.id in unlocked -> "选择目录并转存"
+                                        else -> "解锁并转存"
+                                    },
+                                    color = colors.onPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Box(
+                Modifier.fillMaxWidth().weight(1f).padding(horizontal = Space.xl),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(Space.xs),
+                ) {
+                    Icon(
+                        MiuixSymbols.cloudFill,
+                        contentDescription = null,
+                        modifier = Modifier.size(40.dp),
+                        tint = colors.onSurfaceVariantSummary,
+                    )
+                    Text(
+                        message,
+                        color = colors.onSurface,
+                        fontSize = FontSize.body,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    if (message == "该影片暂无 123 云盘分享") {
+                        Text(
+                            "暂无可转存的资源",
+                            color = colors.onSurfaceVariantSummary,
+                            fontSize = FontSize.footnote,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
                     }
                 }
             }
         }
     }
-    if (pick) FullScreenLayer(onClose = { pick = false }) {
-        OrganizeFolderPicker("选择转存目录", { pick = false }) { id, title -> target = id; name = title; prefs.setFolder(id, title); pick = false }
-    }
-    confirm?.let { row ->
-        val known = row.id in unlocked
-        val cost = row.points.ifBlank { "站点没有标明积分，请先在官网确认" }
-        OverlayDialog(
-            show = true,
-            title = if (known) "确认转存" else "确认解锁并转存",
-            onDismissRequest = { confirm = null },
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    Text("${row.title}\n${if (known) "已解锁" else "站点积分 · $cost"}\n将分享内的全部文件转存到「$name」。")
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
-                            text = "取消",
-                            onClick = { confirm = null },
-                            colors = ButtonDefaults.textButtonColors(),
-                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            minWidth = 0.dp,
-                        )
-                    }
-                    Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
-                            text = if (known) "转存" else "解锁并转存",
-                            onClick = {
-                            confirm = null
-                            transfer(row)
-                        },
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            minWidth = 0.dp,
-                        )
-                    }
-                }
-            }
-        }
+    pick?.let { row ->
+        CloudFolderPickerSheet(
+            title = "选择转存目录",
+            confirmText = "转存到这里",
+            onDismiss = { if (saving == null) pick = null },
+            busy = saving != null,
+            header = {
+                Text(
+                    "${row.title} · ${row.points.ifBlank { "站点未标明积分" }}",
+                    fontSize = FontSize.caption,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            },
+            onPick = { destinationId, destinationName ->
+                selectDestination(row, destinationId, destinationName)
+            },
+        )
     }
 }
 
@@ -354,12 +488,14 @@ private fun FilmShares(film: Film, close: () -> Unit) {
 internal fun ZyPageContent(
     title: String,
     close: () -> Unit,
+    actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     PageScaffold(
         title = title,
         onBack = close,
         modifier = Modifier.navigationBarsPadding().imePadding(),
+        actions = actions,
     ) {
 
         Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp), content = content)
@@ -380,21 +516,18 @@ internal fun ColumnScope.ZySearchContent(
     val colors = MiuixTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     val search: () -> Unit = { if (keyword.isNotBlank()) { onSearch(); keyboard?.hide() } }
-    TextField(
-        value = keyword,
-        onValueChange = onKeyword,
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        trailingIcon = { IconButton(search) { Icon(MiuixSymbols.search, "搜索") } },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { search() }),
+    CloudSearch(
+        query = keyword,
+        onQueryChange = onKeyword,
         label = "搜索臻影站点的影片",
-        useLabelAsPlaceholder = false,
+        onSearch = { search() },
+        onSearchAction = search,
+        horizontalInset = 0.dp,
     )
     Spacer(Modifier.height(14.dp))
     if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
     if (message.isNotEmpty()) Text(message, color = colors.onSurfaceVariantSummary)
-    if (results.isNotEmpty()) Text("站内结果 · ${results.size} 部", fontSize = 14.sp, color = colors.onSurfaceVariantSummary)
+    if (results.isNotEmpty()) Text("站内结果 · ${results.size} 部", fontSize = FontSize.sub, color = colors.onSurfaceVariantSummary)
     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(results, key = { it.id }) { result ->
             val item = itemFor(result)
@@ -424,7 +557,6 @@ internal fun ZySettingsContent(
     note: String,
     semi: Boolean,
     onClose: () -> Unit,
-    onSearch: () -> Unit,
     onPick: () -> Unit,
     onSemi: (Boolean) -> Unit,
     onPoints: (String) -> Unit,
@@ -435,52 +567,129 @@ internal fun ZySettingsContent(
 ) {
     val colors = MiuixTheme.colorScheme
     PageScaffold(
-        title = "臻影站点",
+        title = "臻影设置",
         onBack = onClose,
-        modifier = Modifier.navigationBarsPadding().imePadding().padding(horizontal = 16.dp),
-        actions = {
-            TextButton(
-                text = "搜影片",
-                onClick = onSearch,
-                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                minWidth = 0.dp,
-            )
-        },
+        modifier = Modifier.navigationBarsPadding().imePadding(),
     ) {
-
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            memberPane()
-            Text("123 云盘与臻影分别登录。切换云盘账号时请核对网页登录的臻影账号。", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
-            HorizontalDivider()
-            Text("转存", color = colors.onSurface, fontWeight = FontWeight.Bold)
-            Button(
-                onClick = onPick,
-                modifier = Modifier.fillMaxWidth(),
-                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            ) { Text("转存文件夹 · $name") }
-            Text("投稿默认值", color = colors.onSurface, fontWeight = FontWeight.Bold)
-            ZyChoice("投稿方式", listOf("自动", "半自动"), listOf(if (semi) "半自动" else "自动")) { onSemi(it == "半自动") }
-            Text(if (semi) "选择影片，核对资源标签后投稿。" else "匹配到唯一影片时自动填写，提交前可修改。",
-                color = colors.onSurfaceVariantSummary, fontSize = 13.sp)
-            Points(points, onPoints)
-            ZyChoice("更新状态", ZyDraft.statuses, listOf(status)) { onStatus(it) }
-            TextField(
-                value = note,
-                onValueChange = onNote,
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2,
-                label = "附加备注",
-                useLabelAsPlaceholder = false,
+        Column(
+            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            Text(
+                "臻影账号",
+                Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
+                fontSize = FontSize.headline,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
             )
+            Card(Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.xs)) {
+                    memberPane()
+                    Text(
+                        "123 云盘与臻影分别登录。切换云盘账号时请核对网页登录的臻影账号。",
+                        Modifier.padding(vertical = Space.xs),
+                        fontSize = FontSize.footnote,
+                        color = colors.onSurfaceVariantSummary,
+                    )
+                }
+            }
+
+            Text(
+                "转存",
+                Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
+                fontSize = FontSize.headline,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
+            )
+            Card(Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                ArrowPreference(
+                    title = "默认转存目录",
+                    summary = name,
+                    startAction = {
+                        Icon(
+                            MiuixSymbols.folder,
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = Space.sm).size(22.dp),
+                            tint = colors.primary,
+                        )
+                    },
+                    onClick = onPick,
+                )
+            }
+
+            Text(
+                "投稿默认值",
+                Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
+                fontSize = FontSize.headline,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
+            )
+            Card(Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onSemi(!semi) }
+                            .padding(horizontal = Space.sm, vertical = Space.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SelectionCheck(selected = semi, onClick = { onSemi(!semi) })
+                        Column(Modifier.weight(1f).padding(start = Space.xs)) {
+                            Text("半自动投稿", color = colors.onSurface)
+                            Text(
+                                if (semi) "选择影片，核对资源标签后投稿。" else "匹配到唯一影片时自动填写，提交前可修改。",
+                                color = colors.onSurfaceVariantSummary,
+                                fontSize = FontSize.caption,
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        Modifier.padding(horizontal = Space.sm),
+                        thickness = Control.hairline,
+                        color = colors.dividerLine,
+                    )
+                    Column(Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.sm)) {
+                        Points(points, onPoints)
+                        Text(
+                            "更新状态",
+                            Modifier.padding(top = Space.sm, bottom = Space.xxs),
+                            fontSize = FontSize.sub,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                        )
+                        ZyDraft.statuses.forEachIndexed { index, option ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { onStatus(option) }
+                                    .padding(vertical = Space.xxs),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SelectionCheck(selected = status == option, onClick = { onStatus(option) })
+                                Text(option, Modifier.padding(start = Space.xs), color = colors.onSurface)
+                            }
+                            if (index < ZyDraft.statuses.lastIndex) {
+                                HorizontalDivider(thickness = Control.hairline, color = colors.dividerLine)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Card(Modifier.fillMaxWidth().padding(horizontal = Space.md).padding(top = Space.xs)) {
+                TextField(
+                    value = note,
+                    onValueChange = onNote,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.xs),
+                    minLines = 2,
+                    label = "附加备注",
+                    useLabelAsPlaceholder = false,
+                )
+            }
             Button(
                 onClick = onSave,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
                 enabled = points.toIntOrNull() != null,
                 colors = ButtonDefaults.buttonColorsPrimary(),
-                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            ) { Text("保存默认值", color = MiuixTheme.colorScheme.onPrimary) }
-            Spacer(Modifier.height(18.dp))
+                insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.xs),
+            ) { Text("保存默认值", color = colors.onPrimary) }
+            Spacer(Modifier.height(Space.xxl))
         }
     }
 }

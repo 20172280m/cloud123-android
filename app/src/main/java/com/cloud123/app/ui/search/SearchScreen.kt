@@ -161,7 +161,12 @@ fun SearchScreen(
             onCommunityQueryRestored()
         }
     }
-    zyQuery?.let { keyword -> com.cloud123.app.ui.zy.ZySearch(keyword) { zyQuery = null } }
+    zyQuery?.let { keyword ->
+        com.cloud123.app.ui.zy.ZyScreen(
+            onClose = { zyQuery = null },
+            initialQuery = keyword,
+        )
+    }
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
 

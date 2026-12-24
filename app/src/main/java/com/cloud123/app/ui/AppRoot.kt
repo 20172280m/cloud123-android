@@ -563,7 +563,10 @@ private fun MainScreen(
                 .background(MiuixTheme.colorScheme.background),
         ) {
             when (overlay) {
-                "zy" -> com.cloud123.app.ui.zy.ZySettings { overlay = zyReturn }
+                "zy" -> com.cloud123.app.ui.zy.ZyScreen(
+                    onClose = { overlay = zyReturn },
+                    useFullScreenLayer = false,
+                )
                 "pan115Chat" -> com.cloud123.app.ui.pan115.Pan115ChatScreen(
                     onClose = {
                         pan115ChatDraft = ""

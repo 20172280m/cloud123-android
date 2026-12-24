@@ -2,10 +2,12 @@ package com.cloud123.app.ui.trash
 
 import androidx.compose.foundation.lazy.LazyListState
 import com.cloud123.app.ui.components.PageMessage
+import com.cloud123.app.ui.components.FileListRow
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import com.cloud123.app.ui.files.SelectionTopBar
 import top.yukonga.miuix.kmp.basic.FloatingToolbar
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Text
@@ -420,7 +422,7 @@ internal fun TrashContent(
                             ),
                             insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             minWidth = 0.dp,
-                            minHeight = 34.dp,
+                            minHeight = Control.touch,
                         )
                     }
                 }
@@ -428,7 +430,7 @@ internal fun TrashContent(
                 state.items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = MiuixSymbols.clear,
+                            imageVector = MiuixSymbols.delete,
                             contentDescription = null,
                             modifier = Modifier.size(54.dp),
                             tint = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.4f),
@@ -509,37 +511,25 @@ internal fun TrashContent(
                                 append(if (file.isFolder) "文件夹" else formatSize(file.size))
                             }
                         }
-                        Card(modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.xxs)) {
-                            Card(
-                                modifier = Modifier,
-                                colors = CardDefaults.defaultColors(color = Color.Transparent),
-                                cornerRadius = 0.dp,
-                                showIndication = true,
-                                onClick = {
-                                    if (state.selectionMode) onToggleSelection(file) else onItem(file)
-                                },
-                                onLongPress = {
-                                    if (state.selectionMode) onToggleSelection(file) else onEnterSelection(file)
-                                },
-                            ) {
-                                BasicComponent(
-                                    title = file.name,
-                                    summary = meta,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    startAction = {
-                                        FileTypeIcon(file, Control.listFileIcon)
-                                        Spacer(Modifier.width(Space.sm))
-                                    },
-                                    endActions = {
-                                        if (state.selectionMode) {
-                                            SelectionCheck(file.id in state.selectedIds) { onToggleSelection(file) }
-                                        } else {
-                                            TextButton(text = "还原", onClick = { onRestore(file) })
-                                        }
-                                    },
-                                )
-                            }
-                        }
+                        FileListRow(
+                            file = file,
+                            metaText = meta,
+                            onClick = { if (state.selectionMode) onToggleSelection(file) else onItem(file) },
+                            onLongClick = { if (state.selectionMode) onToggleSelection(file) else onEnterSelection(file) },
+                            selected = if (state.selectionMode) file.id in state.selectedIds else null,
+                            endAction = {
+                                if (state.selectionMode) {
+                                    SelectionCheck(file.id in state.selectedIds) { onToggleSelection(file) }
+                                } else {
+                                    TextButton(text = "还原", onClick = { onRestore(file) })
+                                }
+                            },
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = Space.md + Control.listFileIcon + Space.sm, end = Space.md),
+                            thickness = Control.hairline,
+                            color = MiuixTheme.colorScheme.dividerLine,
+                        )
                     }
                     if (state.paginationError.isNotEmpty()) {
                         item(key = "footer_error", contentType = "footer") {
@@ -676,7 +666,7 @@ internal fun TrashItemContent(
         Column(Modifier.weight(1f)) {
             Text(
                 file.name,
-                fontSize = 17.sp,
+                fontSize = FontSize.titleCompact,
                 fontWeight = FontWeight.Medium,
                 color = MiuixTheme.colorScheme.onSurface,
                 maxLines = 2,

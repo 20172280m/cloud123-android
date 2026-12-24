@@ -60,6 +60,7 @@ fun FileListRow(
     selected: Boolean? = null,
     metaText: String? = null,
     showCheckbox: Boolean = selected != null,
+    endAction: (@Composable () -> Unit)? = null,
 ) {
     val secondary = remember(metaText, file.modifiedAt, file.isFolder, file.size, file.folderSize) {
         metaText ?: buildString {
@@ -90,21 +91,25 @@ fun FileListRow(
                 Spacer(Modifier.width(Space.sm))
             },
             endActions = {
-                if (file.isSystem) BadgeChip("系统")
-                if (showCheckbox && selected != null) {
-                    SelectionCheck(selected, onClick = onClick)
-                } else if (onMore != null) {
-                    // A long press on the overflow control also enters selection mode.
-                    Card(
-                        modifier = Modifier.size(Control.touch),
-                        colors = CardDefaults.defaultColors(color = Color.Transparent),
-                        cornerRadius = 40.dp,
-                        showIndication = true,
-                        onClick = onMore,
-                        onLongPress = onLongClick,
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(MiuixSymbols.more, "更多操作", tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                if (endAction != null) {
+                    endAction()
+                } else {
+                    if (file.isSystem) BadgeChip("系统")
+                    if (showCheckbox && selected != null) {
+                        SelectionCheck(selected, onClick = onClick)
+                    } else if (onMore != null) {
+                        // A long press on the overflow control also enters selection mode.
+                        Card(
+                            modifier = Modifier.size(Control.touch),
+                            colors = CardDefaults.defaultColors(color = Color.Transparent),
+                            cornerRadius = 40.dp,
+                            showIndication = true,
+                            onClick = onMore,
+                            onLongPress = onLongClick,
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(MiuixSymbols.more, "更多操作", tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            }
                         }
                     }
                 }
