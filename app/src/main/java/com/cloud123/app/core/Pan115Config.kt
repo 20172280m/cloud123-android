@@ -128,9 +128,6 @@ enum class Pan115QrApp(
     OS_HARMONY("os_harmony", "鸿蒙电脑", Pan115QrGroup.DESKTOP, "115生活_鸿蒙电脑端");
 
     companion object {
-        /** 卡片顶部展示的 3 个高频快捷端。 */
-        val QUICK_PICKS: List<Pan115QrApp> = listOf(WEB, ALIPAY_MINI, TV)
-
         fun fromKey(raw: String?): Pan115QrApp =
             entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: WEB
     }

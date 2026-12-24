@@ -662,33 +662,12 @@ private fun Pan115LoginCard(vm: LoginViewModel?, compact: Boolean) {
                 Pan115LoginMode.QR -> {
                     var showAppPicker by remember { mutableStateOf(false) }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                    ) {
-                        Pan115QrApp.QUICK_PICKS.forEach { app ->
-                            val selected = vm.pan115QrApp == app
-                            val shortText = if (app == Pan115QrApp.ALIPAY_MINI) "支付宝" else app.label
-                            TextButton(
-                                text = shortText,
-                                modifier = Modifier.weight(1f),
-                                onClick = { vm.selectPan115QrApp(app) },
-                                colors = ButtonDefaults.textButtonColors(
-                                    color = if (selected) colors.primary.copy(alpha = 0.14f) else colors.secondaryContainer,
-                                    textColor = if (selected) colors.primary else colors.onSurfaceVariantSummary,
-                                ),
-                                insideMargin = PaddingValues(horizontal = Space.xs, vertical = Space.xxs),
-                                minWidth = 0.dp,
-                                minHeight = 32.dp,
-                            )
-                        }
-                    }
-                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(Radius.sm))
                             .background(colors.secondaryContainer)
                             .clickable { showAppPicker = true }
-                            .padding(horizontal = Space.sm, vertical = Space.xs),
+                            .padding(horizontal = Space.sm, vertical = Space.xs + 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
