@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -40,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -119,18 +121,22 @@ fun TextPreviewDialog(
 }
 
 @Composable
-fun PdfPreviewDialog(file: PanFile, onClose: () -> Unit) {
+fun PdfPreviewDialog(file: PanFile, onClose: () -> Unit, onDownload: (() -> Unit)? = null) {
+    var retryToken by remember(file.id) { mutableIntStateOf(0) }
     var pages by remember(file.id) { mutableStateOf<List<Bitmap>?>(null) }
     var error by remember(file.id) { mutableStateOf("") }
     var truncated by remember(file.id) { mutableStateOf(false) }
-    val owner = remember(file.id) { PdfBitmapOwner() }
+    val owner = remember(file.id, retryToken) { PdfBitmapOwner() }
     androidx.compose.runtime.DisposableEffect(owner) {
         onDispose {
             pages = null
             owner.close()
         }
     }
-    LaunchedEffect(file.id) {
+    LaunchedEffect(file.id, retryToken) {
+        pages = null
+        error = ""
+        truncated = false
         try {
             val result = withContext(Dispatchers.IO) {
                 val bytes = downloadPreviewBytes(file, 80L * 1024 * 1024)
@@ -176,6 +182,8 @@ fun PdfPreviewDialog(file: PanFile, onClose: () -> Unit) {
             truncated = truncated,
             error = error,
             onClose = onClose,
+            onRetry = { retryToken++ },
+            onDownload = onDownload,
         )
     }
 }
@@ -302,9 +310,20 @@ private fun PreviewLoading() {
 }
 
 @Composable
-private fun PreviewError(message: String) {
+private fun PreviewError(message: String, onRetry: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(message, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.error)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(message, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.error)
+            Spacer(Modifier.height(Space.sm))
+            TextButton(
+                text = "重试",
+                onClick = onRetry,
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                insideMargin = PaddingValues(horizontal = Space.lg, vertical = 8.dp),
+                minWidth = 0.dp,
+                minHeight = 34.dp,
+            )
+        }
     }
 }
 
@@ -333,11 +352,13 @@ internal fun PdfContent(
     truncated: Boolean,
     error: String,
     onClose: () -> Unit,
+    onRetry: () -> Unit,
+    onDownload: (() -> Unit)?,
 ) {
-    Column(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background).padding(top = 32.dp)) {
-        PreviewTopBar(file, onClose)
+    Column(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background).statusBarsPadding()) {
+        PreviewTopBar(file, onClose, onDownload = onDownload)
         when {
-            error.isNotEmpty() -> PreviewError(error)
+            error.isNotEmpty() -> PreviewError(error, onRetry)
             pages == null -> PreviewLoading()
             else -> LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                 if (truncated) {

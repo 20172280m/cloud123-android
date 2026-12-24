@@ -16,6 +16,7 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.cloud123.app.ui.components.PageScaffold
+import com.cloud123.app.ui.components.TextAreaField
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -161,19 +162,15 @@ internal fun NoteEditorContent(file: PanFile, initial: String, onSave: (String) 
                     onDivider = { wrap("\n\n---\n\n", "", "") },
                 )
                 Spacer(Modifier.height(Space.sm))
-                TextField(
+                TextAreaField(
                     value = value,
                     onValueChange = { value = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(horizontal = Space.md)
-                        .focusRequester(focusRequester),
-                    label = "用 Markdown 记下这个文件的内容；选中文字可加粗、斜体、删除线。",
-                    useLabelAsPlaceholder = true,
-                    insideMargin = DpSize(16.dp, 16.dp),
-                    textStyle = TextStyle(fontSize = FontSize.body, lineHeight = 26.sp, color = MiuixTheme.colorScheme.onSurface),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        .padding(horizontal = Space.md),
+                    placeholder = "用 Markdown 记下这个文件的内容；选中文字可加粗、斜体、删除线。",
+                    focusRequester = focusRequester,
                 )
                 Spacer(Modifier.height(Space.sm))
                 Row(Modifier.fillMaxWidth().padding(horizontal = Space.md), verticalAlignment = Alignment.CenterVertically) {

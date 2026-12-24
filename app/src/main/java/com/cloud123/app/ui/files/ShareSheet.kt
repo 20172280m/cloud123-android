@@ -1,5 +1,7 @@
 package com.cloud123.app.ui.files
 
+import androidx.compose.ui.text.style.TextOverflow
+
 import androidx.compose.foundation.layout.ColumnScope
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Button
@@ -239,6 +241,8 @@ internal fun ColumnScope.ShareSheetContent(
                             fontWeight = FontWeight.Medium,
                             color = MiuixTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Box(
                             modifier = Modifier

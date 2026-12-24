@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
@@ -99,6 +100,7 @@ internal fun PageScaffold(
             .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
             .then(if (showTitle) Modifier.nestedScroll(behavior.nestedScrollConnection) else Modifier.statusBarsPadding())
             .then(if (scrollState != null) Modifier.verticalScroll(scrollState) else Modifier)
+            .imePadding()
         Column(
             modifier = viewport.padding(insets).then(modifier),
             horizontalAlignment = horizontalAlignment,

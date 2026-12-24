@@ -65,6 +65,8 @@ import com.cloud123.app.data.zy.*
 import com.cloud123.app.ui.organize.OrganizeFolderPicker
 import kotlinx.coroutines.*
 
+private const val UNKNOWN_SAVE_TASK = "未知"
+
 @Composable
 internal fun ZyWindow(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     FullScreenLayer(onClose = close) {
@@ -196,11 +198,24 @@ private fun FilmShares(film: Film, close: () -> Unit) {
     val pending = remember { mutableStateMapOf<Pair<Long, String>, String>() }
     val saved = remember { mutableStateMapOf<Pair<Long, String>, Boolean>() }
 
+    fun clearConfirmedPending(key: Pair<Long, String>, ref: SharedLinkRef) {
+        try {
+            AppGraph.sharedLinks.clearSavePending(ref.shareKey)
+        } catch (failure: Exception) {
+            pending[key] = UNKNOWN_SAVE_TASK
+            throw failure
+        }
+    }
+
     fun transfer(row: PanResource) {
         if (saving != null) return
         val id = row.id to target
         if (saved[id] == true) return
         val taskId = pending[id]
+        if (taskId == UNKNOWN_SAVE_TASK) {
+            message = "该目录上次转存结果不明，请检查目标目录后再决定是否重试"
+            return
+        }
         val folderName = name
         saving = row.id
         scope.launch {
@@ -208,6 +223,7 @@ private fun FilmShares(film: Film, close: () -> Unit) {
                 if (taskId != null) {
                     message = "正在查询转存进度…"
                     AppGraph.sharedLinks.awaitSave(taskId)
+                    unlocked[row.id]?.let { clearConfirmedPending(id, it) }
                     message = "已转存到「$folderName」"
                 } else {
                     message = "正在读取分享…"
@@ -215,6 +231,7 @@ private fun FilmShares(film: Film, close: () -> Unit) {
                         .also { unlocked[row.id] = it }
                     message = "正在转存到「$folderName」…"
                     val count = ZySite.save(ref, id.second)
+                    clearConfirmedPending(id, ref)
                     message = "已转存 $count 项到「$folderName」"
                 }
                 pending.remove(id)
@@ -225,8 +242,10 @@ private fun FilmShares(film: Film, close: () -> Unit) {
                 pending[id] = e.taskId
                 message = "转存已受理，结果尚未确认。可查询进度或查看「$folderName」。"
             } catch (e: Exception) {
-                pending.remove(id)
-                message = if (row.id in unlocked) "已解锁，转存未完成，请先检查「$folderName」" else e.message?.take(120) ?: "解锁失败"
+                if (pending[id] == null && row.id in unlocked) {
+                    pending[id] = UNKNOWN_SAVE_TASK
+                }
+                message = if (row.id in unlocked) "已解锁，转存结果未确认，请先检查「$folderName」后再决定是否重试" else e.message?.take(120) ?: "解锁失败"
             } finally { saving = null }
         }
     }
@@ -278,6 +297,7 @@ private fun FilmShares(film: Film, close: () -> Unit) {
                         Text(when {
                             saving == row.id -> if (id in pending) "查询中…" else "转存中…"
                             saved[id] == true -> "已转存"
+                            pending[id] == UNKNOWN_SAVE_TASK -> "结果不明"
                             id in pending -> "查询转存进度"
                             row.id in unlocked -> "转存"
                             else -> "解锁并转存"

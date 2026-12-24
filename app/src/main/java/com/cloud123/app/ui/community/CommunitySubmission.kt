@@ -1,5 +1,7 @@
 package com.cloud123.app.ui.community
 
+import androidx.compose.ui.text.style.TextOverflow
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -255,7 +257,7 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(folder?.name ?: "读取文件夹…", fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
+            Text(folder?.name ?: "读取文件夹…", fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (completed || unconfirmed) {
                 Text(message, color = if (completed) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 Button(

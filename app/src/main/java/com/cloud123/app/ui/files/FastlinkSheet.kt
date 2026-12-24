@@ -1,5 +1,7 @@
 package com.cloud123.app.ui.files
 
+import androidx.compose.ui.text.style.TextOverflow
+
 import androidx.compose.foundation.layout.ColumnScope
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.Text
@@ -277,7 +279,14 @@ internal fun ColumnScope.FastlinkSheetContent(
                 color = if (failed) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
             )
             Spacer(Modifier.height(Space.xs))
-            Text(item.name, fontSize = FontSize.sub, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+            Text(
+                item.name,
+                fontSize = FontSize.sub,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(Space.xs))
             if (failed) {
                 Text(item.error.displayMessage("生成失败，请稍后重试"), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
