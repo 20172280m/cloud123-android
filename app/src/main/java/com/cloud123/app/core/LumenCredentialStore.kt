@@ -27,6 +27,8 @@ object LumenCredentialStore {
     private const val KEY_PASSCODE = "passcode_v1"
     private const val KEY_COOKIE = "cookie_v1"
     private const val KEY_ALIAS = "lumen_credential_alias_v1"
+    private const val KEY_TARGET_FOLDER_ID = "target_folder_id"
+    private const val KEY_TARGET_FOLDER_NAME = "target_folder_name"
 
     private lateinit var prefs: SharedPreferences
 
@@ -46,6 +48,25 @@ object LumenCredentialStore {
     fun saveBaseUrl(raw: String) {
         val clean = normalizeBaseUrl(raw)
         prefsOrNull()?.edit()?.putString(KEY_BASE_URL, clean)?.apply()
+        revision += 1
+    }
+
+    fun loadTargetFolder(): Pair<String, String> {
+        val p = prefsOrNull() ?: return "0" to "全部文件"
+        val id = p.getString(KEY_TARGET_FOLDER_ID, "0").orEmpty().ifBlank { "0" }
+        val name = p.getString(KEY_TARGET_FOLDER_NAME, "全部文件").orEmpty().ifBlank {
+            if (id == "0") "全部文件" else "目录 $id"
+        }
+        return id to name
+    }
+
+    fun saveTargetFolder(id: String, name: String) {
+        val cleanId = id.trim().toLongOrNull()?.takeIf { it >= 0 }?.toString() ?: "0"
+        val cleanName = name.trim().ifBlank { if (cleanId == "0") "全部文件" else "目录 $cleanId" }
+        prefsOrNull()?.edit()
+            ?.putString(KEY_TARGET_FOLDER_ID, cleanId)
+            ?.putString(KEY_TARGET_FOLDER_NAME, cleanName)
+            ?.apply()
         revision += 1
     }
 

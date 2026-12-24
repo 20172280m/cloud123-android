@@ -113,4 +113,12 @@ class LumenApiTest {
     fun parseTransferThrowsOnErrorPayload() {
         LumenApi.parseTransferJson("""{"error":"分享已失效"}""")
     }
+
+    @Test
+    fun resolvesDefaultTargetFolderLabel() {
+        assertEquals("全部文件", resolveLumenTargetLabel("0", ""))
+        assertEquals("全部文件", resolveLumenTargetLabel("0", "  "))
+        assertEquals("光影阁", resolveLumenTargetLabel("12345", " 光影阁 "))
+        assertEquals("目录 999", resolveLumenTargetLabel("999", ""))
+    }
 }

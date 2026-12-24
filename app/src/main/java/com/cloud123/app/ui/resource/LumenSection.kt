@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.cloud123.app.AppGraph
 import com.cloud123.app.core.LumenCredentialStore
 import com.cloud123.app.data.LumenApi
 import com.cloud123.app.data.LumenAuthRequiredException
@@ -57,18 +59,19 @@ import com.cloud123.app.data.LumenCategory
 import com.cloud123.app.data.LumenDetail
 import com.cloud123.app.data.LumenItem
 import com.cloud123.app.data.LumenSort
+import com.cloud123.app.data.LumenTransferManager
+import com.cloud123.app.data.LumenTransferState
 import com.cloud123.app.ui.components.FullScreenLayer
 import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.PageScaffold
+import com.cloud123.app.ui.files.CloudFolderPickerSheet
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -76,13 +79,14 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-/** 光影阁（LUMEN）资源板块：口令加密登录、本机版本缓存、分类海报墙与即时本地检索。 */
+/** 光影阁（LUMEN）资源板块：口令加密登录、本机版本缓存、分类海报墙与后台自动转存。 */
 @Composable
 internal fun LumenSection(
     bottomClearance: Dp,
@@ -103,6 +107,7 @@ internal fun LumenSection(
     var category by remember { mutableStateOf(LumenCategory.ALL) }
     var sort by remember { mutableStateOf(LumenSort.NEWEST) }
     var showAccountDialog by remember { mutableStateOf(false) }
+    var showFolderPicker by remember { mutableStateOf(false) }
 
     fun fetchCatalog(forceRefresh: Boolean = false) {
         if (loading) return
@@ -139,6 +144,8 @@ internal fun LumenSection(
     val filtered = remember(allItems, category, query, sort) {
         LumenApi.filterAndSort(allItems, category, query, sort)
     }
+    val activeJobs = LumenTransferManager.activeCount()
+    val baseReferer = remember(LumenCredentialStore.revision) { "${LumenCredentialStore.loadBaseUrl()}/" }
 
     Column(Modifier.fillMaxSize()) {
         headerContent()
@@ -168,131 +175,44 @@ internal fun LumenSection(
                 },
             )
         } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Space.md, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Space.xxs),
-            ) {
-                HgemeCompactSearchInput(
-                    value = query,
-                    placeholder = "搜索片名 / 拼音 / 演员 / 导演",
-                    onValueChange = { query = it },
-                    onSearch = {},
-                    onClear = { query = "" },
-                    modifier = Modifier.weight(1f),
-                )
-                PageIconButton(onClick = { fetchCatalog(forceRefresh = true) }, enabled = !loading) {
-                    Icon(MiuixSymbols.refresh, "刷新片库", Modifier.size(19.dp), tint = MiuixTheme.colorScheme.onSurface)
-                }
-                PageIconButton(onClick = { showAccountDialog = true }) {
-                    Icon(MiuixSymbols.profile, "光影阁设置", Modifier.size(19.dp), tint = MiuixTheme.colorScheme.onSurface)
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = Space.md, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LumenCategory.entries.forEach { cat ->
-                    val selected = cat == category
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(Radius.pill))
-                            .background(
-                                if (selected) MiuixTheme.colorScheme.primary
-                                else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f),
-                            )
-                            .clickable { category = cat }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = cat.label,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(Radius.pill))
-                        .background(MiuixTheme.colorScheme.secondaryContainer)
-                        .clickable {
-                            val entries = LumenSort.entries
-                            sort = entries[(entries.indexOf(sort) + 1) % entries.size]
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        text = "排序：${sort.label}",
-                        fontSize = 12.sp,
-                        color = MiuixTheme.colorScheme.primary,
-                        maxLines = 1,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(4.dp))
-
-            when {
-                loading && allItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(size = 26.dp)
-                        Spacer(Modifier.height(Space.xs))
-                        Text("正在同步光影阁片库…", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
-                }
-                errorText.isNotEmpty() && allItems.isEmpty() -> Column(
-                    modifier = Modifier.fillMaxSize().padding(Space.xl),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(errorText, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    Spacer(Modifier.height(Space.sm))
-                    Button(
-                        onClick = { fetchCatalog(forceRefresh = false) },
-                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
-                    ) { Text("重试", color = MiuixTheme.colorScheme.onPrimary) }
-                }
-                filtered.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("没有找到匹配的影片", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                }
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = Space.md,
-                        end = Space.md,
-                        top = Space.xs,
-                        bottom = bottomClearance + Space.lg,
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    item(span = { GridItemSpan(3) }, key = "_summary") {
-                        Text(
-                            text = "共 ${filtered.size} 部",
-                            fontSize = FontSize.caption,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                    items(filtered, key = { it.id }) { item ->
-                        LumenPosterCard(item = item, onClick = { onOpenDetail(item) })
-                    }
-                }
-            }
+            LumenCatalogContent(
+                query = query,
+                onQueryChange = { query = it },
+                category = category,
+                onCategoryChange = { category = it },
+                sort = sort,
+                onSortToggle = {
+                    val entries = LumenSort.entries
+                    sort = entries[(entries.indexOf(sort) + 1) % entries.size]
+                },
+                items = filtered,
+                totalCount = allItems.size,
+                loading = loading,
+                errorText = errorText,
+                activeJobs = activeJobs,
+                baseReferer = baseReferer,
+                bottomClearance = bottomClearance,
+                transferStates = LumenTransferManager.states,
+                onRefresh = { fetchCatalog(forceRefresh = true) },
+                onRetry = { fetchCatalog(forceRefresh = false) },
+                onOpenSettings = { showAccountDialog = true },
+                onOpenDetail = onOpenDetail,
+            )
         }
     }
 
     if (showAccountDialog) {
+        val currentFolder = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadTargetFolder() }
         LumenAccountDialog(
+            targetFolderName = currentFolder.second,
+            onPickFolder = {
+                showAccountDialog = false
+                if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
+                    onShowToast("请先登录 123 云盘后再选择保存目录")
+                } else {
+                    showFolderPicker = true
+                }
+            },
             onDismiss = { showAccountDialog = false },
             onSave = { newUrl, newPass ->
                 showAccountDialog = false
@@ -331,6 +251,181 @@ internal fun LumenSection(
             },
         )
     }
+
+    if (showFolderPicker) {
+        CloudFolderPickerSheet(
+            title = "选择 123 云盘默认保存目录",
+            confirmText = "设为默认目录",
+            backend = AppGraph.cloud123Files,
+            onDismiss = { showFolderPicker = false },
+            onPick = { id, name ->
+                LumenCredentialStore.saveTargetFolder(id, name)
+                onShowToast("默认保存至「$name」")
+            },
+        )
+    }
+}
+
+@Composable
+internal fun LumenCatalogContent(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    category: LumenCategory,
+    onCategoryChange: (LumenCategory) -> Unit,
+    sort: LumenSort,
+    onSortToggle: () -> Unit,
+    items: List<LumenItem>,
+    totalCount: Int,
+    loading: Boolean,
+    errorText: String,
+    activeJobs: Int,
+    baseReferer: String,
+    bottomClearance: Dp,
+    transferStates: Map<String, LumenTransferState>,
+    onRefresh: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenDetail: (LumenItem) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.md, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.xxs),
+    ) {
+        HgemeCompactSearchInput(
+            value = query,
+            placeholder = "搜索片名 / 拼音 / 演员 / 导演",
+            onValueChange = onQueryChange,
+            onSearch = {},
+            onClear = { onQueryChange("") },
+            modifier = Modifier.weight(1f),
+        )
+        PageIconButton(onClick = onRefresh, enabled = !loading) {
+            Icon(MiuixSymbols.refresh, "刷新片库", Modifier.size(19.dp), tint = MiuixTheme.colorScheme.onSurface)
+        }
+        PageIconButton(onClick = onOpenSettings) {
+            Icon(MiuixSymbols.profileOutline, "光影阁设置", Modifier.size(19.dp), tint = MiuixTheme.colorScheme.onSurface)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = Space.md, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LumenCategory.entries.forEach { cat ->
+            val selected = cat == category
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Radius.pill))
+                    .background(
+                        if (selected) MiuixTheme.colorScheme.primary
+                        else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                    )
+                    .clickable { onCategoryChange(cat) }
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = cat.label,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(Radius.pill))
+                .background(MiuixTheme.colorScheme.secondaryContainer)
+                .clickable(onClick = onSortToggle)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+            Text(
+                text = "排序：${sort.label}",
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.primary,
+                maxLines = 1,
+            )
+        }
+    }
+
+    if (activeJobs > 0) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Space.md, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            CircularProgressIndicator(size = 13.dp, strokeWidth = 1.8.dp)
+            Text(
+                text = "正在后台自动转存 $activeJobs 部影片到 123 云盘…",
+                fontSize = FontSize.caption,
+                color = MiuixTheme.colorScheme.primary,
+            )
+        }
+    } else {
+        Spacer(Modifier.height(4.dp))
+    }
+
+    when {
+        loading && totalCount == 0 -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(size = 26.dp)
+                Spacer(Modifier.height(Space.xs))
+                Text("正在同步光影阁片库…", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+        }
+        errorText.isNotEmpty() && totalCount == 0 -> Column(
+            modifier = Modifier.fillMaxSize().padding(Space.xl),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(errorText, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Spacer(Modifier.height(Space.sm))
+            Button(
+                onClick = onRetry,
+                colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
+            ) { Text("重试", color = MiuixTheme.colorScheme.onPrimary) }
+        }
+        items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("没有找到匹配的影片", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
+        else -> LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = Space.md,
+                end = Space.md,
+                top = Space.xs,
+                bottom = bottomClearance + Space.lg,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(span = { GridItemSpan(3) }, key = "_summary") {
+                Text(
+                    text = "共 ${items.size} 部",
+                    fontSize = FontSize.caption,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            items(items, key = { it.id }) { item ->
+                LumenPosterCard(
+                    item = item,
+                    baseReferer = baseReferer,
+                    transferState = transferStates[item.id] ?: LumenTransferState.Idle,
+                    onClick = { onOpenDetail(item) },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -365,7 +460,7 @@ private fun LumenLoginPane(
             ) {
                 Text("光影阁 · LUMEN", fontSize = FontSize.title, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
                 Text(
-                    "私人影库，支持 123 云盘一键转存（口令仅加密保存在本机）",
+                    "私人影库，点击即后台转存 123 云盘（口令仅加密保存在本机）",
                     fontSize = FontSize.caption,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
@@ -417,7 +512,12 @@ private fun LumenLoginPane(
 }
 
 @Composable
-private fun LumenPosterCard(item: LumenItem, onClick: () -> Unit) {
+private fun LumenPosterCard(
+    item: LumenItem,
+    baseReferer: String,
+    transferState: LumenTransferState,
+    onClick: () -> Unit,
+) {
     val context = LocalContext.current
     var useFallback by remember(item.id) { mutableStateOf(false) }
     val modelUrl = if (useFallback) item.cardPosterFallback else item.cardPosterUrl
@@ -438,7 +538,7 @@ private fun LumenPosterCard(item: LumenItem, onClick: () -> Unit) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(modelUrl)
-                        .addHeader("Referer", "${LumenCredentialStore.loadBaseUrl()}/")
+                        .addHeader("Referer", baseReferer)
                         .crossfade(true)
                         .build(),
                     contentDescription = item.displayTitle,
@@ -467,6 +567,54 @@ private fun LumenPosterCard(item: LumenItem, onClick: () -> Unit) {
                         color = Color(0xFFFFD166),
                     )
                 }
+            }
+            when (transferState) {
+                is LumenTransferState.Running -> Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        size = 11.dp,
+                        strokeWidth = 1.6.dp,
+                        colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = Color.White),
+                    )
+                }
+                is LumenTransferState.Succeeded -> Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MiuixTheme.colorScheme.primary)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text("已存", fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onPrimary)
+                }
+                is LumenTransferState.Pending -> Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.7f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text("转存中", fontSize = 9.5.sp, color = Color.White)
+                }
+                is LumenTransferState.Failed -> Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MiuixTheme.colorScheme.error)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text("待处理", fontSize = 9.5.sp, color = Color.White)
+                }
+                LumenTransferState.Idle -> Unit
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -505,16 +653,14 @@ internal fun LumenDetailScreen(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
 
     var detail by remember(item.id) { mutableStateOf<LumenDetail?>(null) }
     var loadingDetail by remember(item.id) { mutableStateOf(true) }
-    var transferring by remember(item.id) { mutableStateOf(false) }
-    var transferUrl by remember(item.id) { mutableStateOf("") }
-    var transferError by remember(item.id) { mutableStateOf("") }
-    var showMediaInfo by remember(item.id) { mutableStateOf(false) }
-    var posterFallback by remember(item.id) { mutableStateOf(false) }
-    var backdropFallback by remember(item.id) { mutableStateOf(false) }
+    var showFolderPicker by remember { mutableStateOf(false) }
+
+    val targetFolder = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadTargetFolder() }
+    val transferState = LumenTransferManager.stateOf(item.id)
+    val baseReferer = remember(LumenCredentialStore.revision) { "${LumenCredentialStore.loadBaseUrl()}/" }
 
     LaunchedEffect(item.id) {
         loadingDetail = true
@@ -528,244 +674,409 @@ internal fun LumenDetailScreen(
             }
     }
 
-    fun triggerTransfer() {
-        if (transferring) return
-        if (transferUrl.isNotBlank()) {
-            onOpenShareLink(transferUrl)
-            return
-        }
-        transferring = true
-        transferError = ""
-        scope.launch {
-            runCatching { LumenApi.requestTransfer(item.id) }
-                .onSuccess { res ->
-                    transferring = false
-                    transferUrl = res.url
-                    onOpenShareLink(res.url)
+    FullScreenLayer(onClose = onClose) {
+        LumenDetailContent(
+            item = item,
+            detail = detail,
+            loadingDetail = loadingDetail,
+            targetFolderName = targetFolder.second,
+            transferState = transferState,
+            baseReferer = baseReferer,
+            bottomClearance = bottomClearance,
+            onClose = onClose,
+            onPickFolder = {
+                if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
+                    onShowToast("请先登录 123 云盘后再选择保存目录")
+                } else {
+                    showFolderPicker = true
                 }
-                .onFailure { err ->
-                    if (err is CancellationException) throw err
-                    transferring = false
-                    transferError = err.message ?: "获取转存链接失败"
-                }
-        }
+            },
+            onStartTransfer = { LumenTransferManager.startTransfer(item) },
+            onOpenShareLink = onOpenShareLink,
+            onCopyLink = { url ->
+                clipboard.setText(AnnotatedString(url))
+                onShowToast("已复制 123 云盘转存链接")
+            },
+            onOpenBrowser = { url ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }.onFailure { onShowToast("未找到可用浏览器") }
+            },
+        )
     }
+
+    if (showFolderPicker) {
+        CloudFolderPickerSheet(
+            title = "选择 123 云盘保存目录",
+            confirmText = "保存至此目录",
+            backend = AppGraph.cloud123Files,
+            onDismiss = { showFolderPicker = false },
+            onPick = { id, name ->
+                LumenCredentialStore.saveTargetFolder(id, name)
+                onShowToast("已设为默认保存至「$name」")
+            },
+        )
+    }
+}
+
+/** 紧凑一屏式详情内容：封面、名称、规格、评分、保存目录与转存按钮全部在首屏可见，无需下滑。 */
+@Composable
+internal fun LumenDetailContent(
+    item: LumenItem,
+    detail: LumenDetail?,
+    loadingDetail: Boolean,
+    targetFolderName: String,
+    transferState: LumenTransferState,
+    baseReferer: String,
+    bottomClearance: Dp,
+    onClose: () -> Unit,
+    onPickFolder: () -> Unit,
+    onStartTransfer: () -> Unit,
+    onOpenShareLink: (String) -> Unit,
+    onCopyLink: (String) -> Unit,
+    onOpenBrowser: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var showMediaInfo by remember(item.id) { mutableStateOf(false) }
+    var expandOverview by remember(item.id) { mutableStateOf(false) }
+    var posterFallback by remember(item.id) { mutableStateOf(false) }
+    var backdropFallback by remember(item.id) { mutableStateOf(false) }
 
     val overview = detail?.overview?.ifBlank { item.overview } ?: item.overview
     val directors = detail?.directors?.ifBlank { item.directors } ?: item.directors
     val cast = detail?.cast?.ifBlank { item.cast } ?: item.cast
     val share = detail?.share?.takeIf { it.totalSize.isNotBlank() || it.quality.isNotBlank() } ?: item.share
     val ratings = detail?.ratings?.takeIf { it.primaryScore > 0.0 } ?: item.ratings
-    val baseReferer = remember { "${LumenCredentialStore.loadBaseUrl()}/" }
+    val shareUrl = when (transferState) {
+        is LumenTransferState.Running -> transferState.url
+        is LumenTransferState.Succeeded -> transferState.url
+        is LumenTransferState.Pending -> transferState.url
+        is LumenTransferState.Failed -> transferState.url
+        LumenTransferState.Idle -> ""
+    }
+    val isRunning = transferState is LumenTransferState.Running
 
-    FullScreenLayer(onClose = onClose) {
-        PageScaffold(
-            title = item.displayTitle,
-            compact = true,
-            onBack = onClose,
+    PageScaffold(
+        title = item.displayTitle,
+        compact = true,
+        onBack = onClose,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = bottomClearance + Space.md),
         ) {
-            Column(
+            // 紧凑首屏头图：左竖版大封面 + 右片名/年份/评分/规格，一屏直达操作区
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(bottom = bottomClearance + Space.lg),
+                    .fillMaxWidth()
+                    .height(172.dp),
             ) {
+                val bdUrl = if (backdropFallback) item.backdropFallback else item.backdropUrl
+                if (bdUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(bdUrl)
+                            .addHeader("Referer", baseReferer)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        onError = { if (!backdropFallback && item.backdropFallback != item.backdropUrl) backdropFallback = true },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(210.dp)
-                        .background(MiuixTheme.colorScheme.secondaryContainer),
-                ) {
-                    val bdUrl = if (backdropFallback) item.backdropFallback else item.backdropUrl
-                    if (bdUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(bdUrl)
-                                .addHeader("Referer", baseReferer)
-                                .crossfade(true)
-                                .build(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            onError = { if (!backdropFallback && item.backdropFallback != item.backdropUrl) backdropFallback = true },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.Black.copy(alpha = 0.15f), MiuixTheme.colorScheme.background),
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    MiuixTheme.colorScheme.background.copy(alpha = 0.72f),
+                                    MiuixTheme.colorScheme.background.copy(alpha = 0.92f),
+                                    MiuixTheme.colorScheme.background,
                                 ),
                             ),
-                    )
-                    Row(
+                        ),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = Space.md, vertical = Space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                ) {
+                    val psUrl = if (posterFallback) item.cardPosterFallback else item.detailPosterUrl
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(horizontal = Space.md, vertical = Space.sm),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(Space.sm),
+                            .size(width = 104.dp, height = 156.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MiuixTheme.colorScheme.secondaryContainer),
                     ) {
-                        val psUrl = if (posterFallback) item.cardPosterFallback else item.detailPosterUrl
-                        AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(psUrl)
-                                .addHeader("Referer", baseReferer)
-                                .crossfade(true)
-                                .build(),
-                            contentDescription = item.displayTitle,
-                            contentScale = ContentScale.Crop,
-                            onError = { if (!posterFallback && item.cardPosterFallback != item.detailPosterUrl) posterFallback = true },
-                            modifier = Modifier
-                                .size(width = 92.dp, height = 138.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MiuixTheme.colorScheme.surfaceContainer),
+                        if (psUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(psUrl)
+                                    .addHeader("Referer", baseReferer)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = item.displayTitle,
+                                contentScale = ContentScale.Crop,
+                                onError = { if (!posterFallback && item.cardPosterFallback != item.detailPosterUrl) posterFallback = true },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = item.displayTitle,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val en = item.titleEn.takeIf { it.isNotBlank() && it != item.titleZh }
+                        if (en != null) {
                             Text(
-                                text = item.displayTitle,
-                                fontSize = FontSize.title,
-                                fontWeight = FontWeight.Bold,
+                                en,
+                                fontSize = FontSize.caption,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val meta = buildList {
+                            if (item.year > 0) add(item.year.toString())
+                            if (item.catLabel.isNotBlank()) add(item.catLabel)
+                            if (item.episodes > 0) add("${item.episodes}集")
+                            detail?.originCountryLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        }.joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(meta, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        val scoreLine = buildList {
+                            if (ratings.douban > 0.0) add("豆瓣 %.1f".format(ratings.douban))
+                            if (ratings.imdb > 0.0) add("IMDb %.1f".format(ratings.imdb))
+                            if (ratings.tmdb > 0.0) add("TMDB %.1f".format(ratings.tmdb))
+                        }.joinToString(" · ")
+                        if (scoreLine.isNotBlank()) {
+                            Text(scoreLine, fontSize = FontSize.caption, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary)
+                        }
+                        val shareSummary = buildList {
+                            if (share.quality.isNotBlank()) add(share.quality)
+                            if (share.totalSize.isNotBlank()) add(share.totalSize)
+                            if (share.fileCount > 0) add("${share.fileCount}文件")
+                        }.joinToString(" · ")
+                        if (shareSummary.isNotBlank()) {
+                            Text(
+                                shareSummary,
+                                fontSize = 11.5.sp,
                                 color = MiuixTheme.colorScheme.onSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val en = item.titleEn.takeIf { it.isNotBlank() && it != item.titleZh }
-                            if (en != null) {
-                                Text(en, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            val meta = buildList {
-                                if (item.year > 0) add(item.year.toString())
-                                if (item.catLabel.isNotBlank()) add(item.catLabel)
-                                if (item.episodes > 0) add("${item.episodes}集")
-                                detail?.originCountryLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
-                            }.joinToString(" · ")
-                            if (meta.isNotBlank()) {
-                                Text(meta, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                            }
-                            val scoreLine = buildList {
-                                if (ratings.douban > 0.0) add("豆瓣 %.1f".format(ratings.douban))
-                                if (ratings.imdb > 0.0) add("IMDb %.1f".format(ratings.imdb))
-                                if (ratings.tmdb > 0.0) add("TMDB %.1f".format(ratings.tmdb))
-                            }.joinToString("  ·  ")
-                            if (scoreLine.isNotBlank()) {
-                                Text(scoreLine, fontSize = FontSize.caption, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary)
-                            }
                         }
                     }
                 }
+            }
 
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
-                    verticalArrangement = Arrangement.spacedBy(Space.sm),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md, vertical = Space.xs),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isRunning, onClick = onPickFolder)
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val shareSummary = buildList {
-                        if (share.quality.isNotBlank()) add(share.quality)
-                        if (share.totalSize.isNotBlank()) add(share.totalSize)
-                        if (share.fileCount > 0) add("${share.fileCount} 个文件")
-                    }.joinToString(" · ")
-                    if (shareSummary.isNotBlank()) {
-                        Text(shareSummary, fontSize = FontSize.sub, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
-                    }
+                    Text(
+                        "保存至 123 云盘：",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    Text(
+                        targetFolderName,
+                        fontSize = FontSize.caption,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("更换 ›", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
 
-                    Button(
-                        onClick = { triggerTransfer() },
-                        enabled = !transferring,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
-                    ) {
+                Button(
+                    onClick = onStartTransfer,
+                    enabled = !isRunning,
+                    modifier = Modifier.fillMaxWidth().height(Control.buttonHeight),
+                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        color = MiuixTheme.colorScheme.primary,
+                        disabledColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.78f),
+                    ),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        if (isRunning) {
+                            CircularProgressIndicator(
+                                size = 14.dp,
+                                strokeWidth = 2.dp,
+                                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.onPrimary),
+                            )
+                        }
                         Text(
-                            when {
-                                transferring -> "正在获取 123 云盘链接…"
-                                transferUrl.isNotBlank() -> "再次在 123 云盘打开转存"
-                                else -> "转存到 123 云盘"
+                            text = when (transferState) {
+                                LumenTransferState.Idle -> "一键转存到 123 云盘"
+                                is LumenTransferState.Running -> "后台转存中…"
+                                is LumenTransferState.Succeeded -> "已后台转存（点此再存）"
+                                is LumenTransferState.Pending -> "查询后台转存进度"
+                                is LumenTransferState.Failed -> "重试后台转存"
                             },
+                            fontSize = FontSize.sub,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             color = MiuixTheme.colorScheme.onPrimary,
                         )
                     }
+                }
 
-                    if (transferError.isNotBlank()) {
-                        Text(transferError, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.error)
-                    }
+                when (transferState) {
+                    is LumenTransferState.Running -> Text(
+                        "${transferState.stage}，可直接返回继续浏览其他影片",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    is LumenTransferState.Succeeded -> Text(
+                        "已保存 ${transferState.count} 项至「${transferState.folderName}」",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.primary,
+                    )
+                    is LumenTransferState.Pending -> Text(
+                        "已提交后台转存至「${transferState.folderName}」，稍后可点上方查询进度",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    is LumenTransferState.Failed -> Text(
+                        transferState.message,
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.error,
+                    )
+                    LumenTransferState.Idle -> Unit
+                }
 
-                    if (transferUrl.isNotBlank()) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                            TextButton(
-                                text = "复制转存链接",
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(transferUrl))
-                                    onShowToast("已复制 123 云盘转存链接")
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(
-                                text = "浏览器打开",
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(transferUrl)))
-                                    }.onFailure { onShowToast("未找到可用浏览器") }
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                if (shareUrl.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "复制链接",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.clickable { onCopyLink(shareUrl) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                        Text(
+                            "手动转存页",
+                            fontSize = FontSize.caption,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { onOpenShareLink(shareUrl) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                        Text(
+                            "浏览器",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.clickable { onOpenBrowser(shareUrl) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                     }
+                }
 
-                    if (overview.isNotBlank()) {
-                        Text("简介", fontSize = FontSize.sub, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
-                        Text(overview, fontSize = FontSize.sub, lineHeight = 22.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
+                if (overview.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text("简介", fontSize = FontSize.sub, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
+                    Text(
+                        text = overview,
+                        fontSize = FontSize.sub,
+                        lineHeight = 20.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = if (expandOverview) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { expandOverview = !expandOverview },
+                    )
+                }
 
-                    if (directors.isNotBlank()) {
-                        Text("导演：${directors.replace("|", " / ")}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    }
-                    if (cast.isNotBlank()) {
-                        Text("主演：${cast.replace("|", " / ")}", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    }
+                if (directors.isNotBlank()) {
+                    Text(
+                        "导演：${directors.replace("|", " / ")}",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (cast.isNotBlank()) {
+                    Text(
+                        "主演：${cast.replace("|", " / ")}",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
-                    val mi = detail?.mediaInfo
-                    if (loadingDetail && mi == null) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                            CircularProgressIndicator(size = 16.dp)
-                            Text("正在加载媒体参数…", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        }
-                    } else if (mi != null && (mi.rows.isNotEmpty() || mi.fullText.isNotBlank())) {
-                        HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showMediaInfo = !showMediaInfo }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "MediaInfo 参数${if (mi.note.isNotBlank()) "（${mi.note}）" else ""}",
-                                fontSize = FontSize.sub,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                if (showMediaInfo) "收起" else "展开",
-                                fontSize = FontSize.caption,
-                                color = MiuixTheme.colorScheme.primary,
-                            )
-                        }
-                        if (showMediaInfo) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (mi.fileName.isNotBlank()) {
-                                    Text(mi.fileName, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
-                                }
-                                if (mi.rows.isNotEmpty()) {
-                                    mi.rows.forEach { (k, v) ->
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                                            Text(k, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.width(88.dp))
-                                            Text(v, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                                        }
+                val mi = detail?.mediaInfo
+                if (loadingDetail && mi == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        CircularProgressIndicator(size = 14.dp, strokeWidth = 1.8.dp)
+                        Text("正在加载媒体参数…", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                } else if (mi != null && (mi.rows.isNotEmpty() || mi.fullText.isNotBlank())) {
+                    HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showMediaInfo = !showMediaInfo }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "MediaInfo 参数${if (mi.note.isNotBlank()) "（${mi.note}）" else ""}",
+                            fontSize = FontSize.sub,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            if (showMediaInfo) "收起" else "展开",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.primary,
+                        )
+                    }
+                    if (showMediaInfo) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (mi.fileName.isNotBlank()) {
+                                Text(mi.fileName, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
+                            }
+                            if (mi.rows.isNotEmpty()) {
+                                mi.rows.forEach { (k, v) ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                        Text(k, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.width(88.dp))
+                                        Text(v, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                                     }
-                                } else if (mi.fullText.isNotBlank()) {
-                                    Text(mi.fullText, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface)
                                 }
+                            } else if (mi.fullText.isNotBlank()) {
+                                Text(mi.fullText, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface)
                             }
                         }
                     }
@@ -777,6 +1088,8 @@ internal fun LumenDetailScreen(
 
 @Composable
 private fun LumenAccountDialog(
+    targetFolderName: String,
+    onPickFolder: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
     onLogout: () -> Unit,
@@ -790,6 +1103,18 @@ private fun LumenAccountDialog(
         onDismissRequest = onDismiss,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Radius.button))
+                    .background(MiuixTheme.colorScheme.secondaryContainer)
+                    .clickable(onClick = onPickFolder)
+                    .padding(horizontal = Space.md, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("默认保存目录", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                Text("$targetFolderName ›", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.primary)
+            }
             TextField(
                 value = baseUrl,
                 onValueChange = { baseUrl = it },

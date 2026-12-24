@@ -58,6 +58,7 @@ import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.core.SharedLinkInbox
 import com.cloud123.app.data.HgemeItem
 import com.cloud123.app.data.LumenItem
+import com.cloud123.app.data.LumenTransferManager
 import com.cloud123.app.data.MikanBangumi
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
@@ -409,6 +410,13 @@ fun ResourceLibraryScreen(
         if (toast.isNotBlank()) {
             kotlinx.coroutines.delay(2400)
             toast = ""
+        }
+    }
+    val lumenToast = LumenTransferManager.latestToast
+    LaunchedEffect(lumenToast?.first) {
+        if (lumenToast != null) {
+            toast = lumenToast.second
+            LumenTransferManager.consumeToast(lumenToast.first)
         }
     }
 

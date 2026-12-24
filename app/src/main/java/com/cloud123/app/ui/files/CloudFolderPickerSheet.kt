@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cloud123.app.AppGraph
+import com.cloud123.app.data.CloudFileBackend
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
@@ -50,6 +51,7 @@ internal fun CloudFolderPickerSheet(
     onDismiss: () -> Unit,
     onPick: (String, String) -> Unit,
     busy: Boolean = false,
+    backend: CloudFileBackend = AppGraph.files,
     header: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     var path by remember { mutableStateOf(listOf(CloudFolderCrumb(0L, "全部文件"))) }
@@ -63,7 +65,7 @@ internal fun CloudFolderPickerSheet(
         loading = true
         error = ""
         folders = emptyList()
-        runCatching { AppGraph.files.listAll(current.id.toString()).filter { it.isFolder } }
+        runCatching { backend.listAll(current.id.toString()).filter { it.isFolder } }
             .onSuccess { folders = it }
             .onFailure { failure ->
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
