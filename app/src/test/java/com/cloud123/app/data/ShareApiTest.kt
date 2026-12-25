@@ -94,4 +94,28 @@ class ShareApiTest {
             assertTrue(password.all { it.isUpperCase() || it.isDigit() })
         }
     }
+
+    @Test
+    fun shareFolderInferenceHandlesDottedSceneFoldersAndExplicitFlags() {
+        // 含点号与压制标签的剧集文件夹（如 .2Audio / .H264 / .HDR）必须识别为文件夹
+        assertTrue(isShareRecordFolder(record(name = "[名侦探柯南].Meitantei.Conan.1996.S01.1080p.WEB-DL.H264.2Audio")))
+        assertTrue(isShareRecordFolder(record(name = "[名侦探柯南].Meitantei.Conan.1996.S01.1080p.WEB-DL.H264")))
+        assertTrue(isShareRecordFolder(record(name = "沙丘2.2024.2160p.WEB-DL.HDR")))
+        assertTrue(isShareRecordFolder(record(name = "特别行动：母狮 (2023) {tmdb-113962}")))
+
+        // 真正带常见文件扩展名的单文件仍识别为文件
+        assertTrue(!isShareRecordFolder(record(name = "电影.mkv")))
+        assertTrue(!isShareRecordFolder(record(name = "沙丘2.2024.2160p.WEB-DL.H265.mkv")))
+        assertTrue(!isShareRecordFolder(record(name = "说明书.pdf")))
+        assertTrue(!isShareRecordFolder(record(name = "photo.hdr")))
+        assertTrue(!isShareRecordFolder(record(name = "bgm.aac")))
+
+        // 多文件分享一律按文件夹图标展示
+        assertTrue(isShareRecordFolder(record(name = "电影.mkv").copy(fileCount = 3)))
+        assertTrue(isShareRecordFolder(record(name = "电影.mkv").copy(fileIds = listOf("1", "2"))))
+
+        // 后端或 /file/info 显式给出的 isFolder 具有最高优先级
+        assertTrue(isShareRecordFolder(record(name = "folder.mkv").copy(isFolder = true)))
+        assertTrue(!isShareRecordFolder(record(name = "README").copy(isFolder = false)))
+    }
 }

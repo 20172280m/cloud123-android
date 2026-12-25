@@ -280,9 +280,17 @@ internal object GuangyaMappers {
             ?: ""
         val name = JsonDeep.findString(json, listOf("title", "shareTitle", "fileName", "name"))
             ?: "光鸭分享"
+        val explicitDir = json["isDir"] ?: json["dir"] ?: json["directoryType"]
         val resType = JsonDeep.findInt(json, listOf("resType"))
         val fileCount = (nonNegInt(json, listOf("fileCount", "file_count", "fileNum", "file_num"))
             ?: if (resType == 2) 1 else 1).coerceAtLeast(1)
+        val isFolder = when {
+            fileCount > 1 -> true
+            explicitDir != null -> truthyDirectory(explicitDir)
+            resType == 2 -> true
+            resType == 1 -> false
+            else -> null
+        }
         val createdAt = parseTimestampMillis(json, listOf("createTime", "createdAt", "ctime", "updateTime"))
         val status = JsonDeep.findInt(json, listOf("status", "shareStatus"))
         val expired = (status != null && status != 1 && status != 0) ||
@@ -308,6 +316,7 @@ internal object GuangyaMappers {
             customUrlBase = customUrl.substringBefore('?'),
             maxSaveCount = maxSave,
             statsResolved = explicitSave != null,
+            isFolder = isFolder,
         )
     }
 

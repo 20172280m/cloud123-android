@@ -1,9 +1,14 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.fileExtOf
+import com.cloud123.app.core.hasKnownFileVisual
 import com.cloud123.app.data.remote.OpenApiClient
 import com.cloud123.app.model.PanFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -33,6 +38,8 @@ data class ShareRecord(
     val customUrlBase: String = "",
     val maxSaveCount: Int = 0,
     val statsResolved: Boolean = true,
+    /** 后端或批量详情确认的目录标识；null 表示接口未提供，交由 [isShareRecordFolder] 智能回退。 */
+    val isFolder: Boolean? = null,
 ) {
     /** 不带提取码的规范链接，CSV 第一列同口径。 */
     val plainUrl: String get() = customUrlBase.ifBlank { ShareApi.shareUrl(shareKey, "") }
@@ -56,6 +63,33 @@ data class SharePage(
     val nextCursor: String,
     val hasMore: Boolean,
 )
+
+/** 影视压制目录常见结尾标签，恰好与常见扩展名表重叠时需结合目录特征消歧。 */
+private val AMBIGUOUS_MEDIA_FOLDER_EXTS = setOf("hdr", "dv", "h264", "h265", "dts", "ac3", "aac")
+
+private val MEDIA_RELEASE_FOLDER_HINT = Regex(
+    """(?i)(?:^|[.\s_\-\[\(])(s\d{1,2}(?:e\d{1,3})?|1080p|2160p|720p|4k|web-?dl|webrip|blu-?ray|remux|hdtv|2audio|3audio|multi|complete|season)(?:$|[.\s_\-\]\)])""",
+)
+
+/**
+ * 判定分享条目是否按文件夹图标展示：
+ * 1) 优先使用后端或 `/file/info` 确认的 `isFolder`；
+ * 2) 多文件/多目录合并分享统一按文件夹展示；
+ * 3) 回退按名称判定：无后缀、后缀不在已知文件扩展名表（如 `.2Audio` / `.x265-Group`），
+ *    或命中影视压制目录特征但以编码/规格标签结尾时按文件夹展示。
+ */
+internal fun isShareRecordFolder(record: ShareRecord): Boolean {
+    record.isFolder?.let { return it }
+    if (record.fileCount > 1 || record.fileIds.size > 1) return true
+    val name = record.shareName.trim()
+    if (name.isEmpty()) return true
+    if (!hasKnownFileVisual(name)) return true
+    val ext = fileExtOf(name)
+    if (ext in AMBIGUOUS_MEDIA_FOLDER_EXTS && MEDIA_RELEASE_FOLDER_HINT.containsMatchIn(name)) {
+        return true
+    }
+    return false
+}
 
 /** Missing/malformed list data is not an empty page. */
 internal fun sharePageRows(data: JsonObject, limit: Int, label: String): JsonArray {
@@ -154,20 +188,57 @@ class ShareApi(private val client: OpenApiClient) : CloudShareBackend {
         if (key.isBlank()) return null
         val expiredFlag = item.boolAny("Expired", "expired") ||
             item.intAny("Status", "status") == 2
+        val fileCount = item.intAny("FileCount", "fileCount").takeIf { it > 0 } ?: 1
+        val fileIds = item.fileIdsOf()
         return ShareRecord(
             shareId = shareId,
             shareName = item.stringAny("ShareName", "shareName"),
             shareKey = key,
             sharePwd = item.stringAny("SharePwd", "sharePwd"),
-            fileCount = item.intAny("FileCount", "fileCount").takeIf { it > 0 } ?: 1,
+            fileCount = fileCount,
             createdAt = parseDateTime(item.stringAny("CreateAt", "createAt")),
             expiration = item.stringAny("Expiration", "expiration"),
             expired = expiredFlag,
             previewCount = item.intAny("PreviewCount", "previewCount"),
             downloadCount = item.intAny("DownloadCount", "downloadCount"),
             saveCount = item.intAny("SaveCount", "saveCount"),
-            fileIds = item.fileIdsOf(),
+            fileIds = fileIds,
+            isFolder = if (fileCount > 1 || fileIds.size > 1) true else null,
         )
+    }
+
+    /** 批量调用 123 `/file/info`（每批 33 个）解析单条分享背后到底是文件夹还是文件，失败静默回退。 */
+    override suspend fun resolveShareTypes(records: List<ShareRecord>): Map<String, Boolean> {
+        val byFileId = linkedMapOf<String, MutableList<String>>()
+        for (record in records) {
+            if (record.isFolder != null) continue
+            if (record.fileCount > 1 || record.fileIds.size > 1) continue
+            val singleId = record.fileIds.singleOrNull()?.trim().orEmpty()
+            if (singleId.toLongOrNull()?.let { it > 0L } == true) {
+                byFileId.getOrPut(singleId) { mutableListOf() }.add(record.shareId)
+            }
+        }
+        if (byFileId.isEmpty()) return emptyMap()
+        val resolved = linkedMapOf<String, Boolean>()
+        for (batch in byFileId.keys.toList().chunked(33)) {
+            currentCoroutineContext().ensureActive()
+            val data = try {
+                client.post("/file/info", FileApi.infoBody(batch))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val rows = runCatching { FileResponse.rows(data) }.getOrDefault(emptyList())
+            for (dto in rows) {
+                val file = toPanFile(dto)
+                val shareIds = byFileId[file.id] ?: continue
+                for (shareId in shareIds) {
+                    resolved[shareId] = file.isFolder
+                }
+            }
+        }
+        return resolved
     }
 
     /** FileIdList 实测为逗号分隔字符串，也兼容数字数组与 {FileId} 对象数组。 */

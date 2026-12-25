@@ -233,12 +233,21 @@ internal object Pan115Mappers {
             val ms = parseAnyTimestampMs(expireTime)
             if (ms > 0L) SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = shanghaiTz }.format(java.util.Date(ms)) else expireTime
         }
+        val fileNum = directInt(obj, "file_num") ?: 1
+        val explicitIsDir = directInt(obj, "is_dir")
+        val explicitCategory = directInt(obj, "file_category")
+        val isFolder = when {
+            fileNum > 1 -> true
+            explicitIsDir != null -> explicitIsDir == 1
+            explicitCategory != null -> explicitCategory == 0
+            else -> null
+        }
         return ShareRecord(
             shareId = code,
             shareName = title,
             shareKey = code,
             sharePwd = pwd,
-            fileCount = directInt(obj, "file_num") ?: 1,
+            fileCount = fileNum,
             createdAt = createTime,
             expiration = expireText,
             expired = expired,
@@ -246,6 +255,7 @@ internal object Pan115Mappers {
             downloadCount = directInt(obj, "total_down") ?: 0,
             saveCount = directInt(obj, "receive_count") ?: 0,
             customUrlBase = shareUrl,
+            isFolder = isFolder,
         )
     }
 

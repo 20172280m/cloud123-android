@@ -59,6 +59,7 @@ interface CloudUserBackend {
 interface CloudShareBackend {
     suspend fun list(cursor: String = "", keyword: String = "", limit: Int = ShareApi.PAGE_LIMIT): SharePage
     suspend fun enrichStats(record: ShareRecord): ShareRecord = record
+    suspend fun resolveShareTypes(records: List<ShareRecord>): Map<String, Boolean> = emptyMap()
     suspend fun cancel(shareId: String)
     suspend fun create(name: String, fileIds: List<String>, password: String): String
     suspend fun createSharesForFiles(
@@ -174,6 +175,7 @@ class RoutingShareBackend(
     }
     override suspend fun list(cursor: String, keyword: String, limit: Int) = active().list(cursor, keyword, limit)
     override suspend fun enrichStats(record: ShareRecord) = active().enrichStats(record)
+    override suspend fun resolveShareTypes(records: List<ShareRecord>) = active().resolveShareTypes(records)
     override suspend fun cancel(shareId: String) = active().cancel(shareId)
     override suspend fun create(name: String, fileIds: List<String>, password: String) = active().create(name, fileIds, password)
     override suspend fun createSharesForFiles(

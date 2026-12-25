@@ -75,11 +75,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.cloud123.app.AppGraph
-import com.cloud123.app.core.fileExtOf
 import com.cloud123.app.core.formatShortDateTime
 import com.cloud123.app.data.ShareApi
 import com.cloud123.app.data.ShareExport
 import com.cloud123.app.data.ShareRecord
+import com.cloud123.app.data.isShareRecordFolder
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.components.FileTypeIcon
 import com.cloud123.app.ui.components.SelectionCheck
@@ -169,6 +169,7 @@ class ShareListViewModel(private val api: com.cloud123.app.data.CloudShareBacken
     private var seq = 0
     private var searchJob: Job? = null
     private var enrichJob: Job? = null
+    private var typeResolveJob: Job? = null
     private var nextCursor = ""
     private val cursors = mutableSetOf<String>()
     private val removedIds = mutableSetOf<String>()
@@ -176,6 +177,7 @@ class ShareListViewModel(private val api: com.cloud123.app.data.CloudShareBacken
     fun load() {
         val requestSeq = ++seq
         enrichJob?.cancel()
+        typeResolveJob?.cancel()
         val keyword = state.keyword
         state = state.copy(
             loading = true, loadingMore = false, enrichingStats = false, error = "", loadMoreError = "",
@@ -197,6 +199,7 @@ class ShareListViewModel(private val api: com.cloud123.app.data.CloudShareBacken
                     nextCursor = page.nextCursor
                     if (page.hasMore) cursors.add(page.nextCursor)
                     enqueueStatsEnrichment(requestSeq, page.records)
+                    enqueueTypeResolution(requestSeq, page.records)
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
@@ -235,6 +238,29 @@ class ShareListViewModel(private val api: com.cloud123.app.data.CloudShareBacken
                     state = state.copy(enrichingStats = false)
                 }
             }
+        }
+    }
+
+    private fun enqueueTypeResolution(requestSeq: Int, incoming: List<ShareRecord>) {
+        val targets = incoming.filter { it.isFolder == null && it.fileIds.size == 1 && it.fileCount <= 1 }
+        if (targets.isEmpty()) return
+        val priorJob = typeResolveJob
+        typeResolveJob = viewModelScope.launch {
+            priorJob?.join()
+            if (requestSeq != seq) return@launch
+            val resolved = runCatching { api.resolveShareTypes(targets) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyMap())
+            if (requestSeq != seq || resolved.isEmpty()) return@launch
+            val updatedList = state.records.map { item ->
+                val flag = resolved[item.shareId]
+                if (flag != null && item.isFolder != flag) item.copy(isFolder = flag) else item
+            }
+            val currentDetail = state.detail
+            val updatedDetail = currentDetail?.let { d ->
+                resolved[d.shareId]?.let { flag -> d.copy(isFolder = flag) } ?: d
+            }
+            state = state.copy(records = updatedList, detail = updatedDetail)
         }
     }
 
@@ -311,6 +337,7 @@ class ShareListViewModel(private val api: com.cloud123.app.data.CloudShareBacken
                     )
                     nextCursor = page.nextCursor
                     enqueueStatsEnrichment(requestSeq, incoming)
+                    enqueueTypeResolution(requestSeq, incoming)
                 }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
@@ -929,11 +956,11 @@ private fun ShareStatCard(count: Int, label: String, modifier: Modifier = Modifi
     }
 }
 
-/** 分享名无后缀按文件夹展示，与鸿蒙 ShareListView 同口径。 */
-private fun shareFile(record: ShareRecord): PanFile = PanFile(
+/** 按后端确认的目录类型或智能名称判定生成展示用图标模型，避免带点号的文件夹名被误判为文件。 */
+internal fun shareFile(record: ShareRecord): PanFile = PanFile(
     id = record.shareId,
     name = record.shareName,
-    isFolder = fileExtOf(record.shareName).isEmpty(),
+    isFolder = isShareRecordFolder(record),
     size = 0,
     downloadSize = 0,
     modifiedAt = record.createdAt,

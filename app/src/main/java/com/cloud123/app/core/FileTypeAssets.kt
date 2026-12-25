@@ -1645,6 +1645,24 @@ fun fileExtOf(fileName: String): String {
     return name.substring(dot + 1).lowercase()
 }
 
+/** 名称本身或后缀是否命中已知文件类型映射（过滤 `.2Audio`、`.x265-Group` 等目录命名片段）。 */
+fun hasKnownFileVisual(fileName: String): Boolean {
+    val name = fileName.trim().lowercase()
+    if (name.isEmpty()) return false
+    if (NAME_MAP.containsKey(name)) return true
+    if (fileExtOf(name).isEmpty()) return false
+    var start = 0
+    var candidate = name
+    while (candidate.isNotEmpty()) {
+        if (EXT_MAP.containsKey(candidate)) return true
+        val dot = name.indexOf('.', start)
+        if (dot < 0) break
+        start = dot + 1
+        candidate = name.substring(start)
+    }
+    return false
+}
+
 /** 文件的图标 / 角标 / 分类；未知后缀回落到通用文件图标 + 后缀角标。 */
 fun fileVisualOf(fileName: String): FileTypeVisual {
     val name = fileName.trim().lowercase()
