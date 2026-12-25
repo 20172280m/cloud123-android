@@ -54,6 +54,7 @@ import coil.compose.AsyncImage
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.formatShortDateTime
 import com.cloud123.app.core.formatSize
+import com.cloud123.app.data.pan115.Pan115BroadcastThrottle
 import com.cloud123.app.data.pan115.Pan115ChatFile
 import com.cloud123.app.data.pan115.Pan115ChatMessage
 import com.cloud123.app.data.pan115.Pan115ChatMsgType
@@ -90,6 +91,8 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
@@ -171,6 +174,7 @@ fun Pan115ChatScreen(
                     editingGroup = activeLocalGroup
                     groupEditorVisible = true
                 },
+                onUpdateInterval = { sec -> vm.updateLocalGroupInterval(activeLocalGroup.id, sec) },
                 onUpdateDraft = vm::updateDraft,
                 onSendText = vm::sendLocalGroupText,
                 onSendFiles = vm::sendLocalGroupFiles,
@@ -207,8 +211,8 @@ fun Pan115ChatScreen(
                     groupEditorVisible = false
                     editingGroup = null
                 },
-                onSave = { name, members ->
-                    if (vm.saveLocalGroup(editingGroup?.id, name, members)) {
+                onSave = { name, members, intervalSeconds ->
+                    if (vm.saveLocalGroup(editingGroup?.id, name, members, intervalSeconds)) {
                         groupEditorVisible = false
                         editingGroup = null
                     }
@@ -1309,14 +1313,63 @@ private fun LocalGroupThreadView(
     state: Pan115ChatUiState,
     onBack: () -> Unit,
     onEdit: () -> Unit,
+    onUpdateInterval: (Int) -> Unit,
     onUpdateDraft: (String) -> Unit,
     onSendText: () -> Unit,
     onSendFiles: (List<PanFile>) -> Unit,
     onRetryFailed: (Pan115LocalGroupRecord) -> Unit,
     onCancelSend: () -> Unit,
 ) {
-    val listState = rememberLazyListState()
     var showSendPicker by remember { mutableStateOf(false) }
+
+    LocalGroupThreadContent(
+        group = group,
+        draftText = state.draftText,
+        sending = state.sending,
+        broadcastProgress = state.broadcastProgress,
+        broadcastFraction = state.broadcastFraction,
+        onBack = onBack,
+        onEdit = onEdit,
+        onUpdateInterval = onUpdateInterval,
+        onUpdateDraft = onUpdateDraft,
+        onSendText = onSendText,
+        onOpenFilePicker = { showSendPicker = true },
+        onRetryFailed = onRetryFailed,
+        onCancelSend = onCancelSend,
+    )
+
+    if (showSendPicker) {
+        Pan115PickFilesSheet(
+            title = "选择要群发的文件 / 文件夹",
+            folderOnly = false,
+            onDismiss = { showSendPicker = false },
+            onConfirmFiles = { files ->
+                showSendPicker = false
+                onSendFiles(files)
+            },
+            onConfirmFolder = {},
+        )
+    }
+}
+
+@Composable
+internal fun LocalGroupThreadContent(
+    group: Pan115LocalGroup,
+    draftText: String,
+    sending: Boolean,
+    broadcastProgress: String,
+    broadcastFraction: Float,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    onUpdateInterval: (Int) -> Unit,
+    onUpdateDraft: (String) -> Unit,
+    onSendText: () -> Unit,
+    onOpenFilePicker: () -> Unit,
+    onRetryFailed: (Pan115LocalGroupRecord) -> Unit,
+    onCancelSend: () -> Unit,
+) {
+    val listState = rememberLazyListState()
+    var intervalSheetOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(group.records.size) {
         if (group.records.isNotEmpty()) {
@@ -1331,7 +1384,7 @@ private fun LocalGroupThreadView(
             TextButton(
                 text = "成员",
                 onClick = onEdit,
-                enabled = !state.sending,
+                enabled = !sending,
                 colors = ButtonDefaults.textButtonColors(
                     color = Color.Transparent,
                     textColor = MiuixTheme.colorScheme.primary,
@@ -1342,39 +1395,77 @@ private fun LocalGroupThreadView(
         },
     ) {
         Column(Modifier.fillMaxSize()) {
-            if (state.broadcastProgress.isNotEmpty()) {
-                Row(
+            if (broadcastProgress.isNotEmpty()) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MiuixTheme.colorScheme.secondaryContainer)
                         .padding(horizontal = Space.md, vertical = Space.xs),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = broadcastProgress,
+                            fontSize = FontSize.caption,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(
+                            text = "中止",
+                            onClick = onCancelSend,
+                            colors = ButtonDefaults.textButtonColors(
+                                color = Color.Transparent,
+                                textColor = MiuixTheme.colorScheme.error,
+                            ),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            minWidth = 0.dp,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { broadcastFraction.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                            foregroundColor = MiuixTheme.colorScheme.primary,
+                        ),
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { intervalSheetOpen = true }
+                        .padding(horizontal = Space.md, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = state.broadcastProgress,
+                        text = "防风控间隔：${Pan115BroadcastThrottle.formatIntervalRange(group.safeIntervalSeconds)}随机 · 遇风控自动中止",
                         fontSize = FontSize.caption,
-                        color = MiuixTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                    TextButton(
-                        text = "取消",
-                        onClick = onCancelSend,
-                        colors = ButtonDefaults.textButtonColors(
-                            color = Color.Transparent,
-                            textColor = MiuixTheme.colorScheme.error,
-                        ),
-                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        minWidth = 0.dp,
+                    Text(
+                        text = "调整",
+                        fontSize = FontSize.caption,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = Space.xs),
                     )
                 }
+                HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (group.records.isEmpty()) {
                     EmptyHint(
                         "本地群发组",
-                        "发送文字、115 文件或文件夹，将逐一送达 ${group.members.size} 位成员（彼此不可见）",
+                        "发送文字、115 文件或文件夹，将按 ${Pan115BroadcastThrottle.formatIntervalRange(group.safeIntervalSeconds)}随机间隔逐一送达 ${group.members.size} 位成员（彼此不可见）",
                     )
                 } else {
                     LazyColumn(
@@ -1435,7 +1526,7 @@ private fun LocalGroupThreadView(
                                         fontSize = 11.sp,
                                         color = if (record.failed.isEmpty()) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.error,
                                     )
-                                    if (record.failed.isNotEmpty() && !state.sending) {
+                                    if (record.failed.isNotEmpty() && !sending) {
                                         TextButton(
                                             text = "重试失败项",
                                             onClick = { onRetryFailed(record) },
@@ -1457,7 +1548,7 @@ private fun LocalGroupThreadView(
                                         text = "未送达：$failedDetail",
                                         fontSize = 11.sp,
                                         color = MiuixTheme.colorScheme.error,
-                                        maxLines = 2,
+                                        maxLines = 3,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(horizontal = 4.dp),
                                     )
@@ -1477,11 +1568,11 @@ private fun LocalGroupThreadView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Space.xs),
             ) {
-                PageIconButton(onClick = { showSendPicker = true }, enabled = !state.sending) {
+                PageIconButton(onClick = onOpenFilePicker, enabled = !sending) {
                     Icon(MiuixSymbols.folder, "群发文件或文件夹", Modifier.size(22.dp), tint = MiuixTheme.colorScheme.primary)
                 }
                 TextField(
-                    value = state.draftText,
+                    value = draftText,
                     onValueChange = onUpdateDraft,
                     label = "输入群发内容…",
                     modifier = Modifier.weight(1f),
@@ -1489,12 +1580,12 @@ private fun LocalGroupThreadView(
                 )
                 Button(
                     onClick = onSendText,
-                    enabled = !state.sending && state.draftText.isNotBlank(),
+                    enabled = !sending && draftText.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
                 ) {
-                    val sendEnabled = !state.sending && state.draftText.isNotBlank()
+                    val sendEnabled = !sending && draftText.isNotBlank()
                     Text(
-                        if (state.sending) "发送中" else "群发",
+                        if (sending) "发送中" else "群发",
                         color = if (sendEnabled) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
@@ -1502,17 +1593,72 @@ private fun LocalGroupThreadView(
         }
     }
 
-    if (showSendPicker) {
-        Pan115PickFilesSheet(
-            title = "选择要群发的文件 / 文件夹",
-            folderOnly = false,
-            onDismiss = { showSendPicker = false },
-            onConfirmFiles = { files ->
-                showSendPicker = false
-                onSendFiles(files)
-            },
-            onConfirmFolder = {},
-        )
+    if (intervalSheetOpen) {
+        AppSheet(onDismiss = { intervalSheetOpen = false }) {
+            Text("群发防风控间隔", fontSize = FontSize.title, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "发完每人后随机等待一段再发下一位，降低触发 115 频率风控概率；如遇风控会自动中止剩余成员。",
+                fontSize = FontSize.caption,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(Space.md))
+            BroadcastIntervalChips(
+                selectedSeconds = group.safeIntervalSeconds,
+                onSelect = { sec ->
+                    onUpdateInterval(sec)
+                    intervalSheetOpen = false
+                },
+            )
+            Spacer(Modifier.height(Space.xs))
+            Text(
+                text = "当前：${Pan115BroadcastThrottle.formatIntervalRange(group.safeIntervalSeconds)}随机（多文件分批同步延时 1.2~2 秒）",
+                fontSize = FontSize.caption,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Spacer(Modifier.height(Space.md))
+            TextButton(
+                text = "关闭",
+                onClick = { intervalSheetOpen = false },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BroadcastIntervalChips(
+    selectedSeconds: Int,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        Pan115LocalGroup.INTERVAL_PRESETS.forEach { sec ->
+            val selected = selectedSeconds == sec
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (selected) MiuixTheme.colorScheme.primary
+                        else MiuixTheme.colorScheme.secondaryContainer,
+                    )
+                    .clickable { onSelect(sec) }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (sec == Pan115LocalGroup.DEFAULT_INTERVAL_SECONDS) "${sec}秒·推荐" else "${sec}秒",
+                    fontSize = FontSize.caption,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -1521,10 +1667,13 @@ private fun LocalGroupEditorSheet(
     existing: Pan115LocalGroup?,
     candidates: List<Pan115LocalGroupMember>,
     onDismiss: () -> Unit,
-    onSave: (String, List<Pan115LocalGroupMember>) -> Unit,
+    onSave: (String, List<Pan115LocalGroupMember>, Int) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
     var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    var intervalSeconds by remember(existing?.id) {
+        mutableIntStateOf(existing?.safeIntervalSeconds ?: Pan115LocalGroup.DEFAULT_INTERVAL_SECONDS)
+    }
     var filter by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf(false) }
     var selectedMap by remember(existing?.id) {
@@ -1562,6 +1711,17 @@ private fun LocalGroupEditorSheet(
             label = "群发组名称（如：电影分享组）",
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(Space.xs))
+        Text(
+            text = "发送间隔（${Pan115BroadcastThrottle.formatIntervalRange(intervalSeconds)}随机）",
+            fontSize = FontSize.caption,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Spacer(Modifier.height(4.dp))
+        BroadcastIntervalChips(
+            selectedSeconds = intervalSeconds,
+            onSelect = { intervalSeconds = it },
         )
         Spacer(Modifier.height(Space.xs))
         HgemeCompactSearchInput(
@@ -1650,7 +1810,7 @@ private fun LocalGroupEditorSheet(
             TextButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
             val canSave = name.isNotBlank() && selectedMap.isNotEmpty()
             Button(
-                onClick = { onSave(name.trim(), selectedMap.values.toList()) },
+                onClick = { onSave(name.trim(), selectedMap.values.toList(), intervalSeconds) },
                 enabled = canSave,
                 modifier = Modifier.weight(1f),
                 colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),

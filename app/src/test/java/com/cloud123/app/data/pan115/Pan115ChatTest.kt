@@ -1,6 +1,10 @@
 package com.cloud123.app.data.pan115
 
+import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.model.PanFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -291,5 +295,145 @@ class Pan115ChatTest {
         assertTrue(corruptStore.storageError.isNotBlank())
         corruptStore.saveGroup(null, "新组", listOf(m1))
         assertEquals(0, writes)
+    }
+
+    @Test
+    fun localGroupIntervalDefaultsToFiveSecondsAndPersistsUpdates() {
+        var backing: String? = null
+        val store = Pan115LocalGroupStore(
+            readRaw = { backing },
+            writeRaw = { backing = it; true },
+        )
+        val created = store.saveGroup(
+            existingId = null,
+            name = "剧集组",
+            members = listOf(Pan115LocalGroupMember("u1", "老乡1")),
+            nowMs = 100L,
+        )
+        assertEquals(5, created.first().safeIntervalSeconds)
+        val gid = created.first().id
+
+        val updated = store.updateInterval(gid, 10)
+        assertEquals(10, updated.first().safeIntervalSeconds)
+
+        // 旧版 JSON 缺少 intervalSeconds 时默认回落 5 秒
+        val legacyJson = """[{"id":"g1","name":"旧组","members":[{"contactId":"u1","name":"A"}],"updatedAtMs":100}]"""
+        val legacyLoaded = Pan115LocalGroupStore(readRaw = { legacyJson }, writeRaw = { true }).load()
+        assertEquals(5, legacyLoaded.first().safeIntervalSeconds)
+    }
+
+    @Test
+    fun broadcastThrottleJitterBoundsRiskDetectionPreResolveAndCircuitBreaker() = runBlocking {
+        // 1. 间隔抖动范围验证（默认 5 秒 → 5000..7000ms）
+        assertEquals(5_000L, Pan115BroadcastThrottle.computeMemberDelayMs(5, 0.0))
+        assertEquals(7_000L, Pan115BroadcastThrottle.computeMemberDelayMs(5, 1.0))
+        assertEquals(2_000L, Pan115BroadcastThrottle.computeMemberDelayMs(2, 0.0))
+        assertEquals(3_000L, Pan115BroadcastThrottle.computeMemberDelayMs(2, 1.0))
+        assertEquals(10_000L, Pan115BroadcastThrottle.computeMemberDelayMs(10, 0.0))
+        assertEquals(12_500L, Pan115BroadcastThrottle.computeMemberDelayMs(10, 1.0))
+        assertEquals("5~7秒", Pan115BroadcastThrottle.formatIntervalRange(5))
+        assertEquals("2~3秒", Pan115BroadcastThrottle.formatIntervalRange(2))
+
+        // 2. 风控错误识别
+        assertTrue(Pan115BroadcastThrottle.isRiskControlError(AuthExpiredException("115 登录已失效")))
+        assertTrue(Pan115BroadcastThrottle.isRiskControlError(ApiException("操作过于频繁，请稍后再试")))
+        assertTrue(Pan115BroadcastThrottle.isRiskControlError(ApiException("115 请求被拒绝（HTTP 403）")))
+        assertFalse(Pan115BroadcastThrottle.isRiskControlError(ApiException("参数错误: file.0.sha1")))
+
+        val members = (1..6).map { Pan115LocalGroupMember("u$it", "成员$it") }
+        val file = PanFile(
+            id = "cid_1",
+            name = "Season 01",
+            isFolder = true,
+            size = 0L,
+            downloadSize = 0L,
+            modifiedAt = 0L,
+            createdAt = 0L,
+            isSystem = false,
+            parentId = "0",
+            etag = "",
+            s3KeyFlag = "",
+            downloadUrl = "",
+            thumbnail = "",
+            directLink = 0,
+            liveSize = 0L,
+            liveLink = "",
+        )
+
+        // 3. 群发文件只预解析一次 pickCode，并在成员间触发倒计时进度
+        var resolveCalls = 0
+        val sentIds = mutableListOf<String>()
+        val progressLogs = mutableListOf<String>()
+        val okOutcome = Pan115BroadcastThrottle.execute(
+            targets = members,
+            baseSuccessIds = emptySet(),
+            preservedFailures = emptyMap(),
+            intervalSeconds = 5,
+            files = listOf(file),
+            resolveFiles = { list ->
+                resolveCalls++
+                list.map { it.copy(s3KeyFlag = "pc_resolved_once") to "pc_resolved_once" }
+            },
+            sendOne = { member, resolved ->
+                assertEquals("pc_resolved_once", resolved!!.first().second)
+                sentIds += member.contactId
+            },
+            onProgress = { text, _ -> progressLogs += text },
+            delayProvider = { 5_000L },
+            delayStepMs = 1_000L,
+            sleep = { },
+        )
+        assertEquals(1, resolveCalls)
+        assertEquals(6, sentIds.size)
+        assertEquals(6, okOutcome.successIds.size)
+        assertTrue(okOutcome.failed.isEmpty())
+        assertFalse(okOutcome.abortedByRiskControl)
+        assertEquals("pc_resolved_once", okOutcome.resolvedFiles!!.first().pickCode)
+        assertTrue(progressLogs.any { it.contains("等待 5.0s 后发给 成员2") })
+
+        // 4. 触发风控后立即熔断，停止发送剩余成员并标记风控中止原因
+        val riskSentIds = mutableListOf<String>()
+        val riskOutcome = Pan115BroadcastThrottle.execute(
+            targets = members,
+            baseSuccessIds = emptySet(),
+            preservedFailures = emptyMap(),
+            intervalSeconds = 5,
+            sendOne = { member, _ ->
+                riskSentIds += member.contactId
+                if (member.contactId == "u2") {
+                    throw ApiException("发送过于频繁，请稍后再试")
+                }
+            },
+            delayProvider = { 5_000L },
+            delayStepMs = 5_000L,
+            sleep = { },
+        )
+        assertEquals(listOf("u1", "u2"), riskSentIds)
+        assertTrue(riskOutcome.abortedByRiskControl)
+        assertEquals(listOf("u1"), riskOutcome.successIds)
+        assertEquals(5, riskOutcome.failed.size)
+        assertEquals("发送过于频繁，请稍后再试", riskOutcome.failed["u2"])
+        assertEquals(Pan115BroadcastThrottle.RISK_ABORTED_NOTE, riskOutcome.failed["u3"])
+        assertEquals(Pan115BroadcastThrottle.RISK_ABORTED_NOTE, riskOutcome.failed["u6"])
+
+        // 5. 倒计时中途取消时，snapshot 必须保留已成功成员并仅把剩余成员标为已取消
+        var snapSuccess = emptySet<String>()
+        var snapFailed = emptyMap<String, String>()
+        val cancelThrown = runCatching {
+            Pan115BroadcastThrottle.execute(
+                targets = members.take(3),
+                baseSuccessIds = emptySet(),
+                preservedFailures = emptyMap(),
+                intervalSeconds = 5,
+                sendOne = { _, _ -> },
+                onSnapshot = { s, f, _ -> snapSuccess = s; snapFailed = f },
+                delayProvider = { 5_000L },
+                delayStepMs = 5_000L,
+                sleep = { throw CancellationException("user cancelled") },
+            )
+        }.exceptionOrNull()
+        assertTrue(cancelThrown is CancellationException)
+        assertEquals(setOf("u1"), snapSuccess)
+        assertEquals(mapOf("u2" to "已取消", "u3" to "已取消"), snapFailed)
     }
 }

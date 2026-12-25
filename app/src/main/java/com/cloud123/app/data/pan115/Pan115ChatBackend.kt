@@ -14,6 +14,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import java.util.Locale
+import java.util.concurrent.ThreadLocalRandom
 
 /** 115 聊天记录搜索分页结果。 */
 data class Pan115ChatSearchResult(
@@ -26,7 +27,7 @@ data class Pan115ChatSearchResult(
  * 115「老乡」（网页端 `https://115.com/chat`）原生数据后端。
  * 复用现有 115 Cookie（`UID`/`CID`/`SEID`/`KID`）访问 `pmsg.115.com`、`msg.115.com`、`home.115.com`。
  */
-class Pan115ChatBackend(
+open class Pan115ChatBackend(
     private val http: Pan115HttpClient,
     private val userIdProvider: () -> String,
     private val pickCodeResolver: suspend (PanFile) -> String = { it.s3KeyFlag },
@@ -258,9 +259,14 @@ class Pan115ChatBackend(
         }.toString()
 
         const val MAX_FILES_PER_MESSAGE = 10
+        const val FILE_BATCH_MIN_DELAY_MS = 1_200L
+        const val FILE_BATCH_MAX_DELAY_MS = 2_000L
+
+        fun nextFileBatchDelayMs(): Long =
+            ThreadLocalRandom.current().nextLong(FILE_BATCH_MIN_DELAY_MS, FILE_BATCH_MAX_DELAY_MS + 1L)
     }
 
-    suspend fun sendText(contactId: String, text: String): String {
+    open suspend fun sendText(contactId: String, text: String): String {
         val clean = text.trim()
         require(clean.isNotEmpty()) { "消息内容不能为空" }
         val payload = buildJsonObject { put("b", clean) }.toString()
@@ -278,17 +284,26 @@ class Pan115ChatBackend(
         return data?.let { Pan115Mappers.directString(it, "mid") } ?: Pan115Mappers.directString(resp, "mid").orEmpty()
     }
 
-    /** 发送 115 网盘文件或文件夹（支持多选分批，缺失 `pickCode` 时按需调用解析器补齐）。 */
-    suspend fun sendFiles(contactId: String, files: List<PanFile>): String {
+    /** 一次性预解析全部文件/文件夹的 115 `pickCode`，避免群发时对每个成员重复查文件详情。 */
+    open suspend fun resolveFilesPickCodes(files: List<PanFile>): List<Pair<PanFile, String>> {
         require(files.isNotEmpty()) { "请至少选择一个文件或文件夹" }
-        val resolved = files.map { file ->
-            val pickCode = file.s3KeyFlag.ifBlank { pickCodeResolver(file).trim() }
+        return files.map { file ->
+            val pickCode = file.s3KeyFlag.trim().ifBlank { pickCodeResolver(file).trim() }
             if (pickCode.isBlank()) {
                 val kind = if (file.isFolder) "文件夹" else "文件"
                 throw ApiException("${kind}「${file.name}」缺少 115 pickCode，无法发送")
             }
-            file to pickCode
+            file.copy(s3KeyFlag = pickCode) to pickCode
         }
+    }
+
+    /** 使用已预解析的 `pickCode` 列表发送 115 文件/文件夹（多于 10 项分批发送，批间随机延时 1.2~2.0 秒防风控）。 */
+    open suspend fun sendResolvedFiles(
+        contactId: String,
+        resolved: List<Pair<PanFile, String>>,
+        batchDelayMsProvider: () -> Long = ::nextFileBatchDelayMs,
+    ): String {
+        require(resolved.isNotEmpty()) { "请至少选择一个文件或文件夹" }
         val batches = resolved.chunked(MAX_FILES_PER_MESSAGE)
         var lastMid = ""
         batches.forEachIndexed { idx, batch ->
@@ -305,9 +320,18 @@ class Pan115ChatBackend(
             )
             val data = resp["data"] as? JsonObject
             lastMid = data?.let { Pan115Mappers.directString(it, "mid") } ?: Pan115Mappers.directString(resp, "mid").orEmpty()
-            if (idx < batches.lastIndex) delay(200L)
+            if (idx < batches.lastIndex) {
+                val waitMs = batchDelayMsProvider().coerceAtLeast(0L)
+                if (waitMs > 0L) delay(waitMs)
+            }
         }
         return lastMid
+    }
+
+    /** 发送 115 网盘文件或文件夹（支持多选分批，缺失 `pickCode` 时按需调用解析器补齐）。 */
+    open suspend fun sendFiles(contactId: String, files: List<PanFile>): String {
+        val resolved = resolveFilesPickCodes(files)
+        return sendResolvedFiles(contactId, resolved)
     }
 
     suspend fun receiveFiles(

@@ -89,9 +89,21 @@ data class Pan115LocalGroup(
     val members: List<Pan115LocalGroupMember>,
     val updatedAtMs: Long,
     val records: List<Pan115LocalGroupRecord> = emptyList(),
+    /** 群发每人之间的基础间隔秒数（实际叠加随机抖动以防 115 风控，默认 5 秒）。 */
+    val intervalSeconds: Int = DEFAULT_INTERVAL_SECONDS,
 ) {
+    val safeIntervalSeconds: Int
+        get() = intervalSeconds.coerceIn(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS)
+
     val lastPreview: String
         get() = records.lastOrNull()?.preview ?: "${members.size} 位成员 · 点击发起群发"
+
+    companion object {
+        const val DEFAULT_INTERVAL_SECONDS = 5
+        const val MIN_INTERVAL_SECONDS = 2
+        const val MAX_INTERVAL_SECONDS = 30
+        val INTERVAL_PRESETS = listOf(2, 3, 5, 10)
+    }
 }
 
 /** 本地群发组存储（按 115 账号隔离，损坏数据不覆盖）。 */
@@ -139,22 +151,51 @@ class Pan115LocalGroupStore(
         existingId: String?,
         name: String,
         members: List<Pan115LocalGroupMember>,
+        intervalSeconds: Int = Pan115LocalGroup.DEFAULT_INTERVAL_SECONDS,
         nowMs: Long = System.currentTimeMillis(),
     ): List<Pan115LocalGroup> {
         val cleanName = name.trim()
         require(cleanName.isNotEmpty()) { "群发组名称不能为空" }
         val dedupMembers = members.distinctBy { it.contactId }
         require(dedupMembers.isNotEmpty()) { "请至少选择 1 位接收成员" }
+        val safeSec = intervalSeconds.coerceIn(
+            Pan115LocalGroup.MIN_INTERVAL_SECONDS,
+            Pan115LocalGroup.MAX_INTERVAL_SECONDS,
+        )
         val current = load()
         if (readFailed) return current
         val existing = existingId?.let { id -> current.firstOrNull { it.id == id } }
         val updated = if (existing != null) {
-            existing.copy(name = cleanName, members = dedupMembers, updatedAtMs = nowMs)
+            existing.copy(
+                name = cleanName,
+                members = dedupMembers,
+                intervalSeconds = safeSec,
+                updatedAtMs = nowMs,
+            )
         } else {
-            Pan115LocalGroup(name = cleanName, members = dedupMembers, updatedAtMs = nowMs)
+            Pan115LocalGroup(
+                name = cleanName,
+                members = dedupMembers,
+                intervalSeconds = safeSec,
+                updatedAtMs = nowMs,
+            )
         }
         val next = (listOf(updated) + current.filterNot { it.id == updated.id })
             .sortedByDescending { it.updatedAtMs }
+        return if (persist(next)) next else current
+    }
+
+    @Synchronized
+    fun updateInterval(groupId: String, intervalSeconds: Int): List<Pan115LocalGroup> {
+        val safeSec = intervalSeconds.coerceIn(
+            Pan115LocalGroup.MIN_INTERVAL_SECONDS,
+            Pan115LocalGroup.MAX_INTERVAL_SECONDS,
+        )
+        val current = load()
+        if (readFailed) return current
+        val next = current.map { group ->
+            if (group.id == groupId) group.copy(intervalSeconds = safeSec) else group
+        }
         return if (persist(next)) next else current
     }
 
