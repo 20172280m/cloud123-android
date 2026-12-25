@@ -292,6 +292,9 @@ object AppGraph {
     val verify: VerifyApi by lazy { VerifyApi(api) }
     val mounts: MountApi by lazy { MountApi(if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
     val guangyaUploads: GuangyaUploadBackend by lazy { GuangyaUploadBackend(guangyaHttp) }
+    val guangyaUploadTokens: com.cloud123.app.data.guangya.GuangyaUploadTokenBackend by lazy {
+        com.cloud123.app.data.guangya.GuangyaUploadTokenBackend(guangyaHttp)
+    }
     private val uploadStores = mutableMapOf<String, UploadRepository>()
     val uploads: UploadRepository get() = synchronized(uploadStores) {
         uploadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) {

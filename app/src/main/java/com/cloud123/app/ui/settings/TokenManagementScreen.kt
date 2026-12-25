@@ -191,7 +191,7 @@ fun TokenManagementScreen(
 
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
-            title = "Token 管理",
+            title = "登录凭证管理",
             onBack = onClose,
             scrollState = rememberScrollState(),
             modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),

@@ -123,6 +123,7 @@ fun SettingsScreen(
     onOpenRenamePresets: () -> Unit = {},
     onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
+    onOpenGuangyaTokenManager: () -> Unit = {},
     onOpenBackup: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -347,6 +348,7 @@ fun SettingsScreen(
         onOpenRenamePresets = onOpenRenamePresets,
         onOpenProvider = onOpenProvider,
         onOpenTokenManager = onOpenTokenManager,
+        onOpenGuangyaTokenManager = onOpenGuangyaTokenManager,
         onOpenBackup = onOpenBackup,
         clearCache = clearCache,
         checkingUpdate = checkingUpdate,
@@ -412,6 +414,7 @@ internal fun SettingsContent(
     onOpenRenamePresets: () -> Unit = {},
     onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
+    onOpenGuangyaTokenManager: () -> Unit = {},
     onOpenBackup: () -> Unit,
     clearCache: () -> Unit,
     checkingUpdate: Boolean = false,
@@ -515,7 +518,7 @@ internal fun SettingsContent(
             PreferenceGroup("各云盘单独设置") {
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Lock,
-                    title = "Token 管理",
+                    title = "登录凭证管理",
                     value = if (tokenProfileCount > 0) "${tokenProfileCount} 组存档" else "查看 / 导入",
                     summary = "各网盘 Access / Refresh Token 与 Cookie 查看、导入与切换",
                     onClick = onOpenTokenManager,
@@ -533,6 +536,12 @@ internal fun SettingsContent(
                     value = guangyaStatus,
                     summary = "登录管理、GCID 秒传开关、媒体库目录与协议能力",
                     onClick = { onOpenProvider(CloudProvider.GUANGYA) },
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Edit,
+                    title = "光鸭 TOKEN管理",
+                    summary = "新建、复制与删除光鸭写入授权 TOKEN 及开发者凭证",
+                    onClick = onOpenGuangyaTokenManager,
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,

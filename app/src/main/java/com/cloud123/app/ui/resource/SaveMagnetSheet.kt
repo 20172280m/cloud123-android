@@ -164,7 +164,7 @@ fun SaveMagnetSheet(
     fun submitToCloud() {
         if (busy || resolvingMagnet) return
         if (!targetLoggedIn) {
-            errorText = "${targetProvider.displayName}尚未登录，请先前往登录页或 Token 管理登录"
+            errorText = "${targetProvider.displayName}尚未登录，请先前往登录页或登录凭证管理登录"
             return
         }
         val cleanMagnet = magnet.trim()

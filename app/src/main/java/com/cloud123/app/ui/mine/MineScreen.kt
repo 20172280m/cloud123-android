@@ -73,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import top.yukonga.miuix.kmp.icon.symbol.Edit
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
@@ -112,6 +113,7 @@ fun MineScreen(
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
+    onOpenGuangyaTokenManager: () -> Unit = {},
     onOpenStorageCleanup: () -> Unit = {},
     onOpenShares: () -> Unit = {},
     onOpenSharedLink: () -> Unit = {},
@@ -162,6 +164,7 @@ fun MineScreen(
         onOpenSettings = onOpenSettings,
         onOpenAccount = onOpenAccount,
         onOpenTokenManager = onOpenTokenManager,
+        onOpenGuangyaTokenManager = onOpenGuangyaTokenManager,
         onOpenStorageCleanup = onOpenStorageCleanup,
         onOpenShares = onOpenShares,
         onOpenSharedLink = onOpenSharedLink,
@@ -303,6 +306,7 @@ internal fun MineContent(
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit,
     onOpenTokenManager: () -> Unit = {},
+    onOpenGuangyaTokenManager: () -> Unit = {},
     onOpenStorageCleanup: () -> Unit = {},
     onOpenShares: () -> Unit,
     onOpenSharedLink: () -> Unit,
@@ -585,7 +589,10 @@ internal fun MineContent(
             PreferenceGroup("整理与备份") {
                 PreferenceEntry(MiuixIcons.Symbol.Clear, "存储清理", summary = "盘内重复文件查重与空文件夹清理", onClick = onOpenStorageCleanup)
                 PreferenceEntry(MiuixIcons.Symbol.Rocket, "秒传与转存", onClick = onOpenSharedLink)
-                PreferenceEntry(MiuixIcons.Symbol.Lock, "Token 管理", summary = "查看、续期、导入与多账号凭证切换", onClick = onOpenTokenManager)
+                if (isGuangya) {
+                    PreferenceEntry(MiuixIcons.Symbol.Edit, "TOKEN管理", summary = "开发者同步与写入授权 TOKEN", onClick = onOpenGuangyaTokenManager)
+                }
+                PreferenceEntry(MiuixIcons.Symbol.Lock, "登录凭证管理", summary = "访问令牌、Cookie 导入与多账号切换", onClick = onOpenTokenManager)
                 PreferenceEntry(MiuixIcons.Symbol.Ai, "整理设置", onClick = onOpenOrganize)
                 PreferenceEntry(MiuixIcons.Symbol.Folder, "整理还原", onClick = onOpenOrganizeRestore)
                 PreferenceEntry(MiuixIcons.Symbol.Backup, "备份与还原", onClick = onOpenBackup)

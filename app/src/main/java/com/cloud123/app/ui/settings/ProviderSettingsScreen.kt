@@ -70,6 +70,7 @@ import top.yukonga.miuix.kmp.icon.symbol.CinematicEffect
 import top.yukonga.miuix.kmp.icon.symbol.Clear
 import top.yukonga.miuix.kmp.icon.symbol.Computer
 import top.yukonga.miuix.kmp.icon.symbol.Download
+import top.yukonga.miuix.kmp.icon.symbol.Edit
 import top.yukonga.miuix.kmp.icon.symbol.FolderFill
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Lock
@@ -91,6 +92,7 @@ fun ProviderSettingsScreen(
     onClose: () -> Unit,
     onOpenAccount: () -> Unit,
     onOpenTokenManager: () -> Unit = onOpenAccount,
+    onOpenGuangyaTokenManager: () -> Unit = {},
     onOpenDevices: () -> Unit,
     onOpenMount: () -> Unit,
     onOpenZy: () -> Unit,
@@ -361,9 +363,17 @@ fun ProviderSettingsScreen(
                         startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
                     )
                 }
+                if (provider == CloudProvider.GUANGYA) {
+                    PreferenceEntry(
+                        symbol = MiuixIcons.Symbol.Edit,
+                        title = "TOKEN管理",
+                        summary = "新建、复制与删除光鸭写入授权 TOKEN，查看开发者凭证",
+                        onClick = onOpenGuangyaTokenManager,
+                    )
+                }
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Lock,
-                    title = "${provider.shortLabel} Token 管理",
+                    title = "${provider.shortLabel} 登录凭证管理",
                     summary = "查看访问令牌、校验有效性、手动续期或导入多账号凭证",
                     onClick = onOpenTokenManager,
                 )

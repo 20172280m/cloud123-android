@@ -116,6 +116,7 @@ import com.cloud123.app.ui.settings.ProviderSettingsScreen
 import com.cloud123.app.ui.settings.RenamePresetsSettingsScreen
 import com.cloud123.app.ui.settings.SettingsScreen
 import com.cloud123.app.ui.settings.ThemeSettingsScreen
+import com.cloud123.app.ui.settings.GuangyaTokenManagementScreen
 import com.cloud123.app.ui.settings.TokenManagementScreen
 import com.cloud123.app.ui.settings.ChangePhoneScreen
 import com.cloud123.app.ui.settings.PasswordSettingsScreen
@@ -320,6 +321,7 @@ private fun MainScreen(
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var tokenManagerReturn by rememberSaveable { mutableStateOf("") }
     var tokenManagerProviderId by rememberSaveable { mutableStateOf(initialTokenManagerProviderId) }
+    var guangyaTokenManagerReturn by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(initialOverlay, initialTokenManagerProviderId, initialSharedLink, initialSharedLinkReturnOverlay) {
         if (initialOverlay.isNotEmpty()) {
             if (overlay.isEmpty()) {
@@ -536,6 +538,9 @@ private fun MainScreen(
             overlay = tokenManagerReturn
             tokenManagerReturn = ""
             tokenManagerProviderId = ""
+        } else if (overlay == "guangyaTokenManager") {
+            overlay = guangyaTokenManagerReturn
+            guangyaTokenManagerReturn = ""
         } else {
             if (overlay == "community") pendingCommunityQuery = ""
             overlay = when (overlay) {
@@ -673,6 +678,10 @@ private fun MainScreen(
                         tokenManagerReturn = "providerGuangyaSettings"
                         overlay = "tokenManager"
                     },
+                    onOpenGuangyaTokenManager = {
+                        guangyaTokenManagerReturn = "providerGuangyaSettings"
+                        overlay = "guangyaTokenManager"
+                    },
                     onOpenDevices = {},
                     onOpenMount = {},
                     onOpenZy = {},
@@ -709,6 +718,12 @@ private fun MainScreen(
                         tokenManagerProviderId = ""
                     },
                 )
+                "guangyaTokenManager" -> GuangyaTokenManagementScreen(
+                    onClose = {
+                        overlay = guangyaTokenManagerReturn
+                        guangyaTokenManagerReturn = ""
+                    },
+                )
                 "settings" -> SettingsScreen(
                     onOpenTheme = { overlay = "themeSettings" },
                     onOpenHomeNav = {
@@ -736,6 +751,10 @@ private fun MainScreen(
                         tokenManagerProviderId = ""
                         tokenManagerReturn = "settings"
                         overlay = "tokenManager"
+                    },
+                    onOpenGuangyaTokenManager = {
+                        guangyaTokenManagerReturn = "settings"
+                        overlay = "guangyaTokenManager"
                     },
                     onOpenBackup = { overlay = "settingsBackup" },
                     onClose = { overlay = "" },
@@ -1046,6 +1065,10 @@ private fun MainScreen(
                         tokenManagerProviderId = ""
                         tokenManagerReturn = ""
                         overlay = "tokenManager"
+                    },
+                    onOpenGuangyaTokenManager = {
+                        guangyaTokenManagerReturn = ""
+                        overlay = "guangyaTokenManager"
                     },
                     onOpenStorageCleanup = { overlay = "storageCleanup" },
                     onOpenShares = { navigateTo(HomeTab.SHARES, "shares") },
