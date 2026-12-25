@@ -1,6 +1,7 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.core.LumenCredentialStore
+import com.cloud123.app.core.LumenTransferMode
 import com.cloud123.app.model.PanFile
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -364,5 +365,103 @@ class LumenApiTest {
         )
         assertEquals("52m", remux.durationLabel)
         assertEquals(listOf("DTS-HD MA"), remux.highlightTags("1080p BluRay Remux"))
+    }
+
+    @Test
+    fun resolvesSingleAndDualTransferTargetsWithValidation() {
+        val single = resolveLumenTransferTargets(
+            mode = LumenTransferMode.SINGLE,
+            primary = "100" to "电影库",
+            secondary = null,
+        )
+        assertEquals(listOf(LumenTransferTarget(100L, "电影库")), single)
+
+        val dual = resolveLumenTransferTargets(
+            mode = LumenTransferMode.DUAL,
+            primary = "100" to "电影库",
+            secondary = "200" to "备用归档",
+        )
+        assertEquals(
+            listOf(LumenTransferTarget(100L, "电影库"), LumenTransferTarget(200L, "备用归档")),
+            dual,
+        )
+
+        // 双目录未选目录 2 必须报错
+        val missingErr = runCatching {
+            resolveLumenTransferTargets(LumenTransferMode.DUAL, "100" to "电影库", null)
+        }.exceptionOrNull()
+        assertNotNull(missingErr)
+        assertTrue(missingErr!!.message!!.contains("第二个保存目录"))
+
+        // 双目录选择同一目录必须报错
+        val sameErr = runCatching {
+            resolveLumenTransferTargets(LumenTransferMode.DUAL, "100" to "电影库", "100" to "电影库")
+        }.exceptionOrNull()
+        assertNotNull(sameErr)
+        assertTrue(sameErr!!.message!!.contains("不能选择相同"))
+    }
+
+    @Test
+    fun executesDualTargetSaveSequentiallyClearsLockAndTracksPartialFailure() = runBlocking {
+        val targets = listOf(
+            LumenTransferTarget(100L, "电影库"),
+            LumenTransferTarget(200L, "备用归档"),
+        )
+
+        // 1. 两个目录顺序执行，每次完成立即释放 pending 锁并各自拍快照
+        val trace = mutableListOf<String>()
+        val okRes = executeLumenMultiTargetSave(
+            targets = targets,
+            snapshotFolder = { fid -> trace += "snap:$fid"; setOf("old_$fid") },
+            saveToFolder = { target -> trace += "save:${target.folderId}"; "task_${target.folderId}" },
+            awaitCompletion = { target, taskId, beforeIds, _, _ ->
+                trace += "await:$taskId:${beforeIds?.firstOrNull()}"
+                LumenSaveResolution.COMPLETED
+            },
+            clearPendingLock = { trace += "clear_lock" },
+        )
+        assertTrue(okRes is LumenMultiTargetResult.AllCompleted)
+        assertEquals(listOf("电影库", "备用归档"), (okRes as LumenMultiTargetResult.AllCompleted).completedFolderNames)
+        assertEquals(
+            listOf(
+                "snap:100", "save:100", "await:task_100:old_100", "clear_lock",
+                "snap:200", "save:200", "await:task_200:old_200", "clear_lock",
+            ),
+            trace,
+        )
+
+        // 2. 目录 1 成功、目录 2 失败时保留已成功目录与待重试目标列表
+        val partialRes = executeLumenMultiTargetSave(
+            targets = targets,
+            snapshotFolder = { emptySet() },
+            saveToFolder = { target ->
+                if (target.folderId == 200L) throw IllegalStateException("空间不足")
+                ""
+            },
+            awaitCompletion = { _, _, _, _, _ -> LumenSaveResolution.COMPLETED },
+            clearPendingLock = {},
+        )
+        assertTrue(partialRes is LumenMultiTargetResult.Failed)
+        val failed = partialRes as LumenMultiTargetResult.Failed
+        assertEquals(listOf("电影库"), failed.completedFolderNames)
+        assertEquals(listOf(LumenTransferTarget(200L, "备用归档")), failed.remainingTargets)
+        assertTrue(failed.message.contains("「电影库」已存"))
+        assertTrue(failed.message.contains("「备用归档」失败：空间不足"))
+
+        // 3. 目录 1 挂起 Pending 时附带剩余目录 2，后续完成后可自动续传目录 2
+        val pendingRes = executeLumenMultiTargetSave(
+            targets = targets,
+            snapshotFolder = { setOf("s1") },
+            saveToFolder = { "task_pending" },
+            awaitCompletion = { _, _, _, _, onEnterPending ->
+                onEnterPending()
+                LumenSaveResolution.STILL_PENDING
+            },
+            clearPendingLock = {},
+        )
+        assertTrue(pendingRes is LumenMultiTargetResult.StillPending)
+        val pending = pendingRes as LumenMultiTargetResult.StillPending
+        assertEquals(100L, pending.pendingTarget.folderId)
+        assertEquals(listOf(LumenTransferTarget(200L, "备用归档")), pending.remainingTargets)
     }
 }

@@ -62,6 +62,7 @@ import coil.request.ImageRequest
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.EmbyCredentialStore
 import com.cloud123.app.core.LumenCredentialStore
+import com.cloud123.app.core.LumenTransferMode
 import com.cloud123.app.data.EmbyLibraryManager
 import com.cloud123.app.data.EmbyLookupResult
 import com.cloud123.app.data.EmbyQuery
@@ -121,7 +122,7 @@ internal fun LumenSection(
     var category by remember { mutableStateOf(LumenCategory.ALL) }
     var sort by remember { mutableStateOf(LumenSort.NEWEST) }
     var showAccountDialog by remember { mutableStateOf(false) }
-    var showFolderPicker by remember { mutableStateOf(false) }
+    var folderPickerSlot by remember { mutableIntStateOf(0) }
 
     fun fetchCatalog(forceRefresh: Boolean = false) {
         if (loading) return
@@ -223,14 +224,29 @@ internal fun LumenSection(
 
     if (showAccountDialog) {
         val currentFolder = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadTargetFolder() }
+        val currentMode = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadTransferMode() }
+        val secondaryFolder = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadSecondaryTargetFolder() }
         LumenAccountDialog(
+            transferMode = currentMode,
             targetFolderName = currentFolder.second,
+            secondaryFolderName = secondaryFolder?.second.orEmpty(),
+            onModeChange = { mode ->
+                LumenCredentialStore.saveTransferMode(mode)
+            },
             onPickFolder = {
                 showAccountDialog = false
                 if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
                     onShowToast("请先登录 123 云盘后再选择保存目录")
                 } else {
-                    showFolderPicker = true
+                    folderPickerSlot = 1
+                }
+            },
+            onPickSecondaryFolder = {
+                showAccountDialog = false
+                if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
+                    onShowToast("请先登录 123 云盘后再选择保存目录")
+                } else {
+                    folderPickerSlot = 2
                 }
             },
             onDismiss = { showAccountDialog = false },
@@ -272,15 +288,32 @@ internal fun LumenSection(
         )
     }
 
-    if (showFolderPicker) {
+    if (folderPickerSlot != 0) {
+        val isSecondary = folderPickerSlot == 2
         CloudFolderPickerSheet(
-            title = "选择 123 云盘默认保存目录",
-            confirmText = "设为默认目录",
+            title = if (isSecondary) "选择 123 云盘第二保存目录" else "选择 123 云盘默认保存目录",
+            confirmText = if (isSecondary) "设为目录 2" else "设为默认目录",
             backend = AppGraph.cloud123Files,
-            onDismiss = { showFolderPicker = false },
+            onDismiss = { folderPickerSlot = 0 },
             onPick = { id, name ->
-                LumenCredentialStore.saveTargetFolder(id, name)
-                onShowToast("默认保存至「$name」")
+                val primary = LumenCredentialStore.loadTargetFolder()
+                val secondary = LumenCredentialStore.loadSecondaryTargetFolder()
+                if (isSecondary) {
+                    if (id == primary.first) {
+                        onShowToast("目录 2 不能与目录 1 相同，请另选目录")
+                    } else {
+                        LumenCredentialStore.saveSecondaryTargetFolder(id, name)
+                        onShowToast("第二保存目录已设为「$name」")
+                    }
+                } else {
+                    LumenCredentialStore.saveTargetFolder(id, name)
+                    if (secondary != null && secondary.first == id) {
+                        LumenCredentialStore.clearSecondaryTargetFolder()
+                        onShowToast("默认目录已设为「$name」，请重新选择目录 2")
+                    } else {
+                        onShowToast("默认保存至「$name」")
+                    }
+                }
             },
         )
     }
@@ -692,7 +725,7 @@ internal fun LumenDetailScreen(
 
     var detail by remember(item.id) { mutableStateOf<LumenDetail?>(null) }
     var loadingDetail by remember(item.id) { mutableStateOf(true) }
-    var showFolderPicker by remember { mutableStateOf(false) }
+    var folderPickerSlot by remember { mutableIntStateOf(0) }
     var embyRefreshSeq by remember(item.id) { mutableIntStateOf(0) }
     var embyResult by remember(item.id) {
         mutableStateOf<EmbyLookupResult>(
@@ -701,6 +734,8 @@ internal fun LumenDetailScreen(
     }
 
     val targetFolder = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadTargetFolder() }
+    val transferMode = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadTransferMode() }
+    val secondaryFolder = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadSecondaryTargetFolder() }
     val transferState = LumenTransferManager.stateOf(item.id)
     val baseReferer = remember(LumenCredentialStore.revision) { "${LumenCredentialStore.loadBaseUrl()}/" }
     val embyCredRevision = EmbyCredentialStore.revision
@@ -741,21 +776,44 @@ internal fun LumenDetailScreen(
             item = item,
             detail = detail,
             loadingDetail = loadingDetail,
+            transferMode = transferMode,
             targetFolderName = targetFolder.second,
+            secondaryFolderName = secondaryFolder?.second.orEmpty(),
             transferState = transferState,
             baseReferer = baseReferer,
             bottomClearance = bottomClearance,
             embyResult = embyResult,
             onRefreshEmby = { embyRefreshSeq += 1 },
             onClose = onClose,
+            onTransferModeChange = { mode ->
+                LumenCredentialStore.saveTransferMode(mode)
+            },
             onPickFolder = {
                 if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
                     onShowToast("请先登录 123 云盘后再选择保存目录")
                 } else {
-                    showFolderPicker = true
+                    folderPickerSlot = 1
                 }
             },
-            onStartTransfer = { LumenTransferManager.startTransfer(item) },
+            onPickSecondaryFolder = {
+                if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
+                    onShowToast("请先登录 123 云盘后再选择保存目录")
+                } else {
+                    folderPickerSlot = 2
+                }
+            },
+            onStartTransfer = {
+                if (transferMode == LumenTransferMode.DUAL && secondaryFolder == null) {
+                    if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
+                        onShowToast("请先登录 123 云盘后再选择保存目录")
+                    } else {
+                        onShowToast("请先选择第二个保存目录")
+                        folderPickerSlot = 2
+                    }
+                } else {
+                    LumenTransferManager.startTransfer(item)
+                }
+            },
             onOpenShareLink = onOpenShareLink,
             onCopyLink = { url ->
                 clipboard.setText(AnnotatedString(url))
@@ -769,15 +827,32 @@ internal fun LumenDetailScreen(
         )
     }
 
-    if (showFolderPicker) {
+    if (folderPickerSlot != 0) {
+        val isSecondary = folderPickerSlot == 2
         CloudFolderPickerSheet(
-            title = "选择 123 云盘保存目录",
-            confirmText = "保存至此目录",
+            title = if (isSecondary) "选择 123 云盘第二保存目录" else "选择 123 云盘保存目录",
+            confirmText = if (isSecondary) "保存至目录 2" else "保存至此目录",
             backend = AppGraph.cloud123Files,
-            onDismiss = { showFolderPicker = false },
+            onDismiss = { folderPickerSlot = 0 },
             onPick = { id, name ->
-                LumenCredentialStore.saveTargetFolder(id, name)
-                onShowToast("已设为默认保存至「$name」")
+                val primary = LumenCredentialStore.loadTargetFolder()
+                val secondary = LumenCredentialStore.loadSecondaryTargetFolder()
+                if (isSecondary) {
+                    if (id == primary.first) {
+                        onShowToast("目录 2 不能与目录 1 相同，请另选目录")
+                    } else {
+                        LumenCredentialStore.saveSecondaryTargetFolder(id, name)
+                        onShowToast("已设置第二保存目录为「$name」")
+                    }
+                } else {
+                    LumenCredentialStore.saveTargetFolder(id, name)
+                    if (secondary != null && secondary.first == id) {
+                        LumenCredentialStore.clearSecondaryTargetFolder()
+                        onShowToast("主目录已设为「$name」，请重新选择目录 2")
+                    } else {
+                        onShowToast("已设为默认保存至「$name」")
+                    }
+                }
             },
         )
     }
@@ -789,14 +864,18 @@ internal fun LumenDetailContent(
     item: LumenItem,
     detail: LumenDetail?,
     loadingDetail: Boolean,
+    transferMode: LumenTransferMode = LumenTransferMode.SINGLE,
     targetFolderName: String,
+    secondaryFolderName: String = "",
     transferState: LumenTransferState,
     baseReferer: String,
     bottomClearance: Dp,
     embyResult: EmbyLookupResult = EmbyLookupResult.NotConfigured,
     onRefreshEmby: () -> Unit = {},
     onClose: () -> Unit,
+    onTransferModeChange: (LumenTransferMode) -> Unit = {},
     onPickFolder: () -> Unit,
+    onPickSecondaryFolder: () -> Unit = {},
     onStartTransfer: () -> Unit,
     onOpenShareLink: (String) -> Unit,
     onCopyLink: (String) -> Unit,
@@ -1121,27 +1200,112 @@ internal fun LumenDetailContent(
                 )
 
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !isRunning, onClick = onPickFolder)
-                        .padding(vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        "保存至 123 云盘：",
+                        "保存至 123 云盘",
                         fontSize = FontSize.caption,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
-                    Text(
-                        targetFolderName,
-                        fontSize = FontSize.caption,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                    LumenTransferModeSwitcher(
+                        mode = transferMode,
+                        enabled = !isRunning,
+                        onSelect = onTransferModeChange,
                     )
-                    Text("更换 ›", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+
+                if (transferMode == LumenTransferMode.SINGLE) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.04f))
+                            .clickable(enabled = !isRunning, onClick = onPickFolder)
+                            .padding(horizontal = Space.sm, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "目标目录：",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        Text(
+                            targetFolderName,
+                            fontSize = FontSize.caption,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("更换 ›", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.04f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isRunning, onClick = onPickFolder)
+                                .padding(horizontal = Space.sm, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "目录 1：",
+                                fontSize = FontSize.caption,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            Text(
+                                targetFolderName,
+                                fontSize = FontSize.caption,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("更换 ›", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = Space.sm),
+                            thickness = Control.hairline,
+                            color = MiuixTheme.colorScheme.dividerLine,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isRunning, onClick = onPickSecondaryFolder)
+                                .padding(horizontal = Space.sm, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "目录 2：",
+                                fontSize = FontSize.caption,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            val missingSecond = secondaryFolderName.isBlank()
+                            Text(
+                                text = if (missingSecond) "未选择（点击选择）" else secondaryFolderName,
+                                fontSize = FontSize.caption,
+                                fontWeight = if (missingSecond) FontWeight.Normal else FontWeight.Medium,
+                                color = if (missingSecond) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                if (missingSecond) "选择 ›" else "更换 ›",
+                                fontSize = FontSize.caption,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
                 }
 
                 Button(
@@ -1164,9 +1328,17 @@ internal fun LumenDetailContent(
                         }
                         Text(
                             text = when (transferState) {
-                                LumenTransferState.Idle -> "一键转存到 123 云盘"
+                                LumenTransferState.Idle -> if (transferMode == LumenTransferMode.DUAL) {
+                                    "一键同时转存到 2 个目录"
+                                } else {
+                                    "一键转存到 123 云盘"
+                                }
                                 is LumenTransferState.Running -> "后台转存中…"
-                                is LumenTransferState.Succeeded -> "已后台转存（点此再存）"
+                                is LumenTransferState.Succeeded -> if (transferMode == LumenTransferMode.DUAL) {
+                                    "已后台转存（点此再存 2 个目录）"
+                                } else {
+                                    "已后台转存（点此再存）"
+                                }
                                 is LumenTransferState.Pending -> "立即刷新转存状态"
                                 is LumenTransferState.Failed -> "重试后台转存"
                             },
@@ -1186,7 +1358,11 @@ internal fun LumenDetailContent(
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                     is LumenTransferState.Succeeded -> Text(
-                        "已保存 ${transferState.count} 项至「${transferState.folderName}」",
+                        if (transferState.folderCount > 1) {
+                            "已同时保存 ${transferState.count} 项至「${transferState.folderName}」"
+                        } else {
+                            "已保存 ${transferState.count} 项至「${transferState.folderName}」"
+                        },
                         fontSize = FontSize.caption,
                         color = MiuixTheme.colorScheme.primary,
                     )
@@ -1511,9 +1687,49 @@ private fun LumenSecondaryActionPill(
 }
 
 @Composable
+private fun LumenTransferModeSwitcher(
+    mode: LumenTransferMode,
+    enabled: Boolean,
+    onSelect: (LumenTransferMode) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LumenTransferMode.entries.forEach { candidate ->
+            val selected = candidate == mode
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Radius.pill))
+                    .background(if (selected) MiuixTheme.colorScheme.surface else Color.Transparent)
+                    .clickable(enabled = enabled) { onSelect(candidate) }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = candidate.label,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LumenAccountDialog(
+    transferMode: LumenTransferMode,
     targetFolderName: String,
+    secondaryFolderName: String,
+    onModeChange: (LumenTransferMode) -> Unit,
     onPickFolder: () -> Unit,
+    onPickSecondaryFolder: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
     onLogout: () -> Unit,
@@ -1528,6 +1744,18 @@ private fun LumenAccountDialog(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("转存模式", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurface)
+                LumenTransferModeSwitcher(
+                    mode = transferMode,
+                    enabled = true,
+                    onSelect = onModeChange,
+                )
+            }
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(Radius.button))
@@ -1536,8 +1764,32 @@ private fun LumenAccountDialog(
                     .padding(horizontal = Space.md, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("默认保存目录", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                Text(
+                    if (transferMode == LumenTransferMode.DUAL) "保存目录 1" else "默认保存目录",
+                    fontSize = FontSize.sub,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
                 Text("$targetFolderName ›", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.primary)
+            }
+            if (transferMode == LumenTransferMode.DUAL) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radius.button))
+                        .background(MiuixTheme.colorScheme.secondaryContainer)
+                        .clickable(onClick = onPickSecondaryFolder)
+                        .padding(horizontal = Space.md, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("保存目录 2", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    val missing = secondaryFolderName.isBlank()
+                    Text(
+                        if (missing) "未选择 ›" else "$secondaryFolderName ›",
+                        fontSize = FontSize.caption,
+                        color = if (missing) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
+                    )
+                }
             }
             TextField(
                 value = baseUrl,

@@ -14,6 +14,17 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** 光影阁转存目标模式：单目录默认转存，或一次同时转存到两个 123 云盘目录。 */
+enum class LumenTransferMode(val id: String, val label: String) {
+    SINGLE("single", "单目录"),
+    DUAL("dual", "双目录");
+
+    companion object {
+        fun fromId(raw: String?): LumenTransferMode =
+            entries.firstOrNull { it.id == raw } ?: SINGLE
+    }
+}
+
 /**
  * 光影阁（LUMEN）本机凭证与站点地址存储：
  * - 访问口令与会话 Cookie 均经 AndroidKeyStore AES-GCM 加密后再落盘；
@@ -29,6 +40,9 @@ object LumenCredentialStore {
     private const val KEY_ALIAS = "lumen_credential_alias_v1"
     private const val KEY_TARGET_FOLDER_ID = "target_folder_id"
     private const val KEY_TARGET_FOLDER_NAME = "target_folder_name"
+    private const val KEY_TRANSFER_MODE = "transfer_mode"
+    private const val KEY_SECONDARY_FOLDER_ID = "secondary_target_folder_id"
+    private const val KEY_SECONDARY_FOLDER_NAME = "secondary_target_folder_name"
 
     private lateinit var prefs: SharedPreferences
 
@@ -66,6 +80,42 @@ object LumenCredentialStore {
         prefsOrNull()?.edit()
             ?.putString(KEY_TARGET_FOLDER_ID, cleanId)
             ?.putString(KEY_TARGET_FOLDER_NAME, cleanName)
+            ?.apply()
+        revision += 1
+    }
+
+    fun loadTransferMode(): LumenTransferMode =
+        LumenTransferMode.fromId(prefsOrNull()?.getString(KEY_TRANSFER_MODE, LumenTransferMode.SINGLE.id))
+
+    fun saveTransferMode(mode: LumenTransferMode) {
+        prefsOrNull()?.edit()?.putString(KEY_TRANSFER_MODE, mode.id)?.apply()
+        revision += 1
+    }
+
+    fun loadSecondaryTargetFolder(): Pair<String, String>? {
+        val p = prefsOrNull() ?: return null
+        val id = p.getString(KEY_SECONDARY_FOLDER_ID, "").orEmpty().trim()
+        if (id.isEmpty()) return null
+        val name = p.getString(KEY_SECONDARY_FOLDER_NAME, "").orEmpty().ifBlank {
+            if (id == "0") "全部文件" else "目录 $id"
+        }
+        return id to name
+    }
+
+    fun saveSecondaryTargetFolder(id: String, name: String) {
+        val cleanId = id.trim().toLongOrNull()?.takeIf { it >= 0 }?.toString() ?: "0"
+        val cleanName = name.trim().ifBlank { if (cleanId == "0") "全部文件" else "目录 $cleanId" }
+        prefsOrNull()?.edit()
+            ?.putString(KEY_SECONDARY_FOLDER_ID, cleanId)
+            ?.putString(KEY_SECONDARY_FOLDER_NAME, cleanName)
+            ?.apply()
+        revision += 1
+    }
+
+    fun clearSecondaryTargetFolder() {
+        prefsOrNull()?.edit()
+            ?.remove(KEY_SECONDARY_FOLDER_ID)
+            ?.remove(KEY_SECONDARY_FOLDER_NAME)
             ?.apply()
         revision += 1
     }

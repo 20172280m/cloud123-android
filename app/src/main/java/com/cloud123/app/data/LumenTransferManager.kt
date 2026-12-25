@@ -8,6 +8,7 @@ import com.cloud123.app.AppGraph
 import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.LumenCredentialStore
+import com.cloud123.app.core.LumenTransferMode
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.SortKey
 import kotlinx.coroutines.CancellationException
@@ -15,17 +16,26 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+
+/** 单个 123 云盘转存目标目录。 */
+data class LumenTransferTarget(
+    val folderId: Long,
+    val folderName: String,
+)
 
 /** 光影阁影片后台自动转存状态（按影片 id 追踪，离开详情页仍继续执行）。 */
 sealed interface LumenTransferState {
     data object Idle : LumenTransferState
     data class Running(val stage: String, val folderName: String = "", val url: String = "") : LumenTransferState
-    data class Succeeded(val count: Int, val folderName: String, val url: String) : LumenTransferState
+    data class Succeeded(
+        val count: Int,
+        val folderName: String,
+        val url: String,
+        val folderCount: Int = 1,
+    ) : LumenTransferState
     data class Pending(
         val taskId: String,
         val folderName: String,
@@ -36,12 +46,48 @@ sealed interface LumenTransferState {
         val savedItems: List<SharedLinkFile> = emptyList(),
         val beforeIds: Set<String>? = null,
         val saveStartedAtMs: Long = 0L,
+        val completedFolderNames: List<String> = emptyList(),
+        val remainingTargets: List<LumenTransferTarget> = emptyList(),
     ) : LumenTransferState
-    data class Failed(val message: String, val url: String = "") : LumenTransferState
+    data class Failed(
+        val message: String,
+        val url: String = "",
+        val completedFolderNames: List<String> = emptyList(),
+        val failedTargets: List<LumenTransferTarget> = emptyList(),
+    ) : LumenTransferState
 }
 
 internal fun resolveLumenTargetLabel(id: String, name: String): String =
     name.trim().ifBlank { if (id == "0") "全部文件" else "目录 $id" }
+
+internal fun formatLumenTargetNames(names: List<String>): String =
+    names.filter { it.isNotBlank() }.distinct().joinToString("」「")
+
+/** 根据当前单/双目录模式解析要转存的 123 目标目录列表并做防重复校验。 */
+internal fun resolveLumenTransferTargets(
+    mode: LumenTransferMode,
+    primary: Pair<String, String>,
+    secondary: Pair<String, String>?,
+): List<LumenTransferTarget> {
+    val primaryId = primary.first.toLongOrNull()?.takeIf { it >= 0 } ?: 0L
+    val primaryTarget = LumenTransferTarget(
+        folderId = primaryId,
+        folderName = resolveLumenTargetLabel(primaryId.toString(), primary.second),
+    )
+    if (mode == LumenTransferMode.SINGLE) return listOf(primaryTarget)
+    if (secondary == null || secondary.first.isBlank()) {
+        throw IllegalStateException("双目录模式请先选择第二个保存目录")
+    }
+    val secondaryId = secondary.first.toLongOrNull()?.takeIf { it >= 0 } ?: 0L
+    if (secondaryId == primaryId) {
+        throw IllegalStateException("双目录模式不能选择相同的保存目录，请更换目录 2")
+    }
+    val secondaryTarget = LumenTransferTarget(
+        folderId = secondaryId,
+        folderName = resolveLumenTargetLabel(secondaryId.toString(), secondary.second),
+    )
+    return listOf(primaryTarget, secondaryTarget)
+}
 
 private val DEDUP_SUFFIX_REGEX = Regex("""^\s*(?:\(\d+\)|_\d+|-\d+)$""")
 
@@ -114,6 +160,23 @@ internal enum class LumenSaveResolution {
     STILL_PENDING,
 }
 
+internal sealed interface LumenMultiTargetResult {
+    data class AllCompleted(val completedFolderNames: List<String>) : LumenMultiTargetResult
+    data class StillPending(
+        val pendingTarget: LumenTransferTarget,
+        val taskId: String,
+        val beforeIds: Set<String>?,
+        val saveStartedAtMs: Long,
+        val completedFolderNames: List<String>,
+        val remainingTargets: List<LumenTransferTarget>,
+    ) : LumenMultiTargetResult
+    data class Failed(
+        val message: String,
+        val completedFolderNames: List<String>,
+        val remainingTargets: List<LumenTransferTarget>,
+    ) : LumenMultiTargetResult
+}
+
 /**
  * 双通道确认 123 分享转存完成：
  * 1. 优先高频轮询 `/copy/save/get`（容忍并发限流/网络瞬时抖动）；
@@ -172,10 +235,111 @@ internal suspend fun awaitLumenSaveCompletion(
 }
 
 /**
+ * 顺序执行多目标目录转存（如双目录模式）：
+ * - 因为 123 分享转存的 `savePending` 锁按 `(account, shareKey)` 去重，逐目录确认并及时清理 pending 锁后再保存下一目录，
+ *   可同时避免重复拉取分享列表、避免锁冲突，并在某个目录失败或挂起时精准保留已成功目录，支持无重复断点续存。
+ */
+internal suspend fun executeLumenMultiTargetSave(
+    targets: List<LumenTransferTarget>,
+    alreadyCompletedNames: List<String> = emptyList(),
+    totalTargetCount: Int = alreadyCompletedNames.size + targets.size,
+    snapshotFolder: suspend (Long) -> Set<String>?,
+    saveToFolder: suspend (LumenTransferTarget) -> String,
+    awaitCompletion: suspend (
+        target: LumenTransferTarget,
+        taskId: String,
+        beforeIds: Set<String>?,
+        startedAtMs: Long,
+        onEnterPending: () -> Unit,
+    ) -> LumenSaveResolution,
+    clearPendingLock: () -> Unit,
+    onStage: (stage: String, target: LumenTransferTarget) -> Unit = { _, _ -> },
+    onTargetPending: (
+        target: LumenTransferTarget,
+        taskId: String,
+        beforeIds: Set<String>?,
+        startedAtMs: Long,
+        completedNames: List<String>,
+        remainingTargets: List<LumenTransferTarget>,
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    nowMs: () -> Long = { System.currentTimeMillis() },
+): LumenMultiTargetResult {
+    val completed = alreadyCompletedNames.toMutableList()
+    for ((idx, target) in targets.withIndex()) {
+        val remainingAfter = targets.drop(idx + 1)
+        val stepNo = completed.size + 1
+        val prefix = if (totalTargetCount > 1) "($stepNo/$totalTargetCount) " else ""
+        onStage("正在后台转存 ${prefix}至「${target.folderName}」…", target)
+        val beforeIds = runCatching { snapshotFolder(target.folderId) }.getOrNull()
+        val startedAtMs = nowMs()
+        val taskId = try {
+            saveToFolder(target)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (p: SaveResultPending) {
+            p.taskId
+        } catch (err: Exception) {
+            val rawMsg = err.message?.take(100) ?: "后台转存失败"
+            val summary = if (completed.isNotEmpty()) {
+                "「${formatLumenTargetNames(completed)}」已存，「${target.folderName}」失败：$rawMsg"
+            } else {
+                rawMsg
+            }
+            return LumenMultiTargetResult.Failed(
+                message = summary,
+                completedFolderNames = completed.toList(),
+                remainingTargets = targets.drop(idx),
+            )
+        }
+
+        if (taskId.isEmpty()) {
+            clearPendingLock()
+            completed += target.folderName
+            continue
+        }
+
+        val resolution = try {
+            awaitCompletion(target, taskId, beforeIds, startedAtMs) {
+                onTargetPending(target, taskId, beforeIds, startedAtMs, completed.toList(), remainingAfter)
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: Exception) {
+            val rawMsg = err.message?.take(100) ?: "后台转存失败"
+            val summary = if (completed.isNotEmpty()) {
+                "「${formatLumenTargetNames(completed)}」已存，「${target.folderName}」失败：$rawMsg"
+            } else {
+                rawMsg
+            }
+            return LumenMultiTargetResult.Failed(
+                message = summary,
+                completedFolderNames = completed.toList(),
+                remainingTargets = targets.drop(idx),
+            )
+        }
+
+        if (resolution == LumenSaveResolution.COMPLETED) {
+            clearPendingLock()
+            completed += target.folderName
+        } else {
+            return LumenMultiTargetResult.StillPending(
+                pendingTarget = target,
+                taskId = taskId,
+                beforeIds = beforeIds,
+                saveStartedAtMs = startedAtMs,
+                completedFolderNames = completed.toList(),
+                remainingTargets = remainingAfter,
+            )
+        }
+    }
+    return LumenMultiTargetResult.AllCompleted(completed.toList())
+}
+
+/**
  * 光影阁后台自动转存队列：
  * - 使用应用级协程作用域，点击转存后可直接返回继续浏览；
  * - 固定走 123 云盘后端（即使当前浏览在 115 / 光鸭账号下，只要 123 已登录也可直接后台转存）；
- * - 采用任务轮询 + 目标目录新增文件核验双通道，且对 Pending 任务自动持续跟进直至落地。
+ * - 支持「单目录」与「双目录同时转存」两种模式，采用任务轮询 + 目标目录新增文件核验双通道并自动持续跟进 Pending。
  */
 object LumenTransferManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -197,6 +361,16 @@ object LumenTransferManager {
     private fun emitToast(message: String) {
         latestToast = System.nanoTime() to message
     }
+
+    private suspend fun snapshotTargetFolder(folderId: Long): Set<String>? =
+        runCatching {
+            AppGraph.cloud123Files.list(
+                parentId = folderId.toString(),
+                page = 1,
+                sortKey = SortKey.CREATED,
+                ascending = false,
+            ).files.map { it.id }.toSet()
+        }.getOrNull()
 
     private suspend fun verifySavedInTargetFolder(
         folderId: Long,
@@ -236,9 +410,32 @@ object LumenTransferManager {
             checkPending(item, current)
             return
         }
-        val (rawFolderId, rawFolderName) = LumenCredentialStore.loadTargetFolder()
-        val folderId = rawFolderId.toLongOrNull()?.takeIf { it >= 0 } ?: 0L
-        val folderName = resolveLumenTargetLabel(folderId.toString(), rawFolderName)
+
+        val configuredTargets = try {
+            resolveLumenTransferTargets(
+                mode = LumenCredentialStore.loadTransferMode(),
+                primary = LumenCredentialStore.loadTargetFolder(),
+                secondary = LumenCredentialStore.loadSecondaryTargetFolder(),
+            )
+        } catch (err: Exception) {
+            val msg = err.message ?: "请先选择保存目录"
+            emitToast(msg)
+            return
+        }
+
+        // 若上次双目录转存已成功存完目录 1 仅目录 2 失败，且当前配置仍包含这些未完成目录，重试时只补存未完成目录
+        val (targetsToRun, alreadyCompleted) = if (
+            current is LumenTransferState.Failed &&
+            current.failedTargets.isNotEmpty() &&
+            current.completedFolderNames.isNotEmpty() &&
+            current.failedTargets.all { ft -> configuredTargets.any { it.folderId == ft.folderId } }
+        ) {
+            current.failedTargets to current.completedFolderNames
+        } else {
+            configuredTargets to emptyList()
+        }
+
+        val displayTargets = formatLumenTargetNames((alreadyCompleted + targetsToRun.map { it.folderName }))
         val cachedUrl = when (current) {
             is LumenTransferState.Failed -> current.url
             is LumenTransferState.Succeeded -> current.url
@@ -246,15 +443,11 @@ object LumenTransferManager {
         }
         states[item.id] = LumenTransferState.Running(
             stage = if (cachedUrl.isBlank()) "正在获取转存链接…" else "正在加入 123 云盘…",
-            folderName = folderName,
+            folderName = displayTargets,
             url = cachedUrl,
         )
         launchItemJob(item.id) {
             var shareUrl = cachedUrl
-            var savedItems: List<SharedLinkFile> = emptyList()
-            var beforeIds: Set<String>? = null
-            var saveStartedAtMs = System.currentTimeMillis()
-            var shareKey = ""
             val account = AppGraph.verifiedNamespace(CloudProvider.CLOUD123) ?: AccountStorage.namespace
             try {
                 if (shareUrl.isBlank()) {
@@ -263,91 +456,126 @@ object LumenTransferManager {
                 }
                 val ref = parseSharedLinkForProvider(shareUrl, CloudProvider.CLOUD123)
                     ?: throw IllegalStateException("站点返回的链接不是 123 云盘分享")
-                shareKey = ref.shareKey
                 val token = AppGraph.cloud123Auth.currentTokenOrNull()
                     ?: throw IllegalStateException("请先登录 123 云盘后再自动转存")
-                states[item.id] = LumenTransferState.Running("正在读取分享内容…", folderName, shareUrl)
+                states[item.id] = LumenTransferState.Running("正在读取分享内容…", displayTargets, shareUrl)
                 val api = AppGraph.cloud123SharedLinks
-                // 与分享列表读取并行拍一份目标目录快照，不增加额外等待耗时。
-                val (list, snapshotIds) = coroutineScope {
-                    val shareDeferred = async { api.listAll(ref, 0L) }
-                    val folderDeferred = async {
-                        runCatching {
-                            AppGraph.cloud123Files.list(
-                                parentId = folderId.toString(),
-                                page = 1,
-                                sortKey = SortKey.CREATED,
-                                ascending = false,
-                            ).files.map { it.id }.toSet()
-                        }.getOrNull()
-                    }
-                    shareDeferred.await() to folderDeferred.await()
-                }
-                savedItems = list
-                beforeIds = snapshotIds
+                val list = api.listAll(ref, 0L)
                 check(list.isNotEmpty()) { "分享内没有可转存的文件" }
                 AppGraph.cloud123Auth.ensureCurrent(token)
-                states[item.id] = LumenTransferState.Running("正在后台转存到「$folderName」…", folderName, shareUrl)
-                saveStartedAtMs = System.currentTimeMillis()
-                val taskId = try {
-                    api.save(ref, list, folderId, account)
-                } catch (p: SaveResultPending) {
-                    p.taskId
-                }
-                if (taskId.isEmpty()) {
-                    api.clearSavePending(ref.shareKey, account)
-                    AppGraph.cloud123Auth.ensureCurrent(token)
-                    states[item.id] = LumenTransferState.Succeeded(list.size, folderName, shareUrl)
-                    emitToast("「${item.displayTitle}」已转存 ${list.size} 项到「$folderName」")
-                    return@launchItemJob
-                }
-                val resolution = awaitLumenSaveCompletion(
+
+                runTargetBatch(
+                    item = item,
+                    ref = ref,
+                    shareUrl = shareUrl,
+                    list = list,
+                    account = account,
+                    token = token,
+                    targets = targetsToRun,
+                    alreadyCompleted = alreadyCompleted,
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                val msg = err.message?.take(100) ?: "后台转存失败"
+                states[item.id] = LumenTransferState.Failed(
+                    message = msg,
+                    url = shareUrl,
+                    completedFolderNames = alreadyCompleted,
+                    failedTargets = targetsToRun,
+                )
+                emitToast("「${item.displayTitle}」：$msg")
+            }
+        }
+    }
+
+    private suspend fun runTargetBatch(
+        item: LumenItem,
+        ref: SharedLinkRef,
+        shareUrl: String,
+        list: List<SharedLinkFile>,
+        account: String,
+        token: String?,
+        targets: List<LumenTransferTarget>,
+        alreadyCompleted: List<String>,
+    ) {
+        val api = AppGraph.cloud123SharedLinks
+        val result = executeLumenMultiTargetSave(
+            targets = targets,
+            alreadyCompletedNames = alreadyCompleted,
+            snapshotFolder = { fid -> snapshotTargetFolder(fid) },
+            saveToFolder = { target -> api.save(ref, list, target.folderId, account) },
+            awaitCompletion = { target, taskId, beforeIds, startedAtMs, onEnterPending ->
+                awaitLumenSaveCompletion(
                     taskId = taskId,
                     pollOnce = { id -> api.pollSaveOnce(id) },
                     verifyInTargetFolder = {
-                        verifySavedInTargetFolder(folderId, list, snapshotIds, saveStartedAtMs)
+                        verifySavedInTargetFolder(target.folderId, list, beforeIds, startedAtMs)
                     },
-                    onEnterPending = {
-                        states[item.id] = LumenTransferState.Pending(
-                            taskId = taskId,
-                            folderName = folderName,
-                            url = shareUrl,
-                            shareKey = ref.shareKey,
-                            account = account,
-                            folderId = folderId,
-                            savedItems = list,
-                            beforeIds = snapshotIds,
-                            saveStartedAtMs = saveStartedAtMs,
-                        )
-                    },
+                    onEnterPending = onEnterPending,
                 )
-                if (resolution == LumenSaveResolution.COMPLETED) {
-                    api.clearSavePending(ref.shareKey, account)
-                    AppGraph.cloud123Auth.ensureCurrent(token)
-                    states[item.id] = LumenTransferState.Succeeded(list.size, folderName, shareUrl)
-                    emitToast("「${item.displayTitle}」已转存 ${list.size} 项到「$folderName」")
-                } else {
-                    emitToast("「${item.displayTitle}」已提交后台转存，稍后可点查看进度")
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (p: SaveResultPending) {
+            },
+            clearPendingLock = { api.clearSavePending(ref.shareKey, account) },
+            onStage = { stage, target ->
+                states[item.id] = LumenTransferState.Running(stage, target.folderName, shareUrl)
+            },
+            onTargetPending = { target, taskId, beforeIds, startedAtMs, completedNames, remainingTargets ->
                 states[item.id] = LumenTransferState.Pending(
-                    taskId = p.taskId,
-                    folderName = folderName,
+                    taskId = taskId,
+                    folderName = target.folderName,
                     url = shareUrl,
-                    shareKey = shareKey,
+                    shareKey = ref.shareKey,
                     account = account,
-                    folderId = folderId,
-                    savedItems = savedItems,
+                    folderId = target.folderId,
+                    savedItems = list,
                     beforeIds = beforeIds,
-                    saveStartedAtMs = saveStartedAtMs,
+                    saveStartedAtMs = startedAtMs,
+                    completedFolderNames = completedNames,
+                    remainingTargets = remainingTargets,
                 )
-                emitToast("「${item.displayTitle}」转存已受理，结果待确认")
-            } catch (err: Exception) {
-                val msg = err.message?.take(100) ?: "后台转存失败"
-                states[item.id] = LumenTransferState.Failed(msg, shareUrl)
-                emitToast("「${item.displayTitle}」：$msg")
+            },
+        )
+        when (result) {
+            is LumenMultiTargetResult.AllCompleted -> {
+                if (token != null) AppGraph.cloud123Auth.ensureCurrent(token)
+                val joined = formatLumenTargetNames(result.completedFolderNames)
+                states[item.id] = LumenTransferState.Succeeded(
+                    count = list.size,
+                    folderName = joined,
+                    url = shareUrl,
+                    folderCount = result.completedFolderNames.size,
+                )
+                val suffix = if (result.completedFolderNames.size > 1) {
+                    "已同时转存 ${list.size} 项至「$joined」"
+                } else {
+                    "已转存 ${list.size} 项到「$joined」"
+                }
+                emitToast("「${item.displayTitle}」$suffix")
+            }
+            is LumenMultiTargetResult.StillPending -> {
+                states[item.id] = LumenTransferState.Pending(
+                    taskId = result.taskId,
+                    folderName = result.pendingTarget.folderName,
+                    url = shareUrl,
+                    shareKey = ref.shareKey,
+                    account = account,
+                    folderId = result.pendingTarget.folderId,
+                    savedItems = list,
+                    beforeIds = result.beforeIds,
+                    saveStartedAtMs = result.saveStartedAtMs,
+                    completedFolderNames = result.completedFolderNames,
+                    remainingTargets = result.remainingTargets,
+                )
+                emitToast("「${item.displayTitle}」已提交后台转存，稍后可点查看进度")
+            }
+            is LumenMultiTargetResult.Failed -> {
+                states[item.id] = LumenTransferState.Failed(
+                    message = result.message,
+                    url = shareUrl,
+                    completedFolderNames = result.completedFolderNames,
+                    failedTargets = result.remainingTargets,
+                )
+                emitToast("「${item.displayTitle}」：${result.message}")
             }
         }
     }
@@ -376,9 +604,33 @@ object LumenTransferManager {
                     if (pending.shareKey.isNotBlank()) {
                         api.clearSavePending(pending.shareKey, pending.account)
                     }
+                    val completedNow = pending.completedFolderNames + pending.folderName
+                    if (pending.remainingTargets.isNotEmpty() && pending.savedItems.isNotEmpty()) {
+                        val ref = parseSharedLinkForProvider(pending.url, CloudProvider.CLOUD123)
+                        val token = AppGraph.cloud123Auth.currentTokenOrNull()
+                        if (ref != null && token != null) {
+                            runTargetBatch(
+                                item = item,
+                                ref = ref,
+                                shareUrl = pending.url,
+                                list = pending.savedItems,
+                                account = pending.account,
+                                token = token,
+                                targets = pending.remainingTargets,
+                                alreadyCompleted = completedNow,
+                            )
+                            return@launchItemJob
+                        }
+                    }
                     val count = pending.savedItems.size.coerceAtLeast(1)
-                    states[item.id] = LumenTransferState.Succeeded(count, pending.folderName, pending.url)
-                    emitToast("「${item.displayTitle}」已转存到「${pending.folderName}」")
+                    val joined = formatLumenTargetNames(completedNow)
+                    states[item.id] = LumenTransferState.Succeeded(
+                        count = count,
+                        folderName = joined,
+                        url = pending.url,
+                        folderCount = completedNow.size,
+                    )
+                    emitToast("「${item.displayTitle}」已转存到「$joined」")
                 } else {
                     states[item.id] = pending
                     emitToast("「${item.displayTitle}」仍在转存中，请稍后再查")
@@ -390,7 +642,12 @@ object LumenTransferManager {
                 emitToast("「${item.displayTitle}」仍在转存中，请稍后再查")
             } catch (err: Exception) {
                 val msg = err.message?.take(100) ?: "查询转存进度失败"
-                states[item.id] = LumenTransferState.Failed(msg, pending.url)
+                states[item.id] = LumenTransferState.Failed(
+                    message = msg,
+                    url = pending.url,
+                    completedFolderNames = pending.completedFolderNames,
+                    failedTargets = listOf(LumenTransferTarget(pending.folderId, pending.folderName)) + pending.remainingTargets,
+                )
                 emitToast("「${item.displayTitle}」：$msg")
             }
         }
