@@ -737,7 +737,7 @@ internal fun LumenDetailContent(
     onOpenBrowser: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var showMediaInfo by remember(item.id) { mutableStateOf(false) }
+    var showMediaInfo by remember(item.id) { mutableStateOf(true) }
     var expandOverview by remember(item.id) { mutableStateOf(false) }
     var posterFallback by remember(item.id) { mutableStateOf(false) }
     var backdropFallback by remember(item.id) { mutableStateOf(false) }
