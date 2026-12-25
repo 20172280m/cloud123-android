@@ -420,6 +420,27 @@ internal object MiuixSymbols {
     val music2 by lazy { MiuixIcons.Symbol.Music2.toImageVector() }
     val notes by lazy { MiuixIcons.Symbol.Notes.toImageVector() }
     val ok by lazy { MiuixIcons.Symbol.Ok.toImageVector() }
+    val openExternal by lazy {
+        ImageVector.Builder("OpenExternal", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(11f, 5f)
+                horizontalLineTo(6.5f)
+                arcToRelative(2.5f, 2.5f, 0f, false, false, -2.5f, 2.5f)
+                verticalLineTo(17.5f)
+                arcToRelative(2.5f, 2.5f, 0f, false, false, 2.5f, 2.5f)
+                horizontalLineTo(16.5f)
+                arcToRelative(2.5f, 2.5f, 0f, false, false, 2.5f, -2.5f)
+                verticalLineTo(13f)
+            }
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(14.5f, 4f)
+                horizontalLineTo(20f)
+                verticalLineTo(9.5f)
+                moveTo(19.5f, 4.5f)
+                lineTo(11f, 13f)
+            }
+        }.build()
+    }
     val paste by lazy { MiuixIcons.Symbol.Paste.toImageVector() }
     // Miuix 的 SubtractSetCircleBottom 图形实际是居中的横线减号（真正的缩小/分隔线符号）。
     val minus by lazy { MiuixIcons.Symbol.SubtractSetCircleBottom.toImageVector() }

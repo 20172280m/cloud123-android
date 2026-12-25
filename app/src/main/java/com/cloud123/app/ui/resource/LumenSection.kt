@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -953,7 +954,7 @@ internal fun LumenDetailContent(
 
                 when (transferState) {
                     is LumenTransferState.Running -> Text(
-                        "${transferState.stage}，可直接返回继续浏览其他影片",
+                        "${transferState.stage}，可返回继续浏览",
                         fontSize = FontSize.caption,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
@@ -977,28 +978,30 @@ internal fun LumenDetailContent(
 
                 if (shareUrl.isNotBlank()) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            "复制链接",
-                            fontSize = FontSize.caption,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.clickable { onCopyLink(shareUrl) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        LumenSecondaryActionPill(
+                            icon = MiuixSymbols.copy,
+                            label = "复制链接",
+                            onClick = { onCopyLink(shareUrl) },
+                            modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            "手动转存页",
-                            fontSize = FontSize.caption,
-                            fontWeight = FontWeight.Medium,
-                            color = MiuixTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { onOpenShareLink(shareUrl) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        LumenSecondaryActionPill(
+                            icon = MiuixSymbols.folder,
+                            label = "手动转存",
+                            highlighted = transferState is LumenTransferState.Failed,
+                            onClick = { onOpenShareLink(shareUrl) },
+                            modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            "浏览器",
-                            fontSize = FontSize.caption,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            modifier = Modifier.clickable { onOpenBrowser(shareUrl) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        LumenSecondaryActionPill(
+                            icon = MiuixSymbols.openExternal,
+                            label = "浏览器",
+                            onClick = { onOpenBrowser(shareUrl) },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -1083,6 +1086,56 @@ internal fun LumenDetailContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LumenSecondaryActionPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+) {
+    val bgColor = if (highlighted) {
+        MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)
+    } else {
+        MiuixTheme.colorScheme.secondaryContainer
+    }
+    val textColor = if (highlighted) {
+        MiuixTheme.colorScheme.primary
+    } else {
+        MiuixTheme.colorScheme.onSurface
+    }
+    val iconColor = if (highlighted) {
+        MiuixTheme.colorScheme.primary
+    } else {
+        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+    }
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(bgColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Space.xs),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(14.dp),
+            tint = iconColor,
+        )
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
