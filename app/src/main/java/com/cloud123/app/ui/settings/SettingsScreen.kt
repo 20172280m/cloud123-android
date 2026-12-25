@@ -185,12 +185,17 @@ fun SettingsScreen(
 
     fun startDownload(mirrorOffset: Int) {
         val update = availableUpdate ?: return
-        updateDownloadJob?.cancel()
+        val previousJob = updateDownloadJob
         updateDownloading = true
         updateError = ""
         var job: kotlinx.coroutines.Job? = null
         job = scope.launch {
             try {
+                // 等待前一次下载彻底取消并关闭 .part 文件后再续传，避免并发写入损坏断点。
+                previousJob?.let {
+                    it.cancel()
+                    it.join()
+                }
                 val destination = File(context.cacheDir, "updates/${update.asset}")
                 val file = updateRepository.downloadWithStatus(
                     update = update,
@@ -199,12 +204,14 @@ fun SettingsScreen(
                     startMirrorIndex = mirrorOffset,
                     allowResume = true,
                 ) { status ->
-                    downloadProgress.value = DownloadProgress(
-                        downloaded = status.downloadedBytes,
-                        total = status.totalBytes,
-                        mirrorName = status.mirrorName,
-                        bytesPerSecond = status.bytesPerSecond,
-                    )
+                    if (updateDownloadJob === job) {
+                        downloadProgress.value = DownloadProgress(
+                            downloaded = status.downloadedBytes,
+                            total = status.totalBytes,
+                            mirrorName = status.mirrorName,
+                            bytesPerSecond = status.bytesPerSecond,
+                        )
+                    }
                 }
                 // 更新包也保存到 Download/123云盘，再从那里拉起安装；保存失败直接报错重试，不回退缓存。
                 val uri = withContext(Dispatchers.IO) {
@@ -259,15 +266,19 @@ fun SettingsScreen(
     }
 
     val cancelUpdateDownload: () -> Unit = {
-        updateDownloadJob?.cancel()
+        val running = updateDownloadJob
         updateDownloadJob = null
+        running?.cancel()
         updateDownloading = false
         downloadProgress.value = downloadProgress.value.copy(bytesPerSecond = 0L)
         toast = "已暂停下载，下次可断点续传"
     }
 
     val switchUpdateMirror: () -> Unit = {
-        val next = updateMirrorIndex + 1
+        val orderedNames = (updateSources.map { it.displayName } + UpdateRepository.MIRRORS.map { it.name }).distinct()
+        val activeName = downloadProgress.value.mirrorName
+        val currentIdx = if (activeName.isNotBlank()) orderedNames.indexOf(activeName) else -1
+        val next = if (currentIdx >= 0) currentIdx + 1 else updateMirrorIndex + 1
         updateMirrorIndex = next
         startDownload(next)
     }

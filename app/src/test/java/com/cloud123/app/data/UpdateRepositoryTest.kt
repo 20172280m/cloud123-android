@@ -2,18 +2,32 @@ package com.cloud123.app.data
 
 import com.cloud123.app.ui.settings.formatUpdateEta
 import com.cloud123.app.ui.settings.formatUpdateSpeed
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.ForwardingSource
+import okio.buffer
+import okio.source
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class UpdateRepositoryTest {
     @Test
@@ -151,6 +165,112 @@ class UpdateRepositoryTest {
             assertTrue(result.exists())
             assertTrue(result.readBytes().contentEquals(payload))
             assertFalse(part.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun switchingMirrorMidDownloadDoesNotCorruptPartOrRestartFromZero() = runBlocking {
+        // 512 KiB 载荷：大于原 256 KiB 缓冲，复现旧版换源并发写入导致拼接字节重复、校验失败后重头下载的问题。
+        val payload = ByteArray(512 * 1024) { ((it * 37 + 13) and 0xff).toByte() }
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(payload)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val update = UpdateRepository.AppUpdate(
+            versionName = "1.2.26",
+            versionCode = 104026,
+            tag = "v1.2.26",
+            asset = "switch.apk",
+            sha256 = sha256,
+            sizeBytes = payload.size.toLong(),
+            changelog = emptyList(),
+        )
+        val tmpDir = kotlin.io.path.createTempDirectory("upd_switch_test").toFile()
+        try {
+            val dest = File(tmpDir, "switch.apk")
+            val firstMirrorWrote = CountDownLatch(1)
+            val mirrorBRequests = AtomicInteger(0)
+            var mirrorBRange = ""
+
+            val client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    when (req.url.host) {
+                        "mirror-a.example" -> {
+                            val slowBody = object : ResponseBody() {
+                                override fun contentType() = "application/vnd.android.package-archive".toMediaType()
+                                override fun contentLength() = payload.size.toLong()
+                                override fun source(): BufferedSource {
+                                    val base = ByteArrayInputStream(payload).source()
+                                    return object : ForwardingSource(base) {
+                                        var sent = 0L
+                                        override fun read(sink: Buffer, byteCount: Long): Long {
+                                            if (sent >= 192 * 1024L) {
+                                                firstMirrorWrote.countDown()
+                                                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                                                while (!chain.call().isCanceled() && System.nanoTime() < deadline) {
+                                                    try {
+                                                        Thread.sleep(10L)
+                                                    } catch (_: InterruptedException) {
+                                                        throw IOException("cancelled")
+                                                    }
+                                                }
+                                                throw IOException("cancelled")
+                                            }
+                                            val chunk = minOf(byteCount, 64 * 1024L, 192 * 1024L - sent)
+                                            val n = super.read(sink, chunk)
+                                            if (n > 0) sent += n
+                                            return n
+                                        }
+                                    }.buffer()
+                                }
+                            }
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(slowBody)
+                                .build()
+                        }
+                        "mirror-b.example" -> {
+                            mirrorBRequests.incrementAndGet()
+                            val range = req.header("Range").orEmpty()
+                            mirrorBRange = range
+                            val start = Regex("""bytes=(\d+)-""").find(range)?.groupValues?.get(1)?.toInt() ?: 0
+                            val slice = payload.copyOfRange(start, payload.size)
+                            Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(206)
+                                .message("Partial Content")
+                                .header("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
+                                .body(slice.toResponseBody("application/vnd.android.package-archive".toMediaType()))
+                                .build()
+                        }
+                        else -> error("Unexpected host ${req.url.host}")
+                    }
+                }
+                .build()
+
+            val repo = UpdateRepository(downloadClient = client)
+            val sources = listOf(
+                UpdateRepository.MirrorSource(UpdateRepository.Mirror("A", "https://mirror-a.example"), 10L),
+                UpdateRepository.MirrorSource(UpdateRepository.Mirror("B", "https://mirror-b.example"), 20L),
+            )
+
+            val job1 = launch(Dispatchers.IO) {
+                repo.downloadWithStatus(update, sources, dest, startMirrorIndex = 0, allowResume = true)
+            }
+            assertTrue("mirror-a should write initial chunks", firstMirrorWrote.await(5, TimeUnit.SECONDS))
+            // 模拟手动点击「换源续传」：取消旧下载后立刻启动新镜像，不等待旧任务手动 join，由仓库层互斥锁与精确偏移兜底。
+            job1.cancel()
+            val result = repo.downloadWithStatus(update, sources, dest, startMirrorIndex = 1, allowResume = true)
+
+            assertEquals("bytes=${192 * 1024}-", mirrorBRange)
+            assertEquals("换源续传不应因拼接校验失败而重头再下一次", 1, mirrorBRequests.get())
+            assertTrue(result.exists())
+            assertTrue(result.readBytes().contentEquals(payload))
         } finally {
             tmpDir.deleteRecursively()
         }
