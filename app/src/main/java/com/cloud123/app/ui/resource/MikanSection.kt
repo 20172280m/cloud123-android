@@ -56,6 +56,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.cloud123.app.core.EmbyCredentialStore
+import com.cloud123.app.data.EmbyLibraryManager
+import com.cloud123.app.data.EmbyLookupResult
+import com.cloud123.app.data.EmbyQuery
 import com.cloud123.app.data.MikanApi
 import com.cloud123.app.data.MikanBangumi
 import com.cloud123.app.data.MikanBangumiDetail
@@ -608,6 +612,33 @@ internal fun MikanDetailScreen(
     var detail by remember(bangumi.id) { mutableStateOf<MikanBangumiDetail?>(null) }
     var selectedSubgroupId by remember(bangumi.id) { mutableStateOf("") }
     var reloadKey by remember { mutableIntStateOf(0) }
+    var embyRefreshSeq by remember(bangumi.id) { mutableIntStateOf(0) }
+    var embyResult by remember(bangumi.id) {
+        mutableStateOf<EmbyLookupResult>(
+            if (EmbyCredentialStore.isConfigured()) EmbyLookupResult.Loading else EmbyLookupResult.NotConfigured,
+        )
+    }
+    val embyCredRevision = EmbyCredentialStore.revision
+
+    LaunchedEffect(bangumi.id, loading, detail?.title, embyRefreshSeq, embyCredRevision) {
+        if (!EmbyCredentialStore.isConfigured()) {
+            embyResult = EmbyLookupResult.NotConfigured
+            return@LaunchedEffect
+        }
+        if (loading) {
+            embyResult = EmbyLookupResult.Loading
+            return@LaunchedEffect
+        }
+        embyResult = EmbyLookupResult.Loading
+        val resolvedTitle = detail?.title?.ifBlank { bangumi.title } ?: bangumi.title
+        embyResult = EmbyLibraryManager.lookupDetail(
+            query = EmbyQuery(
+                title = resolvedTitle,
+                mediaType = "tv",
+            ),
+            forceRefresh = embyRefreshSeq > 0,
+        )
+    }
 
     LaunchedEffect(baseUrl, bangumi.id, reloadKey) {
         loading = true
@@ -734,6 +765,17 @@ internal fun MikanDetailScreen(
                         }
                     }
                     Spacer(Modifier.height(Space.sm))
+                }
+
+                if (embyResult !is EmbyLookupResult.NotConfigured) {
+                    item(key = "emby_status") {
+                        EmbyLibraryStatusSection(
+                            result = embyResult,
+                            onRefresh = { embyRefreshSeq += 1 },
+                            modifier = Modifier.padding(horizontal = Space.md),
+                        )
+                        Spacer(Modifier.height(Space.sm))
+                    }
                 }
 
                 when {

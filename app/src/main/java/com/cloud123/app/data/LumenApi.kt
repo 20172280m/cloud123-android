@@ -76,6 +76,8 @@ data class LumenItem(
     val year: Int = 0,
     val mediaType: String = "",
     val cat: String = "",
+    val tmdbId: String = "",
+    val imdbId: String = "",
     val genres: List<String> = emptyList(),
     val originCountry: String = "",
     val episodes: Int = 0,
@@ -444,6 +446,10 @@ object LumenApi {
             val obj = el as? JsonObject ?: return@mapNotNull null
             val id = obj.str("id")
             if (id.isBlank()) return@mapNotNull null
+            val rawTmdb = obj.str("tmdbId")
+                .ifBlank { obj.str("tmdb_id") }
+                .ifBlank { parseTmdbIdFromLumenId(id) }
+            val rawImdb = obj.str("imdbId").ifBlank { obj.str("imdb_id") }
             LumenItem(
                 id = id,
                 titleZh = obj.str("titleZh"),
@@ -453,6 +459,8 @@ object LumenApi {
                 year = obj.int("year"),
                 mediaType = obj.str("mediaType"),
                 cat = obj.str("cat"),
+                tmdbId = rawTmdb.filter { it.isDigit() },
+                imdbId = rawImdb.trim(),
                 genres = obj.strList("genres"),
                 originCountry = obj.str("originCountry"),
                 episodes = obj.int("episodes"),
@@ -507,10 +515,14 @@ object LumenApi {
     }
 
     private val mediaExtRegex = Regex(
-        """\.(mkv|mp4|ts|m2ts|iso|avi|mov|wmv|flv|webm|rmvb|mpg|mpeg|m4v)$""",
+        """\.(mkv|mp4|ts|m2ts|iso|avi|mov|wmv|flv|webm|rmvb|mpg|mpeg|m4v|strm)$""",
         RegexOption.IGNORE_CASE,
     )
-    private val trailingBracketRegex = Regex("""(?:\s*(?:\[[^\]]*\]|【[^】]*】|\([^)]*\)))+$""")
+    private val lumenTmdbIdRegex = Regex("""^tmdb-(?:movie|tv)-(\d+)$""", RegexOption.IGNORE_CASE)
+
+    internal fun parseTmdbIdFromLumenId(id: String): String =
+        lumenTmdbIdRegex.matchEntire(id.trim())?.groupValues?.getOrNull(1).orEmpty()
+    private val trailingBracketRegex = Regex("""(?:\s*\.?\s*(?:\[[^\]]*\]|【[^】]*】|\([^)]*\)|\{[^}]*\}))+$""")
     private val episodeTokenRegex = Regex("""^(?:S\d+)?E[P]?\d+$|^Part\d+$|^CD\d+$|^Disc\d+$""", RegexOption.IGNORE_CASE)
     private val resolutionTokenRegex = Regex("""^\d{3,4}[pi]$""", RegexOption.IGNORE_CASE)
     private val completeNameRegex = Regex("""(?im)^\s*Complete name\s*:\s*(.+)$""")
@@ -744,7 +756,7 @@ object LumenApi {
         }
 
         if (candidate.length !in 2..32) return ""
-        if (candidate.any { it.isWhitespace() || it == '.' || it == ':' || it == '：' || it == '/' || it == '\\' }) {
+        if (candidate.any { it.isWhitespace() || it == '.' || it == ':' || it == '：' || it == '/' || it == '\\' || it == '{' || it == '}' }) {
             return ""
         }
         if (candidate.all { it.isDigit() }) return ""

@@ -51,6 +51,8 @@ class LumenApiTest {
             [
               {
                 "id":"tmdb-movie-1",
+                "tmdbId":"1",
+                "imdbId":"tt0077405",
                 "titleZh":"天堂之日",
                 "titleEn":"Days of Heaven",
                 "py":"ttzr",
@@ -83,6 +85,9 @@ class LumenApiTest {
         val items = LumenApi.parseCatalogJson(catalogRaw)
         assertEquals(2, items.size)
         assertEquals("天堂之日", items[0].displayTitle)
+        assertEquals("1", items[0].tmdbId)
+        assertEquals("tt0077405", items[0].imdbId)
+        assertEquals("2", items[1].tmdbId)
         assertEquals("豆瓣 7.8", items[0].ratings.primaryLabel)
         assertEquals("2160p BluRay Remux", items[0].share.quality)
 
@@ -173,6 +178,8 @@ class LumenApiTest {
         assertEquals("", LumenApi.extractReleaseGroup("Movie.2024.S01E01-E02.mkv"))
         assertEquals("", LumenApi.extractReleaseGroup("Nagi-Asu： A Lull in the Sea.2013.mkv"))
         assertEquals("", LumenApi.extractReleaseGroup("Matrix - Reloaded.mkv"))
+        assertEquals("", LumenApi.extractReleaseGroup("阿凡达 (2009) 2160p.DTSHD-MA.加长版.{tmdbid-19995}.mkv"))
+        assertEquals("", LumenApi.extractReleaseGroup("Movie.2024.2160p.WEB-DL.{imdb-tt1234567}.strm"))
 
         // 当 fileName 为空时从 MediaInfo fullText 的 Complete name 回退提取
         val mi = LumenMediaInfo(

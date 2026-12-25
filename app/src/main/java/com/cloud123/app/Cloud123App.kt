@@ -362,5 +362,6 @@ class Cloud123App : Application() {
         com.cloud123.app.core.ResourceSourcePrefs.init(this)
         com.cloud123.app.core.HgemeCredentialStore.init(this)
         com.cloud123.app.core.LumenCredentialStore.init(this)
+        com.cloud123.app.core.EmbyCredentialStore.init(this)
     }
 }

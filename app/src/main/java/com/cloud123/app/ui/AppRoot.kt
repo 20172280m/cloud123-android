@@ -541,7 +541,7 @@ private fun MainScreen(
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
                 "homeNavSettings" -> homeNavReturn
-                "themeSettings", "settingsBackup", "renamePresets", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings" -> "settings"
+                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings" -> "settings"
                 "playbackSettings" -> playbackReturn
                 "organizeSettings" -> {
                     mediaLibraryRefresh++
@@ -632,6 +632,7 @@ private fun MainScreen(
                 )
                 "settingsBackup" -> BackupScreen(onClose = { overlay = "settings" })
                 "renamePresets" -> RenamePresetsSettingsScreen(onClose = { overlay = "settings" })
+                "embySettings" -> com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { overlay = "settings" })
                 "provider123Settings" -> ProviderSettingsScreen(
                     provider = com.cloud123.app.core.CloudProvider.CLOUD123,
                     onClose = { overlay = "settings" },
@@ -722,6 +723,7 @@ private fun MainScreen(
                         organizeSettingsReturn = "settings"
                         overlay = "organizeSettings"
                     },
+                    onOpenEmby = { overlay = "embySettings" },
                     onOpenRenamePresets = { overlay = "renamePresets" },
                     onOpenProvider = { provider ->
                         overlay = when (provider) {

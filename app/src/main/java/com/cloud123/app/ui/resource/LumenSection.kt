@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,7 +60,11 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.EmbyCredentialStore
 import com.cloud123.app.core.LumenCredentialStore
+import com.cloud123.app.data.EmbyLibraryManager
+import com.cloud123.app.data.EmbyLookupResult
+import com.cloud123.app.data.EmbyQuery
 import com.cloud123.app.data.LumenApi
 import com.cloud123.app.data.LumenAuthRequiredException
 import com.cloud123.app.data.LumenCategory
@@ -155,6 +160,11 @@ internal fun LumenSection(
     }
     val activeJobs = LumenTransferManager.activeCount()
     val baseReferer = remember(LumenCredentialStore.revision) { "${LumenCredentialStore.loadBaseUrl()}/" }
+    val embyIndexVersion = EmbyLibraryManager.indexVersion
+
+    LaunchedEffect(EmbyCredentialStore.revision) {
+        EmbyLibraryManager.ensureLoaded(context)
+    }
 
     Column(Modifier.fillMaxSize()) {
         headerContent()
@@ -202,6 +212,7 @@ internal fun LumenSection(
                 baseReferer = baseReferer,
                 bottomClearance = bottomClearance,
                 transferStates = LumenTransferManager.states,
+                embyIndexVersion = embyIndexVersion,
                 onRefresh = { fetchCatalog(forceRefresh = true) },
                 onRetry = { fetchCatalog(forceRefresh = false) },
                 onOpenSettings = { showAccountDialog = true },
@@ -291,6 +302,7 @@ internal fun LumenCatalogContent(
     baseReferer: String,
     bottomClearance: Dp,
     transferStates: Map<String, LumenTransferState>,
+    embyIndexVersion: Int = 0,
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -426,10 +438,21 @@ internal fun LumenCatalogContent(
                 )
             }
             items(items, key = { it.id }) { item ->
+                val inEmby = remember(item.id, item.tmdbId, item.imdbId, embyIndexVersion) {
+                    EmbyLibraryManager.findInIndex(
+                        tmdbId = item.tmdbId,
+                        imdbId = item.imdbId,
+                        title = item.titleZh,
+                        originalTitle = item.titleEn.ifBlank { item.titleOriginal },
+                        year = item.year,
+                        mediaType = item.mediaType,
+                    ) != null
+                }
                 LumenPosterCard(
                     item = item,
                     baseReferer = baseReferer,
                     transferState = transferStates[item.id] ?: LumenTransferState.Idle,
+                    inEmby = inEmby,
                     onClick = { onOpenDetail(item) },
                 )
             }
@@ -525,6 +548,7 @@ private fun LumenPosterCard(
     item: LumenItem,
     baseReferer: String,
     transferState: LumenTransferState,
+    inEmby: Boolean = false,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -625,6 +649,9 @@ private fun LumenPosterCard(
                 }
                 LumenTransferState.Idle -> Unit
             }
+            if (inEmby) {
+                EmbyInLibraryBadge(modifier = Modifier.align(Alignment.BottomStart))
+            }
         }
         Spacer(Modifier.height(4.dp))
         Text(
@@ -666,10 +693,36 @@ internal fun LumenDetailScreen(
     var detail by remember(item.id) { mutableStateOf<LumenDetail?>(null) }
     var loadingDetail by remember(item.id) { mutableStateOf(true) }
     var showFolderPicker by remember { mutableStateOf(false) }
+    var embyRefreshSeq by remember(item.id) { mutableIntStateOf(0) }
+    var embyResult by remember(item.id) {
+        mutableStateOf<EmbyLookupResult>(
+            if (EmbyCredentialStore.isConfigured()) EmbyLookupResult.Loading else EmbyLookupResult.NotConfigured,
+        )
+    }
 
     val targetFolder = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadTargetFolder() }
     val transferState = LumenTransferManager.stateOf(item.id)
     val baseReferer = remember(LumenCredentialStore.revision) { "${LumenCredentialStore.loadBaseUrl()}/" }
+    val embyCredRevision = EmbyCredentialStore.revision
+
+    LaunchedEffect(item.id, embyRefreshSeq, embyCredRevision) {
+        if (!EmbyCredentialStore.isConfigured()) {
+            embyResult = EmbyLookupResult.NotConfigured
+            return@LaunchedEffect
+        }
+        embyResult = EmbyLookupResult.Loading
+        embyResult = EmbyLibraryManager.lookupDetail(
+            query = EmbyQuery(
+                tmdbId = item.tmdbId,
+                imdbId = item.imdbId,
+                title = item.titleZh,
+                originalTitle = item.titleEn.ifBlank { item.titleOriginal },
+                year = item.year,
+                mediaType = item.mediaType,
+            ),
+            forceRefresh = embyRefreshSeq > 0,
+        )
+    }
 
     LaunchedEffect(item.id) {
         loadingDetail = true
@@ -692,6 +745,8 @@ internal fun LumenDetailScreen(
             transferState = transferState,
             baseReferer = baseReferer,
             bottomClearance = bottomClearance,
+            embyResult = embyResult,
+            onRefreshEmby = { embyRefreshSeq += 1 },
             onClose = onClose,
             onPickFolder = {
                 if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
@@ -738,6 +793,8 @@ internal fun LumenDetailContent(
     transferState: LumenTransferState,
     baseReferer: String,
     bottomClearance: Dp,
+    embyResult: EmbyLookupResult = EmbyLookupResult.NotConfigured,
+    onRefreshEmby: () -> Unit = {},
     onClose: () -> Unit,
     onPickFolder: () -> Unit,
     onStartTransfer: () -> Unit,
@@ -1058,6 +1115,11 @@ internal fun LumenDetailContent(
                     .padding(horizontal = Space.md, vertical = Space.xs),
                 verticalArrangement = Arrangement.spacedBy(Space.xs),
             ) {
+                EmbyLibraryStatusSection(
+                    result = embyResult,
+                    onRefresh = onRefreshEmby,
+                )
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

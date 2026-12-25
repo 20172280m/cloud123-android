@@ -52,10 +52,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.EmbyCredentialStore
 import com.cloud123.app.core.ResourceSiteParser
 import com.cloud123.app.core.ResourceSource
 import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.core.SharedLinkInbox
+import com.cloud123.app.data.EmbyLibraryManager
 import com.cloud123.app.data.HgemeItem
 import com.cloud123.app.data.LumenItem
 import com.cloud123.app.data.LumenTransferManager
@@ -138,6 +140,11 @@ fun ResourceLibraryScreen(
     var detailHgeme by remember { mutableStateOf<HgemeItem?>(null) }
     var detailLumen by remember { mutableStateOf<LumenItem?>(null) }
     var openHgemeWebSignal by remember { mutableIntStateOf(0) }
+
+    val embyCredRevision = EmbyCredentialStore.revision
+    LaunchedEffect(embyCredRevision) {
+        EmbyLibraryManager.ensureLoaded(context)
+    }
     var hgemeMounted by remember { mutableStateOf(activeSection == ResourceSectionTab.HGEME) }
 
     LaunchedEffect(activeSection) {
@@ -926,9 +933,18 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
     val sources = remember(revision) { ResourceSourcePrefs.loadAll() }
     val mikanBaseUrl = remember(revision) { ResourceSourcePrefs.loadMikanBaseUrl() }
     val hgemeBaseUrl = remember(revision) { ResourceSourcePrefs.loadHgemeBaseUrl() }
+    val embyRevision = EmbyCredentialStore.revision
+    val embyConfig = remember(embyRevision) { EmbyCredentialStore.loadConfig() }
+    val embySyncMeta = remember(embyRevision) { EmbyCredentialStore.loadSyncMeta() }
     var editingSource by remember { mutableStateOf<ResourceSource?>(null) }
     var editingPortal by remember { mutableStateOf<String?>(null) }
     var addingCustom by remember { mutableStateOf(false) }
+    var showEmbySettings by remember { mutableStateOf(false) }
+
+    if (showEmbySettings) {
+        com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { showEmbySettings = false })
+        return
+    }
 
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
@@ -947,6 +963,44 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
+            PreferenceGroup("Emby 片库查重") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showEmbySettings = true }
+                        .padding(horizontal = Space.md, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Emby 媒体库",
+                            color = MiuixTheme.colorScheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val statusText = when {
+                            embyConfig == null -> "去配置 ›"
+                            embySyncMeta.totalCount > 0 -> "已索引 ${embySyncMeta.totalCount} 部 ›"
+                            else -> "已连接 ›"
+                        }
+                        Text(
+                            statusText,
+                            color = if (embyConfig != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Text(
+                        text = embyConfig?.let {
+                            "${it.serverName.ifBlank { "Emby" }} · ${it.serverUrl}"
+                        } ?: "连接后可在浏览资源库时自动提示是否已收录及已有版本规格",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             PreferenceGroup("独立板块域名（点击可切换镜像）") {
                 Column(
                     modifier = Modifier

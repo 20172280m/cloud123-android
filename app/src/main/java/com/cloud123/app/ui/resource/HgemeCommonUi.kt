@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.cloud123.app.data.EmbyLibraryManager
 import com.cloud123.app.data.HgemeItem
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.MiuixSymbols
@@ -45,6 +46,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal const val HGEME_IMAGE_UA =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
 
+internal fun hgemeDirToEmbyMediaType(dir: String): String = when (dir.trim().lowercase()) {
+    "mv" -> "movie"
+    "tv", "ac" -> "tv"
+    else -> ""
+}
+
 @Composable
 internal fun HgemePosterCard(
     item: HgemeItem,
@@ -52,6 +59,14 @@ internal fun HgemePosterCard(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
+    val embyIndexVersion = EmbyLibraryManager.indexVersion
+    val inEmby = remember(item.id, item.title, item.year, item.dir, embyIndexVersion) {
+        EmbyLibraryManager.findInIndex(
+            title = item.title,
+            year = item.year.trim().toIntOrNull() ?: 0,
+            mediaType = hgemeDirToEmbyMediaType(item.dir),
+        ) != null
+    }
     Column(
         modifier = modifier.clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -139,6 +154,9 @@ internal fun HgemePosterCard(
                         maxLines = 1,
                     )
                 }
+            }
+            if (inEmby) {
+                EmbyInLibraryBadge(modifier = Modifier.align(Alignment.BottomStart))
             }
         }
         Text(

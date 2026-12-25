@@ -26,6 +26,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Security2
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.icon.symbol.Tune
+import top.yukonga.miuix.kmp.icon.symbol.Tv
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.basic.Text
@@ -92,6 +93,7 @@ import com.cloud123.app.core.AppearanceStore
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.DisplayPrefs
 import com.cloud123.app.core.DisplayRefreshController
+import com.cloud123.app.core.EmbyCredentialStore
 import com.cloud123.app.core.HomeTab
 import com.cloud123.app.core.ThemeMode
 import com.cloud123.app.ui.theme.Control
@@ -117,6 +119,7 @@ fun SettingsScreen(
     onOpenHomeNav: () -> Unit = {},
     onOpenPlayback: () -> Unit = {},
     onOpenOrganize: () -> Unit = {},
+    onOpenEmby: () -> Unit = {},
     onOpenRenamePresets: () -> Unit = {},
     onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
@@ -315,12 +318,23 @@ fun SettingsScreen(
             else -> "未登录"
         }
     }
+    val embyRevision = EmbyCredentialStore.revision
+    val embyStatus = remember(embyRevision) {
+        val cfg = EmbyCredentialStore.loadConfig()
+        val meta = EmbyCredentialStore.loadSyncMeta()
+        when {
+            cfg == null -> "未配置"
+            meta.totalCount > 0 -> "${cfg.serverName.ifBlank { "已连接" }} · ${meta.totalCount} 部"
+            else -> cfg.serverName.ifBlank { "已连接" }
+        }
+    }
     SettingsContent(
         clearing = clearing,
         toast = toast,
         onShowToast = { toast = it },
         presetCount = presetCount,
         tokenProfileCount = tokenProfileList.size,
+        embyStatus = embyStatus,
         cloud123Status = providerStatus(CloudProvider.CLOUD123),
         guangyaStatus = providerStatus(CloudProvider.GUANGYA),
         pan115Status = providerStatus(CloudProvider.PAN115),
@@ -329,6 +343,7 @@ fun SettingsScreen(
         onOpenHomeNav = onOpenHomeNav,
         onOpenPlayback = onOpenPlayback,
         onOpenOrganize = onOpenOrganize,
+        onOpenEmby = onOpenEmby,
         onOpenRenamePresets = onOpenRenamePresets,
         onOpenProvider = onOpenProvider,
         onOpenTokenManager = onOpenTokenManager,
@@ -384,6 +399,7 @@ internal fun SettingsContent(
     onShowToast: (String) -> Unit = {},
     presetCount: Int = 0,
     tokenProfileCount: Int = 0,
+    embyStatus: String = "未配置",
     cloud123Status: String = "未登录",
     guangyaStatus: String = "未登录",
     pan115Status: String = "未登录",
@@ -392,6 +408,7 @@ internal fun SettingsContent(
     onOpenHomeNav: () -> Unit = {},
     onOpenPlayback: () -> Unit = {},
     onOpenOrganize: () -> Unit = {},
+    onOpenEmby: () -> Unit = {},
     onOpenRenamePresets: () -> Unit = {},
     onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
@@ -466,6 +483,13 @@ internal fun SettingsContent(
                     title = "整理与命名规则",
                     summary = "TMDB Key、命名模板、识别词与分类跨网盘共用",
                     onClick = onOpenOrganize,
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Tv,
+                    title = "Emby 媒体库",
+                    value = embyStatus,
+                    summary = "连接 Emby 片库，在资源库转存时自动查重与对比版本",
+                    onClick = onOpenEmby,
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Edit,

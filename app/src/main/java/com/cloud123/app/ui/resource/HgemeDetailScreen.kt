@@ -46,6 +46,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.cloud123.app.core.EmbyCredentialStore
+import com.cloud123.app.data.EmbyLibraryManager
+import com.cloud123.app.data.EmbyLookupResult
+import com.cloud123.app.data.EmbyQuery
 import com.cloud123.app.data.HgemeApi
 import com.cloud123.app.data.HgemeAuthRequiredException
 import com.cloud123.app.data.HgemeDetail
@@ -105,8 +109,39 @@ internal fun HgemeDetailScreen(
     var qualityKey by remember(item.dir, item.id) { mutableStateOf("") }
     var magnetQuery by remember(item.dir, item.id) { mutableStateOf("") }
     var resolvingKey by remember(item.dir, item.id) { mutableStateOf("") }
+    var embyRefreshSeq by remember(item.dir, item.id) { mutableIntStateOf(0) }
+    var embyResult by remember(item.dir, item.id) {
+        mutableStateOf<EmbyLookupResult>(
+            if (EmbyCredentialStore.isConfigured()) EmbyLookupResult.Loading else EmbyLookupResult.NotConfigured,
+        )
+    }
+    val embyCredRevision = EmbyCredentialStore.revision
 
     BackHandler { onClose() }
+
+    LaunchedEffect(item.dir, item.id, loading, detail?.tmdbId, embyRefreshSeq, embyCredRevision) {
+        if (!EmbyCredentialStore.isConfigured()) {
+            embyResult = EmbyLookupResult.NotConfigured
+            return@LaunchedEffect
+        }
+        if (loading) {
+            embyResult = EmbyLookupResult.Loading
+            return@LaunchedEffect
+        }
+        embyResult = EmbyLookupResult.Loading
+        val resolvedTitle = detail?.title?.ifBlank { item.title } ?: item.title
+        val resolvedYear = (detail?.year?.ifBlank { item.year } ?: item.year).trim().toIntOrNull() ?: 0
+        embyResult = EmbyLibraryManager.lookupDetail(
+            query = EmbyQuery(
+                tmdbId = detail?.tmdbId.orEmpty(),
+                title = resolvedTitle,
+                originalTitle = detail?.name.orEmpty(),
+                year = resolvedYear,
+                mediaType = hgemeDirToEmbyMediaType(item.dir),
+            ),
+            forceRefresh = embyRefreshSeq > 0,
+        )
+    }
 
     LaunchedEffect(baseUrl, item.dir, item.id, reloadKey) {
         loading = true
@@ -406,6 +441,17 @@ internal fun HgemeDetailScreen(
                             }
                         }
                         Spacer(Modifier.height(Space.sm))
+                    }
+
+                    if (embyResult !is EmbyLookupResult.NotConfigured) {
+                        item(key = "emby_status") {
+                            EmbyLibraryStatusSection(
+                                result = embyResult,
+                                onRefresh = { embyRefreshSeq += 1 },
+                                modifier = Modifier.padding(horizontal = Space.md),
+                            )
+                            Spacer(Modifier.height(Space.sm))
+                        }
                     }
 
                     if (item.magnetCount > 0 || item.panCount > 0) {
