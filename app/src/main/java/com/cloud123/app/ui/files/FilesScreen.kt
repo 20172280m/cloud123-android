@@ -195,6 +195,7 @@ fun FilesScreen(
     onOpenOffline: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onOpenPan115Chat: (String) -> Unit = {},
+    onOpenGuangyaMultiTransfer: (Int) -> Unit = {},
     onPlayMedia: (PanFile, String) -> Unit = { _, _ -> },
     pendingFolder: PanFile? = null,
     onPendingFolderConsumed: () -> Unit = {},
@@ -352,6 +353,7 @@ fun FilesScreen(
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var transferTo123Targets by remember { mutableStateOf<List<PanFile>?>(null) }
+    var multiTransferTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var ed2kTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var safeBoxTarget by remember { mutableStateOf<PanFile?>(null) }
     var safeBoxTargets by remember { mutableStateOf<List<PanFile>>(emptyList()) }
@@ -767,6 +769,13 @@ fun FilesScreen(
                         transferTo123Targets = listOf(target)
                     }
                 } else null,
+                onMultiTransfer = if (activeProvider == CloudProvider.GUANGYA) {
+                    {
+                        val target = current.file
+                        sheet = null
+                        multiTransferTargets = listOf(target)
+                    }
+                } else null,
                 onGenerateEd2k = if (activeProvider == CloudProvider.PAN115 && !current.file.isFolder) {
                     {
                         val target = current.file
@@ -825,6 +834,13 @@ fun FilesScreen(
                         val target = current.file
                         sheet = null
                         transferTo123Targets = listOf(target)
+                    }
+                } else null,
+                onMultiTransfer = if (activeProvider == CloudProvider.GUANGYA) {
+                    {
+                        val target = current.file
+                        sheet = null
+                        multiTransferTargets = listOf(target)
                     }
                 } else null,
                 onGenerateEd2k = if (activeProvider == CloudProvider.PAN115 && !current.file.isFolder) {
@@ -1194,6 +1210,13 @@ fun FilesScreen(
                         transferTo123Targets = targets
                     }
                 } else null,
+                onMultiTransfer = if (activeProvider == CloudProvider.GUANGYA) {
+                    {
+                        val targets = current.files
+                        sheet = null
+                        multiTransferTargets = targets
+                    }
+                } else null,
                 onGenerateEd2k = if (activeProvider == CloudProvider.PAN115 && current.files.any { !it.isFolder }) {
                     {
                         val targets = current.files.filter { !it.isFolder }
@@ -1404,6 +1427,18 @@ fun FilesScreen(
             GuangyaTo123Sheet(
                 files = targets,
                 onDismiss = { transferTo123Targets = null },
+                onToast = { toast(it) },
+            )
+        }
+
+        multiTransferTargets?.let { targets ->
+            GuangyaMultiTransferSheet(
+                files = targets,
+                onDismiss = { multiTransferTargets = null },
+                onOpenConfig = { tab ->
+                    multiTransferTargets = null
+                    onOpenGuangyaMultiTransfer(tab)
+                },
                 onToast = { toast(it) },
             )
         }

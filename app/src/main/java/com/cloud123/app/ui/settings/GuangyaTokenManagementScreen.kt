@@ -79,6 +79,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun GuangyaTokenManagementScreen(
     onClose: () -> Unit,
+    onOpenMultiTransfer: (() -> Unit)? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -181,6 +182,7 @@ fun GuangyaTokenManagementScreen(
             if (!loggedIn) toast = "请先登录光鸭云盘" else createSheetOpen = true
         },
         onOpenDeveloperCreds = ::openDeveloperCreds,
+        onOpenMultiTransfer = onOpenMultiTransfer,
     )
 
     if (createSheetOpen) {
@@ -350,6 +352,7 @@ internal fun GuangyaTokenManagementContent(
     onRequestDelete: (GuangyaUploadToken) -> Unit,
     onOpenCreate: () -> Unit,
     onOpenDeveloperCreds: () -> Unit,
+    onOpenMultiTransfer: (() -> Unit)? = null,
 ) {
     val isDark = MiuixTheme.colorScheme.background.luminance() < 0.5f
     val noticeBg = if (isDark) Color(0xFF332618) else Color(0xFFFFF4E8)
@@ -420,8 +423,20 @@ internal fun GuangyaTokenManagementContent(
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                                horizontalArrangement = Arrangement.End,
+                                horizontalArrangement = Arrangement.spacedBy(Space.md, Alignment.End),
                             ) {
+                                if (onOpenMultiTransfer != null) {
+                                    Text(
+                                        text = "多号秒传 >",
+                                        fontSize = FontSize.caption,
+                                        fontWeight = FontWeight.Medium,
+                                        color = accentLink,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(Radius.sm))
+                                            .clickable(onClick = onOpenMultiTransfer)
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                }
                                 Text(
                                     text = if (credsLoading) "读取凭证中…" else "成为开发者 >",
                                     fontSize = FontSize.caption,

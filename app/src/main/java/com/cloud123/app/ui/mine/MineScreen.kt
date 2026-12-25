@@ -114,6 +114,7 @@ fun MineScreen(
     onOpenAccount: () -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
     onOpenGuangyaTokenManager: () -> Unit = {},
+    onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenStorageCleanup: () -> Unit = {},
     onOpenShares: () -> Unit = {},
     onOpenSharedLink: () -> Unit = {},
@@ -165,6 +166,7 @@ fun MineScreen(
         onOpenAccount = onOpenAccount,
         onOpenTokenManager = onOpenTokenManager,
         onOpenGuangyaTokenManager = onOpenGuangyaTokenManager,
+        onOpenGuangyaMultiTransfer = onOpenGuangyaMultiTransfer,
         onOpenStorageCleanup = onOpenStorageCleanup,
         onOpenShares = onOpenShares,
         onOpenSharedLink = onOpenSharedLink,
@@ -307,6 +309,7 @@ internal fun MineContent(
     onOpenAccount: () -> Unit,
     onOpenTokenManager: () -> Unit = {},
     onOpenGuangyaTokenManager: () -> Unit = {},
+    onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenStorageCleanup: () -> Unit = {},
     onOpenShares: () -> Unit,
     onOpenSharedLink: () -> Unit,
@@ -591,6 +594,7 @@ internal fun MineContent(
                 PreferenceEntry(MiuixIcons.Symbol.Rocket, "秒传与转存", onClick = onOpenSharedLink)
                 if (isGuangya) {
                     PreferenceEntry(MiuixIcons.Symbol.Edit, "TOKEN管理", summary = "开发者同步与写入授权 TOKEN", onClick = onOpenGuangyaTokenManager)
+                    PreferenceEntry(MiuixIcons.Symbol.Rocket, "多号秒传", summary = "用开发者凭证将文件直传到已授权小号", onClick = onOpenGuangyaMultiTransfer)
                 }
                 PreferenceEntry(MiuixIcons.Symbol.Lock, "登录凭证管理", summary = "访问令牌、Cookie 导入与多账号切换", onClick = onOpenTokenManager)
                 PreferenceEntry(MiuixIcons.Symbol.Ai, "整理设置", onClick = onOpenOrganize)

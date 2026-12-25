@@ -295,6 +295,28 @@ object AppGraph {
     val guangyaUploadTokens: com.cloud123.app.data.guangya.GuangyaUploadTokenBackend by lazy {
         com.cloud123.app.data.guangya.GuangyaUploadTokenBackend(guangyaHttp)
     }
+    val guangyaDeveloper: com.cloud123.app.data.guangya.GuangyaDeveloperClient by lazy {
+        com.cloud123.app.data.guangya.GuangyaDeveloperClient()
+    }
+    private val guangyaMultiTransferStores = mutableMapOf<String, com.cloud123.app.data.guangya.GuangyaMultiTransferStore>()
+    val guangyaMultiTransferStore: com.cloud123.app.data.guangya.GuangyaMultiTransferStore
+        get() = synchronized(guangyaMultiTransferStores) {
+            guangyaMultiTransferStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) {
+                com.cloud123.app.data.guangya.GuangyaMultiTransferStore(appContext)
+            }
+        }
+    val guangyaMultiTransfer: com.cloud123.app.data.guangya.GuangyaMultiTransferController by lazy {
+        com.cloud123.app.data.guangya.GuangyaMultiTransferController(
+            storeProvider = { guangyaMultiTransferStore },
+            developerClient = guangyaDeveloper,
+            uploadTokenBackend = guangyaUploadTokens,
+            profileLoader = { guangyaUsers.profile() },
+            listRootFirstItem = { guangyaFiles.list("0", page = 1).files.firstOrNull() },
+            listFolderAll = { guangyaFiles.listAll(it) },
+            fileInfoLoader = { guangyaFiles.info(it) },
+            renameFile = { id, newName -> guangyaFiles.rename(id, newName) },
+        )
+    }
     private val uploadStores = mutableMapOf<String, UploadRepository>()
     val uploads: UploadRepository get() = synchronized(uploadStores) {
         uploadStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) {

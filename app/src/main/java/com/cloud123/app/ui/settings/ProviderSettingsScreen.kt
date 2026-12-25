@@ -93,6 +93,7 @@ fun ProviderSettingsScreen(
     onOpenAccount: () -> Unit,
     onOpenTokenManager: () -> Unit = onOpenAccount,
     onOpenGuangyaTokenManager: () -> Unit = {},
+    onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenDevices: () -> Unit,
     onOpenMount: () -> Unit,
     onOpenZy: () -> Unit,
@@ -369,6 +370,12 @@ fun ProviderSettingsScreen(
                         title = "TOKEN管理",
                         summary = "新建、复制与删除光鸭写入授权 TOKEN，查看开发者凭证",
                         onClick = onOpenGuangyaTokenManager,
+                    )
+                    PreferenceEntry(
+                        symbol = MiuixIcons.Symbol.Rocket,
+                        title = "多号秒传",
+                        summary = "配置开发者凭证与小号接收 TOKEN，将文件直接秒传给已授权小号",
+                        onClick = onOpenGuangyaMultiTransfer,
                     )
                 }
                 PreferenceEntry(

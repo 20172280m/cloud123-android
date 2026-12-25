@@ -23,6 +23,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Lock
 import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.icon.symbol.PlaybackSpeed
 import top.yukonga.miuix.kmp.icon.symbol.Power
+import top.yukonga.miuix.kmp.icon.symbol.Rocket
 import top.yukonga.miuix.kmp.icon.symbol.Security2
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.icon.symbol.Tune
@@ -124,6 +125,7 @@ fun SettingsScreen(
     onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
     onOpenGuangyaTokenManager: () -> Unit = {},
+    onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenBackup: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -349,6 +351,7 @@ fun SettingsScreen(
         onOpenProvider = onOpenProvider,
         onOpenTokenManager = onOpenTokenManager,
         onOpenGuangyaTokenManager = onOpenGuangyaTokenManager,
+        onOpenGuangyaMultiTransfer = onOpenGuangyaMultiTransfer,
         onOpenBackup = onOpenBackup,
         clearCache = clearCache,
         checkingUpdate = checkingUpdate,
@@ -415,6 +418,7 @@ internal fun SettingsContent(
     onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
     onOpenGuangyaTokenManager: () -> Unit = {},
+    onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenBackup: () -> Unit,
     clearCache: () -> Unit,
     checkingUpdate: Boolean = false,
@@ -542,6 +546,12 @@ internal fun SettingsContent(
                     title = "光鸭 TOKEN管理",
                     summary = "新建、复制与删除光鸭写入授权 TOKEN 及开发者凭证",
                     onClick = onOpenGuangyaTokenManager,
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Rocket,
+                    title = "光鸭多号秒传",
+                    summary = "用当前 VIP 开发者凭证直接把文件秒传到小号",
+                    onClick = onOpenGuangyaMultiTransfer,
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,

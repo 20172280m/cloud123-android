@@ -116,6 +116,7 @@ import com.cloud123.app.ui.settings.ProviderSettingsScreen
 import com.cloud123.app.ui.settings.RenamePresetsSettingsScreen
 import com.cloud123.app.ui.settings.SettingsScreen
 import com.cloud123.app.ui.settings.ThemeSettingsScreen
+import com.cloud123.app.ui.settings.GuangyaMultiTransferScreen
 import com.cloud123.app.ui.settings.GuangyaTokenManagementScreen
 import com.cloud123.app.ui.settings.TokenManagementScreen
 import com.cloud123.app.ui.settings.ChangePhoneScreen
@@ -322,6 +323,8 @@ private fun MainScreen(
     var tokenManagerReturn by rememberSaveable { mutableStateOf("") }
     var tokenManagerProviderId by rememberSaveable { mutableStateOf(initialTokenManagerProviderId) }
     var guangyaTokenManagerReturn by rememberSaveable { mutableStateOf("") }
+    var guangyaMultiTransferReturn by rememberSaveable { mutableStateOf("") }
+    var guangyaMultiTransferInitialTab by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(initialOverlay, initialTokenManagerProviderId, initialSharedLink, initialSharedLinkReturnOverlay) {
         if (initialOverlay.isNotEmpty()) {
             if (overlay.isEmpty()) {
@@ -541,6 +544,10 @@ private fun MainScreen(
         } else if (overlay == "guangyaTokenManager") {
             overlay = guangyaTokenManagerReturn
             guangyaTokenManagerReturn = ""
+        } else if (overlay == "guangyaMultiTransfer") {
+            overlay = guangyaMultiTransferReturn
+            guangyaMultiTransferReturn = ""
+            guangyaMultiTransferInitialTab = 0
         } else {
             if (overlay == "community") pendingCommunityQuery = ""
             overlay = when (overlay) {
@@ -682,6 +689,11 @@ private fun MainScreen(
                         guangyaTokenManagerReturn = "providerGuangyaSettings"
                         overlay = "guangyaTokenManager"
                     },
+                    onOpenGuangyaMultiTransfer = {
+                        guangyaMultiTransferReturn = "providerGuangyaSettings"
+                        guangyaMultiTransferInitialTab = 0
+                        overlay = "guangyaMultiTransfer"
+                    },
                     onOpenDevices = {},
                     onOpenMount = {},
                     onOpenZy = {},
@@ -723,6 +735,19 @@ private fun MainScreen(
                         overlay = guangyaTokenManagerReturn
                         guangyaTokenManagerReturn = ""
                     },
+                    onOpenMultiTransfer = {
+                        guangyaMultiTransferReturn = "guangyaTokenManager"
+                        guangyaMultiTransferInitialTab = 0
+                        overlay = "guangyaMultiTransfer"
+                    },
+                )
+                "guangyaMultiTransfer" -> GuangyaMultiTransferScreen(
+                    initialTab = guangyaMultiTransferInitialTab,
+                    onClose = {
+                        overlay = guangyaMultiTransferReturn
+                        guangyaMultiTransferReturn = ""
+                        guangyaMultiTransferInitialTab = 0
+                    },
                 )
                 "settings" -> SettingsScreen(
                     onOpenTheme = { overlay = "themeSettings" },
@@ -755,6 +780,11 @@ private fun MainScreen(
                     onOpenGuangyaTokenManager = {
                         guangyaTokenManagerReturn = "settings"
                         overlay = "guangyaTokenManager"
+                    },
+                    onOpenGuangyaMultiTransfer = {
+                        guangyaMultiTransferReturn = "settings"
+                        guangyaMultiTransferInitialTab = 0
+                        overlay = "guangyaMultiTransfer"
                     },
                     onOpenBackup = { overlay = "settingsBackup" },
                     onClose = { overlay = "" },
@@ -893,6 +923,11 @@ private fun MainScreen(
                     downloadRequest++
                     navigateTo(HomeTab.TRANSFER, "transfer")
                 },
+                onOpenGuangyaMultiTransfer = { initialTab ->
+                    guangyaMultiTransferReturn = "files"
+                    guangyaMultiTransferInitialTab = initialTab
+                    overlay = "guangyaMultiTransfer"
+                },
                 pendingFolder = pendingFolder,
                 onPendingFolderConsumed = { pendingFolder = null },
                 pendingFolderTarget = pendingFolderTarget,
@@ -973,6 +1008,11 @@ private fun MainScreen(
                     onOpenPan115Chat = { draft ->
                         pan115ChatDraft = draft
                         overlay = "pan115Chat"
+                    },
+                    onOpenGuangyaMultiTransfer = { initialTab ->
+                        guangyaMultiTransferReturn = ""
+                        guangyaMultiTransferInitialTab = initialTab
+                        overlay = "guangyaMultiTransfer"
                     },
                     pendingFolder = pendingFolder,
                     onPendingFolderConsumed = { pendingFolder = null },
@@ -1069,6 +1109,11 @@ private fun MainScreen(
                     onOpenGuangyaTokenManager = {
                         guangyaTokenManagerReturn = ""
                         overlay = "guangyaTokenManager"
+                    },
+                    onOpenGuangyaMultiTransfer = {
+                        guangyaMultiTransferReturn = ""
+                        guangyaMultiTransferInitialTab = 0
+                        overlay = "guangyaMultiTransfer"
                     },
                     onOpenStorageCleanup = { overlay = "storageCleanup" },
                     onOpenShares = { navigateTo(HomeTab.SHARES, "shares") },
