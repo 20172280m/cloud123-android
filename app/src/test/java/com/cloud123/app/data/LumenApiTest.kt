@@ -335,7 +335,17 @@ class LumenApiTest {
         )
         assertEquals("1h 48m", mi.durationLabel)
         assertEquals("25.26 Mbps", mi.bitrateLabel)
-        assertEquals(listOf("杜比视界", "全景声"), mi.highlightTags("2160p WEB-DL"))
+        assertEquals(listOf("杜比视界", "HDR", "全景声"), mi.highlightTags("2160p WEB-DL"))
+
+        val hybridRemux = LumenMediaInfo(
+            fileName = "The Big Heat.1988.2160p.BluRay.Remux DoVi HDR10.DTS-HD MA 2.0-CHD.mkv",
+            rows = listOf(
+                "代表文件大小" to "60.90 GiB · 时长 1 h 37 min",
+                "视频" to "HEVC · Main 10@L5.1@High · 3840×2160 · Dolby Vision",
+                "音频" to "zh DTS-HD MA 2.0ch · 48 kHz",
+            ),
+        )
+        assertEquals(listOf("杜比视界", "HDR10", "DTS-HD MA"), hybridRemux.highlightTags("2160p BluRay Remux"))
 
         val remux = LumenMediaInfo(
             fileName = "Movie.2024.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-ADE.mkv",

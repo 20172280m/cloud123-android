@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -65,6 +64,7 @@ import com.cloud123.app.data.LumenApi
 import com.cloud123.app.data.LumenAuthRequiredException
 import com.cloud123.app.data.LumenCategory
 import com.cloud123.app.data.LumenDetail
+import com.cloud123.app.data.LumenHighlightKind
 import com.cloud123.app.data.LumenItem
 import com.cloud123.app.data.LumenSort
 import com.cloud123.app.data.LumenSubtitleTrack
@@ -839,16 +839,10 @@ internal fun LumenDetailContent(
                         }
                     }
                     val isDarkSurface = MiuixTheme.colorScheme.background.luminance() < 0.5f
-                    val primaryRatingPair: Pair<String, Double>? = when {
-                        ratings.douban > 0.0 -> "豆瓣" to ratings.douban
-                        ratings.imdb > 0.0 -> "IMDb" to ratings.imdb
-                        ratings.tmdb > 0.0 -> "TMDB" to ratings.tmdb
-                        else -> null
-                    }
-                    val secondaryRatingPairs = buildList {
-                        if (ratings.douban > 0.0 && primaryRatingPair?.first != "豆瓣") add("豆瓣" to ratings.douban)
-                        if (ratings.imdb > 0.0 && primaryRatingPair?.first != "IMDb") add("IMDb" to ratings.imdb)
-                        if (ratings.tmdb > 0.0 && primaryRatingPair?.first != "TMDB") add("TMDB" to ratings.tmdb)
+                    val ratingEntries = buildList {
+                        if (ratings.douban > 0.0) add("豆瓣" to ratings.douban)
+                        if (ratings.imdb > 0.0) add("IMDb" to ratings.imdb)
+                        if (ratings.tmdb > 0.0) add("TMDB" to ratings.tmdb)
                     }
                     val durationText = remember(detail?.mediaInfo, detail?.episodeRunTimeMin) {
                         detail?.mediaInfo?.durationLabel.orEmpty().ifBlank {
@@ -862,138 +856,155 @@ internal fun LumenDetailContent(
                     val releaseGroup = remember(detail?.mediaInfo) {
                         detail?.mediaInfo?.releaseGroup.orEmpty()
                     }
-                    val highlightTags = remember(detail?.mediaInfo, share.quality) {
-                        detail?.mediaInfo?.highlightTags(share.quality).orEmpty()
+                    val highlightBadges = remember(detail?.mediaInfo, share.quality) {
+                        detail?.mediaInfo?.highlightBadges(share.quality).orEmpty()
                     }
                     val showGroupTag = releaseGroup.isNotBlank() && !share.quality.contains(releaseGroup, ignoreCase = true)
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
+                        // 片名 + 英文原名同基线混排，避免短片名右侧留出大块空白
+                        val onSurfaceColor = MiuixTheme.colorScheme.onSurface
+                        val mutedColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(fontSize = 18.5.sp, fontWeight = FontWeight.Bold, color = onSurfaceColor)) {
+                                        append(item.displayTitle)
+                                    }
+                                    val en = item.titleEn.takeIf { it.isNotBlank() && it != item.titleZh }
+                                    if (en != null) {
+                                        append("  ")
+                                        withStyle(SpanStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal, color = mutedColor)) {
+                                            append(en)
+                                        }
+                                    }
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = buildList {
+                                if (item.year > 0) add(item.year.toString())
+                                detail?.originCountryLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    ?: item.catLabel.takeIf { it.isNotBlank() }?.let { add(it) }
+                                if (item.episodes > 0) add("${item.episodes}集")
+                                else if (durationText.isNotBlank()) add(durationText)
+                                if (item.genres.isNotEmpty()) add(item.genres.take(3).joinToString("/"))
+                            }.joinToString(" · ")
+                            if (meta.isNotBlank()) {
                                 Text(
-                                    text = item.displayTitle,
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MiuixTheme.colorScheme.onSurface,
-                                    maxLines = 2,
+                                    text = meta,
+                                    fontSize = 11.5.sp,
+                                    color = mutedColor,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val en = item.titleEn.takeIf { it.isNotBlank() && it != item.titleZh }
-                                if (en != null) {
-                                    Text(
-                                        en,
-                                        fontSize = FontSize.caption,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                val meta = buildList {
-                                    if (item.year > 0) add(item.year.toString())
-                                    detail?.originCountryLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                        ?: item.catLabel.takeIf { it.isNotBlank() }?.let { add(it) }
-                                    if (item.episodes > 0) add("${item.episodes}集")
-                                    else if (durationText.isNotBlank()) add(durationText)
-                                }.joinToString(" · ")
-                                if (meta.isNotBlank()) {
-                                    Text(
-                                        meta,
-                                        fontSize = FontSize.caption,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (item.genres.isNotEmpty()) {
-                                    Text(
-                                        text = item.genres.take(4).joinToString(" · "),
-                                        fontSize = 11.5.sp,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
                             }
-                            if (primaryRatingPair != null) {
-                                val badgeBg = if (isDarkSurface) Color(0xFFFFD166).copy(alpha = 0.14f) else Color(0xFFF59E0B).copy(alpha = 0.11f)
-                                val badgeFg = if (isDarkSurface) Color(0xFFFFD166) else Color(0xFFB45309)
-                                Column(
-                                    modifier = Modifier
-                                        .widthIn(min = 66.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(badgeBg)
-                                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = "%.1f".format(primaryRatingPair.second),
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = badgeFg,
-                                        maxLines = 1,
-                                    )
-                                    Text(
-                                        text = primaryRatingPair.first,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = badgeFg.copy(alpha = 0.85f),
-                                        maxLines = 1,
-                                    )
-                                    if (secondaryRatingPairs.isNotEmpty()) {
-                                        Spacer(Modifier.height(1.dp))
-                                        secondaryRatingPairs.forEach { (platform, score) ->
+                        }
+
+                        // 横向全宽三平台评分条：左右铺满右侧栏，消除原右上角中间空洞
+                        if (ratingEntries.isNotEmpty()) {
+                            val stripBg = if (isDarkSurface) Color.White.copy(alpha = 0.06f) else Color(0xFFF59E0B).copy(alpha = 0.08f)
+                            val starGold = if (isDarkSurface) Color(0xFFFFD166) else Color(0xFFD97706)
+                            val dividerColor = MiuixTheme.colorScheme.dividerLine
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(stripBg)
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ratingEntries.forEachIndexed { idx, (platform, score) ->
+                                    if (idx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(Control.hairline)
+                                                .height(18.dp)
+                                                .background(dividerColor),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            if (idx == 0) {
+                                                Icon(
+                                                    imageVector = MiuixSymbols.starFill,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(11.dp),
+                                                    tint = starGold,
+                                                )
+                                            }
                                             Text(
-                                                text = "$platform ${"%.1f".format(score)}",
-                                                fontSize = 9.5.sp,
-                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                text = "%.1f".format(score),
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (idx == 0) starGold else onSurfaceColor,
                                                 maxLines = 1,
                                             )
                                         }
+                                        Text(
+                                            text = platform,
+                                            fontSize = 9.5.sp,
+                                            color = mutedColor,
+                                            maxLines = 1,
+                                        )
                                     }
                                 }
                             }
                         }
 
-                        if (share.quality.isNotBlank() || highlightTags.isNotEmpty() || showGroupTag) {
-                            val highlightBg = if (isDarkSurface) Color(0xFFFFD166).copy(alpha = 0.14f) else Color(0xFFF59E0B).copy(alpha = 0.11f)
-                            val highlightFg = if (isDarkSurface) Color(0xFFFFD166) else Color(0xFFB45309)
+                        // 带矢量图标的分色规格微标签（画质 / 杜比视界 / HDR / 音轨 / 制作组）
+                        if (share.quality.isNotBlank() || highlightBadges.isNotEmpty() || showGroupTag) {
+                            val dvBg = if (isDarkSurface) Color(0xFFA78BFA).copy(alpha = 0.16f) else Color(0xFF6366F1).copy(alpha = 0.10f)
+                            val dvFg = if (isDarkSurface) Color(0xFFC4B5FD) else Color(0xFF4F46E5)
+                            val hdrBg = if (isDarkSurface) Color(0xFFFFD166).copy(alpha = 0.15f) else Color(0xFFF59E0B).copy(alpha = 0.12f)
+                            val hdrFg = if (isDarkSurface) Color(0xFFFFD166) else Color(0xFFB45309)
+                            val audioBg = if (isDarkSurface) Color(0xFF2DD4BF).copy(alpha = 0.15f) else Color(0xFF0D9488).copy(alpha = 0.10f)
+                            val audioFg = if (isDarkSurface) Color(0xFF5EEAD4) else Color(0xFF0F766E)
                             FlowRow(
-                                modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 if (share.quality.isNotBlank()) {
                                     LumenHeroTag(
                                         text = share.quality,
+                                        icon = MiuixSymbols.movie,
                                         bgColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.10f),
                                         textColor = MiuixTheme.colorScheme.primary,
                                         fontWeight = FontWeight.Medium,
                                     )
                                 }
-                                highlightTags.forEach { tag ->
+                                highlightBadges.forEach { badge ->
+                                    val (icon, bg, fg) = when (badge.kind) {
+                                        LumenHighlightKind.DOLBY_VISION -> Triple(MiuixSymbols.visionSpark, dvBg, dvFg)
+                                        LumenHighlightKind.HDR -> Triple(MiuixSymbols.displayBrightness, hdrBg, hdrFg)
+                                        LumenHighlightKind.AUDIO -> Triple(MiuixSymbols.volumeUp, audioBg, audioFg)
+                                        LumenHighlightKind.FPS -> Triple(MiuixSymbols.playbackSpeed, audioBg, audioFg)
+                                    }
                                     LumenHeroTag(
-                                        text = tag,
-                                        bgColor = highlightBg,
-                                        textColor = highlightFg,
+                                        text = badge.text,
+                                        icon = icon,
+                                        bgColor = bg,
+                                        textColor = fg,
                                         fontWeight = FontWeight.Medium,
                                     )
                                 }
                                 if (showGroupTag) {
                                     LumenHeroTag(
                                         text = releaseGroup,
-                                        bgColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f),
-                                        textColor = MiuixTheme.colorScheme.onSurface,
+                                        icon = MiuixSymbols.tags,
+                                        bgColor = onSurfaceColor.copy(alpha = 0.07f),
+                                        textColor = onSurfaceColor,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
@@ -1001,31 +1012,41 @@ internal fun LumenDetailContent(
                         }
 
                         if (share.totalSize.isNotBlank() || share.fileCount > 0 || bitrateText.isNotBlank()) {
-                            val sizeColor = MiuixTheme.colorScheme.onSurface
-                            val countColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                            Text(
-                                text = buildAnnotatedString {
-                                    var appended = false
-                                    if (share.totalSize.isNotBlank()) {
-                                        withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = sizeColor)) {
-                                            append(share.totalSize.replace(" ", "\u00A0"))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = MiuixSymbols.folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(12.dp),
+                                    tint = mutedColor,
+                                )
+                                Text(
+                                    text = buildAnnotatedString {
+                                        var appended = false
+                                        if (share.totalSize.isNotBlank()) {
+                                            withStyle(SpanStyle(fontWeight = FontWeight.Medium, color = onSurfaceColor)) {
+                                                append(share.totalSize.replace(" ", "\u00A0"))
+                                            }
+                                            appended = true
                                         }
-                                        appended = true
-                                    }
-                                    if (share.fileCount > 0) {
-                                        if (appended) withStyle(SpanStyle(color = countColor)) { append(" · ") }
-                                        withStyle(SpanStyle(color = countColor)) { append("${share.fileCount} 文件") }
-                                        appended = true
-                                    }
-                                    if (bitrateText.isNotBlank()) {
-                                        if (appended) withStyle(SpanStyle(color = countColor)) { append(" · ") }
-                                        withStyle(SpanStyle(color = countColor)) { append(bitrateText.replace(" ", "\u00A0")) }
-                                    }
-                                },
-                                fontSize = FontSize.caption,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                                        if (share.fileCount > 0) {
+                                            if (appended) withStyle(SpanStyle(color = mutedColor)) { append(" · ") }
+                                            withStyle(SpanStyle(color = mutedColor)) { append("${share.fileCount} 文件") }
+                                            appended = true
+                                        }
+                                        if (bitrateText.isNotBlank()) {
+                                            if (appended) withStyle(SpanStyle(color = mutedColor)) { append(" · ") }
+                                            withStyle(SpanStyle(color = mutedColor)) { append(bitrateText.replace(" ", "\u00A0")) }
+                                        }
+                                    },
+                                    fontSize = FontSize.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -1266,16 +1287,25 @@ internal fun LumenDetailContent(
 @Composable
 private fun LumenHeroTag(
     text: String,
+    icon: ImageVector,
     bgColor: Color,
     textColor: Color,
     fontWeight: FontWeight,
 ) {
-    Box(
+    Row(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .background(bgColor)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .padding(horizontal = 6.dp, vertical = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(11.dp),
+            tint = textColor,
+        )
         Text(
             text = text,
             fontSize = 11.sp,

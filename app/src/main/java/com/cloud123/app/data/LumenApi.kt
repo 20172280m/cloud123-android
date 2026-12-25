@@ -105,6 +105,18 @@ data class LumenSubtitleTrack(
     val format: String = "",
 )
 
+enum class LumenHighlightKind {
+    DOLBY_VISION,
+    HDR,
+    AUDIO,
+    FPS,
+}
+
+data class LumenHighlightBadge(
+    val text: String,
+    val kind: LumenHighlightKind,
+)
+
 data class LumenMediaInfo(
     val fileName: String = "",
     val fullText: String = "",
@@ -125,9 +137,12 @@ data class LumenMediaInfo(
     val bitrateLabel: String
         get() = rows.firstOrNull { it.first == "总码率" }?.second?.trim().orEmpty()
 
-    /** 从视频/音频参数提取最多 2 个核心规格亮点（如 杜比视界、全景声、DTS-HD MA）。 */
+    /** 从视频/音频参数提取核心规格亮点徽章（支持杜比视界与 HDR/HDR10 同时识别）。 */
+    fun highlightBadges(quality: String = ""): List<LumenHighlightBadge> =
+        LumenApi.extractMediaHighlightBadges(this, quality)
+
     fun highlightTags(quality: String = ""): List<String> =
-        LumenApi.extractMediaHighlightTags(this, quality)
+        highlightBadges(quality).map { it.text }
 }
 
 data class LumenDetail(
@@ -642,43 +657,59 @@ object LumenApi {
         return ""
     }
 
-    /** 从视频/音频参数中提取最多 2 个直观规格亮点（动态范围 + 音轨/帧率），不与清晰度标签重复。 */
-    internal fun extractMediaHighlightTags(mi: LumenMediaInfo, quality: String = ""): List<String> {
+    private val dvTokenRegex = Regex("""(?:^|[.\s_\-])DV(?:[.\s_\-]|$)""")
+    private val hdrWordRegex = Regex("""(?i)(?:^|[.\s_\-])HDR(?:[.\s_\-]|$)""")
+    private val hlgWordRegex = Regex("""(?i)(?:^|[.\s_\-])HLG(?:[.\s_\-]|$)""")
+
+    /** 从视频/音频参数中提取规格亮点徽章（支持双层片源同时识别杜比视界 + HDR/HDR10 及音轨/高帧率）。 */
+    internal fun extractMediaHighlightBadges(mi: LumenMediaInfo, quality: String = ""): List<LumenHighlightBadge> {
         val videoText = mi.rows.firstOrNull { it.first == "视频" }?.second.orEmpty()
         val audioText = mi.rows.firstOrNull { it.first == "音频" }?.second.orEmpty()
         val combined = "$videoText ${mi.fileName}"
         val qLower = quality.lowercase()
-        val tags = mutableListOf<String>()
+        val badges = mutableListOf<LumenHighlightBadge>()
 
+        val hasDolbyVision = combined.contains("Dolby Vision", ignoreCase = true) ||
+            combined.contains("DoVi", ignoreCase = true) ||
+            dvTokenRegex.containsMatchIn(mi.fileName)
+        if (hasDolbyVision && !qLower.contains("杜比视界")) {
+            badges += LumenHighlightBadge("杜比视界", LumenHighlightKind.DOLBY_VISION)
+        }
+
+        // 与杜比视界独立识别：双层片源（如 DV.HDR / DoVi HDR10）可同时展示 HDR 兼容信息
         val hdrTag = when {
-            combined.contains("Dolby Vision", ignoreCase = true) ||
-                combined.contains("DoVi", ignoreCase = true) ||
-                Regex("""(?:^|[.\s])DV(?:[.\s]|$)""").containsMatchIn(mi.fileName) -> "杜比视界"
             combined.contains("HDR10+", ignoreCase = true) -> "HDR10+"
             combined.contains("HDR10", ignoreCase = true) -> "HDR10"
-            combined.contains("HDR", ignoreCase = true) -> "HDR"
-            combined.contains("HLG", ignoreCase = true) -> "HLG"
+            hdrWordRegex.containsMatchIn(combined) -> "HDR"
+            hlgWordRegex.containsMatchIn(combined) -> "HLG"
             else -> ""
         }
         if (hdrTag.isNotBlank() && !qLower.contains(hdrTag.lowercase())) {
-            tags += hdrTag
+            badges += LumenHighlightBadge(hdrTag, LumenHighlightKind.HDR)
         }
 
         val audioCombined = "$audioText ${mi.fileName}"
-        val audioOrFpsTag = when {
+        val audioTag = when {
             audioCombined.contains("Atmos", ignoreCase = true) -> "全景声"
             audioCombined.contains("DTS-HD MA", ignoreCase = true) ||
                 audioCombined.contains("DTS.HD.MA", ignoreCase = true) -> "DTS-HD MA"
             audioCombined.contains("DTS:X", ignoreCase = true) ||
                 audioCombined.contains("DTS-X", ignoreCase = true) -> "DTS:X"
             audioCombined.contains("TrueHD", ignoreCase = true) -> "TrueHD"
-            Regex("""(?i)60\s*fps""").containsMatchIn(combined) -> "60fps"
+            audioCombined.contains("DTS-HD", ignoreCase = true) -> "DTS-HD"
             else -> ""
         }
-        if (audioOrFpsTag.isNotBlank() && !qLower.contains(audioOrFpsTag.lowercase())) {
-            tags += audioOrFpsTag
+        if (audioTag.isNotBlank() && !qLower.contains(audioTag.lowercase())) {
+            badges += LumenHighlightBadge(audioTag, LumenHighlightKind.AUDIO)
         }
-        return tags.take(2)
+
+        if (badges.size < 3 && Regex("""(?i)(?:60|120)\s*fps""").containsMatchIn(combined)) {
+            val fps = if (Regex("""(?i)120\s*fps""").containsMatchIn(combined)) "120fps" else "60fps"
+            if (!qLower.contains(fps)) {
+                badges += LumenHighlightBadge(fps, LumenHighlightKind.FPS)
+            }
+        }
+        return badges
     }
 
     internal fun extractMediaInfoFileName(fullText: String): String {

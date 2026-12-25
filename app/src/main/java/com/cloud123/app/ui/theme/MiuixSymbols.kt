@@ -420,6 +420,38 @@ internal object MiuixSymbols {
     val music2 by lazy { MiuixIcons.Symbol.Music2.toImageVector() }
     val notes by lazy { MiuixIcons.Symbol.Notes.toImageVector() }
     val ok by lazy { MiuixIcons.Symbol.Ok.toImageVector() }
+    val starFill by lazy {
+        ImageVector.Builder("StarFill", 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 2.5f)
+                lineTo(14.95f, 8.48f)
+                lineTo(21.55f, 9.44f)
+                lineTo(16.78f, 14.09f)
+                lineTo(17.90f, 20.66f)
+                lineTo(12f, 17.56f)
+                lineTo(6.10f, 20.66f)
+                lineTo(7.22f, 14.09f)
+                lineTo(2.45f, 9.44f)
+                lineTo(9.05f, 8.48f)
+                close()
+            }
+        }.build()
+    }
+    val visionSpark by lazy {
+        ImageVector.Builder("VisionSpark", 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 2.5f)
+                lineTo(14.4f, 9.6f)
+                lineTo(21.5f, 12f)
+                lineTo(14.4f, 14.4f)
+                lineTo(12f, 21.5f)
+                lineTo(9.6f, 14.4f)
+                lineTo(2.5f, 12f)
+                lineTo(9.6f, 9.6f)
+                close()
+            }
+        }.build()
+    }
     val openExternal by lazy {
         ImageVector.Builder("OpenExternal", 24.dp, 24.dp, 24f, 24f).apply {
             path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
