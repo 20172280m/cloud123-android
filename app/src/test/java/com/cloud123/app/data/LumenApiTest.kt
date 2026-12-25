@@ -321,4 +321,31 @@ class LumenApiTest {
         assertTrue(audio[0].startsWith("English"))
         assertTrue(audio[1].startsWith("Chinese"))
     }
+
+    @Test
+    fun extractsDurationBitrateAndHighlightTagsForHeroHeader() {
+        val mi = LumenMediaInfo(
+            fileName = "Clayface.2026.2160p.WEB-DL.DV.HDR.H265.DDP.5.1.Atmos-KKYY@CHDBits.mkv",
+            rows = listOf(
+                "代表文件大小" to "19.14 GiB · 时长 1 h 48 min",
+                "总码率" to "25.26 Mbps",
+                "视频" to "HEVC · Main 10 · 3840×2160 (16:9) · 23.976 FPS · 10 bits · Dolby Vision",
+                "音频" to "English EAC3 Atmos 5.1ch @ 0.77 Mb/s · 48 kHz",
+            ),
+        )
+        assertEquals("1h 48m", mi.durationLabel)
+        assertEquals("25.26 Mbps", mi.bitrateLabel)
+        assertEquals(listOf("杜比视界", "全景声"), mi.highlightTags("2160p WEB-DL"))
+
+        val remux = LumenMediaInfo(
+            fileName = "Movie.2024.1080p.BluRay.Remux.AVC.DTS-HD.MA.5.1-ADE.mkv",
+            rows = listOf(
+                "代表文件大小" to "32.10 GiB · 时长 52 min",
+                "视频" to "AVC · 1920×1080 · 23.976 FPS",
+                "音频" to "English DTS-HD MA 5.1ch · 48 kHz · 24-bit",
+            ),
+        )
+        assertEquals("52m", remux.durationLabel)
+        assertEquals(listOf("DTS-HD MA"), remux.highlightTags("1080p BluRay Remux"))
+    }
 }

@@ -116,6 +116,18 @@ data class LumenMediaInfo(
         get() = LumenApi.extractReleaseGroup(fileName).ifBlank {
             LumenApi.extractReleaseGroup(LumenApi.extractMediaInfoFileName(fullText))
         }
+
+    /** 从代表文件大小行提取紧凑时长（如 `1h 48m`）。 */
+    val durationLabel: String
+        get() = LumenApi.extractDurationLabel(rows)
+
+    /** 从总码率行提取码率文案（如 `25.26 Mbps`）。 */
+    val bitrateLabel: String
+        get() = rows.firstOrNull { it.first == "总码率" }?.second?.trim().orEmpty()
+
+    /** 从视频/音频参数提取最多 2 个核心规格亮点（如 杜比视界、全景声、DTS-HD MA）。 */
+    fun highlightTags(quality: String = ""): List<String> =
+        LumenApi.extractMediaHighlightTags(this, quality)
 }
 
 data class LumenDetail(
@@ -609,6 +621,65 @@ object LumenApi {
             .split(Regex("""\s*[;；]\s*|\r?\n"""))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
+
+    private val durationPairRegex = Regex("""(?:时长\s*)?(\d+)\s*h\s*(\d+)\s*min""", RegexOption.IGNORE_CASE)
+    private val durationHourOnlyRegex = Regex("""(?:时长\s*)?(\d+)\s*h\b""", RegexOption.IGNORE_CASE)
+    private val durationMinOnlyRegex = Regex("""(?:时长\s*)?(\d+)\s*min\b""", RegexOption.IGNORE_CASE)
+
+    /** 提取紧凑时长文案（如 `1 h 48 min` → `1h 48m`）。 */
+    internal fun extractDurationLabel(rows: List<Pair<String, String>>): String {
+        val raw = rows.firstOrNull { it.first.contains("大小") || it.first.contains("时长") }?.second.orEmpty()
+        if (raw.isBlank()) return ""
+        durationPairRegex.find(raw)?.let { m ->
+            return "${m.groupValues[1]}h ${m.groupValues[2]}m"
+        }
+        durationHourOnlyRegex.find(raw)?.let { m ->
+            return "${m.groupValues[1]}h"
+        }
+        durationMinOnlyRegex.find(raw)?.let { m ->
+            return "${m.groupValues[1]}m"
+        }
+        return ""
+    }
+
+    /** 从视频/音频参数中提取最多 2 个直观规格亮点（动态范围 + 音轨/帧率），不与清晰度标签重复。 */
+    internal fun extractMediaHighlightTags(mi: LumenMediaInfo, quality: String = ""): List<String> {
+        val videoText = mi.rows.firstOrNull { it.first == "视频" }?.second.orEmpty()
+        val audioText = mi.rows.firstOrNull { it.first == "音频" }?.second.orEmpty()
+        val combined = "$videoText ${mi.fileName}"
+        val qLower = quality.lowercase()
+        val tags = mutableListOf<String>()
+
+        val hdrTag = when {
+            combined.contains("Dolby Vision", ignoreCase = true) ||
+                combined.contains("DoVi", ignoreCase = true) ||
+                Regex("""(?:^|[.\s])DV(?:[.\s]|$)""").containsMatchIn(mi.fileName) -> "杜比视界"
+            combined.contains("HDR10+", ignoreCase = true) -> "HDR10+"
+            combined.contains("HDR10", ignoreCase = true) -> "HDR10"
+            combined.contains("HDR", ignoreCase = true) -> "HDR"
+            combined.contains("HLG", ignoreCase = true) -> "HLG"
+            else -> ""
+        }
+        if (hdrTag.isNotBlank() && !qLower.contains(hdrTag.lowercase())) {
+            tags += hdrTag
+        }
+
+        val audioCombined = "$audioText ${mi.fileName}"
+        val audioOrFpsTag = when {
+            audioCombined.contains("Atmos", ignoreCase = true) -> "全景声"
+            audioCombined.contains("DTS-HD MA", ignoreCase = true) ||
+                audioCombined.contains("DTS.HD.MA", ignoreCase = true) -> "DTS-HD MA"
+            audioCombined.contains("DTS:X", ignoreCase = true) ||
+                audioCombined.contains("DTS-X", ignoreCase = true) -> "DTS:X"
+            audioCombined.contains("TrueHD", ignoreCase = true) -> "TrueHD"
+            Regex("""(?i)60\s*fps""").containsMatchIn(combined) -> "60fps"
+            else -> ""
+        }
+        if (audioOrFpsTag.isNotBlank() && !qLower.contains(audioOrFpsTag.lowercase())) {
+            tags += audioOrFpsTag
+        }
+        return tags.take(2)
+    }
 
     internal fun extractMediaInfoFileName(fullText: String): String {
         if (fullText.isBlank()) return ""
