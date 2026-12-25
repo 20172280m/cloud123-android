@@ -1,8 +1,12 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.core.LumenCredentialStore
+import com.cloud123.app.model.PanFile
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -176,5 +180,89 @@ class LumenApiTest {
             fullText = "General\nComplete name : /movies/The.Big.Heat.2160p.Remux-WiKi.mkv\nFormat : Matroska",
         )
         assertEquals("WiKi", mi.releaseGroup)
+    }
+
+    @Test
+    fun matchesNewlySavedItemsAndIgnoresPreExistingFiles() {
+        assertTrue(namesMatchWithDedup("The Big Heat.mkv", "The Big Heat.mkv", isFolder = false))
+        assertTrue(namesMatchWithDedup("The Big Heat.mkv", "The Big Heat(1).mkv", isFolder = false))
+        assertTrue(namesMatchWithDedup("The Big Heat.mkv", "The Big Heat (2).mkv", isFolder = false))
+        assertTrue(namesMatchWithDedup("夜鹿 2024", "夜鹿 2024(1)", isFolder = true))
+        assertFalse(namesMatchWithDedup("The Big Heat.mkv", "Other Movie.mkv", isFolder = false))
+
+        fun fakeFile(id: String, name: String, isFolder: Boolean, size: Long, etag: String, createdAt: Long) =
+            PanFile(
+                id = id, name = name, isFolder = isFolder, size = size, downloadSize = size,
+                modifiedAt = createdAt, createdAt = createdAt, isSystem = false, parentId = "0",
+                etag = etag, s3KeyFlag = "", downloadUrl = "", thumbnail = "",
+                directLink = 0, liveSize = 0, liveLink = "",
+            )
+
+        val expected = listOf(SharedLinkFile("1", "The Big Heat.mkv", false, 60_000L, "md5_abc"))
+        val oldCopy = fakeFile("100", "The Big Heat.mkv", false, 60_000L, "md5_abc", 1000L)
+        // 旧同名文件已在转存前快照中，不得误判为转存完成
+        assertNull(matchSavedItemsInFolder(expected, listOf(oldCopy), setOf("100"), 50_000L))
+
+        val newDedupCopy = fakeFile("101", "The Big Heat(1).mkv", false, 60_000L, "md5_abc", 50_100L)
+        val matched = matchSavedItemsInFolder(expected, listOf(newDedupCopy, oldCopy), setOf("100"), 50_000L)
+        assertNotNull(matched)
+        assertEquals(listOf("101"), matched?.map { it.id })
+    }
+
+    @Test
+    fun awaitLumenSaveCompletionDetectsLandingRecoveringFromPollDelayAndPending() = runBlocking {
+        // 1) 状态接口延迟返回 InProgress，但文件已在目标目录落地 -> 快速阶段直接确认完成
+        var enteredPending = false
+        var pollCount = 0
+        val fastRes = awaitLumenSaveCompletion(
+            taskId = "task-1",
+            pollOnce = {
+                pollCount += 1
+                SharedLinkApi.SavePollResult.InProgress
+            },
+            verifyInTargetFolder = { true },
+            onEnterPending = { enteredPending = true },
+            pause = {},
+            fastDelaysMs = listOf(10L, 10L, 10L),
+            backgroundDelaysMs = listOf(10L),
+        )
+        assertEquals(LumenSaveResolution.COMPLETED, fastRes)
+        assertFalse(enteredPending)
+        assertEquals(2, pollCount)
+
+        // 2) taskId 缺失（"未知"）时直接走目录核验，不再永久卡死在转存中
+        val unknownRes = awaitLumenSaveCompletion(
+            taskId = "未知",
+            pollOnce = { error("should not poll unknown taskId") },
+            verifyInTargetFolder = { true },
+            onEnterPending = { enteredPending = true },
+            pause = {},
+            fastDelaysMs = listOf(10L),
+            backgroundDelaysMs = listOf(10L),
+        )
+        assertEquals(LumenSaveResolution.COMPLETED, unknownRes)
+
+        // 3) 瞬时网络抖动 + 超出快速阶段转入 Pending 后，后台自动跟进并在完成时翻转
+        var bgEntered = false
+        var calls = 0
+        val bgRes = awaitLumenSaveCompletion(
+            taskId = "task-2",
+            pollOnce = {
+                calls += 1
+                when {
+                    calls == 1 -> SharedLinkApi.SavePollResult.TransientError(RuntimeException("429"))
+                    calls < 4 -> SharedLinkApi.SavePollResult.InProgress
+                    else -> SharedLinkApi.SavePollResult.Completed
+                }
+            },
+            verifyInTargetFolder = { false },
+            onEnterPending = { bgEntered = true },
+            pause = {},
+            fastDelaysMs = listOf(10L, 10L),
+            backgroundDelaysMs = listOf(10L, 10L, 10L),
+        )
+        assertTrue(bgEntered)
+        assertEquals(LumenSaveResolution.COMPLETED, bgRes)
+        assertEquals(4, calls)
     }
 }

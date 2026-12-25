@@ -961,7 +961,7 @@ internal fun LumenDetailContent(
                                 LumenTransferState.Idle -> "一键转存到 123 云盘"
                                 is LumenTransferState.Running -> "后台转存中…"
                                 is LumenTransferState.Succeeded -> "已后台转存（点此再存）"
-                                is LumenTransferState.Pending -> "查询后台转存进度"
+                                is LumenTransferState.Pending -> "立即刷新转存状态"
                                 is LumenTransferState.Failed -> "重试后台转存"
                             },
                             fontSize = FontSize.sub,
@@ -985,7 +985,7 @@ internal fun LumenDetailContent(
                         color = MiuixTheme.colorScheme.primary,
                     )
                     is LumenTransferState.Pending -> Text(
-                        "已提交后台转存至「${transferState.folderName}」，稍后可点上方查询进度",
+                        "正在后台持续确认转存结果，完成后将自动更新",
                         fontSize = FontSize.caption,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )

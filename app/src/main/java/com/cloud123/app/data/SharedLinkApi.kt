@@ -394,32 +394,71 @@ class SharedLinkApi(private val client: OpenApiClient) : CloudSharedLinkBackend 
             // 写请求的网络异常无法证明服务端未受理；调用方必须禁止盲目重发。
             throw SaveResultPending("未知", error)
         }
-        if (data.longAny("mode") == 4L) {
+        if (data.longAny("mode", "Mode") == 4L || data.longAny("status", "Status") == 4L) {
             releaseDefiniteSaveFailure(ref.shareKey, account)
             return ""
         }
-        val taskId = data.stringAny("taskID", "taskId").orEmpty()
-        if (taskId.isEmpty()) throw SaveResultPending("未知", ApiException("转存请求已返回但缺少 taskID"))
+        val taskId = data.stringAny("taskID", "taskId", "TaskID", "TaskId", "task_id").trim()
+        if (taskId.isEmpty() || taskId == "0") {
+            throw SaveResultPending("未知", ApiException("转存请求已返回但缺少 taskID"))
+        }
         return taskId
     }
 
-    /** 只在明确完成时返回；已受理但网络失败/超时不能伪报转存成功。 */
+    sealed interface SavePollResult {
+        data object Completed : SavePollResult
+        data object InProgress : SavePollResult
+        data class Failed(val reason: String) : SavePollResult
+        data class TransientError(val cause: Throwable) : SavePollResult
+    }
+
+    /** 单次查询 123 分享转存异步任务状态；网络/限流抖动返回 TransientError，由调用方决定重试或目录核验。 */
+    suspend fun pollSaveOnce(taskId: String): SavePollResult {
+        if (taskId.isBlank()) return SavePollResult.Completed
+        val task = try {
+            client.get("/restful/goapi/v1/file/copy/save/get", mapOf("taskID" to taskId))
+                ?: return SavePollResult.TransientError(ApiException("转存进度未返回数据"))
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: com.cloud123.app.core.AuthExpiredException) {
+            throw SaveResultPending(taskId, error)
+        } catch (error: Exception) {
+            return SavePollResult.TransientError(error)
+        }
+        return when (task.longAny("status", "Status")) {
+            4L -> SavePollResult.Completed
+            6L -> SavePollResult.Failed(task.stringAny("reason", "Reason").ifEmpty { "转存失败" })
+            else -> SavePollResult.InProgress
+        }
+    }
+
+    /** 只在明确完成时返回；已受理但持续网络失败/超时不能伪报转存成功。 */
     override suspend fun awaitSave(taskId: String) {
         if (taskId.isEmpty()) return
-        repeat(30) {
-            delay(500)
-            val task = try {
-                client.get("/restful/goapi/v1/file/copy/save/get", mapOf("taskID" to taskId))
-                    ?: throw ApiException("转存进度未返回数据")
-            } catch (error: kotlinx.coroutines.CancellationException) { throw error }
-            catch (error: com.cloud123.app.core.AuthExpiredException) { throw SaveResultPending(taskId, error) }
-            catch (error: Exception) { throw SaveResultPending(taskId, error) }
-            when (task.longAny("status")) {
-                4L -> return
-                6L -> throw ApiException(task.stringAny("reason").ifEmpty { "转存失败" })
+        var consecutiveErrors = 0
+        var lastError: Throwable? = null
+        repeat(36) { attempt ->
+            delay(
+                when {
+                    attempt == 0 -> 250L
+                    attempt < 4 -> 350L
+                    else -> 500L
+                },
+            )
+            when (val res = pollSaveOnce(taskId)) {
+                SavePollResult.Completed -> return
+                is SavePollResult.Failed -> throw ApiException(res.reason)
+                SavePollResult.InProgress -> {
+                    consecutiveErrors = 0
+                }
+                is SavePollResult.TransientError -> {
+                    consecutiveErrors += 1
+                    lastError = res.cause
+                    if (consecutiveErrors >= 3) throw SaveResultPending(taskId, lastError)
+                }
             }
         }
-        throw SaveResultPending(taskId)
+        throw SaveResultPending(taskId, lastError)
     }
 }
 
