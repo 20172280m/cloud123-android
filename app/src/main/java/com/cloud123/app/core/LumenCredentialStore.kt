@@ -41,8 +41,12 @@ object LumenCredentialStore {
     private const val KEY_TARGET_FOLDER_ID = "target_folder_id"
     private const val KEY_TARGET_FOLDER_NAME = "target_folder_name"
     private const val KEY_TRANSFER_MODE = "transfer_mode"
+    private const val KEY_TARGET_FOLDER_COUNT = "target_folder_count"
     private const val KEY_SECONDARY_FOLDER_ID = "secondary_target_folder_id"
     private const val KEY_SECONDARY_FOLDER_NAME = "secondary_target_folder_name"
+
+    const val MIN_TARGET_FOLDER_COUNT = 1
+    const val MAX_TARGET_FOLDER_COUNT = 5
 
     private lateinit var prefs: SharedPreferences
 
@@ -85,40 +89,92 @@ object LumenCredentialStore {
     }
 
     fun loadTransferMode(): LumenTransferMode =
-        LumenTransferMode.fromId(prefsOrNull()?.getString(KEY_TRANSFER_MODE, LumenTransferMode.SINGLE.id))
+        if (loadTargetFolderCount() >= 2) LumenTransferMode.DUAL else LumenTransferMode.SINGLE
 
     fun saveTransferMode(mode: LumenTransferMode) {
-        prefsOrNull()?.edit()?.putString(KEY_TRANSFER_MODE, mode.id)?.apply()
+        val nextCount = when (mode) {
+            LumenTransferMode.SINGLE -> 1
+            LumenTransferMode.DUAL -> loadTargetFolderCount().coerceAtLeast(2)
+        }
+        saveTargetFolderCount(nextCount)
+    }
+
+    /** 默认同时转存的 123 云盘文件夹数量（1~5，默认 1）。 */
+    fun loadTargetFolderCount(): Int {
+        val p = prefsOrNull() ?: return MIN_TARGET_FOLDER_COUNT
+        if (p.contains(KEY_TARGET_FOLDER_COUNT)) {
+            return p.getInt(KEY_TARGET_FOLDER_COUNT, MIN_TARGET_FOLDER_COUNT)
+                .coerceIn(MIN_TARGET_FOLDER_COUNT, MAX_TARGET_FOLDER_COUNT)
+        }
+        val legacyMode = LumenTransferMode.fromId(p.getString(KEY_TRANSFER_MODE, LumenTransferMode.SINGLE.id))
+        return if (legacyMode == LumenTransferMode.DUAL) 2 else 1
+    }
+
+    fun saveTargetFolderCount(count: Int) {
+        val safe = count.coerceIn(MIN_TARGET_FOLDER_COUNT, MAX_TARGET_FOLDER_COUNT)
+        val mode = if (safe >= 2) LumenTransferMode.DUAL else LumenTransferMode.SINGLE
+        prefsOrNull()?.edit()
+            ?.putInt(KEY_TARGET_FOLDER_COUNT, safe)
+            ?.putString(KEY_TRANSFER_MODE, mode.id)
+            ?.apply()
         revision += 1
     }
 
-    fun loadSecondaryTargetFolder(): Pair<String, String>? {
+    private fun slotKeys(slotIndex: Int): Pair<String, String> = when (slotIndex) {
+        0 -> KEY_TARGET_FOLDER_ID to KEY_TARGET_FOLDER_NAME
+        1 -> KEY_SECONDARY_FOLDER_ID to KEY_SECONDARY_FOLDER_NAME
+        else -> "target_folder_id_$slotIndex" to "target_folder_name_$slotIndex"
+    }
+
+    fun loadTargetFolderAt(slotIndex: Int): Pair<String, String>? {
+        if (slotIndex == 0) return loadTargetFolder()
+        if (slotIndex !in 1 until MAX_TARGET_FOLDER_COUNT) return null
         val p = prefsOrNull() ?: return null
-        val id = p.getString(KEY_SECONDARY_FOLDER_ID, "").orEmpty().trim()
+        val (idKey, nameKey) = slotKeys(slotIndex)
+        val id = p.getString(idKey, "").orEmpty().trim()
         if (id.isEmpty()) return null
-        val name = p.getString(KEY_SECONDARY_FOLDER_NAME, "").orEmpty().ifBlank {
+        val name = p.getString(nameKey, "").orEmpty().ifBlank {
             if (id == "0") "全部文件" else "目录 $id"
         }
         return id to name
     }
 
-    fun saveSecondaryTargetFolder(id: String, name: String) {
+    fun loadTargetFolderSlots(count: Int = loadTargetFolderCount()): List<Pair<String, String>?> {
+        val safe = count.coerceIn(MIN_TARGET_FOLDER_COUNT, MAX_TARGET_FOLDER_COUNT)
+        return List(safe) { idx -> loadTargetFolderAt(idx) }
+    }
+
+    fun saveTargetFolderAt(slotIndex: Int, id: String, name: String) {
+        if (slotIndex !in 0 until MAX_TARGET_FOLDER_COUNT) return
+        if (slotIndex == 0) {
+            saveTargetFolder(id, name)
+            return
+        }
         val cleanId = id.trim().toLongOrNull()?.takeIf { it >= 0 }?.toString() ?: "0"
         val cleanName = name.trim().ifBlank { if (cleanId == "0") "全部文件" else "目录 $cleanId" }
+        val (idKey, nameKey) = slotKeys(slotIndex)
         prefsOrNull()?.edit()
-            ?.putString(KEY_SECONDARY_FOLDER_ID, cleanId)
-            ?.putString(KEY_SECONDARY_FOLDER_NAME, cleanName)
+            ?.putString(idKey, cleanId)
+            ?.putString(nameKey, cleanName)
             ?.apply()
         revision += 1
     }
 
-    fun clearSecondaryTargetFolder() {
+    fun clearTargetFolderAt(slotIndex: Int) {
+        if (slotIndex !in 1 until MAX_TARGET_FOLDER_COUNT) return
+        val (idKey, nameKey) = slotKeys(slotIndex)
         prefsOrNull()?.edit()
-            ?.remove(KEY_SECONDARY_FOLDER_ID)
-            ?.remove(KEY_SECONDARY_FOLDER_NAME)
+            ?.remove(idKey)
+            ?.remove(nameKey)
             ?.apply()
         revision += 1
     }
+
+    fun loadSecondaryTargetFolder(): Pair<String, String>? = loadTargetFolderAt(1)
+
+    fun saveSecondaryTargetFolder(id: String, name: String) = saveTargetFolderAt(1, id, name)
+
+    fun clearSecondaryTargetFolder() = clearTargetFolderAt(1)
 
     fun hasCredentials(): Boolean =
         !loadPasscode().isNullOrBlank() || !loadCookie().isNullOrBlank()

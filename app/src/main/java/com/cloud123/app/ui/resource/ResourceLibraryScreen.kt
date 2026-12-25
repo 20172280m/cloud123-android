@@ -51,8 +51,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cloud123.app.AppGraph
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.EmbyCredentialStore
+import com.cloud123.app.core.LumenCredentialStore
 import com.cloud123.app.core.ResourceSiteParser
 import com.cloud123.app.core.ResourceSource
 import com.cloud123.app.core.ResourceSourcePrefs
@@ -70,6 +72,7 @@ import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.components.PreferenceGroup
+import com.cloud123.app.ui.files.CloudFolderPickerSheet
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.MiuixSymbols
@@ -82,6 +85,7 @@ import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -936,10 +940,24 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
     val embyRevision = EmbyCredentialStore.revision
     val embyConfig = remember(embyRevision) { EmbyCredentialStore.loadConfig() }
     val embySyncMeta = remember(embyRevision) { EmbyCredentialStore.loadSyncMeta() }
+    val lumenRevision = LumenCredentialStore.revision
+    val lumenFolderCount = remember(lumenRevision) { LumenCredentialStore.loadTargetFolderCount() }
+    val lumenFolderSlots = remember(lumenRevision, lumenFolderCount) {
+        LumenCredentialStore.loadTargetFolderSlots(lumenFolderCount)
+    }
     var editingSource by remember { mutableStateOf<ResourceSource?>(null) }
     var editingPortal by remember { mutableStateOf<String?>(null) }
     var addingCustom by remember { mutableStateOf(false) }
     var showEmbySettings by remember { mutableStateOf(false) }
+    var lumenPickerSlotIndex by remember { mutableIntStateOf(-1) }
+    var sourceToast by remember { mutableStateOf("") }
+
+    LaunchedEffect(sourceToast) {
+        if (sourceToast.isNotEmpty()) {
+            kotlinx.coroutines.delay(1800)
+            sourceToast = ""
+        }
+    }
 
     if (showEmbySettings) {
         com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { showEmbySettings = false })
@@ -1000,6 +1018,23 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            PreferenceGroup("光影阁默认转存") {
+                LumenDefaultTransferSettingsBlock(
+                    folderCount = lumenFolderCount,
+                    folderSlotNames = lumenFolderSlots.map { it?.second.orEmpty() },
+                    onFolderCountChange = { count ->
+                        LumenCredentialStore.saveTargetFolderCount(count)
+                        sourceToast = "光影阁默认同时转存目录已设为 $count 个"
+                    },
+                    onPickFolderAt = { slotIdx ->
+                        if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
+                            sourceToast = "请先登录 123 云盘后再选择保存目录"
+                        } else {
+                            lumenPickerSlotIndex = slotIdx
+                        }
+                    },
+                )
             }
             PreferenceGroup("独立板块域名（点击可切换镜像）") {
                 Column(
@@ -1116,6 +1151,29 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
             Spacer(Modifier.height(Space.md))
             }
         }
+
+        if (sourceToast.isNotEmpty()) {
+            PageMessage(
+                message = sourceToast,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 28.dp),
+            )
+        }
+    }
+
+    if (lumenPickerSlotIndex >= 0) {
+        val slotIdx = lumenPickerSlotIndex
+        CloudFolderPickerSheet(
+            title = if (slotIdx == 0) "选择光影阁默认保存目录" else "选择光影阁保存目录 ${slotIdx + 1}",
+            confirmText = if (slotIdx == 0) "设为默认目录" else "设为目录 ${slotIdx + 1}",
+            backend = AppGraph.cloud123Files,
+            onDismiss = { lumenPickerSlotIndex = -1 },
+            onPick = { id, name ->
+                sourceToast = saveLumenFolderSlotChecked(slotIdx, id, name)
+            },
+        )
     }
 
     val portal = editingPortal

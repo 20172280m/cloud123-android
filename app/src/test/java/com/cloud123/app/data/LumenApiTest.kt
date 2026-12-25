@@ -398,7 +398,31 @@ class LumenApiTest {
             resolveLumenTransferTargets(LumenTransferMode.DUAL, "100" to "电影库", "100" to "电影库")
         }.exceptionOrNull()
         assertNotNull(sameErr)
-        assertTrue(sameErr!!.message!!.contains("不能选择相同"))
+        assertTrue(sameErr!!.message!!.contains("不能与目录"))
+
+        // 3 个以上多目录槽位解析与跨槽位查重
+        val triple = resolveLumenTransferTargets(
+            listOf("100" to "电影库", "200" to "备用归档", "300" to "家人共享"),
+        )
+        assertEquals(
+            listOf(
+                LumenTransferTarget(100L, "电影库"),
+                LumenTransferTarget(200L, "备用归档"),
+                LumenTransferTarget(300L, "家人共享"),
+            ),
+            triple,
+        )
+        val tripleMissing = runCatching {
+            resolveLumenTransferTargets(listOf("100" to "电影库", "200" to "备用归档", null))
+        }.exceptionOrNull()
+        assertNotNull(tripleMissing)
+        assertTrue(tripleMissing!!.message!!.contains("保存目录 3"))
+
+        val tripleDup = runCatching {
+            resolveLumenTransferTargets(listOf("100" to "电影库", "200" to "备用归档", "200" to "备用归档"))
+        }.exceptionOrNull()
+        assertNotNull(tripleDup)
+        assertTrue(tripleDup!!.message!!.contains("目录 3 不能与目录 2 相同"))
     }
 
     @Test

@@ -63,30 +63,42 @@ internal fun resolveLumenTargetLabel(id: String, name: String): String =
 internal fun formatLumenTargetNames(names: List<String>): String =
     names.filter { it.isNotBlank() }.distinct().joinToString("」「")
 
-/** 根据当前单/双目录模式解析要转存的 123 目标目录列表并做防重复校验。 */
+/** 根据已配置的 1~5 个槽位解析要转存的 123 目标目录列表并做空值与重复校验。 */
+internal fun resolveLumenTransferTargets(
+    slots: List<Pair<String, String>?>,
+): List<LumenTransferTarget> {
+    if (slots.isEmpty()) {
+        throw IllegalStateException("请先选择保存目录")
+    }
+    val seenIds = linkedMapOf<Long, Int>()
+    val result = ArrayList<LumenTransferTarget>(slots.size)
+    slots.forEachIndexed { idx, slot ->
+        if (slot == null || slot.first.isBlank()) {
+            val label = if (slots.size == 2 && idx == 1) "第二个保存目录" else "保存目录 ${idx + 1}"
+            throw IllegalStateException("多目录模式请先选择$label")
+        }
+        val fid = slot.first.toLongOrNull()?.takeIf { it >= 0 } ?: 0L
+        val prevIdx = seenIds[fid]
+        if (prevIdx != null) {
+            throw IllegalStateException("目录 ${idx + 1} 不能与目录 ${prevIdx + 1} 相同，请更换不同目录")
+        }
+        seenIds[fid] = idx
+        result += LumenTransferTarget(
+            folderId = fid,
+            folderName = resolveLumenTargetLabel(fid.toString(), slot.second),
+        )
+    }
+    return result
+}
+
+/** 兼容旧双目录调用签名。 */
 internal fun resolveLumenTransferTargets(
     mode: LumenTransferMode,
     primary: Pair<String, String>,
     secondary: Pair<String, String>?,
-): List<LumenTransferTarget> {
-    val primaryId = primary.first.toLongOrNull()?.takeIf { it >= 0 } ?: 0L
-    val primaryTarget = LumenTransferTarget(
-        folderId = primaryId,
-        folderName = resolveLumenTargetLabel(primaryId.toString(), primary.second),
-    )
-    if (mode == LumenTransferMode.SINGLE) return listOf(primaryTarget)
-    if (secondary == null || secondary.first.isBlank()) {
-        throw IllegalStateException("双目录模式请先选择第二个保存目录")
-    }
-    val secondaryId = secondary.first.toLongOrNull()?.takeIf { it >= 0 } ?: 0L
-    if (secondaryId == primaryId) {
-        throw IllegalStateException("双目录模式不能选择相同的保存目录，请更换目录 2")
-    }
-    val secondaryTarget = LumenTransferTarget(
-        folderId = secondaryId,
-        folderName = resolveLumenTargetLabel(secondaryId.toString(), secondary.second),
-    )
-    return listOf(primaryTarget, secondaryTarget)
+): List<LumenTransferTarget> = when (mode) {
+    LumenTransferMode.SINGLE -> resolveLumenTransferTargets(listOf(primary))
+    LumenTransferMode.DUAL -> resolveLumenTransferTargets(listOf(primary, secondary))
 }
 
 private val DEDUP_SUFFIX_REGEX = Regex("""^\s*(?:\(\d+\)|_\d+|-\d+)$""")
@@ -403,7 +415,10 @@ object LumenTransferManager {
         }
     }
 
-    fun startTransfer(item: LumenItem) {
+    fun startTransfer(
+        item: LumenItem,
+        targetCountOverride: Int? = null,
+    ) {
         val current = stateOf(item.id)
         if (current is LumenTransferState.Running) return
         if (current is LumenTransferState.Pending) {
@@ -411,12 +426,10 @@ object LumenTransferManager {
             return
         }
 
+        val effectiveCount = (targetCountOverride ?: LumenCredentialStore.loadTargetFolderCount())
+            .coerceIn(LumenCredentialStore.MIN_TARGET_FOLDER_COUNT, LumenCredentialStore.MAX_TARGET_FOLDER_COUNT)
         val configuredTargets = try {
-            resolveLumenTransferTargets(
-                mode = LumenCredentialStore.loadTransferMode(),
-                primary = LumenCredentialStore.loadTargetFolder(),
-                secondary = LumenCredentialStore.loadSecondaryTargetFolder(),
-            )
+            resolveLumenTransferTargets(LumenCredentialStore.loadTargetFolderSlots(effectiveCount))
         } catch (err: Exception) {
             val msg = err.message ?: "请先选择保存目录"
             emitToast(msg)
