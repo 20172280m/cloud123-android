@@ -63,6 +63,7 @@ import com.cloud123.app.data.LumenCategory
 import com.cloud123.app.data.LumenDetail
 import com.cloud123.app.data.LumenItem
 import com.cloud123.app.data.LumenSort
+import com.cloud123.app.data.LumenSubtitleTrack
 import com.cloud123.app.data.LumenTransferManager
 import com.cloud123.app.data.LumenTransferState
 import com.cloud123.app.ui.components.FullScreenLayer
@@ -1088,15 +1089,45 @@ internal fun LumenDetailContent(
                         )
                     }
                     if (showMediaInfo) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        var expandAllSubtitles by remember(item.id) { mutableStateOf(false) }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (mi.fileName.isNotBlank()) {
                                 Text(mi.fileName, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
                             }
                             if (mi.rows.isNotEmpty()) {
                                 mi.rows.forEach { (k, v) ->
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                                        Text(k, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.width(88.dp))
-                                        Text(v, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                                    when {
+                                        k == "字幕" -> {
+                                            val tracks = remember(v) { LumenApi.parseSubtitleTracks(v) }
+                                            LumenSubtitleParamRow(
+                                                label = k,
+                                                tracks = tracks,
+                                                fallbackText = v,
+                                                expanded = expandAllSubtitles,
+                                                onToggleExpand = { expandAllSubtitles = !expandAllSubtitles },
+                                            )
+                                        }
+                                        k == "音频" -> {
+                                            val tracks = remember(v) { LumenApi.parseAudioTracks(v) }
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                                Text(k, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.width(88.dp))
+                                                if (tracks.size > 1) {
+                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        tracks.forEach { track ->
+                                                            Text(track, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface)
+                                                        }
+                                                    }
+                                                } else {
+                                                    Text(v, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                                Text(k, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.width(88.dp))
+                                                Text(v, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                                            }
+                                        }
                                     }
                                 }
                             } else if (mi.fullText.isNotBlank()) {
@@ -1104,6 +1135,87 @@ internal fun LumenDetailContent(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LumenSubtitleParamRow(
+    label: String,
+    tracks: List<LumenSubtitleTrack>,
+    fallbackText: String,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+        Text(
+            text = label,
+            fontSize = FontSize.caption,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.width(88.dp),
+        )
+        if (tracks.isEmpty()) {
+            Text(
+                text = fallbackText,
+                fontSize = FontSize.caption,
+                color = MiuixTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            val collapsible = tracks.size > 8
+            val shown = if (collapsible && !expanded) tracks.take(6) else tracks
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                shown.forEach { track ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = track.label,
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (track.flag.isNotBlank() || track.format.isNotBlank()) {
+                            val metaColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            val flagColor = MiuixTheme.colorScheme.primary
+                            Text(
+                                text = buildAnnotatedString {
+                                    if (track.flag.isNotBlank()) {
+                                        withStyle(SpanStyle(color = flagColor, fontWeight = FontWeight.Medium)) {
+                                            append(track.flag)
+                                        }
+                                    }
+                                    if (track.flag.isNotBlank() && track.format.isNotBlank()) {
+                                        withStyle(SpanStyle(color = metaColor)) { append(" · ") }
+                                    }
+                                    if (track.format.isNotBlank()) {
+                                        withStyle(SpanStyle(color = metaColor)) { append(track.format) }
+                                    }
+                                },
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (collapsible) {
+                    Text(
+                        text = if (expanded) "收起其余字幕" else "展开全部 ${tracks.size} 条字幕",
+                        fontSize = 11.5.sp,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable(onClick = onToggleExpand)
+                            .padding(top = 2.dp),
+                    )
                 }
             }
         }

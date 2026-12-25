@@ -265,4 +265,60 @@ class LumenApiTest {
         assertEquals(LumenSaveResolution.COMPLETED, bgRes)
         assertEquals(4, calls)
     }
+
+    @Test
+    fun parsesSubtitleAndAudioTracksCleanlyForReadableLayout() {
+        val clayfaceSubs =
+            "Chinese (Simplified) 「SDR简体特效」（默认） PGS / " +
+                "Chinese (Simplified) 「SDR简英特效」（默认强制） PGS / " +
+                "Chinese (Traditional) 「HDR繁英特效」（默认） PGS"
+        val parsed = LumenApi.parseSubtitleTracks(clayfaceSubs)
+        assertEquals(3, parsed.size)
+        assertEquals(LumenSubtitleTrack("SDR简体特效", "默认", "PGS"), parsed[0])
+        assertEquals(LumenSubtitleTrack("SDR简英特效", "默认强制", "PGS"), parsed[1])
+        assertEquals(LumenSubtitleTrack("HDR繁英特效", "默认", "PGS"), parsed[2])
+
+        // 保留 `ASS / SRT` 组合格式不被拆成孤立行
+        val dualFmt = LumenApi.parseSubtitleTracks("Chinese (Simplified) ASS / SRT / Chinese (Traditional) ASS / SRT")
+        assertEquals(
+            listOf(
+                LumenSubtitleTrack("简中", "", "ASS/SRT"),
+                LumenSubtitleTrack("繁中", "", "ASS/SRT"),
+            ),
+            dualFmt,
+        )
+
+        // 地区变体与冗余语言名去重
+        val regional = LumenApi.parseSubtitleTracks(
+            "Chinese (Simplified)「Simplified Chinese(Singapore)」（默认） SRT / " +
+                "Chinese (Traditional)「Traditional Chinese(Hong Kong)」 SRT / " +
+                "Chinese (Simplified)「Chinese Simplified」（默认） SRT",
+        )
+        assertEquals(
+            listOf(
+                LumenSubtitleTrack("简中 · 新加坡", "默认", "SRT"),
+                LumenSubtitleTrack("繁中 · 香港", "", "SRT"),
+                LumenSubtitleTrack("简中", "默认", "SRT"),
+            ),
+            regional,
+        )
+
+        // 简短代号保留语言前缀
+        val shortCode = LumenApi.parseSubtitleTracks("zh 「CHS」 PGS / zh 「CHT」 PGS")
+        assertEquals(
+            listOf(
+                LumenSubtitleTrack("中文 · CHS", "", "PGS"),
+                LumenSubtitleTrack("中文 · CHT", "", "PGS"),
+            ),
+            shortCode,
+        )
+
+        // 多轨音频按中英文分号拆分
+        val audio = LumenApi.parseAudioTracks(
+            "English EAC3 5.1ch「English」 @ 0.26 Mb/s · 48 kHz；Chinese EAC3 2.0ch「Cantonese」 @ 0.13 Mb/s · 48 kHz",
+        )
+        assertEquals(2, audio.size)
+        assertTrue(audio[0].startsWith("English"))
+        assertTrue(audio[1].startsWith("Chinese"))
+    }
 }

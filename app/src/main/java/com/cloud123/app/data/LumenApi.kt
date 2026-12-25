@@ -99,6 +99,12 @@ data class LumenItem(
     val catLabel: String get() = LumenCategory.entries.firstOrNull { it.key == cat }?.label ?: ""
 }
 
+data class LumenSubtitleTrack(
+    val label: String,
+    val flag: String = "",
+    val format: String = "",
+)
+
 data class LumenMediaInfo(
     val fileName: String = "",
     val fullText: String = "",
@@ -487,6 +493,122 @@ object LumenApi {
         "webdl", "web", "aac", "ac3", "eac3", "ddp", "dd", "dts", "flac", "lpcm", "truehd",
         "atmos", "raw", "chs", "cht", "gb", "big5", "4k", "8k", "uhd", "sdr", "fps",
     )
+
+    private val subtitleFormatTokenRegex = Regex(
+        """^(?:PGS|SRT|ASS|SSA|VobSub|SUP|SUB|WEBVTT|VTT|TX3G)(?:\s*/\s*(?:PGS|SRT|ASS|SSA|VobSub|SUP|SUB|WEBVTT|VTT|TX3G))*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val trailingSubtitleFormatRegex = Regex(
+        """(?:^|\s)((?:PGS|SRT|ASS|SSA|VobSub|SUP|SUB|WEBVTT|VTT|TX3G)(?:\s*/\s*(?:PGS|SRT|ASS|SSA|VobSub|SUP|SUB|WEBVTT|VTT|TX3G))*)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val subtitleFlagRegex = Regex("""[（(]\s*(默认强制|强制默认|默认|强制|Default|Forced)\s*[）)]""", RegexOption.IGNORE_CASE)
+    private val subtitleTitleRegex = Regex("""「([^」]+)」""")
+    private val chineseHintKeywords = listOf("简体", "繁体", "简英", "繁英", "双语", "中文", "中英", "国语", "粤语", "简中", "繁中")
+
+    private fun normalizeSubtitleFormat(raw: String): String =
+        raw.split('/').map { token ->
+            val t = token.trim()
+            if (t.equals("vobsub", ignoreCase = true)) "VobSub" else t.uppercase()
+        }.joinToString("/")
+
+    private fun normalizeSubtitleLang(raw: String): String {
+        val t = raw.trim()
+        return when (t.lowercase()) {
+            "chinese (simplified)", "zh-hans", "zh-cn", "chs" -> "简中"
+            "chinese (traditional)", "zh-hant", "zh-tw", "zh-hk", "cht" -> "繁中"
+            "chinese", "zh", "zho", "chi", "cmn" -> "中文"
+            "english", "en", "eng" -> "英语"
+            "japanese", "ja", "jpn" -> "日语"
+            "korean", "ko", "kor" -> "韩语"
+            "cantonese", "yue" -> "粤语"
+            "french", "fr", "fra", "fre" -> "法语"
+            "german", "de", "deu", "ger" -> "德语"
+            "spanish", "es", "spa" -> "西语"
+            "russian", "ru", "rus" -> "俄语"
+            "italian", "it", "ita" -> "意语"
+            "portuguese", "pt", "por" -> "葡语"
+            "thai", "th", "tha" -> "泰语"
+            "vietnamese", "vi", "vie" -> "越语"
+            "indonesian", "id", "ind" -> "印尼语"
+            "arabic", "ar", "ara" -> "阿语"
+            else -> t
+        }
+    }
+
+    private fun normalizeSubtitleTitle(raw: String): String {
+        val t = raw.trim()
+        return when (t.lowercase().replace(Regex("""\s+"""), " ")) {
+            "simplified chinese", "chinese simplified" -> "简中"
+            "traditional chinese", "chinese traditional" -> "繁中"
+            "simplified chinese(singapore)", "simplified chinese (singapore)" -> "简中 · 新加坡"
+            "traditional chinese(hong kong)", "traditional chinese (hong kong)" -> "繁中 · 香港"
+            "traditional chinese(taiwan)", "traditional chinese (taiwan)" -> "繁中 · 台湾"
+            "english" -> "英语"
+            "chinese" -> "中文"
+            else -> t
+        }
+    }
+
+    /** 将 MediaInfo 字幕长字符串拆分为逐条结构化字幕轨，避免多条字幕挤成一团且保留完整信息。 */
+    internal fun parseSubtitleTracks(raw: String): List<LumenSubtitleTrack> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val pieces = trimmed.split(Regex("""\s+/\s+|\r?\n"""))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        // 把形如 `Chinese (Simplified) ASS / SRT` 中被拆散的纯格式后缀拼回上一条
+        val merged = mutableListOf<String>()
+        for (piece in pieces) {
+            if (merged.isNotEmpty() && subtitleFormatTokenRegex.matches(piece)) {
+                merged[merged.lastIndex] = "${merged.last()}/${piece.trim()}"
+            } else {
+                merged += piece
+            }
+        }
+        return merged.map { entry ->
+            var rest = entry
+            var format = ""
+            val fmtMatch = trailingSubtitleFormatRegex.find(rest)
+            if (fmtMatch != null) {
+                format = normalizeSubtitleFormat(fmtMatch.groupValues[1])
+                rest = rest.substring(0, fmtMatch.range.first).trim()
+            }
+            var flag = ""
+            val flagMatch = subtitleFlagRegex.find(rest)
+            if (flagMatch != null) {
+                flag = when (flagMatch.groupValues[1].lowercase()) {
+                    "default" -> "默认"
+                    "forced" -> "强制"
+                    else -> flagMatch.groupValues[1]
+                }
+                rest = (rest.substring(0, flagMatch.range.first) + " " + rest.substring(flagMatch.range.last + 1)).trim()
+            }
+            var title = ""
+            val titleMatch = subtitleTitleRegex.find(rest)
+            if (titleMatch != null) {
+                title = normalizeSubtitleTitle(titleMatch.groupValues[1])
+                rest = (rest.substring(0, titleMatch.range.first) + " " + rest.substring(titleMatch.range.last + 1)).trim()
+            }
+            val lang = normalizeSubtitleLang(rest)
+            val label = when {
+                title.isEmpty() -> lang
+                lang.isEmpty() -> title
+                title.equals(lang, ignoreCase = true) -> lang
+                title.startsWith(lang) -> title
+                lang in setOf("简中", "繁中", "中文") && chineseHintKeywords.any { title.contains(it) } -> title
+                else -> "$lang · $title"
+            }.ifBlank { entry }
+            LumenSubtitleTrack(label = label, flag = flag, format = format)
+        }
+    }
+
+    /** 将多条音频轨（按 `;` / `；` 分隔）拆分为逐行展示。 */
+    internal fun parseAudioTracks(raw: String): List<String> =
+        raw.trim()
+            .split(Regex("""\s*[;；]\s*|\r?\n"""))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
 
     internal fun extractMediaInfoFileName(fullText: String): String {
         if (fullText.isBlank()) return ""
