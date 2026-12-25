@@ -121,4 +121,60 @@ class LumenApiTest {
         assertEquals("光影阁", resolveLumenTargetLabel("12345", " 光影阁 "))
         assertEquals("目录 999", resolveLumenTargetLabel("999", ""))
     }
+
+    @Test
+    fun extractsReleaseGroupFromFileNamesAndFiltersNonGroups() {
+        assertEquals(
+            "CHD",
+            LumenApi.extractReleaseGroup("The Big Heat.1988.2160p.BluRay.Remux DoVi HDR10.DTS-HD MA 2.0-CHD.mkv"),
+        )
+        assertEquals(
+            "7³ACG@OurBits",
+            LumenApi.extractReleaseGroup("Heroines Run the Show.2022.S01E01.1080p.BluRay.Remux.AVC.FLAC.2.0-7³ACG@OurBits.mkv"),
+        )
+        assertEquals(
+            "UBWEB",
+            LumenApi.extractReleaseGroup("Rising Turbulence.2026.S01E01.2160p.WEB-DL.MAXPLUS.60fps.10bit.H265.AAC-UBWEB.mkv"),
+        )
+        assertEquals(
+            "WF",
+            LumenApi.extractReleaseGroup("FEAR and DREAMS： NOW is the only reality.2025.2160p.Ultra HD BluRay.Remux.DV.HDR.H.265.DTS-HD MA 5.1-WF.mkv"),
+        )
+        assertEquals(
+            "CHD",
+            LumenApi.extractReleaseGroup("300. Rise of an Empire.2014.1080p.BluRay.REMUX.AVC.DTS-HD-CHD.ts"),
+        )
+        assertEquals(
+            "CHDWEB",
+            LumenApi.extractReleaseGroup("China Before China.2023.S01E01.2160p.WEB-DL.10-bit.H.265.Dolby Digital.2.0-CHDWEB.mkv"),
+        )
+        assertEquals(
+            "M-Team",
+            LumenApi.extractReleaseGroup("Movie.2024.2160p.BluRay.REMUX.TrueHD.7.1-M-Team.mkv"),
+        )
+        assertEquals(
+            "D-Z0N3",
+            LumenApi.extractReleaseGroup("Movie.2024.1080p.BluRay.x264-D-Z0N3.mkv"),
+        )
+        assertEquals(
+            "CHD",
+            LumenApi.extractReleaseGroup("Movie.2024.2160p.BluRay.Remux-CHD[国粤双语].mkv"),
+        )
+
+        // 过滤技术参数与剧名/集数，避免误识别
+        assertEquals("", LumenApi.extractReleaseGroup("Movie.2024.2160p.WEB-DL.mkv"))
+        assertEquals("", LumenApi.extractReleaseGroup("Movie.2024.1080p.Blu-Ray.mkv"))
+        assertEquals("", LumenApi.extractReleaseGroup("Movie.2024.1080p.DTS-HD.MA.5.1.mkv"))
+        assertEquals("", LumenApi.extractReleaseGroup("Movie.2024.1080p.10-bit.mkv"))
+        assertEquals("", LumenApi.extractReleaseGroup("Movie.2024.S01E01-E02.mkv"))
+        assertEquals("", LumenApi.extractReleaseGroup("Nagi-Asu： A Lull in the Sea.2013.mkv"))
+        assertEquals("", LumenApi.extractReleaseGroup("Matrix - Reloaded.mkv"))
+
+        // 当 fileName 为空时从 MediaInfo fullText 的 Complete name 回退提取
+        val mi = LumenMediaInfo(
+            fileName = "",
+            fullText = "General\nComplete name : /movies/The.Big.Heat.2160p.Remux-WiKi.mkv\nFormat : Matroska",
+        )
+        assertEquals("WiKi", mi.releaseGroup)
+    }
 }

@@ -44,7 +44,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -869,14 +872,32 @@ internal fun LumenDetailContent(
                         if (scoreLine.isNotBlank()) {
                             Text(scoreLine, fontSize = FontSize.caption, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary)
                         }
-                        val shareSummary = buildList {
-                            if (share.quality.isNotBlank()) add(share.quality)
-                            if (share.totalSize.isNotBlank()) add(share.totalSize)
-                            if (share.fileCount > 0) add("${share.fileCount}文件")
-                        }.joinToString(" · ")
-                        if (shareSummary.isNotBlank()) {
+                        val releaseGroup = remember(detail?.mediaInfo) {
+                            detail?.mediaInfo?.releaseGroup.orEmpty()
+                        }
+                        val specParts = buildList {
+                            if (share.quality.isNotBlank()) add(share.quality to false)
+                            if (releaseGroup.isNotBlank() && !share.quality.contains(releaseGroup, ignoreCase = true)) {
+                                add(releaseGroup to true)
+                            }
+                            if (share.totalSize.isNotBlank()) add(share.totalSize to false)
+                            if (share.fileCount > 0) add("${share.fileCount}文件" to false)
+                        }
+                        if (specParts.isNotEmpty()) {
+                            val summaryText = buildAnnotatedString {
+                                specParts.forEachIndexed { idx, (part, isGroup) ->
+                                    if (idx > 0) append(" · ")
+                                    if (isGroup) {
+                                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)) {
+                                            append(part)
+                                        }
+                                    } else {
+                                        append(part)
+                                    }
+                                }
+                            }
                             Text(
-                                shareSummary,
+                                text = summaryText,
                                 fontSize = 11.5.sp,
                                 color = MiuixTheme.colorScheme.onSurface,
                                 maxLines = 2,
