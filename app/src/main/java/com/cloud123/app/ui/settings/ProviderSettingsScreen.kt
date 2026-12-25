@@ -381,7 +381,11 @@ fun ProviderSettingsScreen(
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Lock,
                     title = "${provider.shortLabel} 登录凭证管理",
-                    summary = "查看访问令牌、校验有效性、手动续期或导入多账号凭证",
+                    summary = when (provider) {
+                        CloudProvider.PAN115 -> "查看 Cookie 凭证、校验有效性、导出备份或导入多账号"
+                        CloudProvider.GUANGYA -> "查看访问令牌、校验有效性、手动续期或导入多账号凭证"
+                        CloudProvider.CLOUD123 -> "查看访问令牌、校验有效性、导出备份或导入多账号凭证"
+                    },
                     onClick = onOpenTokenManager,
                 )
                 if (loggedIn) {

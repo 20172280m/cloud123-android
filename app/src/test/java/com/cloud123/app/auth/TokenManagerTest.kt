@@ -84,6 +84,54 @@ class TokenManagerTest {
     }
 
     @Test
+    fun pan115CookieExportImportAndExpiryGuardDoNotLeak123OrSentinelTimestamp() {
+        val cookie = "UID=337191452_A1_1700000000; CID=abc123; SEID=xyz789; KID=cc1c9a"
+
+        // Export -> re-import roundtrip for 115 omits sentinel expires_at and recognizes PAN115
+        val exported = buildTokenExportJson(
+            provider = CloudProvider.PAN115,
+            accessToken = cookie,
+            expiresAtMillis = Long.MAX_VALUE / 2,
+            userId = "337191452",
+            label = "115主号",
+        )
+        assertTrue(!exported.contains("expires_at"))
+        assertTrue(exported.contains("\"cookie\""))
+
+        val parsedJson = parseTokenImportPayload(exported)
+        assertEquals(CloudProvider.PAN115, parsedJson.providerHint)
+        assertEquals(cookie, parsedJson.accessToken)
+        assertNull(parsedJson.expiresAtMillis)
+        assertEquals("337191452", parsedJson.userId)
+        assertEquals("115主号", parsedJson.label)
+
+        // Raw cookie string (with optional Cookie: prefix) also infers PAN115
+        val parsedRaw = parseTokenImportPayload("Cookie: $cookie")
+        assertEquals(CloudProvider.PAN115, parsedRaw.providerHint)
+        assertEquals(cookie, parsedRaw.accessToken)
+        assertNull(parsedRaw.expiresAtMillis)
+
+        // Structured UID/CID/SEID JSON also infers PAN115
+        val parsedStruct = parseTokenImportPayload("""{"UID":"100_A1_1","CID":"c1","SEID":"s1","KID":"k1"}""")
+        assertEquals(CloudProvider.PAN115, parsedStruct.providerHint)
+        assertEquals("UID=100_A1_1; CID=c1; SEID=s1; KID=k1", parsedStruct.accessToken)
+
+        // Expiry summary never formats sentinel timestamp as 53 billion days
+        val pan115Expiry = com.cloud123.app.ui.settings.formatTokenExpirySummary(
+            expiresAtMillis = Long.MAX_VALUE / 2,
+            provider = CloudProvider.PAN115,
+        )
+        assertTrue(pan115Expiry.contains("无固定过期时间"))
+        assertTrue(!pan115Expiry.contains("天"))
+
+        val sentinel123 = com.cloud123.app.ui.settings.formatTokenExpirySummary(
+            expiresAtMillis = Long.MAX_VALUE / 2,
+            provider = CloudProvider.CLOUD123,
+        )
+        assertEquals("未知（未携带 exp）", sentinel123)
+    }
+
+    @Test
     fun profileStoreSavesDeduplicatesRenamesAndDeletes() {
         val backing = object : TokenProfileBacking {
             var data = ""

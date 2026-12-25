@@ -26,6 +26,14 @@ import java.util.UUID
 private val TOKEN_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
 private val PRETTY_TOKEN_JSON = Json { ignoreUnknownKeys = true; isLenient = true; prettyPrint = true }
 
+/** 合理时间戳上限（2100-01-01），用于过滤 115 Cookie 哨兵值（如 Long.MAX_VALUE / 2）避免展示异常倒计时。 */
+internal const val MAX_REASONABLE_TOKEN_EXPIRY_MILLIS = 4_102_444_800_000L
+
+private fun looksLikePan115Cookie(raw: String): Boolean {
+    val upper = raw.uppercase(Locale.ROOT)
+    return upper.contains("UID=") && upper.contains("CID=") && upper.contains("SEID=")
+}
+
 /** 脱敏展示敏感令牌，防止完整凭证直接暴露在截屏或旁观者视野中。 */
 fun maskToken(raw: String): String {
     val clean = raw.trim()
@@ -85,23 +93,44 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
         }
 
         val providerRaw = str("provider", "driver_type", "driver", "cloudProvider").lowercase(Locale.ROOT)
-        val providerHint = when {
-            providerRaw.contains("guangya") || providerRaw.contains("光鸭") -> CloudProvider.GUANGYA
-            providerRaw.contains("123") -> CloudProvider.CLOUD123
-            else -> null
+        val rawAccess = str("access_token", "accessToken", "token", "cookie", "cookies")
+            .removePrefix("Bearer ").removePrefix("bearer ")
+            .removePrefix("Cookie:").removePrefix("cookie:").trim()
+        val structuredPan115Cookie = if (rawAccess.isBlank()) {
+            val uid = str("UID", "uid")
+            val cid = str("CID", "cid")
+            val seid = str("SEID", "seid")
+            val kid = str("KID", "kid")
+            if (uid.isNotBlank() && cid.isNotBlank() && seid.isNotBlank()) {
+                buildString {
+                    append("UID=$uid; CID=$cid; SEID=$seid")
+                    if (kid.isNotBlank()) append("; KID=$kid")
+                }
+            } else {
+                ""
+            }
+        } else {
+            ""
         }
-        val access = str("access_token", "accessToken", "token")
-            .removePrefix("Bearer ").removePrefix("bearer ").trim()
+        val access = rawAccess.ifBlank { structuredPan115Cookie }
         val refresh = str("refresh_token", "refreshToken")
         require(access.isNotBlank() || refresh.isNotBlank()) {
-            "JSON 中未找到 access_token / accessToken / refresh_token"
+            "JSON 中未找到 access_token / cookie / refresh_token"
+        }
+        val providerHint = when {
+            providerRaw.contains("guangya") || providerRaw.contains("光鸭") -> CloudProvider.GUANGYA
+            providerRaw.contains("pan115") || providerRaw.contains("115") -> CloudProvider.PAN115
+            providerRaw.contains("123") -> CloudProvider.CLOUD123
+            looksLikePan115Cookie(access) -> CloudProvider.PAN115
+            else -> null
         }
         val explicitExpiresAt = num("expires_at", "expiresAt", "expired_at", "expiredAt")?.let { ts ->
-            when {
+            val millis = when {
                 ts <= 0L -> null
                 ts > 9_999_999_999L -> ts
                 else -> ts * 1000L
             }
+            millis?.takeIf { it < MAX_REASONABLE_TOKEN_EXPIRY_MILLIS }
         } ?: num("expires_in", "expiresIn")?.takeIf { it > 0L }?.let { sec ->
             System.currentTimeMillis() + sec * 1000L
         } ?: parseJwtExpiryMillis(access)
@@ -110,7 +139,7 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
             providerHint = providerHint,
             accessToken = access,
             refreshToken = refresh,
-            expiresAtMillis = explicitExpiresAt,
+            expiresAtMillis = if (providerHint == CloudProvider.PAN115) null else explicitExpiresAt,
             deviceId = str("device_id", "deviceId", "deviceID"),
             userId = str("user_id", "userId", "uid", "sub"),
             phone = str("phone", "phone_number", "mobile", "account"),
@@ -118,13 +147,23 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
         )
     }
 
-    val token = clean.removePrefix("Bearer ").removePrefix("bearer ").trim()
-    require(!token.contains('\n') && !token.contains('\r') && token.length >= 8) {
-        "未识别到有效 Token 或 JSON 对象"
+    val stripped = clean
+        .removePrefix("Bearer ").removePrefix("bearer ")
+        .removePrefix("Cookie:").removePrefix("cookie:")
+        .trim()
+    if (looksLikePan115Cookie(stripped)) {
+        val normalizedCookie = stripped.replace(Regex("\\s*[\\r\\n]+\\s*"), "; ").trim()
+        return ParsedTokenPayload(
+            providerHint = CloudProvider.PAN115,
+            accessToken = normalizedCookie,
+        )
+    }
+    require(!stripped.contains('\n') && !stripped.contains('\r') && stripped.length >= 8) {
+        "未识别到有效 Token / Cookie 或 JSON 对象"
     }
     return ParsedTokenPayload(
-        accessToken = token,
-        expiresAtMillis = parseJwtExpiryMillis(token),
+        accessToken = stripped,
+        expiresAtMillis = parseJwtExpiryMillis(stripped),
     )
 }
 
@@ -143,8 +182,11 @@ fun buildTokenExportJson(
         put("provider", provider.id)
         if (label.isNotBlank()) put("label", label)
         put("access_token", accessToken)
+        if (provider == CloudProvider.PAN115 && accessToken.isNotBlank()) put("cookie", accessToken)
         if (refreshToken.isNotBlank()) put("refresh_token", refreshToken)
-        if (expiresAtMillis > 0L) put("expires_at", expiresAtMillis)
+        if (provider != CloudProvider.PAN115 && expiresAtMillis > 0L && expiresAtMillis < MAX_REASONABLE_TOKEN_EXPIRY_MILLIS) {
+            put("expires_at", expiresAtMillis)
+        }
         if (deviceId.isNotBlank()) put("device_id", deviceId)
         if (userId.isNotBlank()) put("user_id", userId)
         if (phone.isNotBlank()) put("phone", phone)
@@ -326,7 +368,7 @@ class TokenManager(
                 isActiveProvider = providerStore.current == provider,
                 accessToken = cred?.toCookieHeader().orEmpty(),
                 refreshToken = "",
-                expiresAtMillis = Long.MAX_VALUE / 2,
+                expiresAtMillis = 0L,
                 loginUuid = pan115Auth.loginUuid(),
                 deviceId = "",
                 userId = cred?.numericUserId.orEmpty(),
@@ -419,7 +461,13 @@ class TokenManager(
             }
             CloudProvider.PAN115 -> {
                 when (val outcome = pan115Auth.loginWithCookie(accessToken)) {
-                    is LoginOutcome.Ok -> Result.success(Unit)
+                    is LoginOutcome.Ok -> {
+                        val nextCookie = snapshot(CloudProvider.PAN115).accessToken
+                        if (wasActive && previousToken.isNotBlank() && previousToken != nextCookie) {
+                            onResetActiveSessionCache()
+                        }
+                        Result.success(Unit)
+                    }
                     is LoginOutcome.Failure -> Result.failure(IllegalStateException(outcome.message))
                     is LoginOutcome.NeedVerify -> Result.failure(IllegalStateException("请使用 115 扫码登录完成验证"))
                 }
