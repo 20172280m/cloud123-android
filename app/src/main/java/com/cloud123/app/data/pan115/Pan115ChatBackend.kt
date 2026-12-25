@@ -13,6 +13,7 @@ import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import java.util.Locale
 
 /** 115 聊天记录搜索分页结果。 */
 data class Pan115ChatSearchResult(
@@ -227,18 +228,30 @@ class Pan115ChatBackend(
             )
         }
 
+        internal fun fileTypeToken(file: PanFile): String {
+            if (file.isFolder) return "folder"
+            val name = file.name.trim()
+            val dot = name.lastIndexOf('.')
+            return if (dot > 0 && dot < name.lastIndex) name.substring(dot + 1).lowercase(Locale.ROOT) else ""
+        }
+
         fun buildSendFilesPayload(filesWithPickCodes: List<Pair<PanFile, String>>): String = buildJsonObject {
             putJsonArray("file") {
                 filesWithPickCodes.forEach { (file, pickCode) ->
                     addJsonObject {
                         put("pickcode", pickCode)
-                        put("pid", Pan115Mappers.normalizeParentId(file.parentId))
-                        put("t", (file.modifiedAt / 1000L).coerceAtLeast(0L).toString())
+                        // 对齐 115 网页端发送契约：文件夹 pid 为自身 cid、t="folder"、省略空 sha1、非视频 video=-1
+                        val pid = if (file.isFolder) file.id else file.parentId
+                        put("pid", Pan115Mappers.normalizeParentId(pid))
+                        put("t", fileTypeToken(file))
                         put("n", file.name)
                         put("s", if (file.isFolder) 0L else file.size.coerceAtLeast(0L))
                         put("folder", if (file.isFolder) 1 else 0)
-                        put("sha1", file.etag)
-                        put("video", if (!file.isFolder && fileCategoryOf(file.name) == FileCategory.VIDEO) 1 else 0)
+                        val sha1 = file.etag.trim()
+                        if (!file.isFolder && sha1.isNotEmpty()) {
+                            put("sha1", sha1)
+                        }
+                        put("video", if (!file.isFolder && fileCategoryOf(file.name) == FileCategory.VIDEO) 1 else -1)
                     }
                 }
             }

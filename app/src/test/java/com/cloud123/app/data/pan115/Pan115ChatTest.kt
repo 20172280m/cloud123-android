@@ -177,28 +177,69 @@ class Pan115ChatTest {
             liveSize = 0L,
             liveLink = "",
         )
+        val doc = PanFile(
+            id = "fid_30",
+            name = "说明.PDF",
+            isFolder = false,
+            size = 512L,
+            downloadSize = 512L,
+            modifiedAt = 1_700_000_200_000L,
+            createdAt = 1_700_000_200_000L,
+            isSystem = false,
+            parentId = "cid_10",
+            etag = "  ",
+            s3KeyFlag = "pc_doc",
+            downloadUrl = "",
+            thumbnail = "",
+            directLink = 0,
+            liveSize = 0L,
+            liveLink = "",
+        )
         val payload = Pan115ChatBackend.buildSendFilesPayload(
-            listOf(folder to "pc_folder_resolved", video to "pc_video"),
+            listOf(folder to "pc_folder_resolved", video to "pc_video", doc to "pc_doc"),
         )
         val root = json.parseToJsonElement(payload) as JsonObject
         val arr = root["file"] as JsonArray
-        assertEquals(2, arr.size)
+        assertEquals(3, arr.size)
 
         val fObj = arr[0] as JsonObject
         assertEquals("pc_folder_resolved", fObj["pickcode"]!!.jsonPrimitive.content)
-        assertEquals("0", fObj["pid"]!!.jsonPrimitive.content)
+        assertEquals("cid_10", fObj["pid"]!!.jsonPrimitive.content)
+        assertEquals("folder", fObj["t"]!!.jsonPrimitive.content)
         assertEquals("4K 剧集", fObj["n"]!!.jsonPrimitive.content)
         assertEquals(1, fObj["folder"]!!.jsonPrimitive.int)
         assertEquals(0L, fObj["s"]!!.jsonPrimitive.long)
-        assertEquals(0, fObj["video"]!!.jsonPrimitive.int)
+        assertFalse(fObj.containsKey("sha1"))
+        assertEquals(-1, fObj["video"]!!.jsonPrimitive.int)
 
         val vObj = arr[1] as JsonObject
         assertEquals("pc_video", vObj["pickcode"]!!.jsonPrimitive.content)
         assertEquals("cid_10", vObj["pid"]!!.jsonPrimitive.content)
+        assertEquals("mkv", vObj["t"]!!.jsonPrimitive.content)
         assertEquals(0, vObj["folder"]!!.jsonPrimitive.int)
         assertEquals(2048L, vObj["s"]!!.jsonPrimitive.long)
         assertEquals(1, vObj["video"]!!.jsonPrimitive.int)
         assertEquals("SHA1VAL", vObj["sha1"]!!.jsonPrimitive.content)
+
+        val dObj = arr[2] as JsonObject
+        assertEquals("pc_doc", dObj["pickcode"]!!.jsonPrimitive.content)
+        assertEquals("cid_10", dObj["pid"]!!.jsonPrimitive.content)
+        assertEquals("pdf", dObj["t"]!!.jsonPrimitive.content)
+        assertEquals(0, dObj["folder"]!!.jsonPrimitive.int)
+        assertEquals(512L, dObj["s"]!!.jsonPrimitive.long)
+        assertFalse(dObj.containsKey("sha1"))
+        assertEquals(-1, dObj["video"]!!.jsonPrimitive.int)
+
+        // 验证本地群发记录保存与还原后重新构造文件夹载荷仍不含 sha1 且保持自身 cid
+        val roundTripped = Pan115LocalGroupFileItem.fromPanFile(folder).toPanFile()
+        val retryPayload = json.parseToJsonElement(
+            Pan115ChatBackend.buildSendFilesPayload(listOf(roundTripped to "pc_folder_resolved")),
+        ) as JsonObject
+        val retryObj = (retryPayload["file"] as JsonArray)[0] as JsonObject
+        assertEquals("cid_10", retryObj["pid"]!!.jsonPrimitive.content)
+        assertEquals("folder", retryObj["t"]!!.jsonPrimitive.content)
+        assertFalse(retryObj.containsKey("sha1"))
+        assertEquals(-1, retryObj["video"]!!.jsonPrimitive.int)
     }
 
     @Test
