@@ -633,6 +633,11 @@ fun FilesScreen(
             onSetSort = vm::setSort,
             onSetFilter = vm::setFilter,
             onJumpTo = vm::jumpTo,
+            onCopyFolderId = { folderId ->
+                clipboard.setText(AnnotatedString(folderId))
+                toastAction = false
+                toastMessage = "已复制文件夹ID：$folderId"
+            },
             onRefresh = vm::refresh,
             onReload = vm::reload,
             onRetryMore = { vm.loadMore(retry = true) },
@@ -2217,6 +2222,7 @@ internal fun BoxScope.FilesContent(
     onSetSort: (SortKey, Boolean) -> Unit,
     onSetFilter: (FileTypeFilter?) -> Unit,
     onJumpTo: (Int) -> Unit,
+    onCopyFolderId: (String) -> Unit = {},
     onRefresh: () -> Unit,
     onReload: () -> Unit,
     onRetryMore: () -> Unit,
@@ -2343,11 +2349,26 @@ internal fun BoxScope.FilesContent(
         }
 
         if (contentState.crumbs.size > 1 && !contentState.selectionMode) {
-            BreadcrumbBar(
-                items = contentState.crumbs.map { BreadcrumbItem(path = it.id, text = it.name) },
-                onItemClick = onJumpTo,
-                modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = 2.dp),
-            )
+            val currentFolderId = contentState.crumbs.lastOrNull()?.id.orEmpty()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = Space.md, end = Space.md, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                BreadcrumbBar(
+                    items = contentState.crumbs.map { BreadcrumbItem(path = it.id, text = it.name) },
+                    onItemClick = onJumpTo,
+                    modifier = Modifier.weight(1f),
+                )
+                if (currentFolderId.isNotBlank() && currentFolderId != "0") {
+                    FolderIdCopyChip(
+                        folderId = currentFolderId,
+                        onClick = { onCopyFolderId(currentFolderId) },
+                    )
+                }
+            }
         }
 
         FolderSlideContent(
@@ -2528,6 +2549,37 @@ private fun FloatingAddButton(
             contentDescription = "新建",
             tint = MiuixTheme.colorScheme.onPrimary,
             modifier = Modifier.size(26.dp),
+        )
+    }
+}
+
+@Composable
+internal fun FolderIdCopyChip(
+    folderId: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            MiuixSymbols.copy,
+            contentDescription = "复制文件夹ID $folderId",
+            modifier = Modifier.size(11.5.dp),
+            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Text(
+            text = "ID",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            maxLines = 1,
         )
     }
 }

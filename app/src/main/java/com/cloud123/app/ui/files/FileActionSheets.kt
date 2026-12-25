@@ -73,8 +73,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,6 +94,7 @@ import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.SortKey
 import com.cloud123.app.ui.components.FileTypeIcon
 import com.cloud123.app.ui.components.FolderIcon
+import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.data.LocalLibraryStore
 import com.cloud123.app.ui.cleanup.FileDuplicateCheckDialog
 import com.cloud123.app.ui.cleanup.StorageCleanupScreen
@@ -621,6 +624,7 @@ private fun DetailInfoLine(
     value: String,
     highlight: Boolean = false,
     chevron: Boolean = false,
+    trailingIcon: ImageVector? = null,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
@@ -648,6 +652,14 @@ private fun DetailInfoLine(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (trailingIcon != null) {
+            Icon(
+                trailingIcon,
+                contentDescription = "复制",
+                tint = if (highlight) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.size(15.dp),
+            )
+        }
         if (chevron) {
             Icon(
                 MiuixSymbols.chevronForward,
@@ -1647,8 +1659,18 @@ internal fun FileDetailContent(
     onTags: () -> Unit,
     onNote: () -> Unit,
     onDuplicateCheck: (() -> Unit)? = null,
+    initialToast: String = "",
     favoriteCard: @Composable () -> Unit,
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copyToast by remember { mutableStateOf(initialToast) }
+    LaunchedEffect(copyToast) {
+        if (copyToast.isNotEmpty()) {
+            kotlinx.coroutines.delay(1800)
+            copyToast = ""
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
             title = "详细信息",
@@ -1808,7 +1830,21 @@ internal fun FileDetailContent(
                             },
                         )
                         DetailInfoDivider()
-                        DetailInfoLine("文件ID", file.id)
+                        val idLabel = if (file.isFolder) "文件夹ID" else "文件ID"
+                        val hasId = file.id.isNotBlank()
+                        DetailInfoLine(
+                            label = idLabel,
+                            value = file.id.ifBlank { "—" },
+                            trailingIcon = if (hasId) MiuixSymbols.copy else null,
+                            onClick = if (hasId) {
+                                {
+                                    clipboard.setText(AnnotatedString(file.id))
+                                    copyToast = "已复制$idLabel：${file.id}"
+                                }
+                            } else {
+                                null
+                            },
+                        )
                         if (metaLoading) {
                             DetailInfoDivider()
                             DetailInfoLine("媒体信息", "读取中…")
@@ -1969,6 +2005,14 @@ internal fun FileDetailContent(
                             }
                         }
                     }
+                }
+                if (copyToast.isNotEmpty()) {
+                    PageMessage(
+                        copyToast,
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = if (inline.isNotEmpty() || overflow.isNotEmpty() || onMore != null) 164.dp else 32.dp),
+                    )
                 }
             }
         }
