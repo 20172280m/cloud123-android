@@ -230,7 +230,7 @@ fun ResourceLibraryScreen(
         PageScaffold(
             title = "资源库",
             modifier = Modifier.fillMaxSize(),
-            compact = activeSection == ResourceSectionTab.HGEME,
+            compact = true,
             actions = {
                 PageIconButton(onClick = { showSourceSettings = true }) {
                     Icon(MiuixSymbols.settings, "站源设置")
@@ -991,6 +991,8 @@ internal fun ResourceSourcesScreen(onClose: () -> Unit) {
         PageScaffold(
             title = "站源设置",
             onBack = onClose,
+            compact = true,
+            scrollState = rememberScrollState(),
             modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
             actions = {
                 PageIconButton(onClick = { addingCustom = true }) {
@@ -998,12 +1000,6 @@ internal fun ResourceSourcesScreen(onClose: () -> Unit) {
                 }
             },
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-            ) {
             PreferenceGroup("Emby 片库查重") {
                 Column(
                     modifier = Modifier
@@ -1278,7 +1274,6 @@ internal fun ResourceSourcesScreen(onClose: () -> Unit) {
                 modifier = Modifier.padding(horizontal = Space.md),
             )
             Spacer(Modifier.height(Space.md))
-            }
         }
 
         if (sourceToast.isNotEmpty()) {
