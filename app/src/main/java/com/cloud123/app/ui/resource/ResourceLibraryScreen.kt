@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.EmbyCredentialStore
+import com.cloud123.app.core.HgemeCredentialStore
 import com.cloud123.app.core.LumenCredentialStore
 import com.cloud123.app.core.ResourceSiteParser
 import com.cloud123.app.core.ResourceSource
@@ -61,6 +62,7 @@ import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.core.SharedLinkInbox
 import com.cloud123.app.data.EmbyLibraryManager
 import com.cloud123.app.data.HgemeItem
+import com.cloud123.app.data.LumenApi
 import com.cloud123.app.data.LumenItem
 import com.cloud123.app.data.LumenTransferManager
 import com.cloud123.app.data.MikanBangumi
@@ -929,18 +931,34 @@ internal fun MetaPill(text: String, fg: Color, bg: Color) {
     )
 }
 
-/** 站源管理页：支持开关内置站点、编辑镜像域名与添加/删除自定义 RSS / HTML 磁力源。 */
+/** 站源管理页：统一管理 Emby、光影阁账号与默认转存、观影账号与节点测速、蜜柑及磁力站源。 */
 @Composable
-private fun ResourceSourcesScreen(onClose: () -> Unit) {
+internal fun ResourceSourcesScreen(onClose: () -> Unit) {
     BackHandler { onClose() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val revision = ResourceSourcePrefs.revision
     val sources = remember(revision) { ResourceSourcePrefs.loadAll() }
     val mikanBaseUrl = remember(revision) { ResourceSourcePrefs.loadMikanBaseUrl() }
     val hgemeBaseUrl = remember(revision) { ResourceSourcePrefs.loadHgemeBaseUrl() }
+    val hgemeHost = remember(hgemeBaseUrl) {
+        runCatching { Uri.parse(hgemeBaseUrl).host }.getOrNull().orEmpty().ifBlank { hgemeBaseUrl }
+    }
+    val hgemeCredRevision = HgemeCredentialStore.revision
+    val hgemeHasCreds = remember(hgemeCredRevision) { HgemeCredentialStore.hasSaved() }
+    val hgemeSavedUser = remember(hgemeCredRevision) { HgemeCredentialStore.loadUsername() }
+    val hgemeSpeedTesting = HgemeSpeedState.testing
+    val hgemeSpeedResults = HgemeSpeedState.results
+    val hgemeCurrentPing = remember(hgemeBaseUrl, hgemeSpeedResults) {
+        val target = hgemeBaseUrl.trim().trimEnd('/')
+        hgemeSpeedResults.entries.firstOrNull { it.key.trim().trimEnd('/').equals(target, ignoreCase = true) }?.value
+    }
     val embyRevision = EmbyCredentialStore.revision
     val embyConfig = remember(embyRevision) { EmbyCredentialStore.loadConfig() }
     val embySyncMeta = remember(embyRevision) { EmbyCredentialStore.loadSyncMeta() }
     val lumenRevision = LumenCredentialStore.revision
+    val lumenHasCreds = remember(lumenRevision) { LumenCredentialStore.hasCredentials() }
+    val lumenBaseUrl = remember(lumenRevision) { LumenCredentialStore.loadBaseUrl() }
     val lumenFolderCount = remember(lumenRevision) { LumenCredentialStore.loadTargetFolderCount() }
     val lumenFolderSlots = remember(lumenRevision, lumenFolderCount) {
         LumenCredentialStore.loadTargetFolderSlots(lumenFolderCount)
@@ -949,6 +967,11 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
     var editingPortal by remember { mutableStateOf<String?>(null) }
     var addingCustom by remember { mutableStateOf(false) }
     var showEmbySettings by remember { mutableStateOf(false) }
+    var showLumenAccountDialog by remember { mutableStateOf(false) }
+    var lumenAccountBusy by remember { mutableStateOf(false) }
+    var lumenAccountError by remember { mutableStateOf("") }
+    var showHgemeSpeedDialog by remember { mutableStateOf(false) }
+    var showHgemeCredDialog by remember { mutableStateOf(false) }
     var lumenPickerSlotIndex by remember { mutableIntStateOf(-1) }
     var sourceToast by remember { mutableStateOf("") }
 
@@ -1019,7 +1042,48 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                     )
                 }
             }
-            PreferenceGroup("光影阁默认转存") {
+            PreferenceGroup("光影阁") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            lumenAccountError = ""
+                            showLumenAccountDialog = true
+                        }
+                        .padding(horizontal = Space.md, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "账号与站点",
+                            color = MiuixTheme.colorScheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (lumenHasCreds) "已登录 ›" else "未登录 ›",
+                            color = if (lumenHasCreds) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Text(
+                        text = if (lumenHasCreds) {
+                            "$lumenBaseUrl · 点击更新口令、站点或退出"
+                        } else {
+                            "$lumenBaseUrl · 点击输入访问口令登录"
+                        },
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = Space.md),
+                    thickness = Control.hairline,
+                    color = MiuixTheme.colorScheme.dividerLine,
+                )
                 LumenDefaultTransferSettingsBlock(
                     folderCount = lumenFolderCount,
                     folderSlotNames = lumenFolderSlots.map { it?.second.orEmpty() },
@@ -1036,7 +1100,85 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                     },
                 )
             }
-            PreferenceGroup("独立板块域名（点击可切换镜像）") {
+            PreferenceGroup("观影") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showHgemeSpeedDialog = true
+                            HgemeSpeedState.start(scope)
+                        }
+                        .padding(horizontal = Space.md, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "节点测速与镜像",
+                            color = MiuixTheme.colorScheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val pingText = when {
+                            hgemeSpeedTesting -> "测速中…"
+                            hgemeCurrentPing?.latencyMs != null -> "${hgemeCurrentPing.latencyMs} ms · 测速 ›"
+                            else -> "测速切换 ›"
+                        }
+                        Text(
+                            text = pingText,
+                            color = MiuixTheme.colorScheme.primary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Text(
+                        text = "当前节点：$hgemeHost",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = Space.md),
+                    thickness = Control.hairline,
+                    color = MiuixTheme.colorScheme.dividerLine,
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showHgemeCredDialog = true }
+                        .padding(horizontal = Space.md, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "账号密码",
+                            color = MiuixTheme.colorScheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (hgemeHasCreds) "已保存 ›" else "去设置 ›",
+                            color = if (hgemeHasCreds) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Text(
+                        text = if (hgemeHasCreds) {
+                            val userLabel = hgemeSavedUser.ifBlank { "已加密保存" }
+                            "已保存账号：$userLabel · 换节点登录页自动填入"
+                        } else {
+                            "本机加密保存，切换节点打开登录页时自动填入"
+                        },
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            PreferenceGroup("蜜柑计划") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1045,23 +1187,10 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("蜜柑计划", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Text("番剧封面墙", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
+                        Text("镜像域名", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text("番剧封面墙 ›", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
                     }
                     Text(mikanBaseUrl, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { editingPortal = "hgeme" }
-                        .padding(horizontal = Space.md, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("观影", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Text("海报墙 / 磁力 / 网盘", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
-                    }
-                    Text(hgemeBaseUrl, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -1173,6 +1302,90 @@ private fun ResourceSourcesScreen(onClose: () -> Unit) {
             onPick = { id, name ->
                 sourceToast = saveLumenFolderSlotChecked(slotIdx, id, name)
             },
+        )
+    }
+
+    if (showLumenAccountDialog) {
+        LumenAccountSiteDialog(
+            loggedIn = lumenHasCreds,
+            busy = lumenAccountBusy,
+            errorText = lumenAccountError,
+            onDismiss = {
+                showLumenAccountDialog = false
+                lumenAccountError = ""
+            },
+            onSave = { newUrl, newPass ->
+                lumenAccountError = ""
+                if (newPass.isNotBlank()) {
+                    lumenAccountBusy = true
+                    scope.launch {
+                        runCatching { LumenApi.login(newPass, newUrl) }
+                            .onSuccess {
+                                lumenAccountBusy = false
+                                LumenApi.clearMemoryCache(context)
+                                showLumenAccountDialog = false
+                                sourceToast = if (lumenHasCreds) "已更新光影阁口令" else "已登录光影阁"
+                            }
+                            .onFailure { err ->
+                                if (err is CancellationException) throw err
+                                lumenAccountBusy = false
+                                lumenAccountError = err.message ?: "登录失败，请检查站点地址与访问口令"
+                            }
+                    }
+                } else {
+                    LumenCredentialStore.saveBaseUrl(newUrl)
+                    showLumenAccountDialog = false
+                    sourceToast = "已保存光影阁站点地址"
+                }
+            },
+            onLogout = {
+                lumenAccountBusy = true
+                lumenAccountError = ""
+                scope.launch {
+                    runCatching {
+                        LumenApi.logout()
+                        LumenApi.clearMemoryCache(context)
+                    }
+                    lumenAccountBusy = false
+                    showLumenAccountDialog = false
+                    sourceToast = "已清除光影阁口令与登录态"
+                }
+            },
+        )
+    }
+
+    if (showHgemeSpeedDialog) {
+        HgemeSpeedTestDialog(
+            activeBase = hgemeBaseUrl,
+            speedTesting = hgemeSpeedTesting,
+            speedResults = hgemeSpeedResults,
+            onRetest = { HgemeSpeedState.start(scope) },
+            onSelectNode = { url ->
+                ResourceSourcePrefs.saveHgemeBaseUrl(url)
+                showHgemeSpeedDialog = false
+                val pickedHost = runCatching { Uri.parse(url).host }.getOrNull().orEmpty().ifBlank { url }
+                sourceToast = "已切换观影节点：$pickedHost"
+            },
+            onDismiss = { showHgemeSpeedDialog = false },
+            onCustomDomain = {
+                showHgemeSpeedDialog = false
+                editingPortal = "hgeme"
+            },
+        )
+    }
+
+    if (showHgemeCredDialog) {
+        HgemeAccountCredentialDialog(
+            onDismiss = { showHgemeCredDialog = false },
+            onSaved = {
+                showHgemeCredDialog = false
+                sourceToast = "已保存观影账号密码，登录页将自动填入"
+            },
+            onCleared = {
+                showHgemeCredDialog = false
+                sourceToast = "已清除观影账号密码"
+            },
+            onError = { msg -> sourceToast = msg },
         )
     }
 

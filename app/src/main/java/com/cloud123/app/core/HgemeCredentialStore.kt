@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -24,6 +27,9 @@ object HgemeCredentialStore {
     private const val KEY_ALIAS = "hgeme_credential_alias_v1"
 
     private lateinit var prefs: SharedPreferences
+
+    var revision by mutableIntStateOf(0)
+        private set
 
     fun init(context: Context) {
         if (::prefs.isInitialized) return
@@ -53,12 +59,14 @@ object HgemeCredentialStore {
         return runCatching {
             val encrypted = encrypt(password)
             p.edit().putString(KEY_USER, cleanUser).putString(KEY_PASS, encrypted).apply()
+            revision += 1
             true
         }.getOrDefault(false)
     }
 
     fun clear() {
         prefsOrNull()?.edit()?.remove(KEY_USER)?.remove(KEY_PASS)?.apply()
+        revision += 1
     }
 
     private fun getOrCreateKey(): SecretKey {

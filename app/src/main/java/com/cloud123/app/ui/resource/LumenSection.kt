@@ -121,8 +121,8 @@ internal fun LumenSection(
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(LumenCategory.ALL) }
     var sort by remember { mutableStateOf(LumenSort.NEWEST) }
-    var showAccountDialog by remember { mutableStateOf(false) }
-    var folderPickerSlotIndex by remember { mutableIntStateOf(-1) }
+    val authRevision = LumenCredentialStore.authRevision
+    var lastHandledAuthRevision by remember { mutableIntStateOf(authRevision) }
 
     fun fetchCatalog(forceRefresh: Boolean = false) {
         if (loading) return
@@ -147,6 +147,22 @@ internal fun LumenSection(
                         errorText = err.message ?: "加载光影阁片库失败"
                     }
                 }
+        }
+    }
+
+    LaunchedEffect(authRevision) {
+        if (authRevision == lastHandledAuthRevision) return@LaunchedEffect
+        lastHandledAuthRevision = authRevision
+        val nextHasCreds = LumenCredentialStore.hasCredentials()
+        hasCreds = nextHasCreds
+        if (!nextHasCreds) {
+            allItems = emptyList()
+            query = ""
+            errorText = ""
+            authError = ""
+        } else {
+            allItems = emptyList()
+            fetchCatalog(forceRefresh = true)
         }
     }
 
@@ -182,6 +198,7 @@ internal fun LumenSection(
                         runCatching { LumenApi.login(code, url) }
                             .onSuccess {
                                 loggingIn = false
+                                lastHandledAuthRevision = LumenCredentialStore.authRevision
                                 hasCreds = true
                                 allItems = emptyList()
                                 fetchCatalog(forceRefresh = false)
@@ -216,81 +233,9 @@ internal fun LumenSection(
                 embyIndexVersion = embyIndexVersion,
                 onRefresh = { fetchCatalog(forceRefresh = true) },
                 onRetry = { fetchCatalog(forceRefresh = false) },
-                onOpenSettings = { showAccountDialog = true },
                 onOpenDetail = onOpenDetail,
             )
         }
-    }
-
-    if (showAccountDialog) {
-        val folderCount = remember(LumenCredentialStore.revision) { LumenCredentialStore.loadTargetFolderCount() }
-        val folderSlots = remember(LumenCredentialStore.revision, folderCount) {
-            LumenCredentialStore.loadTargetFolderSlots(folderCount)
-        }
-        LumenAccountDialog(
-            targetFolderCount = folderCount,
-            folderSlotNames = folderSlots.map { it?.second.orEmpty() },
-            onFolderCountChange = { count ->
-                LumenCredentialStore.saveTargetFolderCount(count)
-            },
-            onPickFolderAt = { slotIdx ->
-                showAccountDialog = false
-                if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
-                    onShowToast("请先登录 123 云盘后再选择保存目录")
-                } else {
-                    folderPickerSlotIndex = slotIdx
-                }
-            },
-            onDismiss = { showAccountDialog = false },
-            onSave = { newUrl, newPass ->
-                showAccountDialog = false
-                if (newPass.isNotBlank()) {
-                    loggingIn = true
-                    scope.launch {
-                        runCatching { LumenApi.login(newPass, newUrl) }
-                            .onSuccess {
-                                loggingIn = false
-                                LumenApi.clearMemoryCache(context)
-                                allItems = emptyList()
-                                hasCreds = true
-                                fetchCatalog(forceRefresh = true)
-                            }
-                            .onFailure { err ->
-                                if (err is CancellationException) throw err
-                                loggingIn = false
-                                onShowToast(err.message ?: "更新口令失败")
-                            }
-                    }
-                } else {
-                    LumenCredentialStore.saveBaseUrl(newUrl)
-                    onShowToast("已保存站点地址")
-                }
-            },
-            onLogout = {
-                showAccountDialog = false
-                scope.launch {
-                    LumenApi.logout()
-                    LumenApi.clearMemoryCache(context)
-                    allItems = emptyList()
-                    hasCreds = false
-                    query = ""
-                    onShowToast("已清除光影阁口令与登录态")
-                }
-            },
-        )
-    }
-
-    if (folderPickerSlotIndex >= 0) {
-        val slotIdx = folderPickerSlotIndex
-        CloudFolderPickerSheet(
-            title = if (slotIdx == 0) "选择 123 云盘默认保存目录" else "选择 123 云盘保存目录 ${slotIdx + 1}",
-            confirmText = if (slotIdx == 0) "设为默认目录" else "设为目录 ${slotIdx + 1}",
-            backend = AppGraph.cloud123Files,
-            onDismiss = { folderPickerSlotIndex = -1 },
-            onPick = { id, name ->
-                onShowToast(saveLumenFolderSlotChecked(slotIdx, id, name))
-            },
-        )
     }
 }
 
@@ -313,7 +258,6 @@ internal fun LumenCatalogContent(
     embyIndexVersion: Int = 0,
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
-    onOpenSettings: () -> Unit,
     onOpenDetail: (LumenItem) -> Unit,
 ) {
     Row(
@@ -333,9 +277,6 @@ internal fun LumenCatalogContent(
         )
         PageIconButton(onClick = onRefresh, enabled = !loading) {
             Icon(MiuixSymbols.refresh, "刷新片库", Modifier.size(19.dp), tint = MiuixTheme.colorScheme.onSurface)
-        }
-        PageIconButton(onClick = onOpenSettings) {
-            Icon(MiuixSymbols.profileOutline, "光影阁设置", Modifier.size(19.dp), tint = MiuixTheme.colorScheme.onSurface)
         }
     }
 
@@ -1862,87 +1803,30 @@ private fun LumenTransferModeSwitcher(
 }
 
 @Composable
-private fun LumenAccountDialog(
-    targetFolderCount: Int,
-    folderSlotNames: List<String>,
-    onFolderCountChange: (Int) -> Unit,
-    onPickFolderAt: (Int) -> Unit,
+internal fun LumenAccountSiteDialog(
+    loggedIn: Boolean,
+    busy: Boolean,
+    errorText: String,
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
     onLogout: () -> Unit,
 ) {
     var baseUrl by remember { mutableStateOf(LumenCredentialStore.loadBaseUrl()) }
     var newPasscode by remember { mutableStateOf("") }
+    val canConfirm = !busy && (loggedIn || newPasscode.isNotBlank())
 
     OverlayDialog(
         show = true,
-        title = "光影阁设置",
-        onDismissRequest = onDismiss,
+        title = "光影阁账号与站点",
+        onDismissRequest = { if (!busy) onDismiss() },
     ) {
-        Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(Space.sm),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("默认转存文件夹数量", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurface)
-                    Text(
-                        "${targetFolderCount} 个",
-                        fontSize = FontSize.caption,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.primary,
-                    )
-                }
-                LumenFolderCountSelector(
-                    selectedCount = targetFolderCount,
-                    onSelect = onFolderCountChange,
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(Radius.button))
-                    .background(MiuixTheme.colorScheme.secondaryContainer),
-            ) {
-                for (idx in 0 until targetFolderCount) {
-                    if (idx > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = Space.md),
-                            thickness = Control.hairline,
-                            color = MiuixTheme.colorScheme.dividerLine,
-                        )
-                    }
-                    val slotName = folderSlotNames.getOrNull(idx).orEmpty().let {
-                        if (idx == 0) it.ifBlank { "全部文件" } else it
-                    }
-                    val missing = idx > 0 && slotName.isBlank()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPickFolderAt(idx) }
-                            .padding(horizontal = Space.md, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (targetFolderCount == 1) "默认保存目录" else "保存目录 ${idx + 1}",
-                            fontSize = FontSize.sub,
-                            color = MiuixTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = if (missing) "未选择 ›" else "$slotName ›",
-                            fontSize = FontSize.caption,
-                            color = if (missing) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
+        Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+            Text(
+                text = "访问口令与会话仅加密保存在本机，不上传不同步。",
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+            )
             TextField(
                 value = baseUrl,
                 onValueChange = { baseUrl = it },
@@ -1953,28 +1837,53 @@ private fun LumenAccountDialog(
             TextField(
                 value = newPasscode,
                 onValueChange = { newPasscode = it },
-                label = "更新访问口令（留空不改）",
+                label = if (loggedIn) "更新访问口令（留空不改）" else "访问口令",
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                TextButton(
-                    text = "退出清除",
-                    onClick = onLogout,
-                    colors = ButtonDefaults.textButtonColors(
-                        color = Color.Transparent,
-                        textColor = MiuixTheme.colorScheme.error,
-                    ),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    minWidth = 0.dp,
+            if (errorText.isNotBlank()) {
+                Text(
+                    text = errorText,
+                    fontSize = FontSize.caption,
+                    color = MiuixTheme.colorScheme.error,
                 )
-                TextButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                if (loggedIn) {
+                    TextButton(
+                        text = "退出清除",
+                        enabled = !busy,
+                        onClick = onLogout,
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color.Transparent,
+                            textColor = MiuixTheme.colorScheme.error,
+                        ),
+                        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        minWidth = 0.dp,
+                    )
+                }
+                TextButton(
+                    text = "取消",
+                    enabled = !busy,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
                 Button(
                     onClick = { onSave(baseUrl, newPasscode) },
+                    enabled = canConfirm,
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
-                ) { Text("保存", color = MiuixTheme.colorScheme.onPrimary) }
+                ) {
+                    Text(
+                        text = when {
+                            busy -> "登录中…"
+                            loggedIn -> "保存"
+                            else -> "登录"
+                        },
+                        color = if (canConfirm) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
             }
         }
     }

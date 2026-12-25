@@ -53,6 +53,10 @@ object LumenCredentialStore {
     var revision by mutableIntStateOf(0)
         private set
 
+    /** 仅在站点地址、访问口令或登录态变更时自增，便于主列表响应式刷新而不受转存目录切换干扰。 */
+    var authRevision by mutableIntStateOf(0)
+        private set
+
     fun init(context: Context) {
         if (::prefs.isInitialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -67,6 +71,7 @@ object LumenCredentialStore {
         val clean = normalizeBaseUrl(raw)
         prefsOrNull()?.edit()?.putString(KEY_BASE_URL, clean)?.apply()
         revision += 1
+        authRevision += 1
     }
 
     fun loadTargetFolder(): Pair<String, String> {
@@ -203,6 +208,7 @@ object LumenCredentialStore {
             }
             editor.apply()
             revision += 1
+            authRevision += 1
             true
         }.getOrDefault(false)
     }
@@ -210,11 +216,13 @@ object LumenCredentialStore {
     fun clearCookie() {
         prefsOrNull()?.edit()?.remove(KEY_COOKIE)?.apply()
         revision += 1
+        authRevision += 1
     }
 
     fun clearAll() {
         prefsOrNull()?.edit()?.remove(KEY_PASSCODE)?.remove(KEY_COOKIE)?.apply()
         revision += 1
+        authRevision += 1
     }
 
     internal fun normalizeBaseUrl(raw: String): String {
