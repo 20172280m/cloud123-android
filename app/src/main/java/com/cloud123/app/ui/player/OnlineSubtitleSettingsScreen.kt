@@ -251,7 +251,7 @@ internal fun OnlineSubtitleSettingsContent(
                 )
                 SwitchPreference(
                     title = "伪射手（Assrt.net）",
-                    summary = "需在下方填写自备 API Token；支持直链与 ZIP 压缩包原生解压",
+                    summary = "需在下方填写自备 API Token；支持直链与 ZIP / RAR / 7Z 压缩包本地解压",
                     checked = assrtEnabled,
                     onCheckedChange = onAssrtEnabledChange,
                 )
@@ -498,7 +498,7 @@ internal fun OnlineSubtitleSettingsContent(
                     }
 
                     Text(
-                        text = "说明：老射手（Shooter）上游已因接口彻底失效而移除，不再接入。Assrt 返回的 RAR/7Z 压缩包暂不支持直接解压，遇到时请选择 ZIP 或直链字幕。API Token 仅保存在本机独立存储中，不随常规备份导出。",
+                        text = "说明：老射手（Shooter）上游已因接口彻底失效而移除，不再接入。在线字幕下载现已支持 ZIP / RAR / 7Z 压缩包本地解压（加密压缩包暂不支持）。Assrt Token 与 SubHD 验证会话仅保存在本机独立存储中，不随常规备份导出。",
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp,

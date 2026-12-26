@@ -5,14 +5,19 @@ import com.cloud123.app.data.guangya.GuangyaHashes
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.InetSocketAddress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.Charset
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -393,6 +398,78 @@ class OnlineSubtitleServiceTest {
     }
 
     @Test
+    fun extractsSevenZipSingleAndMultiSubtitleArchives() {
+        val multi7z = buildSevenZip(
+            mapOf(
+                "ep01.eng.srt" to "1\n00:00:01,000 --> 00:00:02,000\nHello World\n",
+                "ep01.chs.ass" to "[Script Info]\nTitle: CHS\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,你好世界\n",
+                "readme.txt" to "ignore me",
+            ),
+        )
+        val multiResult = OnlineSubtitleService.parseDownloadedPayload(
+            payload = multi7z,
+            remoteFileName = "subs.7z",
+            fallbackTitle = "Test",
+            fallbackFormat = "srt",
+            contentType = "application/x-7z-compressed",
+        )
+        assertTrue(multiResult is OnlineSubtitleDownloadResult.ArchiveChoices)
+        val choices = multiResult as OnlineSubtitleDownloadResult.ArchiveChoices
+        assertEquals(2, choices.entries.size)
+        assertEquals("ep01.chs.ass", choices.entries[0].entryName)
+        assertTrue(String(choices.entries[0].utf8Bytes, Charsets.UTF_8).contains("你好世界"))
+
+        val single7z = buildSevenZip(
+            mapOf("only.srt" to "1\n00:00:01,000 --> 00:00:02,000\nOnly One\n"),
+        )
+        val singleResult = OnlineSubtitleService.parseDownloadedPayload(
+            payload = single7z,
+            remoteFileName = "pack.7z",
+            fallbackTitle = "Test",
+            fallbackFormat = "srt",
+            contentType = null,
+        )
+        assertTrue(singleResult is OnlineSubtitleDownloadResult.Single)
+        val single = singleResult as OnlineSubtitleDownloadResult.Single
+        assertEquals("only.srt", single.fileName)
+        assertTrue(String(single.utf8Bytes, Charsets.UTF_8).contains("Only One"))
+    }
+
+    @Test
+    fun extractsStoredRar4SubtitleAndReportsCorruptRarCleanly() {
+        val rarBytes = buildStoredRar4(
+            fileName = "ep01.chs.srt",
+            content = "1\n00:00:01,000 --> 00:00:02,000\nRAR Subtitle OK\n".toByteArray(Charsets.UTF_8),
+        )
+        assertTrue(OnlineSubtitleService.isRarBytes(rarBytes))
+        val rarResult = OnlineSubtitleService.parseDownloadedPayload(
+            payload = rarBytes,
+            remoteFileName = "pack.rar",
+            fallbackTitle = "Test",
+            fallbackFormat = "srt",
+            contentType = "application/x-rar-compressed",
+        )
+        assertTrue(rarResult is OnlineSubtitleDownloadResult.Single)
+        val single = rarResult as OnlineSubtitleDownloadResult.Single
+        assertEquals("ep01.chs.srt", single.fileName)
+        assertTrue(String(single.utf8Bytes, Charsets.UTF_8).contains("RAR Subtitle OK"))
+
+        var threw = false
+        try {
+            OnlineSubtitleService.parseDownloadedPayload(
+                payload = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, 0x01, 0x02),
+                remoteFileName = "broken.rar",
+                fallbackTitle = "Broken",
+                fallbackFormat = "srt",
+                contentType = null,
+            )
+        } catch (err: IllegalStateException) {
+            threw = err.message.orEmpty().contains("RAR")
+        }
+        assertTrue("Expected readable RAR error", threw)
+    }
+
+    @Test
     fun extractFormatUsesExtensionAndWordBoundaries() {
         assertEquals("ass", OnlineSubtitleService.extractFormat("ASS/SRT"))
         assertEquals("srt", OnlineSubtitleService.extractFormat("Glass.2019.srt"))
@@ -413,4 +490,78 @@ class OnlineSubtitleServiceTest {
         }
         return out.toByteArray()
     }
+
+    private fun buildSevenZip(entries: Map<String, String>): ByteArray {
+        val tmp = File.createTempFile("test7z_", ".7z")
+        return try {
+            SevenZOutputFile(tmp).use { out ->
+                entries.forEach { (name, content) ->
+                    val entry = out.createArchiveEntry(File(name), name)
+                    entry.isDirectory = false
+                    out.putArchiveEntry(entry)
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                    out.closeArchiveEntry()
+                }
+            }
+            tmp.readBytes()
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun buildStoredRar4(fileName: String, content: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        // RAR4 signature marker
+        out.write(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00))
+
+        // Main archive header (type 0x73, size 13)
+        val mainBody = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN)
+            .put(0x73.toByte())
+            .putShort(0x0000)
+            .putShort(13)
+            .putShort(0) // reserved1
+            .putInt(0)   // reserved2
+            .array()
+        out.write(shortLe(crc16(mainBody)))
+        out.write(mainBody)
+
+        // File header (type 0x74, store method 0x30)
+        val nameBytes = fileName.toByteArray(Charsets.UTF_8)
+        val headerSize = 32 + nameBytes.size
+        val fileCrc = CRC32().apply { update(content) }.value.toInt()
+        val fileBody = ByteBuffer.allocate(headerSize - 2).order(ByteOrder.LITTLE_ENDIAN)
+            .put(0x74.toByte())
+            .putShort(0x8000.toShort()) // LONG_BLOCK flag
+            .putShort(headerSize.toShort())
+            .putInt(content.size) // packSize
+            .putInt(content.size) // unpSize
+            .put(2.toByte())      // hostOS = Win32
+            .putInt(fileCrc)
+            .putInt(0)            // fileTime (DOS)
+            .put(29.toByte())     // unpVer = 2.9
+            .put(0x30.toByte())   // method = STORE
+            .putShort(nameBytes.size.toShort())
+            .putInt(0x20)         // fileAttr
+            .put(nameBytes)
+            .array()
+        out.write(shortLe(crc16(fileBody)))
+        out.write(fileBody)
+        out.write(content)
+
+        // End of archive header (type 0x7b, size 7)
+        val endBody = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
+            .put(0x7B.toByte())
+            .putShort(0x4000)
+            .putShort(7)
+            .array()
+        out.write(shortLe(crc16(endBody)))
+        out.write(endBody)
+        return out.toByteArray()
+    }
+
+    private fun crc16(data: ByteArray): Int =
+        (CRC32().apply { update(data) }.value and 0xFFFFL).toInt()
+
+    private fun shortLe(value: Int): ByteArray =
+        byteArrayOf((value and 0xFF).toByte(), ((value shr 8) and 0xFF).toByte())
 }

@@ -18,6 +18,9 @@ media3 = "1.8.0"
 nextlib = "1.8.0-0.9.0"
 pikpakSdk = "3.2.0"
 ktor = "3.1.1"
+commonsCompress = "1.28.0"
+xz = "1.13"
+junrar = "8.1.2"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -54,6 +57,9 @@ nextlib-media3ext = { group = "io.github.anilbeesetti", name = "nextlib-media3ex
 pikpak-kotlin = { group = "io.github.nihildigit", name = "pikpak-kotlin", version.ref = "pikpakSdk" }
 ktor-client-core = { group = "io.ktor", name = "ktor-client-core", version.ref = "ktor" }
 ktor-client-okhttp = { group = "io.ktor", name = "ktor-client-okhttp", version.ref = "ktor" }
+commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
+tukaani-xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
+junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

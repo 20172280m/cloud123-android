@@ -4,6 +4,8 @@ import com.cloud123.app.AppGraph
 import com.cloud123.app.core.CancellableHttp
 import com.cloud123.app.core.OnlineSubtitleConfig
 import com.cloud123.app.data.guangya.GuangyaHashes
+import com.github.junrar.Archive
+import com.github.junrar.exception.RarException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -11,10 +13,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.apache.commons.compress.PasswordRequiredException
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.net.URI
 import java.net.URLEncoder
@@ -585,7 +590,7 @@ object OnlineSubtitleService {
         }
     }
 
-    /** 统一处理已下载的字幕字节流（支持单文件直解与 ZIP 压缩包列表，拒绝 RAR/7Z）。 */
+    /** 统一处理已下载的字幕字节流（支持单文件直解与 ZIP / RAR / 7Z 压缩包本地解压）。 */
     internal fun parseDownloadedPayload(
         payload: ByteArray,
         remoteFileName: String,
@@ -594,40 +599,58 @@ object OnlineSubtitleService {
         contentType: String?,
     ): OnlineSubtitleDownloadResult {
         val directFormat = extractFormat(remoteFileName)
-        return if (directFormat != null && !isZipBytes(payload) && !isRarBytes(payload) && !isSevenZipBytes(payload)) {
-            val utf8 = validateAndConvertToUtf8(payload, directFormat, contentType)
-            OnlineSubtitleDownloadResult.Single(
-                fileName = ensureExtension(remoteFileName.ifBlank { fallbackTitle }, directFormat),
-                format = directFormat,
-                utf8Bytes = utf8,
-            )
-        } else if (isRarBytes(payload) || isSevenZipBytes(payload) ||
-            remoteFileName.lowercase(Locale.ROOT).let { it.endsWith(".rar") || it.endsWith(".7z") }
-        ) {
-            error("该结果是 RAR/7Z 压缩包，当前仅支持直链或 ZIP 压缩包，请尝试其他结果")
-        } else if (isZipBytes(payload) || remoteFileName.lowercase(Locale.ROOT).endsWith(".zip")) {
-            val entries = extractSubtitlesFromZip(payload)
-            if (entries.isEmpty()) error("ZIP 压缩包内未找到受支持的 .srt / .ass / .ssa / .vtt 字幕")
-            if (entries.size == 1) {
-                val only = entries.first()
+        val lowerName = remoteFileName.lowercase(Locale.ROOT)
+        return when {
+            directFormat != null && !isZipBytes(payload) && !isRarBytes(payload) && !isSevenZipBytes(payload) -> {
+                val utf8 = validateAndConvertToUtf8(payload, directFormat, contentType)
                 OnlineSubtitleDownloadResult.Single(
-                    fileName = ensureExtension(only.entryName.substringAfterLast('/'), only.format),
-                    format = only.format,
-                    utf8Bytes = only.utf8Bytes,
-                )
-            } else {
-                OnlineSubtitleDownloadResult.ArchiveChoices(
-                    archiveName = remoteFileName.ifBlank { fallbackTitle },
-                    entries = entries,
+                    fileName = ensureExtension(remoteFileName.ifBlank { fallbackTitle }, directFormat),
+                    format = directFormat,
+                    utf8Bytes = utf8,
                 )
             }
-        } else {
-            val fallbackFmt = normalizeFormat(fallbackFormat) ?: "srt"
-            val utf8 = validateAndConvertToUtf8(payload, fallbackFmt, contentType)
+            isRarBytes(payload) || lowerName.endsWith(".rar") -> {
+                val entries = extractSubtitlesFromRar(payload)
+                wrapArchiveEntries("RAR", entries, remoteFileName, fallbackTitle)
+            }
+            isSevenZipBytes(payload) || lowerName.endsWith(".7z") -> {
+                val entries = extractSubtitlesFromSevenZip(payload)
+                wrapArchiveEntries("7Z", entries, remoteFileName, fallbackTitle)
+            }
+            isZipBytes(payload) || lowerName.endsWith(".zip") -> {
+                val entries = extractSubtitlesFromZip(payload)
+                wrapArchiveEntries("ZIP", entries, remoteFileName, fallbackTitle)
+            }
+            else -> {
+                val fallbackFmt = normalizeFormat(fallbackFormat) ?: "srt"
+                val utf8 = validateAndConvertToUtf8(payload, fallbackFmt, contentType)
+                OnlineSubtitleDownloadResult.Single(
+                    fileName = ensureExtension(remoteFileName.ifBlank { fallbackTitle }, fallbackFmt),
+                    format = fallbackFmt,
+                    utf8Bytes = utf8,
+                )
+            }
+        }
+    }
+
+    private fun wrapArchiveEntries(
+        archiveLabel: String,
+        entries: List<ExtractedSubtitleEntry>,
+        remoteFileName: String,
+        fallbackTitle: String,
+    ): OnlineSubtitleDownloadResult {
+        if (entries.isEmpty()) error("$archiveLabel 压缩包内未找到受支持的 .srt / .ass / .ssa / .vtt 字幕")
+        return if (entries.size == 1) {
+            val only = entries.first()
             OnlineSubtitleDownloadResult.Single(
-                fileName = ensureExtension(remoteFileName.ifBlank { fallbackTitle }, fallbackFmt),
-                format = fallbackFmt,
-                utf8Bytes = utf8,
+                fileName = ensureExtension(only.entryName.substringAfterLast('/'), only.format),
+                format = only.format,
+                utf8Bytes = only.utf8Bytes,
+            )
+        } else {
+            OnlineSubtitleDownloadResult.ArchiveChoices(
+                archiveName = remoteFileName.ifBlank { fallbackTitle },
+                entries = entries,
             )
         }
     }
@@ -732,7 +755,110 @@ object OnlineSubtitleService {
                 }
             }
         }
-        return entries.sortedByDescending { name ->
+        return sortExtractedEntries(entries)
+    }
+
+    internal fun extractSubtitlesFromSevenZip(sevenZipBytes: ByteArray): List<ExtractedSubtitleEntry> {
+        val tmp = File.createTempFile("sub7z_", ".7z")
+        return try {
+            tmp.writeBytes(sevenZipBytes)
+            val entries = mutableListOf<ExtractedSubtitleEntry>()
+            var totalExtracted = 0
+            var scannedEntries = 0
+            try {
+                SevenZFile.builder().setFile(tmp).get().use { archive ->
+                    while (scannedEntries < MAX_ARCHIVE_ENTRIES) {
+                        val entry = archive.nextEntry ?: break
+                        scannedEntries += 1
+                        if (entry.isDirectory) continue
+                        val rawName = entry.name.orEmpty().replace('\\', '/')
+                        val leaf = rawName.substringAfterLast('/')
+                        if (rawName.contains("__MACOSX/") || leaf.startsWith("._")) continue
+                        val format = extractFormat(leaf) ?: continue
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val read = archive.read(buf)
+                            if (read <= 0) break
+                            if (out.size() + read > MAX_SINGLE_SUB_BYTES || totalExtracted + read > MAX_ARCHIVE_TOTAL_BYTES) {
+                                error("7Z 内字幕文件过大，已停止解压")
+                            }
+                            out.write(buf, 0, read)
+                            totalExtracted += read
+                        }
+                        val utf8 = runCatching {
+                            validateAndConvertToUtf8(out.toByteArray(), format, null)
+                        }.getOrNull() ?: continue
+                        entries += ExtractedSubtitleEntry(
+                            entryName = leaf.ifBlank { rawName },
+                            format = format,
+                            utf8Bytes = utf8,
+                        )
+                    }
+                }
+            } catch (_: PasswordRequiredException) {
+                error("该 7Z 压缩包已加密，暂不支持输入密码解压")
+            }
+            sortExtractedEntries(entries)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    internal fun extractSubtitlesFromRar(rarBytes: ByteArray): List<ExtractedSubtitleEntry> {
+        val tmp = File.createTempFile("subrar_", ".rar")
+        return try {
+            tmp.writeBytes(rarBytes)
+            val entries = mutableListOf<ExtractedSubtitleEntry>()
+            var totalExtracted = 0
+            var scannedEntries = 0
+            var sawEncrypted = false
+            try {
+                Archive(tmp).use { archive ->
+                    if (archive.isEncrypted) {
+                        error("该 RAR 压缩包已加密，暂不支持输入密码解压")
+                    }
+                    while (scannedEntries < MAX_ARCHIVE_ENTRIES) {
+                        val header = archive.nextFileHeader() ?: break
+                        scannedEntries += 1
+                        if (header.isDirectory) continue
+                        if (header.isEncrypted) {
+                            sawEncrypted = true
+                            continue
+                        }
+                        val rawName = header.fileName.orEmpty().replace('\\', '/')
+                        val leaf = rawName.substringAfterLast('/')
+                        if (rawName.contains("__MACOSX/") || leaf.startsWith("._")) continue
+                        val format = extractFormat(leaf) ?: continue
+                        val remaining = (MAX_ARCHIVE_TOTAL_BYTES - totalExtracted).coerceAtLeast(0)
+                        val out = BoundedByteArrayOutputStream(minOf(MAX_SINGLE_SUB_BYTES, remaining), "RAR 内字幕文件过大，已停止解压")
+                        archive.extractFile(header, out)
+                        val rawBytes = out.toByteArray()
+                        totalExtracted += rawBytes.size
+                        val utf8 = runCatching {
+                            validateAndConvertToUtf8(rawBytes, format, null)
+                        }.getOrNull() ?: continue
+                        entries += ExtractedSubtitleEntry(
+                            entryName = leaf.ifBlank { rawName },
+                            format = format,
+                            utf8Bytes = utf8,
+                        )
+                    }
+                }
+            } catch (rarError: RarException) {
+                error("RAR 解压失败：${rarError.message?.takeIf { it.isNotBlank() } ?: "文件可能已损坏或受密码保护"}")
+            }
+            if (entries.isEmpty() && sawEncrypted) {
+                error("该 RAR 压缩包已加密，暂不支持输入密码解压")
+            }
+            sortExtractedEntries(entries)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun sortExtractedEntries(entries: List<ExtractedSubtitleEntry>): List<ExtractedSubtitleEntry> =
+        entries.sortedByDescending { name ->
             val lower = name.entryName.lowercase(Locale.ROOT)
             when {
                 "chs" in lower || "sc" in lower || "简" in lower -> 2
@@ -740,6 +866,24 @@ object OnlineSubtitleService {
                 else -> 0
             }
         }
+
+    private class BoundedByteArrayOutputStream(
+        private val maxBytes: Int,
+        private val overflowMessage: String,
+    ) : OutputStream() {
+        private val delegate = ByteArrayOutputStream()
+
+        override fun write(b: Int) {
+            if (delegate.size() + 1 > maxBytes) error(overflowMessage)
+            delegate.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (delegate.size() + len > maxBytes) error(overflowMessage)
+            delegate.write(b, off, len)
+        }
+
+        fun toByteArray(): ByteArray = delegate.toByteArray()
     }
 
     /**
