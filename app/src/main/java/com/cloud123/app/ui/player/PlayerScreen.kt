@@ -231,6 +231,7 @@ private fun PlayerRuntime(
     var episodes by remember(fileIdentity) { mutableStateOf<List<PanFile>>(emptyList()) }
     var episodeIndex by remember(fileIdentity) { mutableIntStateOf(-1) }
     var player by remember(fileIdentity) { mutableStateOf<ExoPlayer?>(null) }
+    var activePikPakUri by remember(fileIdentity) { mutableStateOf<String?>(null) }
     var playerView by remember(fileIdentity) { mutableStateOf<PlayerView?>(null) }
     var subtitleView by remember(fileIdentity) { mutableStateOf<SubtitleView?>(null) }
     var assHandler by remember(fileIdentity) { mutableStateOf<AssHandler?>(null) }
@@ -512,12 +513,18 @@ private fun PlayerRuntime(
             return@LaunchedEffect
         }
         val engine = built.player
+        val sessionUri = built.pikpakSession?.uri
         try {
             assHandler = built.assHandler
+            activePikPakUri = sessionUri
             player = engine
             val defaultSubId = if (!disableSubtitleForFile) onlineSubtitles.lastOrNull()?.id else null
-            val item = buildMediaItem(src, extSubtitles, defaultSubtitleId = defaultSubId)
-                .buildUpon().setCustomCacheKey(file.etag.ifEmpty { file.id }).build()
+            val item = buildMediaItem(
+                src,
+                extSubtitles,
+                defaultSubtitleId = defaultSubId,
+                overrideVideoUri = sessionUri,
+            ).buildUpon().setCustomCacheKey(file.etag.ifEmpty { file.id }).build()
             if (defaultSubId != null) {
                 engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                     .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -541,7 +548,9 @@ private fun PlayerRuntime(
         } finally {
             runCatching { saveProgress(engine) }
             if (player === engine) player = null
+            if (activePikPakUri == sessionUri) activePikPakUri = null
             runCatching { engine.release() }
+            runCatching { built.pikpakSession?.close() }
             runCatching { built.assHandler?.release() }
             if (assHandler === built.assHandler) assHandler = null
         }
@@ -593,8 +602,10 @@ private fun PlayerRuntime(
     }
 
     // 到达阈值后预取下一集头部；退出/切集时随 Compose 协程取消，不抢占当前播放。
+    // PikPak 走自身多连接分块缓存，不再额外向 SimpleCache 预取以免重复消耗流量。
     LaunchedEffect(player, episodes, episodeIndex, playMode) {
         val engine = player ?: return@LaunchedEffect
+        if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK) return@LaunchedEffect
         val percent = PlayerSettings.preloadNextPercent
         if (percent <= 0 || PlayerSettings.cacheLevel == PlayerCacheLevel.DISABLED) return@LaunchedEffect
         val nextIndex = if (playMode == PlayMode.SHUFFLE) null else nextPlaybackIndex(playMode, episodeIndex, episodes.size)
@@ -1032,8 +1043,12 @@ private fun PlayerRuntime(
         if (engine != null && src != null) {
             val resumePos = engine.currentPosition.coerceAtLeast(0L)
             val wasPlaying = engine.playWhenReady
-            val item = buildMediaItem(src, src.subtitles + updatedLocals + onlineSubtitles, defaultSubtitleId = subId)
-                .buildUpon()
+            val item = buildMediaItem(
+                src,
+                src.subtitles + updatedLocals + onlineSubtitles,
+                defaultSubtitleId = subId,
+                overrideVideoUri = activePikPakUri,
+            ).buildUpon()
                 .setCustomCacheKey(file.etag.ifEmpty { file.id })
                 .build()
             engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
@@ -2119,6 +2134,7 @@ private fun PlayerRuntime(
                                             src,
                                             src.subtitles + localSubtitles + updatedOnline,
                                             defaultSubtitleId = savedPan.id,
+                                            overrideVideoUri = activePikPakUri,
                                         )
                                             .buildUpon()
                                             .setCustomCacheKey(file.etag.ifEmpty { file.id })
@@ -2192,6 +2208,7 @@ private fun PlayerRuntime(
                                     src,
                                     src.subtitles + localSubtitles + updatedOnline,
                                     defaultSubtitleId = savedPan.id,
+                                    overrideVideoUri = activePikPakUri,
                                 )
                                     .buildUpon()
                                     .setCustomCacheKey(file.etag.ifEmpty { file.id })
@@ -2508,7 +2525,11 @@ private fun PlayerRuntime(
 
 // ===== 播放器构建 =====
 
-private data class BuiltPlayer(val player: ExoPlayer, val assHandler: AssHandler?)
+private data class BuiltPlayer(
+    val player: ExoPlayer,
+    val assHandler: AssHandler?,
+    val pikpakSession: com.cloud123.app.data.pikpak.PikPakPlaybackSessionHandle? = null,
+)
 
 @OptIn(UnstableApi::class)
 private fun buildPlayer(
@@ -2559,7 +2580,21 @@ private fun buildPlayer(
             isNetwork: Boolean,
         ) = Unit
     }
-    val dataSourceFactory = com.cloud123.app.data.PlaybackCache.factory(context, cacheLevel, transferListener)
+    val fallbackDataSourceFactory = com.cloud123.app.data.PlaybackCache.factory(context, cacheLevel, transferListener)
+    val pikpakSession = if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK) {
+        com.cloud123.app.data.pikpak.PikPakPlaybackSessionHandle.create(AppGraph.pikpakAuth, file, cacheLevel)
+    } else {
+        null
+    }
+    val dataSourceFactory = if (pikpakSession != null) {
+        com.cloud123.app.data.pikpak.PikPakMultiConnDataSourceFactory(
+            session = pikpakSession.session,
+            fallbackFactory = fallbackDataSourceFactory,
+            transferListener = transferListener,
+        )
+    } else {
+        fallbackDataSourceFactory
+    }
     // GB 档位落盘缓存；解码前堆内存缓冲独立限制，避免大缓存导致 OOM。
     val maxBufferMs = (cacheLevel.readaheadSeconds * 1000).coerceIn(30_000, 60_000)
     val targetBytes = cacheLevel.maxBytes.coerceAtMost(128L * 1024 * 1024).toInt()
@@ -2851,9 +2886,10 @@ private fun buildPlayer(
             }
         }
     }
-    return BuiltPlayer(engine, assHandler)
+    return BuiltPlayer(engine, assHandler, pikpakSession)
     } catch (error: Throwable) {
         runCatching { engineForCleanup?.release() }
+        runCatching { pikpakSession?.close() }
         runCatching { assHandler?.release() }
         throw error
     }
@@ -2864,6 +2900,7 @@ private fun buildMediaItem(
     source: MediaSource,
     subtitles: List<PanFile>,
     defaultSubtitleId: String? = null,
+    overrideVideoUri: String? = null,
 ): MediaItem {
     val subtitlesConfig = subtitles.mapNotNull { subtitle ->
         val mime = subtitleMimeOf(subtitle.name) ?: return@mapNotNull null
@@ -2880,7 +2917,7 @@ private fun buildMediaItem(
         }.getOrNull()
     }
     return MediaItem.Builder()
-        .setUri(source.url)
+        .setUri(overrideVideoUri ?: source.url)
         .setSubtitleConfigurations(subtitlesConfig)
         .build()
 }

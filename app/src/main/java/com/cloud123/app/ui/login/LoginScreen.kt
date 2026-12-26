@@ -6,6 +6,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1119,11 +1120,26 @@ private fun PikPakLoginCard(
                             runCatching { QrCodeEncoder.encode(url) }.getOrNull()
                         }
                     }
+                    val isRetryPlaceholder = !vm.pikpakDeviceLoading && matrix == null
                     Box(
                         modifier = Modifier
                             .size(if (compact) 164.dp else 192.dp)
                             .clip(RoundedCornerShape(Radius.md))
-                            .background(Color.White)
+                            .background(
+                                if (isRetryPlaceholder) colors.onSurface.copy(alpha = 0.03f)
+                                else Color.White,
+                            )
+                            .then(
+                                if (isRetryPlaceholder) {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        color = colors.dividerLine,
+                                        shape = RoundedCornerShape(Radius.md),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clickable(enabled = vm.pikpakDeviceExpired || vm.pikpakDeviceError.isNotEmpty()) {
                                 vm.startPikPakDeviceAuth()
                             }

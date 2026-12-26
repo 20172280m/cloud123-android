@@ -4,6 +4,7 @@ import com.cloud123.app.auth.parseTokenImportPayload
 import com.cloud123.app.core.AccountStorageKeys
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.PikPakConfig
+import com.cloud123.app.core.PlayerCacheLevel
 import com.cloud123.app.core.Session
 import com.cloud123.app.core.VerifiedAccountBinding
 import com.cloud123.app.core.validCloudFileId
@@ -23,10 +24,12 @@ import io.github.nihildigit.pikpak.ShareSummary
 import io.github.nihildigit.pikpak.TaskPhase
 import io.github.nihildigit.pikpak.UserProfile as SdkUserProfile
 import io.github.nihildigit.pikpak.VideoInfo
+import androidx.media3.common.C
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -161,5 +164,30 @@ class PikPakBackendTest {
         val urls = PikPakMappers.extractDownloadUrls(detail)
         assertEquals("https://dl-z.mypikpak.com/raw", urls.first())
         assertTrue(urls.indexOf("https://dl-z.mypikpak.com/1080p") < urls.indexOf("https://dl-z.mypikpak.com/720p"))
+    }
+
+    @Test
+    fun multiConnStreamUriAndRangeCalculations() {
+        val uri = PikPakConfig.streamUri("VN_file 1", "动画 第01集.mkv")
+        assertTrue(PikPakConfig.isStreamUri(uri))
+        assertTrue(uri.endsWith(".mkv"))
+        assertFalse(uri.contains(" "))
+        assertFalse(PikPakConfig.isStreamUri("https://dl-z.mypikpak.com/video.mkv"))
+
+        assertEquals(8L * 1024 * 1024, pikpakReadAheadBytes(PlayerCacheLevel.DISABLED))
+        assertEquals(16L * 1024 * 1024, pikpakReadAheadBytes(PlayerCacheLevel.MB300))
+        assertEquals(24L * 1024 * 1024, pikpakReadAheadBytes(PlayerCacheLevel.MB500))
+        assertEquals(32L * 1024 * 1024, pikpakReadAheadBytes(PlayerCacheLevel.GB1))
+        assertEquals(48L * 1024 * 1024, pikpakReadAheadBytes(PlayerCacheLevel.GB2))
+        assertEquals(48L * 1024 * 1024, pikpakReadAheadBytes(PlayerCacheLevel.GB20))
+        assertTrue(pikpakReadAheadBytes(PlayerCacheLevel.GB20) <= 64L * 1024 * 1024)
+
+        assertEquals(1000L, resolvePikPakByteRange(0L, C.LENGTH_UNSET.toLong(), 1000L))
+        assertEquals(600L, resolvePikPakByteRange(400L, C.LENGTH_UNSET.toLong(), 1000L))
+        assertEquals(200L, resolvePikPakByteRange(400L, 200L, 1000L))
+        assertEquals(300L, resolvePikPakByteRange(700L, 900L, 1000L))
+        assertEquals(0L, resolvePikPakByteRange(1000L, C.LENGTH_UNSET.toLong(), 1000L))
+        assertNull(resolvePikPakByteRange(1001L, C.LENGTH_UNSET.toLong(), 1000L))
+        assertNull(resolvePikPakByteRange(-1L, 100L, 1000L))
     }
 }

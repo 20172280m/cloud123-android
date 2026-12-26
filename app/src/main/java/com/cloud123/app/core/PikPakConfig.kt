@@ -1,5 +1,6 @@
 package com.cloud123.app.core
 
+import java.net.URLEncoder
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
@@ -9,6 +10,7 @@ object PikPakConfig {
     const val ACTIVE_ACCOUNT_KEY = "active"
     const val APP_PLATFORM_NAME = "云合"
     const val SHARE_BASE_URL = "https://mypikpak.com/s/"
+    const val STREAM_SCHEME = "pikpak-stream"
     const val DEFAULT_MEDIA_ACCEPT = "*/*"
     const val SENTINEL_EXPIRES_AT_MS = Long.MAX_VALUE / 2
 
@@ -42,6 +44,16 @@ object PikPakConfig {
         val lower = url.trim().lowercase(Locale.ROOT)
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         return PIKPAK_MEDIA_HOST_HINTS.any { lower.contains(it) }
+    }
+
+    fun isStreamUri(uri: String): Boolean =
+        uri.trim().startsWith("$STREAM_SCHEME://", ignoreCase = true)
+
+    /** 生成保留原文件名后缀的内部流 URI，便于 ExoPlayer 准确识别 MKV/MP4 容器。 */
+    fun streamUri(fileId: String, fileName: String): String {
+        val safeId = URLEncoder.encode(fileId.trim(), "UTF-8").replace("+", "%20")
+        val safeName = URLEncoder.encode(fileName.trim().ifBlank { "media" }, "UTF-8").replace("+", "%20")
+        return "$STREAM_SCHEME://$safeId/$safeName"
     }
 
     /** 将云合内部根 ID "0" 转为 PikPak API 根 ID ""。 */
