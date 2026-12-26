@@ -1251,12 +1251,14 @@ internal fun ColumnScope.FileCreateContent(
             subtitle = "先选图片，再选对应短视频，文件名可不同",
             onClick = onPickLivePair,
         )
-        CreateOptionRow(
-            icon = MiuixSymbols.download,
-            title = "离线下载",
-            subtitle = "添加磁力或 http(s) 直链任务",
-            onClick = onOpenOffline,
-        )
+        if (com.cloud123.app.AppGraph.provider.current != com.cloud123.app.core.CloudProvider.BAIDU) {
+            CreateOptionRow(
+                icon = MiuixSymbols.download,
+                title = "离线下载",
+                subtitle = "添加磁力或 http(s) 直链任务",
+                onClick = onOpenOffline,
+            )
+        }
         CreateOptionRow(
             icon = MiuixSymbols.delete,
             title = "文件清理",

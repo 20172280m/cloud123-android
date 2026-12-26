@@ -134,8 +134,9 @@ fun SettingsScreen(
     val auth123 by AppGraph.cloud123Auth.state.collectAsStateWithLifecycle()
     val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
     val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
+    val authBaidu by AppGraph.baiduAuth.state.collectAsStateWithLifecycle()
     val tokenProfileList by AppGraph.tokenProfiles.profiles.collectAsStateWithLifecycle()
-    val presetCount = remember(activeProvider, auth123, authGuangya, authPan115) {
+    val presetCount = remember(activeProvider, auth123, authGuangya, authPan115, authBaidu) {
         RenamePresetStore.presets(context, AccountStorage.namespace).size
     }
     var clearing by remember { mutableStateOf(false) }
@@ -314,6 +315,7 @@ fun SettingsScreen(
             CloudProvider.CLOUD123 -> auth123 is AuthState.LoggedIn
             CloudProvider.GUANGYA -> authGuangya is AuthState.LoggedIn
             CloudProvider.PAN115 -> authPan115 is AuthState.LoggedIn
+            CloudProvider.BAIDU -> authBaidu is AuthState.LoggedIn
         }
         when {
             target == activeProvider && loggedIn -> "当前使用"
@@ -341,6 +343,7 @@ fun SettingsScreen(
         cloud123Status = providerStatus(CloudProvider.CLOUD123),
         guangyaStatus = providerStatus(CloudProvider.GUANGYA),
         pan115Status = providerStatus(CloudProvider.PAN115),
+        baiduStatus = providerStatus(CloudProvider.BAIDU),
         onClose = onClose,
         onOpenTheme = onOpenTheme,
         onOpenHomeNav = onOpenHomeNav,
@@ -408,6 +411,7 @@ internal fun SettingsContent(
     cloud123Status: String = "未登录",
     guangyaStatus: String = "未登录",
     pan115Status: String = "未登录",
+    baiduStatus: String = "未登录",
     onClose: () -> Unit,
     onOpenTheme: () -> Unit,
     onOpenHomeNav: () -> Unit = {},
@@ -560,9 +564,16 @@ internal fun SettingsContent(
                     summary = "扫码/Cookie 登录管理、媒体库目录与协议能力",
                     onClick = { onOpenProvider(CloudProvider.PAN115) },
                 )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.CloudFill,
+                    title = "百度网盘设置",
+                    value = baiduStatus,
+                    summary = "扫码/Cookie 登录管理、媒体库目录与协议能力",
+                    onClick = { onOpenProvider(CloudProvider.BAIDU) },
+                )
             }
             PreferenceGroup("关于") {
-                PreferenceEntry(MiuixIcons.Symbol.GridView, "应用", "123 & 光鸭 & 115 · 第三方客户端")
+                PreferenceEntry(MiuixIcons.Symbol.GridView, "应用", "123 & 光鸭 & 115 & 百度 · 第三方客户端")
                 PreferenceEntry(MiuixIcons.Symbol.IdCard, "身份", "非官方，与官方无关联")
                 PreferenceEntry(MiuixIcons.Symbol.Security2, "隐私说明", onClick = onOpenPrivacy)
                 PreferenceEntry(MiuixIcons.Symbol.BookCourseSchedule, "第三方许可", onClick = onOpenLicenses)

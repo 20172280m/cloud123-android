@@ -34,6 +34,11 @@ private fun looksLikePan115Cookie(raw: String): Boolean {
     return upper.contains("UID=") && upper.contains("CID=") && upper.contains("SEID=")
 }
 
+private fun looksLikeBaiduCookie(raw: String): Boolean {
+    val upper = raw.uppercase(Locale.ROOT)
+    return upper.contains("BDUSS=")
+}
+
 /** 脱敏展示敏感令牌，防止完整凭证直接暴露在截屏或旁观者视野中。 */
 fun maskToken(raw: String): String {
     val clean = raw.trim()
@@ -112,7 +117,23 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
         } else {
             ""
         }
-        val access = rawAccess.ifBlank { structuredPan115Cookie }
+        val structuredBaiduCookie = if (rawAccess.isBlank() && structuredPan115Cookie.isBlank()) {
+            val bduss = str("BDUSS", "bduss")
+            val stoken = str("STOKEN", "stoken")
+            val baiduid = str("BAIDUID", "baiduid")
+            if (bduss.isNotBlank()) {
+                buildString {
+                    append("BDUSS=$bduss")
+                    if (stoken.isNotBlank()) append("; STOKEN=$stoken")
+                    if (baiduid.isNotBlank()) append("; BAIDUID=$baiduid")
+                }
+            } else {
+                ""
+            }
+        } else {
+            ""
+        }
+        val access = rawAccess.ifBlank { structuredPan115Cookie }.ifBlank { structuredBaiduCookie }
         val refresh = str("refresh_token", "refreshToken")
         require(access.isNotBlank() || refresh.isNotBlank()) {
             "JSON 中未找到 access_token / cookie / refresh_token"
@@ -120,8 +141,10 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
         val providerHint = when {
             providerRaw.contains("guangya") || providerRaw.contains("光鸭") -> CloudProvider.GUANGYA
             providerRaw.contains("pan115") || providerRaw.contains("115") -> CloudProvider.PAN115
+            providerRaw.contains("baidu") || providerRaw.contains("百度") -> CloudProvider.BAIDU
             providerRaw.contains("123") -> CloudProvider.CLOUD123
             looksLikePan115Cookie(access) -> CloudProvider.PAN115
+            looksLikeBaiduCookie(access) -> CloudProvider.BAIDU
             else -> null
         }
         val explicitExpiresAt = num("expires_at", "expiresAt", "expired_at", "expiredAt")?.let { ts ->
@@ -139,7 +162,7 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
             providerHint = providerHint,
             accessToken = access,
             refreshToken = refresh,
-            expiresAtMillis = if (providerHint == CloudProvider.PAN115) null else explicitExpiresAt,
+            expiresAtMillis = if (providerHint == CloudProvider.PAN115 || providerHint == CloudProvider.BAIDU) null else explicitExpiresAt,
             deviceId = str("device_id", "deviceId", "deviceID"),
             userId = str("user_id", "userId", "uid", "sub"),
             phone = str("phone", "phone_number", "mobile", "account"),
@@ -155,6 +178,13 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
         val normalizedCookie = stripped.replace(Regex("\\s*[\\r\\n]+\\s*"), "; ").trim()
         return ParsedTokenPayload(
             providerHint = CloudProvider.PAN115,
+            accessToken = normalizedCookie,
+        )
+    }
+    if (looksLikeBaiduCookie(stripped)) {
+        val normalizedCookie = stripped.replace(Regex("\\s*[\\r\\n]+\\s*"), "; ").trim()
+        return ParsedTokenPayload(
+            providerHint = CloudProvider.BAIDU,
             accessToken = normalizedCookie,
         )
     }
@@ -181,10 +211,11 @@ fun buildTokenExportJson(
     val obj = buildJsonObject {
         put("provider", provider.id)
         if (label.isNotBlank()) put("label", label)
+        val isCookieProvider = provider == CloudProvider.PAN115 || provider == CloudProvider.BAIDU
         put("access_token", accessToken)
-        if (provider == CloudProvider.PAN115 && accessToken.isNotBlank()) put("cookie", accessToken)
+        if (isCookieProvider && accessToken.isNotBlank()) put("cookie", accessToken)
         if (refreshToken.isNotBlank()) put("refresh_token", refreshToken)
-        if (provider != CloudProvider.PAN115 && expiresAtMillis > 0L && expiresAtMillis < MAX_REASONABLE_TOKEN_EXPIRY_MILLIS) {
+        if (!isCookieProvider && expiresAtMillis > 0L && expiresAtMillis < MAX_REASONABLE_TOKEN_EXPIRY_MILLIS) {
             put("expires_at", expiresAtMillis)
         }
         if (deviceId.isNotBlank()) put("device_id", deviceId)
@@ -321,9 +352,11 @@ class TokenManager(
     private val cloud123Auth: AuthRepository,
     private val guangyaAuth: GuangyaAuthRepository,
     private val pan115Auth: Pan115AuthRepository,
+    private val baiduAuth: BaiduAuthRepository,
     private val cloud123Users: CloudUserBackend,
     private val guangyaUsers: CloudUserBackend,
     private val pan115Users: CloudUserBackend,
+    private val baiduUsers: CloudUserBackend,
     val profileStore: TokenProfileStore,
     private val onResetActiveSessionCache: suspend () -> Unit,
 ) {
@@ -375,6 +408,21 @@ class TokenManager(
                 phone = "",
             )
         }
+        CloudProvider.BAIDU -> {
+            val cred = baiduAuth.currentCredentialOrNull()
+            ProviderTokenSnapshot(
+                provider = provider,
+                loggedIn = cred?.isValid == true,
+                isActiveProvider = providerStore.current == provider,
+                accessToken = cred?.toCookieHeader().orEmpty(),
+                refreshToken = "",
+                expiresAtMillis = 0L,
+                loginUuid = baiduAuth.loginUuid(),
+                deviceId = "",
+                userId = "",
+                phone = "",
+            )
+        }
     }
 
     suspend fun verifyActiveToken(provider: CloudProvider): Result<UserProfile> {
@@ -387,6 +435,7 @@ class TokenManager(
                     guangyaAuth.updateCachedIdentity(userId = p.stableUid, phone = p.passport)
                 }
                 CloudProvider.PAN115 -> pan115Users.profile()
+                CloudProvider.BAIDU -> baiduUsers.profile()
             }
             Result.success(profile)
         } catch (cancel: CancellationException) {
@@ -470,6 +519,19 @@ class TokenManager(
                     }
                     is LoginOutcome.Failure -> Result.failure(IllegalStateException(outcome.message))
                     is LoginOutcome.NeedVerify -> Result.failure(IllegalStateException("请使用 115 扫码登录完成验证"))
+                }
+            }
+            CloudProvider.BAIDU -> {
+                when (val outcome = baiduAuth.loginWithCookie(accessToken)) {
+                    is LoginOutcome.Ok -> {
+                        val nextCookie = snapshot(CloudProvider.BAIDU).accessToken
+                        if (wasActive && previousToken.isNotBlank() && previousToken != nextCookie) {
+                            onResetActiveSessionCache()
+                        }
+                        Result.success(Unit)
+                    }
+                    is LoginOutcome.Failure -> Result.failure(IllegalStateException(outcome.message))
+                    is LoginOutcome.NeedVerify -> Result.failure(IllegalStateException("请使用百度网盘扫码登录完成验证"))
                 }
             }
         }

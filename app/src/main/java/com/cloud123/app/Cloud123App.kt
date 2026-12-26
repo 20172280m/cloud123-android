@@ -5,6 +5,8 @@ import android.content.Context
 import kotlinx.coroutines.sync.withLock
 import com.cloud123.app.auth.AuthGateway
 import com.cloud123.app.auth.AuthRepository
+import com.cloud123.app.auth.BaiduAuthRepository
+import com.cloud123.app.auth.BaiduSessionStore
 import com.cloud123.app.auth.GuangyaAuthRepository
 import com.cloud123.app.auth.GuangyaSessionStore
 import com.cloud123.app.auth.MultiProviderAuthGateway
@@ -46,11 +48,17 @@ import com.cloud123.app.data.guangya.GuangyaShareBackend
 import com.cloud123.app.data.guangya.GuangyaSharedLinkBackend
 import com.cloud123.app.data.guangya.GuangyaUploadBackend
 import com.cloud123.app.data.guangya.GuangyaUserBackend
+import com.cloud123.app.data.baidu.BaiduFileBackend
+import com.cloud123.app.data.baidu.BaiduOfflineBackend
+import com.cloud123.app.data.baidu.BaiduShareBackend
+import com.cloud123.app.data.baidu.BaiduSharedLinkBackend
+import com.cloud123.app.data.baidu.BaiduUserBackend
 import com.cloud123.app.data.pan115.Pan115FileBackend
 import com.cloud123.app.data.pan115.Pan115OfflineBackend
 import com.cloud123.app.data.pan115.Pan115ShareBackend
 import com.cloud123.app.data.pan115.Pan115SharedLinkBackend
 import com.cloud123.app.data.pan115.Pan115UserBackend
+import com.cloud123.app.data.remote.BaiduHttpClient
 import com.cloud123.app.data.remote.GuangyaHttpClient
 import com.cloud123.app.data.remote.OpenApiClient
 import com.cloud123.app.data.remote.Pan115HttpClient
@@ -135,18 +143,21 @@ object AppGraph {
         CloudProvider.CLOUD123 -> cloud123Auth
         CloudProvider.GUANGYA -> guangyaAuth
         CloudProvider.PAN115 -> pan115Auth
+        CloudProvider.BAIDU -> baiduAuth
     }
 
     fun filesFor(target: CloudProvider): CloudFileBackend = when (target) {
         CloudProvider.CLOUD123 -> cloud123Files
         CloudProvider.GUANGYA -> guangyaFiles
         CloudProvider.PAN115 -> pan115Files
+        CloudProvider.BAIDU -> baiduFiles
     }
 
     fun offlineFor(target: CloudProvider): CloudOfflineBackend = when (target) {
         CloudProvider.CLOUD123 -> cloud123Offline
         CloudProvider.GUANGYA -> guangyaOffline
         CloudProvider.PAN115 -> pan115Offline
+        CloudProvider.BAIDU -> baiduOffline
     }
 
     fun verifiedNamespace(target: CloudProvider): String? {
@@ -206,7 +217,10 @@ object AppGraph {
     val pan115SessionStore: Pan115SessionStore by lazy { Pan115SessionStore(appContext) }
     val pan115Http: Pan115HttpClient by lazy { Pan115HttpClient() }
     val pan115Auth: Pan115AuthRepository by lazy { Pan115AuthRepository(pan115SessionStore, pan115Http) }
-    val auth: AuthGateway by lazy { MultiProviderAuthGateway(provider, cloud123Auth, guangyaAuth, pan115Auth) }
+    val baiduSessionStore: BaiduSessionStore by lazy { BaiduSessionStore(appContext) }
+    val baiduHttp: BaiduHttpClient by lazy { BaiduHttpClient() }
+    val baiduAuth: BaiduAuthRepository by lazy { BaiduAuthRepository(baiduSessionStore, baiduHttp) }
+    val auth: AuthGateway by lazy { MultiProviderAuthGateway(provider, cloud123Auth, guangyaAuth, pan115Auth, baiduAuth) }
     val api: OpenApiClient by lazy { OpenApiClient(cloud123Auth) }
 
     /** 网页口径备份客户端：默认不启用（AppConfig.USE_WEB_API_BACKUP=false 时不会被实例化使用）。 */
@@ -237,7 +251,8 @@ object AppGraph {
     val cloud123Files: FileApi by lazy { FileApi(api) }
     val guangyaFiles: GuangyaFileBackend by lazy { GuangyaFileBackend(guangyaHttp) }
     val pan115Files: Pan115FileBackend by lazy { Pan115FileBackend(pan115Http) }
-    val files: CloudFileBackend by lazy { RoutingFileBackend(provider, cloud123Files, guangyaFiles, pan115Files) }
+    val baiduFiles: BaiduFileBackend by lazy { BaiduFileBackend(baiduHttp) }
+    val files: CloudFileBackend by lazy { RoutingFileBackend(provider, cloud123Files, guangyaFiles, pan115Files, baiduFiles) }
     val guangyaFastTransfer: GuangyaFastTransferBackend by lazy { GuangyaFastTransferBackend(guangyaHttp, guangyaFiles) }
     val fastlink: FastlinkRepository by lazy { FastlinkRepository(files, UploadApi(api), provider, guangyaFastTransfer) }
     val fastlinkImporter: FastlinkImporter by lazy { FastlinkImporter(files, UploadApi(api), provider, guangyaFastTransfer) }
@@ -254,7 +269,8 @@ object AppGraph {
     val cloud123Users: UserApi by lazy { UserApi(api) }
     val guangyaUsers: GuangyaUserBackend by lazy { GuangyaUserBackend(guangyaHttp) }
     val pan115Users: Pan115UserBackend by lazy { Pan115UserBackend(pan115Http) }
-    val users: CloudUserBackend by lazy { RoutingUserBackend(provider, cloud123Users, guangyaUsers, pan115Users) }
+    val baiduUsers: BaiduUserBackend by lazy { BaiduUserBackend(baiduHttp) }
+    val users: CloudUserBackend by lazy { RoutingUserBackend(provider, cloud123Users, guangyaUsers, pan115Users, baiduUsers) }
     val tokenProfiles: com.cloud123.app.auth.TokenProfileStore by lazy {
         com.cloud123.app.auth.TokenProfileStore(appContext)
     }
@@ -264,9 +280,11 @@ object AppGraph {
             cloud123Auth = cloud123Auth,
             guangyaAuth = guangyaAuth,
             pan115Auth = pan115Auth,
+            baiduAuth = baiduAuth,
             cloud123Users = cloud123Users,
             guangyaUsers = guangyaUsers,
             pan115Users = pan115Users,
+            baiduUsers = baiduUsers,
             profileStore = tokenProfiles,
             onResetActiveSessionCache = { clearSessionWork(discardCurrentTransfers = false) },
         )
@@ -276,11 +294,13 @@ object AppGraph {
     val cloud123Shares: ShareApi by lazy { ShareApi(api) }
     val guangyaShares: GuangyaShareBackend by lazy { GuangyaShareBackend(guangyaHttp) }
     val pan115Shares: Pan115ShareBackend by lazy { Pan115ShareBackend(pan115Http) { pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty() } }
-    val shares: CloudShareBackend by lazy { RoutingShareBackend(provider, cloud123Shares, guangyaShares, pan115Shares) }
+    val baiduShares: BaiduShareBackend by lazy { BaiduShareBackend(baiduHttp, baiduFiles) }
+    val shares: CloudShareBackend by lazy { RoutingShareBackend(provider, cloud123Shares, guangyaShares, pan115Shares, baiduShares) }
     val cloud123SharedLinks: SharedLinkApi by lazy { SharedLinkApi(api) }
     val guangyaSharedLinks: GuangyaSharedLinkBackend by lazy { GuangyaSharedLinkBackend(guangyaHttp) }
     val pan115SharedLinks: Pan115SharedLinkBackend by lazy { Pan115SharedLinkBackend(pan115Http) }
-    val sharedLinks: CloudSharedLinkBackend by lazy { RoutingSharedLinkBackend(provider, cloud123SharedLinks, guangyaSharedLinks, pan115SharedLinks) }
+    val baiduSharedLinks: BaiduSharedLinkBackend by lazy { BaiduSharedLinkBackend(baiduHttp) }
+    val sharedLinks: CloudSharedLinkBackend by lazy { RoutingSharedLinkBackend(provider, cloud123SharedLinks, guangyaSharedLinks, pan115SharedLinks, baiduSharedLinks) }
     val tmdb: com.cloud123.app.data.TmdbApi by lazy { com.cloud123.app.data.TmdbApi() }
     val strategySources: com.cloud123.app.data.remote.StrategySourceApi by lazy {
         com.cloud123.app.data.remote.StrategySourceApi()
@@ -326,6 +346,7 @@ object AppGraph {
     val cloud123Offline: com.cloud123.app.data.OfflineApi by lazy { com.cloud123.app.data.OfflineApi(api, if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
     val guangyaOffline: GuangyaOfflineBackend by lazy { GuangyaOfflineBackend(guangyaHttp) }
     val pan115Offline: Pan115OfflineBackend by lazy { Pan115OfflineBackend(pan115Http) { pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty() } }
+    val baiduOffline: BaiduOfflineBackend by lazy { BaiduOfflineBackend() }
     val pan115Chat: com.cloud123.app.data.pan115.Pan115ChatBackend by lazy {
         com.cloud123.app.data.pan115.Pan115ChatBackend(
             http = pan115Http,
@@ -340,7 +361,7 @@ object AppGraph {
                 com.cloud123.app.data.pan115.Pan115LocalGroupStore(appContext)
             }
         }
-    val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline, pan115Offline) }
+    val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline, pan115Offline, baiduOffline) }
     val offlineBatch: com.cloud123.app.data.OfflineBatchRunner by lazy { com.cloud123.app.data.OfflineBatchRunner(offline) }
     private val playbackStores = mutableMapOf<String, PlaybackStore>()
     val playback: PlaybackStore get() = synchronized(playbackStores) { playbackStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { PlaybackStore(appContext) } }

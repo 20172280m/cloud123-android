@@ -223,10 +223,11 @@ fun SharedLinkScreen(
         }
         val parsed = parseSharedLinkForProvider(text, provider)
         if (parsed == null) {
-            error = if (provider == CloudProvider.GUANGYA) {
-                "未识别到光鸭分享链接（请粘贴 guangyapan.com/s/...）"
-            } else {
-                "未识别到 123 分享链接"
+            error = when (provider) {
+                CloudProvider.GUANGYA -> "未识别到光鸭分享链接（请粘贴 guangyapan.com/s/...）"
+                CloudProvider.PAN115 -> "未识别到 115 分享链接（请粘贴 115cdn.com/s/... 或 115.com/s/...）"
+                CloudProvider.BAIDU -> "未识别到百度网盘分享链接（请粘贴 pan.baidu.com/s/...）"
+                CloudProvider.CLOUD123 -> "未识别到 123 分享链接"
             }
             return
         }
@@ -1048,7 +1049,12 @@ internal fun SharedLinkContent(
     onResetImport: () -> Unit,
 ) {
     PageScaffold(
-        title = if (activeProvider == CloudProvider.GUANGYA) "光鸭分享与秒传" else "123 分享与秒传",
+        title = when (activeProvider) {
+            CloudProvider.GUANGYA -> "光鸭分享与秒传"
+            CloudProvider.PAN115 -> "115 分享与转存"
+            CloudProvider.BAIDU -> "百度分享与转存"
+            CloudProvider.CLOUD123 -> "123 分享与秒传"
+        },
         scrollState = if (!hasLink) rememberScrollState() else null,
         onBack = onClose,
         actions = {
@@ -1066,7 +1072,12 @@ internal fun SharedLinkContent(
             val isGuangya = activeProvider == CloudProvider.GUANGYA
             Column(Modifier.padding(horizontal = Space.md, vertical = Space.sm)) {
                 Text(
-                    if (isGuangya) "打开光鸭分享" else "打开 123 分享",
+                    when (activeProvider) {
+                        CloudProvider.GUANGYA -> "打开光鸭分享"
+                        CloudProvider.PAN115 -> "打开 115 分享"
+                        CloudProvider.BAIDU -> "打开百度网盘分享"
+                        CloudProvider.CLOUD123 -> "打开 123 分享"
+                    },
                     fontSize = FontSize.sub,
                     fontWeight = FontWeight.Medium,
                     color = MiuixTheme.colorScheme.onSurface,
@@ -1085,7 +1096,12 @@ internal fun SharedLinkContent(
                         value = input,
                         onValueChange = onInput,
                         modifier = Modifier.weight(1f),
-                        label = if (isGuangya) "粘贴光鸭分享链接" else "粘贴 123 分享链接",
+                        label = when (activeProvider) {
+                            CloudProvider.GUANGYA -> "粘贴光鸭分享链接"
+                            CloudProvider.PAN115 -> "粘贴 115 分享链接"
+                            CloudProvider.BAIDU -> "粘贴百度网盘分享链接（可带提取码）"
+                            CloudProvider.CLOUD123 -> "粘贴 123 分享链接"
+                        },
                         useLabelAsPlaceholder = true,
                         singleLine = true,
                         insideMargin = DpSize(12.dp, 10.dp),

@@ -299,6 +299,9 @@ internal class ManagedDownloads(context: Context) {
                 com.cloud123.app.core.CloudProvider.PAN115 -> {
                     com.cloud123.app.AppGraph.pan115Http.downloadHeaders().forEach { (k, v) -> header(k, v) }
                 }
+                com.cloud123.app.core.CloudProvider.BAIDU -> {
+                    com.cloud123.app.AppGraph.baiduHttp.downloadHeaders().forEach { (k, v) -> header(k, v) }
+                }
                 com.cloud123.app.core.CloudProvider.GUANGYA -> {
                     header("Referer", com.cloud123.app.core.GuangyaConfig.SHARE_REFERER)
                     header("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())

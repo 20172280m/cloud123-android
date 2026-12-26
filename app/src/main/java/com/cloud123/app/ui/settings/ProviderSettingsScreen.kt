@@ -378,11 +378,19 @@ fun ProviderSettingsScreen(
                         onClick = onOpenGuangyaMultiTransfer,
                     )
                 }
+                if (provider == CloudProvider.BAIDU && loggedIn) {
+                    BasicComponent(
+                        title = "百度网盘说明",
+                        summary = "采用网页/客户端 Cookie 协议（BDUSS + STOKEN），支持目录管理、在线播放、下载、分享与转存；暂不支持离线下载与上传",
+                        startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
+                    )
+                }
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Lock,
                     title = "${provider.shortLabel} 登录凭证管理",
                     summary = when (provider) {
                         CloudProvider.PAN115 -> "查看 Cookie 凭证、校验有效性、导出备份或导入多账号"
+                        CloudProvider.BAIDU -> "查看 BDUSS / STOKEN Cookie 凭证、校验有效性、导出备份或导入多账号"
                         CloudProvider.GUANGYA -> "查看访问令牌、校验有效性、手动续期或导入多账号凭证"
                         CloudProvider.CLOUD123 -> "查看访问令牌、校验有效性、导出备份或导入多账号凭证"
                     },

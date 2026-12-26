@@ -68,6 +68,8 @@ object PlaybackCache {
         val headers = when (AppGraph.provider.current) {
             com.cloud123.app.core.CloudProvider.PAN115 ->
                 AppGraph.pan115Http.downloadHeaders().toMutableMap().apply { put("Accept", "*/*") }
+            com.cloud123.app.core.CloudProvider.BAIDU ->
+                AppGraph.baiduHttp.downloadHeaders().toMutableMap().apply { put("Accept", "*/*") }
             com.cloud123.app.core.CloudProvider.GUANGYA ->
                 DeviceIdentity.headers().toMutableMap().apply {
                     put("Referer", com.cloud123.app.core.GuangyaConfig.SHARE_REFERER)

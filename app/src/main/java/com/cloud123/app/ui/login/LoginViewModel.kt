@@ -8,6 +8,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cloud123.app.AppGraph
 import com.cloud123.app.auth.AuthRepository
+import com.cloud123.app.auth.BaiduAuthRepository
+import com.cloud123.app.auth.BaiduQrInit
+import com.cloud123.app.auth.BaiduQrPollOutcome
 import com.cloud123.app.auth.GuangyaAuthRepository
 import com.cloud123.app.auth.GuangyaQrInit
 import com.cloud123.app.auth.GuangyaQrPollOutcome
@@ -33,10 +36,16 @@ enum class Pan115LoginMode(val label: String) {
     COOKIE("Cookie 导入"),
 }
 
+enum class BaiduLoginMode(val label: String) {
+    QR("扫码登录"),
+    COOKIE("Cookie 导入"),
+}
+
 class LoginViewModel(
     private val auth123: AuthRepository,
     private val authGuangya: GuangyaAuthRepository = AppGraph.guangyaAuth,
     private val authPan115: Pan115AuthRepository = AppGraph.pan115Auth,
+    private val authBaidu: BaiduAuthRepository = AppGraph.baiduAuth,
 ) : ViewModel() {
     // --- 123 云盘密码登录态 ---
     var busy by mutableStateOf(false)
@@ -211,6 +220,128 @@ class LoginViewModel(
                 is LoginOutcome.NeedVerify -> pan115CookieError = "需要安全验证，请改用扫码登录"
             }
             pan115CookieBusy = false
+        }
+    }
+
+    // --- 百度网盘扫码 / Cookie 登录态 ---
+    var baiduMode by mutableStateOf(BaiduLoginMode.QR)
+        private set
+    var baiduQrLoading by mutableStateOf(false)
+        private set
+    var baiduQrSession by mutableStateOf<BaiduQrInit?>(null)
+        private set
+    var baiduQrStatusText by mutableStateOf("正在准备百度网盘二维码…")
+        private set
+    var baiduQrExpired by mutableStateOf(false)
+        private set
+    var baiduQrError by mutableStateOf("")
+        private set
+    var baiduCookieText by mutableStateOf("")
+    var baiduCookieBusy by mutableStateOf(false)
+        private set
+    var baiduCookieError by mutableStateOf("")
+        private set
+    private var baiduQrPollJob: Job? = null
+
+    fun updateBaiduCookieText(value: String) {
+        baiduCookieText = value
+        baiduCookieError = ""
+    }
+
+    fun selectBaiduMode(mode: BaiduLoginMode) {
+        if (baiduMode == mode) return
+        baiduMode = mode
+        baiduQrError = ""
+        baiduCookieError = ""
+        if (mode == BaiduLoginMode.QR && (baiduQrSession == null || baiduQrExpired)) {
+            startBaiduQr()
+        } else if (mode != BaiduLoginMode.QR) {
+            stopBaiduQr()
+        }
+    }
+
+    fun startBaiduQr() {
+        baiduQrPollJob?.cancel()
+        baiduQrLoading = true
+        baiduQrError = ""
+        baiduQrExpired = false
+        baiduQrStatusText = "正在生成二维码…"
+        baiduQrPollJob = viewModelScope.launch {
+            val initResult = authBaidu.startQrLogin()
+            val init = initResult.getOrElse { err ->
+                baiduQrLoading = false
+                baiduQrError = err.message?.takeIf { it.isNotBlank() } ?: "获取百度网盘二维码失败"
+                baiduQrStatusText = "二维码加载失败"
+                return@launch
+            }
+            baiduQrSession = init
+            baiduQrLoading = false
+            baiduQrStatusText = "请使用百度网盘 App 或百度 App 扫码登录"
+            val deadline = System.currentTimeMillis() + 5L * 60_000L
+            var consecutiveFailures = 0
+            while (isActive && System.currentTimeMillis() < deadline) {
+                when (val outcome = authBaidu.pollQrLogin(init)) {
+                    BaiduQrPollOutcome.Waiting -> {
+                        consecutiveFailures = 0
+                        baiduQrStatusText = "请使用百度网盘 App 或百度 App 扫码登录"
+                    }
+                    BaiduQrPollOutcome.Scanned -> {
+                        consecutiveFailures = 0
+                        baiduQrStatusText = "已扫码，请在手机上点击确认登录"
+                    }
+                    is BaiduQrPollOutcome.LoggedIn -> {
+                        baiduQrStatusText = "登录成功，正在进入百度网盘…"
+                        return@launch
+                    }
+                    is BaiduQrPollOutcome.Expired -> {
+                        baiduQrExpired = true
+                        baiduQrStatusText = outcome.message
+                        return@launch
+                    }
+                    is BaiduQrPollOutcome.Canceled -> {
+                        baiduQrExpired = true
+                        baiduQrStatusText = outcome.message
+                        return@launch
+                    }
+                    is BaiduQrPollOutcome.Failure -> {
+                        consecutiveFailures += 1
+                        if (consecutiveFailures >= 3) {
+                            baiduQrError = outcome.message
+                            baiduQrStatusText = "扫码状态异常，点击刷新重试"
+                            return@launch
+                        }
+                        delay(1_500L)
+                        continue
+                    }
+                }
+                delay(500L)
+            }
+            baiduQrExpired = true
+            baiduQrStatusText = "二维码已过期，请点击刷新"
+        }
+    }
+
+    fun stopBaiduQr() {
+        baiduQrPollJob?.cancel()
+        baiduQrPollJob = null
+    }
+
+    fun submitBaiduCookie() {
+        if (baiduCookieBusy) return
+        val raw = baiduCookieText.trim()
+        if (raw.isEmpty()) {
+            baiduCookieError = "请粘贴包含 BDUSS（推荐含 STOKEN）的百度网盘 Cookie"
+            return
+        }
+        baiduCookieBusy = true
+        baiduCookieError = ""
+        viewModelScope.launch {
+            when (val outcome = authBaidu.loginWithCookie(raw)) {
+                is LoginOutcome.Ok -> Unit
+                is LoginOutcome.Failure -> baiduCookieError = outcome.message
+                is LoginOutcome.NeedVerify -> baiduCookieError = "需要安全验证，请改用扫码登录"
+            }
+            baiduCookieBusy = false
         }
     }
 
@@ -400,6 +531,8 @@ class LoginViewModel(
 
     override fun onCleared() {
         stopGuangyaQr()
+        stopPan115Qr()
+        stopBaiduQr()
         countdownJob?.cancel()
         super.onCleared()
     }

@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import coil.compose.AsyncImage
 import com.cloud123.app.AppGraph
 import com.cloud123.app.R
 import com.cloud123.app.core.CloudProvider
@@ -100,7 +101,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun LoginScreen() {
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val vm: LoginViewModel = viewModel(
-        factory = viewModelFactory { initializer { LoginViewModel(AppGraph.cloud123Auth, AppGraph.guangyaAuth, AppGraph.pan115Auth) } },
+        factory = viewModelFactory {
+            initializer { LoginViewModel(AppGraph.cloud123Auth, AppGraph.guangyaAuth, AppGraph.pan115Auth, AppGraph.baiduAuth) }
+        },
     )
     var passport by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -120,7 +123,7 @@ fun LoginScreen() {
         }
     }
 
-    LaunchedEffect(activeProvider, vm.guangyaMode, vm.pan115Mode) {
+    LaunchedEffect(activeProvider, vm.guangyaMode, vm.pan115Mode, vm.baiduMode) {
         if (activeProvider == CloudProvider.GUANGYA && vm.guangyaMode == GuangyaLoginMode.QR) {
             if (vm.qrSession == null || vm.qrExpired) {
                 vm.startGuangyaQr()
@@ -135,12 +138,20 @@ fun LoginScreen() {
         } else {
             vm.stopPan115Qr()
         }
+        if (activeProvider == CloudProvider.BAIDU && vm.baiduMode == BaiduLoginMode.QR) {
+            if (vm.baiduQrSession == null || vm.baiduQrExpired) {
+                vm.startBaiduQr()
+            }
+        } else {
+            vm.stopBaiduQr()
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             vm.stopGuangyaQr()
             vm.stopPan115Qr()
+            vm.stopBaiduQr()
         }
     }
 
@@ -335,7 +346,7 @@ internal fun LoginContent(
             )
             Spacer(Modifier.height(Space.xxs))
             Text(
-                text = "三网盘独立会话 · 点击下方切换数据源",
+                text = "四网盘独立会话 · 点击下方切换数据源",
                 fontSize = FontSize.caption,
                 color = colors.onSurfaceVariantSummary,
             )
@@ -343,7 +354,7 @@ internal fun LoginContent(
             TabRowWithContour(
                 tabs = CloudProvider.entries.map { it.shortLabel },
                 selectedTabIndex = provider.ordinal,
-                maxWidth = 300.dp,
+                maxWidth = 340.dp,
                 onTabSelected = { index -> onSelectProvider(CloudProvider.entries[index]) },
             )
             Spacer(Modifier.height(if (compact) Space.md else Space.xl))
@@ -398,9 +409,13 @@ internal fun LoginContent(
                 CloudProvider.PAN115 -> {
                     Pan115LoginCard(vm = guangyaVm, compact = compact)
                 }
+
+                CloudProvider.BAIDU -> {
+                    BaiduLoginCard(vm = guangyaVm, compact = compact)
+                }
             }
 
-            if (provider != CloudProvider.PAN115) {
+            if (provider != CloudProvider.PAN115 && provider != CloudProvider.BAIDU) {
                 Spacer(Modifier.height(Space.sm))
                 TextButton(
                     text = if (savedTokenCount > 0) {
@@ -887,6 +902,133 @@ private fun Pan115QrAppPickerSheet(
                 }
             }
             Spacer(Modifier.height(Space.xs))
+        }
+    }
+}
+
+@Composable
+private fun BaiduLoginCard(
+    vm: LoginViewModel?,
+    compact: Boolean,
+) {
+    if (vm == null) return
+    val colors = MiuixTheme.colorScheme
+    val keyboard = LocalSoftwareKeyboardController.current
+    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(Space.md)) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(if (compact) Space.sm else Space.md),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            TabRowWithContour(
+                tabs = BaiduLoginMode.entries.map { it.label },
+                selectedTabIndex = vm.baiduMode.ordinal,
+                onTabSelected = { idx -> vm.selectBaiduMode(BaiduLoginMode.entries[idx]) },
+            )
+
+            when (vm.baiduMode) {
+                BaiduLoginMode.QR -> {
+                    val imgUrl = vm.baiduQrSession?.imgUrl.orEmpty()
+                    Box(
+                        modifier = Modifier
+                            .size(if (compact) 156.dp else 184.dp)
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(Color.White)
+                            .clickable(enabled = !vm.baiduQrLoading) { vm.startBaiduQr() }
+                            .padding(10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            vm.baiduQrLoading -> CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = colors.primary),
+                            )
+                            imgUrl.isNotBlank() -> {
+                                AsyncImage(
+                                    model = imgUrl,
+                                    contentDescription = "百度网盘登录二维码",
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                if (vm.baiduQrExpired) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.88f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "点击刷新",
+                                            fontSize = FontSize.sub,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                }
+                            }
+                            else -> Text(
+                                text = "点击重试",
+                                fontSize = FontSize.sub,
+                                color = colors.primary,
+                            )
+                        }
+                    }
+                    Text(
+                        text = vm.baiduQrStatusText,
+                        fontSize = FontSize.caption,
+                        color = colors.onSurfaceVariantSummary,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (vm.baiduQrError.isNotEmpty()) {
+                        ErrorBanner(vm.baiduQrError)
+                    }
+                    TextButton(
+                        text = "刷新二维码",
+                        onClick = { vm.startBaiduQr() },
+                        colors = ButtonDefaults.textButtonColors(
+                            color = colors.secondaryContainer,
+                            textColor = colors.primary,
+                        ),
+                        insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.xxs),
+                        minHeight = 34.dp,
+                    )
+                }
+
+                BaiduLoginMode.COOKIE -> {
+                    Text(
+                        text = "粘贴从浏览器获取的百度网盘 Cookie（需含 BDUSS，推荐同时包含 STOKEN；仅填 BDUSS 时会自动尝试补换 STOKEN）。",
+                        fontSize = FontSize.caption,
+                        lineHeight = 17.sp,
+                        color = colors.onSurfaceVariantSummary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextField(
+                        value = vm.baiduCookieText,
+                        onValueChange = { vm.updateBaiduCookieText(it) },
+                        label = "BDUSS=...; STOKEN=...",
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = TextFieldDefaults.textFieldColors(labelColor = colors.onSurfaceVariantSummary),
+                        minLines = 3,
+                        maxLines = 5,
+                        singleLine = false,
+                    )
+                    if (vm.baiduCookieError.isNotEmpty()) {
+                        ErrorBanner(vm.baiduCookieError)
+                    }
+                    TextButton(
+                        text = if (vm.baiduCookieBusy) "校验并登录中…" else "验证 Cookie 并登录",
+                        modifier = Modifier.fillMaxWidth().height(Control.loginControlHeight),
+                        onClick = {
+                            keyboard?.hide()
+                            vm.submitBaiduCookie()
+                        },
+                        enabled = !vm.baiduCookieBusy && vm.baiduCookieText.isNotBlank(),
+                        colors = ButtonDefaults.textButtonColors(
+                            color = colors.primary,
+                            textColor = colors.onPrimary,
+                            disabledColor = lerp(colors.background, colors.primary, 0.14f),
+                            disabledTextColor = colors.onSurfaceVariantSummary,
+                        ),
+                    )
+                }
+            }
         }
     }
 }

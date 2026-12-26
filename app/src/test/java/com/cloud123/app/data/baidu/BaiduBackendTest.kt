@@ -1,0 +1,275 @@
+package com.cloud123.app.data.baidu
+
+import com.cloud123.app.auth.BaiduAuthRepository
+import com.cloud123.app.auth.buildTokenExportJson
+import com.cloud123.app.auth.parseTokenImportPayload
+import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.BaiduConfig
+import com.cloud123.app.core.BaiduCredential
+import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.validCloudFileId
+import com.cloud123.app.data.ShareExport
+import com.cloud123.app.data.detectSharedLinkProvider
+import com.cloud123.app.data.isShareRecordFolder
+import com.cloud123.app.data.parseSharedLink
+import com.cloud123.app.data.parseSharedLinkForProvider
+import com.cloud123.app.data.remote.BaiduHttpClient
+import com.cloud123.app.model.PanFile
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BaiduBackendTest {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    private fun obj(raw: String): JsonObject = json.parseToJsonElement(raw) as JsonObject
+
+    @Test
+    fun `credential parses full cookie header, multiline and bare bduss`() {
+        val full = BaiduCredential.fromCookieString("Cookie: BAIDUID=abc123:FG=1; BDUSS=my_bduss_value_12345; STOKEN=my_stoken_999")
+        assertNotNull(full)
+        assertEquals("my_bduss_value_12345", full!!.bduss)
+        assertEquals("my_stoken_999", full.stoken)
+        assertEquals("abc123:FG=1", full.baiduid)
+        assertTrue(full.toCookieHeader(mapOf("BDCLND" to "rand_key")).contains("BDCLND=rand_key"))
+
+        val multiline = BaiduCredential.fromCookieString("BDUSS=line_bduss\nSTOKEN=line_stoken")
+        assertNotNull(multiline)
+        assertEquals("line_bduss", multiline!!.bduss)
+        assertEquals("line_stoken", multiline.stoken)
+
+        val bare = BaiduCredential.fromCookieString("A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8")
+        assertNotNull(bare)
+        assertEquals("A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8", bare!!.bduss)
+        assertEquals("", bare.stoken)
+
+        assertNull(BaiduCredential.fromCookieString("STOKEN=only_stoken_no_bduss"))
+        assertNull(BaiduCredential.fromCookieString("short"))
+    }
+
+    @Test
+    fun `share key normalization and api surl handling`() {
+        assertEquals("1abcDEF", BaiduConfig.normalizeShareKey("abcDEF"))
+        assertEquals("1abcDEF", BaiduConfig.normalizeShareKey("1abcDEF"))
+        assertEquals("abcDEF", BaiduConfig.toApiSurl("1abcDEF"))
+        assertEquals("abcDEF", BaiduConfig.toApiSurl("abcDEF"))
+        assertEquals("https://pan.baidu.com/s/1abcDEF", BaiduConfig.sharePageUrl("abcDEF"))
+    }
+
+    @Test
+    fun `http helpers strip jsonp, extract bdstoken and parse set-cookie`() {
+        assertEquals("""{"errno":0}""", BaiduHttpClient.stripJsonp("""bd__cbs__abc({"errno":0})"""))
+        assertEquals("""{"errno":1}""", BaiduHttpClient.stripJsonp("""{"errno":1}"""))
+        assertEquals(
+            "abcdef1234567890abcdef1234567890",
+            BaiduHttpClient.extractBdsTokenFromHtml("""var x = {"bdstoken":"abcdef1234567890abcdef1234567890"};"""),
+        )
+        val cookies = BaiduHttpClient.parseCookiesFromSetCookieHeaders(
+            listOf(
+                "BDUSS=val1; Path=/; Domain=.baidu.com; HttpOnly",
+                "STOKEN=val2; Path=/",
+                "PTOKEN=deleted; Max-Age=0",
+            ),
+        )
+        assertEquals("val1", cookies["BDUSS"])
+        assertEquals("val2", cookies["STOKEN"])
+        assertFalse("PTOKEN" in cookies)
+        assertTrue(BaiduHttpClient().isBaiduUrl("https://d11.baidupcs.com/file/123"))
+    }
+
+    @Test
+    fun `qr init normalizes imgurl scheme`() {
+        val init = BaiduAuthRepository.parseQrInit(
+            obj("""{"imgurl":"passport.baidu.com/v2/api/qrcode?sign=sig123","sign":"sig123","errno":0}"""),
+            gid = "GID-1",
+        )
+        assertEquals("sig123", init.sign)
+        assertEquals("https://passport.baidu.com/v2/api/qrcode?sign=sig123", init.imgUrl)
+    }
+
+    @Test
+    fun `path helpers and validCloudFileId enforce baidu path rules`() {
+        assertEquals("/", BaiduMappers.normalizeDirPath("0"))
+        assertEquals("/", BaiduMappers.normalizeDirPath(""))
+        assertEquals("/电影/动画", BaiduMappers.normalizeDirPath("/电影//动画/"))
+        assertEquals("0", BaiduMappers.parentDirOf("/电影"))
+        assertEquals("/电影", BaiduMappers.parentDirOf("/电影/柯南.mkv"))
+        assertEquals("/电影/柯南.mkv", BaiduMappers.joinPath("/电影", "柯南.mkv"))
+        assertEquals("/电影", BaiduMappers.joinPath("0", "电影"))
+
+        assertTrue(validCloudFileId("0", CloudProvider.BAIDU, rootAllowed = true))
+        assertTrue(validCloudFileId("/", CloudProvider.BAIDU, rootAllowed = true))
+        assertFalse(validCloudFileId("0", CloudProvider.BAIDU, rootAllowed = false))
+        assertTrue(validCloudFileId("/电影/柯南.mkv", CloudProvider.BAIDU))
+        assertTrue(validCloudFileId("987654321", CloudProvider.BAIDU))
+        assertFalse(validCloudFileId("/电影/../secret", CloudProvider.BAIDU))
+        assertFalse(validCloudFileId("""/电影\bad""", CloudProvider.BAIDU))
+    }
+
+    @Test
+    fun `mappers convert file, trash, profile, share record and shared link item`() {
+        val file = BaiduMappers.toPanFile(
+            obj(
+                """{
+                    "fs_id": 123456789012,
+                    "path": "/电影/名侦探柯南.mkv",
+                    "server_filename": "名侦探柯南.mkv",
+                    "isdir": 0,
+                    "size": 2147483648,
+                    "server_mtime": 1735000000,
+                    "server_ctime": 1734000000,
+                    "md5": "0123456789abcdef0123456789abcdef",
+                    "thumbs": {"url3": "https://img.example/thumb.jpg"}
+                }""",
+            ),
+        )
+        assertNotNull(file)
+        assertEquals("/电影/名侦探柯南.mkv", file!!.id)
+        assertEquals("/电影", file.parentId)
+        assertEquals("123456789012", file.s3KeyFlag)
+        assertEquals("0123456789abcdef0123456789abcdef", file.etag)
+        assertEquals("https://img.example/thumb.jpg", file.thumbnail)
+        assertFalse(file.isFolder)
+
+        val trash = BaiduMappers.toTrashFile(
+            obj("""{"fs_id": 555666, "path": "/旧目录/测试", "server_filename": "测试", "isdir": 1, "delete_time": 1735100000}"""),
+        )
+        assertNotNull(trash)
+        assertEquals("555666", trash!!.id)
+        assertTrue(trash.isFolder)
+        assertTrue(trash.trashed)
+
+        val profile = BaiduMappers.toUserProfile(
+            obj("""{"uk": 99887766, "netdisk_name": "测试用户", "vip_type": 2, "avatar_url": "https://img.example/a.png"}"""),
+            obj("""{"total": 5497558138880, "used": 107374182400}"""),
+        )
+        assertEquals(CloudProvider.BAIDU, profile.provider)
+        assertEquals("99887766", profile.stableUid)
+        assertEquals("超级会员", profile.vipLabel)
+        assertTrue(profile.isVip)
+        assertEquals(5497558138880L, profile.spaceTotal)
+
+        val folderShare = BaiduMappers.toShareRecord(
+            obj(
+                """{
+                    "shareId": 889900,
+                    "typicalPath": "/[名侦探柯南].Conan.1996.2Audio",
+                    "typicalCategory": -1,
+                    "shortlink": "https://pan.baidu.com/s/1abcXYZ",
+                    "passwd": "a1b2",
+                    "ctime": 1735000000,
+                    "expiredType": 0,
+                    "status": 0,
+                    "fsIds": [1001]
+                }""",
+            ),
+        )
+        assertNotNull(folderShare)
+        assertTrue(isShareRecordFolder(folderShare!!))
+        assertEquals("1abcXYZ", folderShare.shareKey)
+        assertEquals("a1b2", folderShare.sharePwd)
+
+        val fileShare = BaiduMappers.toShareRecord(
+            obj(
+                """{
+                    "shareId": 889901,
+                    "typicalPath": "/电影/预告片.mkv",
+                    "typicalCategory": 1,
+                    "shortlink": "https://pan.baidu.com/s/1defXYZ",
+                    "passwd": "c3d4",
+                    "ctime": 1735000000,
+                    "expiredType": 7,
+                    "status": 0,
+                    "fsIds": [1002]
+                }""",
+            ),
+        )
+        assertNotNull(fileShare)
+        assertFalse(isShareRecordFolder(fileShare!!))
+    }
+
+    @Test
+    fun `locate download urls prefer https and streaming fallbacks only apply to videos`() {
+        val urls = BaiduFileBackend.extractLocateDownloadUrls(
+            obj(
+                """{
+                    "urls": [
+                        {"url": "http://d1.baidupcs.com/file/aaa"},
+                        {"url": "https://d2.baidupcs.com/file/aaa"}
+                    ]
+                }""",
+            ),
+        )
+        assertEquals("https://d2.baidupcs.com/file/aaa", urls.first())
+        assertTrue("https://d1.baidupcs.com/file/aaa" in urls)
+
+        val backend = BaiduFileBackend(BaiduHttpClient())
+        val videoFile = PanFile(
+            id = "/视频/demo.mkv", name = "demo.mkv", isFolder = false, size = 100, downloadSize = 100,
+            modifiedAt = 0, createdAt = 0, isSystem = false, parentId = "/视频", etag = "", s3KeyFlag = "1",
+            downloadUrl = "", thumbnail = "", directLink = 0, liveSize = 0, liveLink = "",
+        )
+        val docFile = videoFile.copy(id = "/文档/a.pdf", name = "a.pdf")
+        assertEquals(3, backend.videoStreamingFallbackUrls(videoFile).size)
+        assertTrue(backend.videoStreamingFallbackUrls(videoFile).first().contains("M3U8_AUTO_1080"))
+        assertTrue(backend.videoStreamingFallbackUrls(docFile).isEmpty())
+    }
+
+    @Test
+    fun `shared link parser detects baidu urls without colliding with 123`() {
+        val text1 = "通过网盘分享的文件：测试合集\n链接: https://pan.baidu.com/s/1AbCdEfGh123456?pwd=9k2m 提取码: 9k2m"
+        assertEquals(CloudProvider.BAIDU, detectSharedLinkProvider(text1))
+        val parsed1 = parseSharedLink(text1)
+        assertNotNull(parsed1)
+        assertEquals("1AbCdEfGh123456", parsed1!!.shareKey)
+        assertEquals("9k2m", parsed1.sharePwd)
+        assertNull(parseSharedLinkForProvider(text1, CloudProvider.CLOUD123))
+
+        val text2 = "链接：https://pan.baidu.com/wap/init?surl=XyZ98765 提取码：a8b9"
+        assertEquals(CloudProvider.BAIDU, detectSharedLinkProvider(text2))
+        val parsed2 = parseSharedLinkForProvider(text2, CloudProvider.BAIDU)
+        assertNotNull(parsed2)
+        assertEquals("1XyZ98765", parsed2!!.shareKey)
+        assertEquals("a8b9", parsed2.sharePwd)
+
+        val htmlMeta = BaiduSharedLinkBackend.parseShareHtmlMeta(
+            """{"shareid":123456,"uk":654321,"title":"测试分享","uname":"张三","photo":"https:\/\/img.example\/p.jpg"}""",
+        )
+        assertEquals("123456", htmlMeta.shareId)
+        assertEquals("654321", htmlMeta.uk)
+        assertEquals("测试分享", htmlMeta.title)
+        assertEquals("https://img.example/p.jpg", htmlMeta.sharerAvatar)
+    }
+
+    @Test
+    fun `token manager parses and exports baidu cookies and offline backend rejects cleanly`() {
+        val parsedRaw = parseTokenImportPayload("BDUSS=abc1234567890; STOKEN=def456")
+        assertEquals(CloudProvider.BAIDU, parsedRaw.providerHint)
+        assertNull(parsedRaw.expiresAtMillis)
+
+        val exported = buildTokenExportJson(
+            provider = CloudProvider.BAIDU,
+            accessToken = "BDUSS=abc1234567890; STOKEN=def456",
+            expiresAtMillis = Long.MAX_VALUE / 2,
+        )
+        assertTrue(exported.contains(""""provider": "baidu""""))
+        assertTrue(exported.contains(""""cookie":"""))
+        assertFalse(exported.contains("expires_at"))
+
+        assertEquals("baidu_my_shares.csv", ShareExport.fileNameFor(CloudProvider.BAIDU))
+
+        val offline = BaiduOfflineBackend()
+        runBlocking {
+            assertTrue(offline.listAll().isEmpty())
+            val err = runCatching { offline.resolve("magnet:?xt=urn:btih:1234567890123456789012345678901234567890") }.exceptionOrNull()
+            assertTrue(err is ApiException)
+            assertTrue(err!!.message!!.contains("不支持离线下载"))
+        }
+    }
+}

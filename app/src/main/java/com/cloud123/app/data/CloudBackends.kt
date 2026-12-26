@@ -107,11 +107,13 @@ class RoutingFileBackend(
     private val cloud123: CloudFileBackend,
     private val guangya: CloudFileBackend,
     private val pan115: CloudFileBackend,
+    private val baidu: CloudFileBackend,
 ) : CloudFileBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
         CloudProvider.GUANGYA -> guangya
         CloudProvider.PAN115 -> pan115
+        CloudProvider.BAIDU -> baidu
     }
     override suspend fun livePhotoLink(fileId: String) = active().livePhotoLink(fileId)
     override suspend fun list(parentId: String, page: Int, sortKey: SortKey, ascending: Boolean, filter: FileTypeFilter?, keyword: String) =
@@ -141,11 +143,13 @@ class RoutingUserBackend(
     private val cloud123: CloudUserBackend,
     private val guangya: CloudUserBackend,
     private val pan115: CloudUserBackend,
+    private val baidu: CloudUserBackend,
 ) : CloudUserBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
         CloudProvider.GUANGYA -> guangya
         CloudProvider.PAN115 -> pan115
+        CloudProvider.BAIDU -> baidu
     }
     override suspend fun logout() = active().logout()
     override suspend fun profile() = active().profile()
@@ -167,11 +171,13 @@ class RoutingShareBackend(
     private val cloud123: CloudShareBackend,
     private val guangya: CloudShareBackend,
     private val pan115: CloudShareBackend,
+    private val baidu: CloudShareBackend,
 ) : CloudShareBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
         CloudProvider.GUANGYA -> guangya
         CloudProvider.PAN115 -> pan115
+        CloudProvider.BAIDU -> baidu
     }
     override suspend fun list(cursor: String, keyword: String, limit: Int) = active().list(cursor, keyword, limit)
     override suspend fun enrichStats(record: ShareRecord) = active().enrichStats(record)
@@ -191,11 +197,13 @@ class RoutingSharedLinkBackend(
     private val cloud123: CloudSharedLinkBackend,
     private val guangya: CloudSharedLinkBackend,
     private val pan115: CloudSharedLinkBackend,
+    private val baidu: CloudSharedLinkBackend,
 ) : CloudSharedLinkBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
         CloudProvider.GUANGYA -> guangya
         CloudProvider.PAN115 -> pan115
+        CloudProvider.BAIDU -> baidu
     }
     override fun isSavePending(shareKey: String, account: String) = active().isSavePending(shareKey, account)
     override fun clearSavePending(shareKey: String, account: String) = active().clearSavePending(shareKey, account)
@@ -216,11 +224,13 @@ class RoutingOfflineBackend(
     private val cloud123: CloudOfflineBackend,
     private val guangya: CloudOfflineBackend,
     private val pan115: CloudOfflineBackend,
+    private val baidu: CloudOfflineBackend,
 ) : CloudOfflineBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
         CloudProvider.GUANGYA -> guangya
         CloudProvider.PAN115 -> pan115
+        CloudProvider.BAIDU -> baidu
     }
     override suspend fun listAll() = active().listAll()
     override suspend fun resolve(url: String) = active().resolve(url)

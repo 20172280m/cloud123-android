@@ -61,7 +61,9 @@ import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.formatSpeed
 import com.cloud123.app.data.DownloadSnapshot
 import com.cloud123.app.data.OfflineTask
@@ -97,7 +99,9 @@ fun TransferScreen(
 ) {
     val repository = AppGraph.downloads
     val context = androidx.compose.ui.platform.LocalContext.current
-    var tab by remember { mutableStateOf(TransferTab.UPLOAD) }
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
+    val supportsOffline = activeProvider != CloudProvider.BAIDU
+    var tab by remember { mutableStateOf(if (supportsOffline) TransferTab.UPLOAD else TransferTab.DOWNLOAD) }
     var snapshots by remember { mutableStateOf<List<DownloadSnapshot>>(emptyList()) }
     var offlineTasks by remember { mutableStateOf<List<OfflineTask>>(emptyList()) }
     var offlineError by remember { mutableStateOf("") }
@@ -157,14 +161,27 @@ fun TransferScreen(
         }
     }
 
-    LaunchedEffect(offlineRequest) {
-        if (offlineRequest > 0) tab = TransferTab.OFFLINE
+    LaunchedEffect(supportsOffline) {
+        if (!supportsOffline && tab == TransferTab.OFFLINE) {
+            tab = TransferTab.DOWNLOAD
+            showOfflineAdd = false
+        }
     }
-    LaunchedEffect(offlineAddRequest) {
+    LaunchedEffect(offlineRequest, supportsOffline) {
+        if (offlineRequest > 0) {
+            if (supportsOffline) tab = TransferTab.OFFLINE
+            else downloadMessage = "百度网盘暂不支持离线下载"
+        }
+    }
+    LaunchedEffect(offlineAddRequest, supportsOffline) {
         if (offlineAddRequest > handledOfflineAdd) {
             handledOfflineAdd = offlineAddRequest
-            tab = TransferTab.OFFLINE
-            showOfflineAdd = true
+            if (supportsOffline) {
+                tab = TransferTab.OFFLINE
+                showOfflineAdd = true
+            } else {
+                downloadMessage = "百度网盘暂不支持离线下载"
+            }
         }
     }
     LaunchedEffect(downloadRequest) {
@@ -241,6 +258,7 @@ fun TransferScreen(
     }
     TransferContent(
         tab = tab,
+        supportsOffline = supportsOffline,
         showAddMenu = showAddMenu,
         onClose = onClose,
         onTab = { tab = it },
@@ -410,13 +428,21 @@ fun TransferScreen(
 }
 
 @Composable
-private fun TransferSegments(current: TransferTab, onSelect: (TransferTab) -> Unit) {
+private fun TransferSegments(
+    current: TransferTab,
+    supportsOffline: Boolean,
+    onSelect: (TransferTab) -> Unit,
+) {
+    val visibleTabs = remember(supportsOffline) {
+        if (supportsOffline) TransferTab.entries else listOf(TransferTab.UPLOAD, TransferTab.DOWNLOAD)
+    }
+    val selectedIndex = visibleTabs.indexOf(current).coerceAtLeast(0)
     TabRowWithContour(
-        tabs = TransferTab.entries.map { it.label },
-        selectedTabIndex = current.ordinal,
+        tabs = visibleTabs.map { it.label },
+        selectedTabIndex = selectedIndex,
         modifier = Modifier.padding(horizontal = Space.md),
-        maxWidth = 320.dp,
-        onTabSelected = { onSelect(TransferTab.entries[it]) },
+        maxWidth = if (supportsOffline) 320.dp else 220.dp,
+        onTabSelected = { onSelect(visibleTabs[it]) },
     )
 }
 
@@ -726,6 +752,7 @@ private fun EmptyTransfer(title: String, subtitle: String, icon: androidx.compos
 @Composable
 internal fun TransferContent(
     tab: TransferTab,
+    supportsOffline: Boolean = true,
     showAddMenu: Boolean,
     onClose: (() -> Unit)? = null,
     onTab: (TransferTab) -> Unit,
@@ -744,9 +771,9 @@ internal fun TransferContent(
             }
             Box {
                 val addTask: () -> Unit = {
-                    if (tab == TransferTab.OFFLINE) onAddOffline() else onShowAddMenu(true)
+                    if (supportsOffline && tab == TransferTab.OFFLINE) onAddOffline() else onShowAddMenu(true)
                 }
-                val addDescription = if (tab == TransferTab.OFFLINE) "新建任务" else "继续添加"
+                val addDescription = if (supportsOffline && tab == TransferTab.OFFLINE) "新建任务" else "继续添加"
                 PageIconButton(onClick = addTask) {
                     Icon(MiuixSymbols.add, addDescription, Modifier.size(24.dp))
                 }
@@ -764,7 +791,7 @@ internal fun TransferContent(
         },
     ) {
 
-        TransferSegments(current = tab, onSelect = onTab)
+        TransferSegments(current = tab, supportsOffline = supportsOffline, onSelect = onTab)
         Spacer(Modifier.height(Space.xs))
         content()
     }

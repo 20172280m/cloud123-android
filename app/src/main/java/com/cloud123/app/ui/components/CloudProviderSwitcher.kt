@@ -44,6 +44,7 @@ internal fun TopBarProviderSwitcher(
     val auth123 by AppGraph.cloud123Auth.state.collectAsStateWithLifecycle()
     val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
     val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
+    val authBaidu by AppGraph.baiduAuth.state.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -97,6 +98,7 @@ internal fun TopBarProviderSwitcher(
                     CloudProvider.CLOUD123 -> auth123 is AuthState.LoggedIn
                     CloudProvider.GUANGYA -> authGuangya is AuthState.LoggedIn
                     CloudProvider.PAN115 -> authPan115 is AuthState.LoggedIn
+                    CloudProvider.BAIDU -> authBaidu is AuthState.LoggedIn
                 }
                 AnchoredActionMenuItem(
                     text = if (signedIn) target.displayName else "${target.displayName}（未登录）",

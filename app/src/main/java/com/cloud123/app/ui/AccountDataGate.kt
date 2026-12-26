@@ -65,6 +65,7 @@ internal fun AccountDataGate(
             AccountVerificationCache.observe(context, com.cloud123.app.core.CloudProvider.CLOUD123, AppGraph.cloud123Auth.state)
             AccountVerificationCache.observe(context, com.cloud123.app.core.CloudProvider.GUANGYA, AppGraph.guangyaAuth.state)
             AccountVerificationCache.observe(context, com.cloud123.app.core.CloudProvider.PAN115, AppGraph.pan115Auth.state)
+            AccountVerificationCache.observe(context, com.cloud123.app.core.CloudProvider.BAIDU, AppGraph.baiduAuth.state)
         }
         LaunchedEffect(busy, ready) {
             showConfirmation = false

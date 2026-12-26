@@ -96,6 +96,9 @@ object MediaSourceRepository {
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) { failure = failure ?: error }
         }
+        if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.BAIDU) {
+            urls += AppGraph.baiduFiles.videoStreamingFallbackUrls(meta)
+        }
         if (urls.isEmpty()) throw failure ?: ApiException("找不到原文件，请检查文件是否已删除")
         return urls.toList()
     }
@@ -109,7 +112,8 @@ object MediaSourceRepository {
     suspend fun downloadCandidates(file: PanFile): List<String> {
         return when (AppGraph.provider.current) {
             com.cloud123.app.core.CloudProvider.GUANGYA,
-            com.cloud123.app.core.CloudProvider.PAN115 -> AppGraph.files.directDownloadUrls(file)
+            com.cloud123.app.core.CloudProvider.PAN115,
+            com.cloud123.app.core.CloudProvider.BAIDU -> AppGraph.files.directDownloadUrls(file)
             com.cloud123.app.core.CloudProvider.CLOUD123 -> downloadCandidates123(file)
         }
     }

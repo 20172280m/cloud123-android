@@ -89,11 +89,21 @@ fun SaveMagnetSheet(
 
     var targetProvider by remember {
         val saved = ResourceSourcePrefs.loadLastSaveProvider()
+        val fallbackActive = if (activeProvider == CloudProvider.BAIDU) {
+            when {
+                cloud123LoggedIn -> CloudProvider.CLOUD123
+                guangyaLoggedIn -> CloudProvider.GUANGYA
+                pan115LoggedIn -> CloudProvider.PAN115
+                else -> CloudProvider.CLOUD123
+            }
+        } else {
+            activeProvider
+        }
         val initial = when {
             saved == CloudProvider.GUANGYA && guangyaLoggedIn -> CloudProvider.GUANGYA
             saved == CloudProvider.PAN115 && pan115LoggedIn -> CloudProvider.PAN115
             saved == CloudProvider.CLOUD123 && cloud123LoggedIn -> CloudProvider.CLOUD123
-            else -> activeProvider
+            else -> fallbackActive
         }
         mutableStateOf(initial)
     }
@@ -119,6 +129,7 @@ fun SaveMagnetSheet(
         CloudProvider.GUANGYA -> guangyaLoggedIn
         CloudProvider.PAN115 -> pan115LoggedIn
         CloudProvider.CLOUD123 -> cloud123LoggedIn
+        CloudProvider.BAIDU -> false
     }
     val (targetDirId, targetDirName) = targetFolderByProvider[targetProvider] ?: ("0" to "根目录")
 
@@ -153,6 +164,7 @@ fun SaveMagnetSheet(
                     CloudProvider.GUANGYA -> guangyaNamespace
                     CloudProvider.PAN115 -> pan115Namespace
                     CloudProvider.CLOUD123 -> cloud123Namespace
+                    CloudProvider.BAIDU -> ""
                 }
                 ResourceSourcePrefs.saveLastSaveFolder(targetProvider, ns, cleanId, cleanName)
                 pickingFolder = false
@@ -200,12 +212,16 @@ fun SaveMagnetSheet(
                             account = account,
                         )
                     }
+                    CloudProvider.BAIDU -> {
+                        error("百度网盘不支持离线下载")
+                    }
                 }
                 ResourceSourcePrefs.saveLastSaveProvider(selectedProvider)
                 val ns = when (selectedProvider) {
                     CloudProvider.GUANGYA -> guangyaNamespace
                     CloudProvider.PAN115 -> pan115Namespace
                     CloudProvider.CLOUD123 -> cloud123Namespace
+                    CloudProvider.BAIDU -> ""
                 }
                 ResourceSourcePrefs.saveLastSaveFolder(selectedProvider, ns, dirId, dirName)
                 onSaved(selectedProvider, "已提交至${selectedProvider.displayName}「$dirName」")
@@ -274,6 +290,7 @@ internal fun SaveMagnetSheetDialog(
         CloudProvider.GUANGYA -> guangyaLoggedIn
         CloudProvider.PAN115 -> pan115LoggedIn
         CloudProvider.CLOUD123 -> cloud123LoggedIn
+        CloudProvider.BAIDU -> false
     }
     OverlayDialog(
         show = true,

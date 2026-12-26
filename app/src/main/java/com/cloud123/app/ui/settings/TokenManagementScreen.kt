@@ -98,7 +98,7 @@ internal fun formatTokenExpirySummary(
     now: Long = System.currentTimeMillis(),
     provider: CloudProvider = CloudProvider.CLOUD123,
 ): String {
-    if (provider == CloudProvider.PAN115) {
+    if (provider == CloudProvider.PAN115 || provider == CloudProvider.BAIDU) {
         return "以服务端会话为准（无固定过期时间）"
     }
     if (expiresAtMillis <= 0L || expiresAtMillis >= MAX_REASONABLE_TOKEN_EXPIRY_MILLIS) {
@@ -139,13 +139,14 @@ fun TokenManagementScreen(
     val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
     val guangyaCreds by AppGraph.guangyaAuth.credentialsState.collectAsStateWithLifecycle()
     val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
+    val authBaidu by AppGraph.baiduAuth.state.collectAsStateWithLifecycle()
     val allProfiles by AppGraph.tokenProfiles.profiles.collectAsStateWithLifecycle()
 
     var selectedProvider by remember(initialProvider) {
         mutableStateOf(initialProvider ?: activeProvider)
     }
     var refreshTick by remember { mutableIntStateOf(0) }
-    val snap = remember(selectedProvider, activeProvider, auth123, authGuangya, guangyaCreds, authPan115, refreshTick) {
+    val snap = remember(selectedProvider, activeProvider, auth123, authGuangya, guangyaCreds, authPan115, authBaidu, refreshTick) {
         AppGraph.tokenManager.snapshot(selectedProvider)
     }
     val providerProfiles = remember(allProfiles, selectedProvider) {
@@ -246,9 +247,9 @@ fun TokenManagementScreen(
                         BadgeChip(statusText)
                     }
 
-                    val isPan115 = selectedProvider == CloudProvider.PAN115
-                    val primaryCredLabel = if (isPan115) "Cookie 凭证" else "Access Token"
-                    val shortCredWord = if (isPan115) "Cookie" else "Token"
+                    val isCookieProvider = selectedProvider == CloudProvider.PAN115 || selectedProvider == CloudProvider.BAIDU
+                    val primaryCredLabel = if (isCookieProvider) "Cookie 凭证" else "Access Token"
+                    val shortCredWord = if (isCookieProvider) "Cookie" else "Token"
 
                     TokenValueRow(
                         label = primaryCredLabel,
@@ -302,6 +303,13 @@ fun TokenManagementScreen(
                         CloudProvider.PAN115 -> {
                             Text(
                                 "115 网盘采用 Cookie 会话凭证（UID / CID / SEID / KID），不含独立 Refresh Token。",
+                                fontSize = FontSize.caption,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                        CloudProvider.BAIDU -> {
+                            Text(
+                                "百度网盘采用 Cookie 会话凭证（BDUSS / STOKEN），不含独立 Refresh Token。",
                                 fontSize = FontSize.caption,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
@@ -458,7 +466,7 @@ fun TokenManagementScreen(
                                         userId = snap.userId,
                                         phone = snap.phone,
                                     )
-                                    val suffix = if (isPan115) "cookie" else "token"
+                                    val suffix = if (isCookieProvider) "cookie" else "token"
                                     exportFileLauncher.launch("${selectedProvider.id}-$suffix.json")
                                 },
                                 insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -500,7 +508,7 @@ fun TokenManagementScreen(
                 TextButton(
                     text = "+ 保存当前凭证",
                     onClick = {
-                        val credWord = if (selectedProvider == CloudProvider.PAN115) "Cookie" else "Token"
+                        val credWord = if (selectedProvider == CloudProvider.PAN115 || selectedProvider == CloudProvider.BAIDU) "Cookie" else "Token"
                         if (!snap.loggedIn) {
                             toast = "${selectedProvider.displayName}当前未登录，请先登录或导入 $credWord"
                         } else {
@@ -520,6 +528,7 @@ fun TokenManagementScreen(
                     Text(
                         text = when (selectedProvider) {
                             CloudProvider.PAN115 -> "暂无保存的 115 凭证档案。需要多账号切换或备用登录时，可先保存当前 Cookie 或直接导入备份 JSON 一键切换。"
+                            CloudProvider.BAIDU -> "暂无保存的百度网盘凭证档案。需要多账号切换或备用登录时，可先保存当前 Cookie 或直接导入备份 JSON 一键切换。"
                             else -> "暂无保存的凭证档案。遇到短信验证码风控或需要多账号切换时，可先保存当前 Token 或直接导入备份 JSON 一键切换。"
                         },
                         modifier = Modifier.padding(Space.md),
@@ -554,6 +563,7 @@ fun TokenManagementScreen(
                                     append(maskToken(profile.accessToken.ifBlank { profile.refreshToken }))
                                     if (profile.refreshToken.isNotBlank()) append(" · 含 RefreshToken")
                                     if (profile.provider != CloudProvider.PAN115 &&
+                                        profile.provider != CloudProvider.BAIDU &&
                                         profile.expiresAtMillis > 0L &&
                                         profile.expiresAtMillis < MAX_REASONABLE_TOKEN_EXPIRY_MILLIS
                                     ) {
@@ -660,7 +670,7 @@ fun TokenManagementScreen(
             onImported = { snapshot ->
                 importSheetOpen = false
                 refreshTick++
-                val credWord = if (snapshot.provider == CloudProvider.PAN115) "Cookie" else "Token"
+                val credWord = if (snapshot.provider == CloudProvider.PAN115 || snapshot.provider == CloudProvider.BAIDU) "Cookie" else "Token"
                 verifyBanner = true to "已导入并应用 ${snapshot.provider.displayName} $credWord"
                 toast = "已更新 ${snapshot.provider.displayName} $credWord"
             },
@@ -907,9 +917,9 @@ internal fun TokenImportSheet(
     }
 
     AppSheet(onDismiss = { if (!busy) onDismiss() }, allowDismiss = !busy, scrollable = true) {
-        val isPan115 = provider == CloudProvider.PAN115
+        val isCookieProvider = provider == CloudProvider.PAN115 || provider == CloudProvider.BAIDU
         Text(
-            "${provider.displayName} · ${if (isPan115) "Cookie" else "Token"} 导入登录",
+            "${provider.displayName} · ${if (isCookieProvider) "Cookie" else "Token"} 导入登录",
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             color = MiuixTheme.colorScheme.onSurface,
@@ -920,6 +930,7 @@ internal fun TokenImportSheet(
                 CloudProvider.GUANGYA -> "支持粘贴 token.json、含 access_token / refresh_token 的 JSON，或仅粘贴 refresh_token 自动换取登录态。"
                 CloudProvider.CLOUD123 -> "支持粘贴 123 Bearer Token 或本机导出的 Token JSON。"
                 CloudProvider.PAN115 -> "支持粘贴 115 Cookie（含 UID / CID / SEID）或本机导出的凭证 JSON。"
+                CloudProvider.BAIDU -> "支持粘贴百度网盘 Cookie（含 BDUSS，推荐同时包含 STOKEN）或本机导出的凭证 JSON。"
             },
             fontSize = FontSize.caption,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -985,7 +996,11 @@ internal fun TokenImportSheet(
             value = rawJsonInput,
             onValueChange = { applyParsedText(it) },
             modifier = Modifier.fillMaxWidth().heightIn(min = 78.dp, max = 140.dp),
-            label = if (isPan115) "粘贴 115 Cookie 或凭证 JSON 自动识别" else "粘贴 JSON（如 token.json）自动识别字段",
+            label = when (provider) {
+                CloudProvider.PAN115 -> "粘贴 115 Cookie 或凭证 JSON 自动识别"
+                CloudProvider.BAIDU -> "粘贴百度 Cookie 或凭证 JSON 自动识别"
+                else -> "粘贴 JSON（如 token.json）自动识别字段"
+            },
             useLabelAsPlaceholder = true,
             singleLine = false,
             insideMargin = DpSize(12.dp, 10.dp),
@@ -1003,7 +1018,7 @@ internal fun TokenImportSheet(
                 minWidth = 0.dp,
             )
             TextButton(
-                text = if (isPan115) "读取凭证 JSON 文件" else "读取 token.json 文件",
+                text = if (isCookieProvider) "读取凭证 JSON 文件" else "读取 token.json 文件",
                 onClick = { openTokenJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                 enabled = !busy,
                 minWidth = 0.dp,
@@ -1019,6 +1034,7 @@ internal fun TokenImportSheet(
                 CloudProvider.GUANGYA -> "Access Token（可留空仅填 Refresh Token）"
                 CloudProvider.CLOUD123 -> "Access Token（必填）"
                 CloudProvider.PAN115 -> "115 Cookie（含 UID / CID / SEID，必填）"
+                CloudProvider.BAIDU -> "百度 Cookie（含 BDUSS，推荐含 STOKEN，必填）"
             },
             useLabelAsPlaceholder = true,
             singleLine = true,

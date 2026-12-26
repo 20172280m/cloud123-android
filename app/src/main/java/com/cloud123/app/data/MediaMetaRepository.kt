@@ -107,6 +107,13 @@ object MediaMetaRepository {
         ) {
             return com.cloud123.app.AppGraph.pan115Http.downloadHeaders()
         }
+        if (com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.BAIDU ||
+            com.cloud123.app.AppGraph.baiduHttp.isBaiduUrl(url)
+        ) {
+            return com.cloud123.app.AppGraph.baiduHttp.downloadHeaders(
+                forStreaming = url.contains("/api/streaming", ignoreCase = true),
+            )
+        }
         val headers = com.cloud123.app.core.DeviceIdentity.headers().toMutableMap()
         if (com.cloud123.app.AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA &&
             !url.contains("guangya", ignoreCase = true)

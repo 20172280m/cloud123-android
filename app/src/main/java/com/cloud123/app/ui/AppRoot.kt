@@ -553,7 +553,7 @@ private fun MainScreen(
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
                 "homeNavSettings" -> homeNavReturn
-                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings" -> "settings"
+                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings", "providerBaiduSettings" -> "settings"
                 "playbackSettings" -> playbackReturn
                 "organizeSettings" -> {
                     mediaLibraryRefresh++
@@ -719,6 +719,25 @@ private fun MainScreen(
                     onSafeBoxEntryChanged = {},
                     onLogoutActive = onLogout,
                 )
+                "providerBaiduSettings" -> ProviderSettingsScreen(
+                    provider = com.cloud123.app.core.CloudProvider.BAIDU,
+                    onClose = { overlay = "settings" },
+                    onOpenAccount = {
+                        tokenManagerProviderId = com.cloud123.app.core.CloudProvider.BAIDU.id
+                        tokenManagerReturn = "providerBaiduSettings"
+                        overlay = "tokenManager"
+                    },
+                    onOpenTokenManager = {
+                        tokenManagerProviderId = com.cloud123.app.core.CloudProvider.BAIDU.id
+                        tokenManagerReturn = "providerBaiduSettings"
+                        overlay = "tokenManager"
+                    },
+                    onOpenDevices = {},
+                    onOpenMount = {},
+                    onOpenZy = {},
+                    onSafeBoxEntryChanged = {},
+                    onLogoutActive = onLogout,
+                )
                 "tokenManager" -> TokenManagementScreen(
                     initialProvider = tokenManagerProviderId.takeIf { it.isNotBlank() }?.let { com.cloud123.app.core.CloudProvider.fromId(it) },
                     onBeforeProviderSwitch = { target, inspectingProvider ->
@@ -769,6 +788,7 @@ private fun MainScreen(
                         overlay = when (provider) {
                             com.cloud123.app.core.CloudProvider.GUANGYA -> "providerGuangyaSettings"
                             com.cloud123.app.core.CloudProvider.PAN115 -> "providerPan115Settings"
+                            com.cloud123.app.core.CloudProvider.BAIDU -> "providerBaiduSettings"
                             com.cloud123.app.core.CloudProvider.CLOUD123 -> "provider123Settings"
                         }
                     },

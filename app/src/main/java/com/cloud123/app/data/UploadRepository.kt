@@ -272,6 +272,9 @@ class UploadRepository(
             if (provider == com.cloud123.app.core.CloudProvider.PAN115) {
                 throw com.cloud123.app.core.ApiException("115网盘第一版暂未接入上传，请先使用 123 或光鸭上传")
             }
+            if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
+                throw com.cloud123.app.core.ApiException("百度网盘第一版暂未接入上传，请先使用 123 或光鸭上传")
+            }
             if (provider == com.cloud123.app.core.CloudProvider.GUANGYA) {
                 update(id) { it.copy(phase = UploadPhase.HASHING, bytes = 0) }
                 val fileId = com.cloud123.app.AppGraph.guangyaUploads.upload(

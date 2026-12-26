@@ -21,6 +21,10 @@ internal object AccountStorageKeys {
                 require(uid.isNotBlank()) { "115账号缺少有效UID，不能关联本机数据" }
                 "pan115-account:$uid"
             }
+            CloudProvider.BAIDU -> {
+                require(uid.isNotBlank()) { "百度账号缺少有效UID，不能关联本机数据" }
+                "baidu-account:$uid"
+            }
         }
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -47,6 +51,10 @@ internal object AccountStorageKeys {
         )
         CloudProvider.PAN115 -> sessionFingerprint(
             "pan115:" + session.token.length.toString() + ":" + session.token + ":" +
+                session.loginUuid.length.toString() + ":" + session.loginUuid + ":" + session.expiresAt,
+        )
+        CloudProvider.BAIDU -> sessionFingerprint(
+            "baidu:" + session.token.length.toString() + ":" + session.token + ":" +
                 session.loginUuid.length.toString() + ":" + session.loginUuid + ":" + session.expiresAt,
         )
     }

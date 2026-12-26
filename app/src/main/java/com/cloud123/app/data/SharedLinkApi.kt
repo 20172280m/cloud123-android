@@ -514,6 +514,11 @@ private val PAN115_SHARE_URL = Regex(
     """https?://(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/([A-Za-z0-9]+)(?:\?([^\s#]*))?""",
     RegexOption.IGNORE_CASE,
 )
+
+private val BAIDU_SHARE_URL = Regex(
+    """https?://(?:pan|yun)\.baidu\.com/(?:s/([A-Za-z0-9_-]{4,32})|(?:wap|share)/init\?[^\s#]*?\bsurl=([A-Za-z0-9_-]{4,32}))(?:[^\s#]*)?""",
+    RegexOption.IGNORE_CASE,
+)
 private val SHARE_DOMAIN_SUFFIX = Regex("(?i)^\\.[a-z]{2,}(?:\\.[a-z]{2,})*(?=$|[/:?#\\s),，。.;])")
 private val SHARE_QUERY_PARAM = Regex("[?&]([^=&#]+)=([^&#\\s]*)")
 private val SHARE_PASSWORD_PARAM_NAMES = setOf("pwd", "password", "passcode", "code", "secret", "p", "提取码")
@@ -573,17 +578,33 @@ private fun findPan115SharedLink(text: String): PositionedSharedLink? {
     return PositionedSharedLink(match.range.first, SharedLinkRef(shareKey = key, sharePwd = pwdFromText))
 }
 
+private fun findBaiduSharedLink(text: String): PositionedSharedLink? {
+    val match = BAIDU_SHARE_URL.find(text) ?: return null
+    val rawKey = match.groupValues[1].ifBlank { match.groupValues[2] }.trim()
+    if (rawKey.isEmpty()) return null
+    val shareKey = com.cloud123.app.core.BaiduConfig.normalizeShareKey(rawKey)
+    val fullUrl = match.value.replace("&amp;", "&", ignoreCase = true)
+    val pwdFromQuery = Regex("""[?&](?:pwd|password|code)=([A-Za-z0-9]{4})""", RegexOption.IGNORE_CASE)
+        .find(fullUrl)?.groupValues?.getOrNull(1).orEmpty()
+    val pwdFromText = if (pwdFromQuery.isNotBlank()) pwdFromQuery else {
+        Regex("""(?:提取码|提取密码|访问码|密码|pwd)[：:\s=]*([A-Za-z0-9]{4})""", RegexOption.IGNORE_CASE)
+            .find(text)?.groupValues?.getOrNull(1).orEmpty()
+    }
+    return PositionedSharedLink(match.range.first, SharedLinkRef(shareKey = shareKey, sharePwd = pwdFromText))
+}
+
 private fun detectAndParseSharedLink(text: String): Pair<com.cloud123.app.core.CloudProvider, SharedLinkRef>? {
     val candidates = listOfNotNull(
         findGuangyaSharedLink(text)?.let { com.cloud123.app.core.CloudProvider.GUANGYA to it },
         findPan115SharedLink(text)?.let { com.cloud123.app.core.CloudProvider.PAN115 to it },
+        findBaiduSharedLink(text)?.let { com.cloud123.app.core.CloudProvider.BAIDU to it },
         parse123SharedLinkMatch(text)?.let { com.cloud123.app.core.CloudProvider.CLOUD123 to it },
     )
     return candidates.minByOrNull { it.second.startIndex }?.let { it.first to it.second.ref }
 }
 
 /**
- * 从任意文本解析 123 或光鸭分享链接；同时出现时按文本中先出现的链接决定归属。
+ * 从任意文本解析 123 / 光鸭 / 115 / 百度网盘分享链接；同时出现时按文本中先出现的链接决定归属。
  * 123 逻辑与 share-parser 一致：分享码优先认 /s/<code>、/ps/<code>、/123pan/<code> 路径（不限域名），
  * 其次裸分享码；提取码优先查询参数，其次正文标注。无分享码时返回 null。
  */
@@ -597,6 +618,8 @@ fun parseSharedLinkForProvider(text: String, provider: com.cloud123.app.core.Clo
         com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(text)
     com.cloud123.app.core.CloudProvider.PAN115 ->
         findPan115SharedLink(text)?.ref
+    com.cloud123.app.core.CloudProvider.BAIDU ->
+        findBaiduSharedLink(text)?.ref
     com.cloud123.app.core.CloudProvider.CLOUD123 ->
         parse123SharedLinkMatch(text)?.ref
 }
@@ -609,7 +632,8 @@ private fun parse123SharedLinkMatch(text: String): PositionedSharedLink? {
         }
         ownerUrl == null || (
             com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(ownerUrl.value) == null &&
-                findPan115SharedLink(ownerUrl.value) == null
+                findPan115SharedLink(ownerUrl.value) == null &&
+                findBaiduSharedLink(ownerUrl.value) == null
             )
     }
         ?: SHARE_BARE.findAll(text).firstOrNull { match -> isBareShareCandidate(match, text) }

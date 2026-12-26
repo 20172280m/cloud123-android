@@ -14,7 +14,7 @@ internal data class VerifiedAccountBinding(
     fun matches(session: Session, now: Long = System.currentTimeMillis()): Boolean {
         val validIdentity = when (provider) {
             CloudProvider.CLOUD123 -> uid > 0
-            CloudProvider.GUANGYA, CloudProvider.PAN115 -> stableUid.isNotBlank()
+            CloudProvider.GUANGYA, CloudProvider.PAN115, CloudProvider.BAIDU -> stableUid.isNotBlank()
         }
         return validIdentity && verifiedAt > 0 && verifiedAt <= now && verifiedAt < expiresAt &&
             session.isValid(now) && session.token.isNotBlank() && expiresAt == session.expiresAt &&
