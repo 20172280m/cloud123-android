@@ -2,6 +2,7 @@ package com.cloud123.app.ui.login
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -72,6 +73,7 @@ import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.Pan115QrApp
 import com.cloud123.app.core.Pan115QrGroup
 import com.cloud123.app.core.QrCodeEncoder
+import com.cloud123.app.ui.components.ProviderBrandIcon
 import com.cloud123.app.ui.components.PublicDisclosureDialog
 import com.cloud123.app.ui.components.PublicDisclosureDocument
 import com.cloud123.app.ui.components.SafetyVerifyConfig
@@ -329,11 +331,12 @@ internal fun LoginContent(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.weight(1f))
-            Box(Modifier.size(if (compact) 56.dp else Control.avatarSize)) {
-                Image(
-                    painter = painterResource(R.drawable.ic_brand),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(Radius.lg)),
+            val brandSize = if (compact) 56.dp else Control.avatarSize
+            Crossfade(targetState = provider, label = "login_provider_brand") { current ->
+                ProviderBrandIcon(
+                    provider = current,
+                    size = brandSize,
+                    cornerRadius = Radius.lg,
                 )
             }
             Spacer(Modifier.height(if (compact) Space.xs else Space.md))

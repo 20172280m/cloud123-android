@@ -58,6 +58,7 @@ import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.ui.components.BadgeChip
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.components.PageScaffold
+import com.cloud123.app.ui.components.ProviderBrandIcon
 import com.cloud123.app.ui.components.TopBarProviderSwitcher
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.theme.Control
@@ -226,11 +227,10 @@ fun TokenManagementScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                            Icon(
-                                MiuixSymbols.cloudFill,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = MiuixTheme.colorScheme.primary,
+                            ProviderBrandIcon(
+                                provider = selectedProvider,
+                                size = 20.dp,
+                                cornerRadius = 5.dp,
                             )
                             Text(
                                 "${selectedProvider.displayName} 凭证",

@@ -89,6 +89,7 @@ internal fun AnchoredActionMenuItem(
     onClick: () -> Unit,
     selected: Boolean? = null,
     danger: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val colors = MiuixTheme.colorScheme
     val foreground = when {
@@ -111,7 +112,11 @@ internal fun AnchoredActionMenuItem(
             .heightIn(min = 40.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, modifier = Modifier.size(20.dp), tint = foreground)
+        if (leading != null) {
+            leading()
+        } else {
+            Icon(icon, null, modifier = Modifier.size(20.dp), tint = foreground)
+        }
         Spacer(Modifier.width(12.dp))
         Text(
             text = text,

@@ -1,5 +1,7 @@
 package com.cloud123.app.ui.components
 
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -7,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,11 +18,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloud123.app.AppGraph
+import com.cloud123.app.R
 import com.cloud123.app.auth.AuthState
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.ui.theme.FontSize
@@ -31,9 +38,34 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+@DrawableRes
+internal fun providerBrandDrawableRes(provider: CloudProvider): Int = when (provider) {
+    CloudProvider.CLOUD123 -> R.drawable.ic_brand
+    CloudProvider.GUANGYA -> R.drawable.ic_brand_guangya
+    CloudProvider.PAN115 -> R.drawable.ic_brand_pan115
+    CloudProvider.BAIDU -> R.drawable.ic_brand_baidu
+}
+
+/** 各网盘统一品牌图标（支持登录页大图标、顶栏胶囊与下拉切换菜单）。 */
+@Composable
+internal fun ProviderBrandIcon(
+    provider: CloudProvider,
+    size: Dp,
+    cornerRadius: Dp = size * 0.24f,
+    modifier: Modifier = Modifier,
+) {
+    Image(
+        painter = painterResource(providerBrandDrawableRes(provider)),
+        contentDescription = provider.displayName,
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius)),
+    )
+}
+
 /**
- * 顶栏网盘切换胶囊，置于首页各主 Tab 顶部工具条，支持在「123云盘 / 光鸭云盘」之间一键切换。
- * 两套登录凭据独立保留，切换数据源时不会踢掉另一个网盘的账号。
+ * 顶栏网盘切换胶囊，置于首页各主 Tab 顶部工具条，支持在「123 / 光鸭 / 115 / 百度」之间一键切换。
+ * 各套登录凭据独立保留，切换数据源时不会踢掉其他网盘的账号。
  */
 @Composable
 internal fun TopBarProviderSwitcher(
@@ -61,13 +93,12 @@ internal fun TopBarProviderSwitcher(
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = MiuixSymbols.cloudFill,
-                    contentDescription = "切换网盘",
-                    modifier = Modifier.size(15.dp),
-                    tint = MiuixTheme.colorScheme.primary,
+                ProviderBrandIcon(
+                    provider = activeProvider,
+                    size = 18.dp,
+                    cornerRadius = 5.dp,
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = activeProvider.shortLabel,
                     fontSize = FontSize.caption,
@@ -104,6 +135,13 @@ internal fun TopBarProviderSwitcher(
                     text = if (signedIn) target.displayName else "${target.displayName}（未登录）",
                     icon = MiuixSymbols.cloudFill,
                     selected = target == activeProvider,
+                    leading = {
+                        ProviderBrandIcon(
+                            provider = target,
+                            size = 20.dp,
+                            cornerRadius = 5.dp,
+                        )
+                    },
                     onClick = {
                         expanded = false
                         if (target != activeProvider) {

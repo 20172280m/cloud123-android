@@ -1,0 +1,40 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#F0F6FF"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- 百度网盘：经典蓝红双环云朵标识 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,46.5 A14.5,14.5 0 1,0 36,75.5 L71,75.5 A14.5,14.5 0 1,0 71,46.5 L68.5,46.5 A16,16 0 0,0 37.5,46.5 Z" />
+    <!-- 顶部蓝云拱 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#06A7FF"
+        android:strokeWidth="8.2"
+        android:strokeLineCap="round"
+        android:pathData="M37.5,47.5 A16.2,16.2 0 0,1 69.2,47.5" />
+    <!-- 左侧蓝环与底边 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#06A7FF"
+        android:strokeWidth="8.2"
+        android:strokeLineCap="round"
+        android:pathData="M36,46.5 A14.5,14.5 0 1,0 36,75.5 A14.5,14.5 0 1,0 36,46.5" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#06A7FF"
+        android:strokeWidth="8.2"
+        android:strokeLineCap="round"
+        android:pathData="M36,75.5 L71,75.5" />
+    <!-- 右侧经典红环 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F4364C"
+        android:strokeWidth="8.2"
+        android:strokeLineCap="round"
+        android:pathData="M71,46.5 A14.5,14.5 0 1,0 71,75.5 A14.5,14.5 0 1,0 71,46.5" />
+</vector>
