@@ -58,22 +58,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 别的应用分享文件时可选 123云盘快捷上传 -->
-            <intent-filter android:label="上传到123云盘">
+            <!-- 别的应用分享文件时可选 云合 快捷上传 -->
+            <intent-filter android:label="上传到云合">
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
-            <!-- 文件管理器「打开方式」可选 123云盘，选中后快捷上传该文件 -->
-            <intent-filter android:label="上传到123云盘">
+            <!-- 文件管理器「打开方式」可选 云合，选中后快捷上传该文件 -->
+            <intent-filter android:label="上传到云合">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
                 <data android:mimeType="*/*" />
             </intent-filter>
-            <!-- 浏览器点击 magnet 磁力链接时可选 123云盘离线下载 -->
-            <intent-filter android:label="123云盘离线下载">
+            <!-- 浏览器点击 magnet 磁力链接时可选 云合 离线下载 -->
+            <intent-filter android:label="云合离线下载">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />

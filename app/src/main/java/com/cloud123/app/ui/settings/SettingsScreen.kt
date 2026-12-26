@@ -573,8 +573,9 @@ internal fun SettingsContent(
                 )
             }
             PreferenceGroup("关于") {
-                PreferenceEntry(MiuixIcons.Symbol.GridView, "应用", "123 & 光鸭 & 115 & 百度 · 第三方客户端")
-                PreferenceEntry(MiuixIcons.Symbol.IdCard, "身份", "非官方，与官方无关联")
+                PreferenceEntry(MiuixIcons.Symbol.GridView, "应用", "云合 · 多网盘聚合客户端")
+                PreferenceEntry(MiuixIcons.Symbol.CloudFill, "已支持", "123 / 光鸭 / 115 / 百度")
+                PreferenceEntry(MiuixIcons.Symbol.IdCard, "身份", "第三方聚合客户端，与各官方无关联")
                 PreferenceEntry(MiuixIcons.Symbol.Security2, "隐私说明", onClick = onOpenPrivacy)
                 PreferenceEntry(MiuixIcons.Symbol.BookCourseSchedule, "第三方许可", onClick = onOpenLicenses)
                 PreferenceEntry(MiuixIcons.Symbol.Info, "版本", BuildConfig.VERSION_NAME)
