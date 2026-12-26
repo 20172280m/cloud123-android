@@ -14,7 +14,8 @@ enum class CloudProvider(
     CLOUD123("cloud123", "123云盘", "123"),
     GUANGYA("guangya", "光鸭云盘", "光鸭"),
     PAN115("pan115", "115网盘", "115"),
-    BAIDU("baidu", "百度网盘", "百度");
+    BAIDU("baidu", "百度网盘", "百度"),
+    PIKPAK("pikpak", "PikPak", "PikPak");
 
     companion object {
         fun fromId(raw: String?): CloudProvider =
@@ -22,7 +23,7 @@ enum class CloudProvider(
     }
 }
 
-/** 校验云端文件/目录 ID：123 与 115 为正整数（root="0"），光鸭为非空安全字符串，百度为 "/" 起始路径或回收站数字 fs_id（root="0"）。 */
+/** 校验云端文件/目录 ID：123 与 115 为正整数（root="0"），光鸭与 PikPak 为非空安全字符串，百度为 "/" 起始路径或回收站数字 fs_id（root="0"）。 */
 internal fun validCloudFileId(
     id: String,
     provider: CloudProvider = CloudProvider.CLOUD123,
@@ -30,8 +31,8 @@ internal fun validCloudFileId(
 ): Boolean = when (provider) {
     CloudProvider.CLOUD123, CloudProvider.PAN115 ->
         id.toLongOrNull()?.let { (it > 0L || (rootAllowed && it == 0L)) && id == it.toString() } == true
-    CloudProvider.GUANGYA ->
-        (rootAllowed && id == "0") ||
+    CloudProvider.GUANGYA, CloudProvider.PIKPAK ->
+        (rootAllowed && (id == "0" || (provider == CloudProvider.PIKPAK && id.isEmpty()))) ||
             (id.isNotBlank() && id != "*" && id != "." && id != ".." && !id.contains('/') && !id.contains('\\'))
     CloudProvider.BAIDU ->
         (rootAllowed && (id == "0" || id == "/")) ||

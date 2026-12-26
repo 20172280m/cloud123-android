@@ -104,7 +104,7 @@ fun LoginScreen() {
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val vm: LoginViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { LoginViewModel(AppGraph.cloud123Auth, AppGraph.guangyaAuth, AppGraph.pan115Auth, AppGraph.baiduAuth) }
+            initializer { LoginViewModel(AppGraph.cloud123Auth, AppGraph.guangyaAuth, AppGraph.pan115Auth, AppGraph.baiduAuth, AppGraph.pikpakAuth) }
         },
     )
     var passport by rememberSaveable { mutableStateOf("") }
@@ -125,7 +125,7 @@ fun LoginScreen() {
         }
     }
 
-    LaunchedEffect(activeProvider, vm.guangyaMode, vm.pan115Mode, vm.baiduMode) {
+    LaunchedEffect(activeProvider, vm.guangyaMode, vm.pan115Mode, vm.baiduMode, vm.pikpakMode) {
         if (activeProvider == CloudProvider.GUANGYA && vm.guangyaMode == GuangyaLoginMode.QR) {
             if (vm.qrSession == null || vm.qrExpired) {
                 vm.startGuangyaQr()
@@ -147,6 +147,13 @@ fun LoginScreen() {
         } else {
             vm.stopBaiduQr()
         }
+        if (activeProvider == CloudProvider.PIKPAK && vm.pikpakMode == PikPakLoginMode.DEVICE) {
+            if (vm.pikpakDeviceAuth == null || vm.pikpakDeviceExpired) {
+                vm.startPikPakDeviceAuth()
+            }
+        } else {
+            vm.stopPikPakDeviceAuth()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -154,6 +161,7 @@ fun LoginScreen() {
             vm.stopGuangyaQr()
             vm.stopPan115Qr()
             vm.stopBaiduQr()
+            vm.stopPikPakDeviceAuth()
         }
     }
 
@@ -349,7 +357,7 @@ internal fun LoginContent(
             )
             Spacer(Modifier.height(Space.xxs))
             Text(
-                text = "四网盘独立会话 · 点击下方切换数据源",
+                text = "多网盘独立会话 · 点击下方切换数据源",
                 fontSize = FontSize.caption,
                 color = colors.onSurfaceVariantSummary,
             )
@@ -357,7 +365,7 @@ internal fun LoginContent(
             TabRowWithContour(
                 tabs = CloudProvider.entries.map { it.shortLabel },
                 selectedTabIndex = provider.ordinal,
-                maxWidth = 340.dp,
+                maxWidth = 392.dp,
                 onTabSelected = { index -> onSelectProvider(CloudProvider.entries[index]) },
             )
             Spacer(Modifier.height(if (compact) Space.md else Space.xl))
@@ -415,6 +423,10 @@ internal fun LoginContent(
 
                 CloudProvider.BAIDU -> {
                     BaiduLoginCard(vm = guangyaVm, compact = compact)
+                }
+
+                CloudProvider.PIKPAK -> {
+                    PikPakLoginCard(vm = guangyaVm, compact = compact)
                 }
             }
 
@@ -1029,6 +1041,186 @@ private fun BaiduLoginCard(
                             disabledColor = lerp(colors.background, colors.primary, 0.14f),
                             disabledTextColor = colors.onSurfaceVariantSummary,
                         ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PikPakLoginCard(
+    vm: LoginViewModel?,
+    compact: Boolean,
+) {
+    if (vm == null) return
+    val colors = MiuixTheme.colorScheme
+    val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val passwordFocus = remember { FocusRequester() }
+    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(Space.md)) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(if (compact) Space.sm else Space.md),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            TabRowWithContour(
+                tabs = PikPakLoginMode.entries.map { it.label },
+                selectedTabIndex = vm.pikpakMode.ordinal,
+                onTabSelected = { idx -> vm.selectPikPakMode(PikPakLoginMode.entries[idx]) },
+            )
+            when (vm.pikpakMode) {
+                PikPakLoginMode.PASSWORD -> {
+                    LoginField(
+                        icon = MiuixSymbols.profile,
+                        value = vm.pikpakAccount,
+                        placeholder = "PikPak 邮箱或手机号",
+                        imeAction = ImeAction.Next,
+                        onValueChange = { vm.pikpakAccount = it; vm.clearPikPakError() },
+                        onImeAction = { passwordFocus.requestFocus() },
+                    )
+                    LoginField(
+                        icon = MiuixSymbols.lock,
+                        value = vm.pikpakPassword,
+                        placeholder = "密码",
+                        isPassword = true,
+                        imeAction = ImeAction.Done,
+                        focusRequester = passwordFocus,
+                        onValueChange = { vm.pikpakPassword = it; vm.clearPikPakError() },
+                        onImeAction = {
+                            keyboard?.hide()
+                            vm.submitPikPakPassword()
+                        },
+                    )
+                    if (vm.pikpakError.isNotEmpty()) {
+                        ErrorBanner(vm.pikpakError)
+                    }
+                    TextButton(
+                        text = if (vm.pikpakBusy) "登录中…" else "登录 PikPak",
+                        modifier = Modifier.fillMaxWidth().height(Control.loginControlHeight),
+                        onClick = {
+                            keyboard?.hide()
+                            vm.submitPikPakPassword()
+                        },
+                        enabled = !vm.pikpakBusy && vm.pikpakAccount.isNotBlank() && vm.pikpakPassword.isNotEmpty(),
+                        colors = ButtonDefaults.textButtonColors(
+                            color = colors.primary,
+                            textColor = colors.onPrimary,
+                            disabledColor = lerp(colors.background, colors.primary, 0.14f),
+                            disabledTextColor = colors.onSurfaceVariantSummary,
+                        ),
+                    )
+                }
+
+                PikPakLoginMode.DEVICE -> {
+                    val auth = vm.pikpakDeviceAuth
+                    val matrix = remember(auth?.qrLoginUrl) {
+                        auth?.qrLoginUrl?.let { url ->
+                            runCatching { QrCodeEncoder.encode(url) }.getOrNull()
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(if (compact) 164.dp else 192.dp)
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(Color.White)
+                            .clickable(enabled = vm.pikpakDeviceExpired || vm.pikpakDeviceError.isNotEmpty()) {
+                                vm.startPikPakDeviceAuth()
+                            }
+                            .padding(4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            vm.pikpakDeviceLoading -> CircularProgressIndicator(
+                                strokeWidth = 2.5.dp,
+                                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = colors.primary),
+                            )
+                            matrix != null -> {
+                                QrMatrixCanvas(matrix = matrix, modifier = Modifier.fillMaxSize())
+                                if (vm.pikpakDeviceExpired) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.88f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "点击刷新",
+                                            fontSize = FontSize.sub,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                }
+                            }
+                            else -> Text(
+                                text = "点击重试",
+                                fontSize = FontSize.sub,
+                                color = colors.primary,
+                            )
+                        }
+                    }
+                    if (auth != null && auth.userCode.isNotBlank()) {
+                        Text(
+                            text = "授权码：${auth.userCode}",
+                            fontSize = FontSize.sub,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                        )
+                    }
+                    Text(
+                        text = vm.pikpakDeviceStatusText,
+                        fontSize = FontSize.caption,
+                        color = if (vm.pikpakDeviceExpired) colors.error else colors.onSurfaceVariantSummary,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (vm.pikpakDeviceError.isNotEmpty()) {
+                        ErrorBanner(vm.pikpakDeviceError)
+                    }
+                    if (auth != null && !vm.pikpakDeviceExpired) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                        ) {
+                            TextButton(
+                                text = "浏览器授权",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(auth.qrLoginUrl)))
+                                    }
+                                },
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = colors.primary,
+                                    textColor = colors.onPrimary,
+                                ),
+                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                minWidth = 0.dp,
+                            )
+                            TextButton(
+                                text = "Google 登录",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(auth.googleAuthUrl)))
+                                    }
+                                },
+                                colors = ButtonDefaults.textButtonColors(
+                                    color = colors.secondaryContainer,
+                                    textColor = colors.primary,
+                                ),
+                                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                minWidth = 0.dp,
+                            )
+                        }
+                    }
+                    TextButton(
+                        text = "刷新授权码",
+                        onClick = { vm.startPikPakDeviceAuth() },
+                        colors = ButtonDefaults.textButtonColors(
+                            color = Color.Transparent,
+                            textColor = colors.primary,
+                        ),
+                        insideMargin = PaddingValues(horizontal = Space.sm, vertical = Space.xxs),
+                        minWidth = 0.dp,
                     )
                 }
             }

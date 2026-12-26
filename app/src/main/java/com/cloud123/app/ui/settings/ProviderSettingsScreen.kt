@@ -385,6 +385,13 @@ fun ProviderSettingsScreen(
                         startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
                     )
                 }
+                if (provider == CloudProvider.PIKPAK && loggedIn) {
+                    BasicComponent(
+                        title = "PikPak 说明",
+                        summary = "基于 MIT 开源 pikpak-kotlin SDK 接入，支持密码/设备授权/Token 登录、目录管理、在线播放、下载、GCID 秒传上传、磁力离线与分享转存",
+                        startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
+                    )
+                }
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Lock,
                     title = "${provider.shortLabel} 登录凭证管理",
@@ -392,6 +399,7 @@ fun ProviderSettingsScreen(
                         CloudProvider.PAN115 -> "查看 Cookie 凭证、校验有效性、导出备份或导入多账号"
                         CloudProvider.BAIDU -> "查看 BDUSS / STOKEN Cookie 凭证、校验有效性、导出备份或导入多账号"
                         CloudProvider.GUANGYA -> "查看访问令牌、校验有效性、手动续期或导入多账号凭证"
+                        CloudProvider.PIKPAK -> "查看 OAuth 令牌、校验有效性、手动续期或导入多账号凭证"
                         CloudProvider.CLOUD123 -> "查看访问令牌、校验有效性、导出备份或导入多账号凭证"
                     },
                     onClick = onOpenTokenManager,

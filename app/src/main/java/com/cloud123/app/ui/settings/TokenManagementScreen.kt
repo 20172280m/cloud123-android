@@ -141,13 +141,14 @@ fun TokenManagementScreen(
     val guangyaCreds by AppGraph.guangyaAuth.credentialsState.collectAsStateWithLifecycle()
     val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
     val authBaidu by AppGraph.baiduAuth.state.collectAsStateWithLifecycle()
+    val authPikPak by AppGraph.pikpakAuth.state.collectAsStateWithLifecycle()
     val allProfiles by AppGraph.tokenProfiles.profiles.collectAsStateWithLifecycle()
 
     var selectedProvider by remember(initialProvider) {
         mutableStateOf(initialProvider ?: activeProvider)
     }
     var refreshTick by remember { mutableIntStateOf(0) }
-    val snap = remember(selectedProvider, activeProvider, auth123, authGuangya, guangyaCreds, authPan115, authBaidu, refreshTick) {
+    val snap = remember(selectedProvider, activeProvider, auth123, authGuangya, guangyaCreds, authPan115, authBaidu, authPikPak, refreshTick) {
         AppGraph.tokenManager.snapshot(selectedProvider)
     }
     val providerProfiles = remember(allProfiles, selectedProvider) {
@@ -279,7 +280,7 @@ fun TokenManagementScreen(
                     HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
 
                     when (selectedProvider) {
-                        CloudProvider.GUANGYA -> {
+                        CloudProvider.GUANGYA, CloudProvider.PIKPAK -> {
                             TokenValueRow(
                                 label = "Refresh Token",
                                 value = snap.refreshToken,
@@ -385,20 +386,33 @@ fun TokenManagementScreen(
                             }
                         }
 
-                        if (selectedProvider == CloudProvider.GUANGYA) {
+                        if (selectedProvider == CloudProvider.GUANGYA || selectedProvider == CloudProvider.PIKPAK) {
                             Button(
                                 onClick = {
                                     if (busyAction.isNotEmpty()) return@Button
                                     busyAction = "refresh"
                                     scope.launch {
-                                        val res = AppGraph.tokenManager.refreshGuangyaToken()
-                                        res.onSuccess { updated ->
-                                            verifyBanner = true to "续期成功：新有效期 ${formatTokenExpirySummary(updated.accessExpiresAt)}"
-                                            toast = "光鸭 Token 已续期"
-                                            refreshTick++
-                                        }.onFailure { err ->
-                                            if (err is CancellationException) throw err
-                                            verifyBanner = false to "续期失败：${err.message ?: "Refresh Token 可能已失效"}"
+                                        if (selectedProvider == CloudProvider.GUANGYA) {
+                                            val res = AppGraph.tokenManager.refreshGuangyaToken()
+                                            res.onSuccess { updated ->
+                                                verifyBanner = true to "续期成功：新有效期 ${formatTokenExpirySummary(updated.accessExpiresAt)}"
+                                                toast = "光鸭 Token 已续期"
+                                                refreshTick++
+                                            }.onFailure { err ->
+                                                if (err is CancellationException) throw err
+                                                verifyBanner = false to "续期失败：${err.message ?: "Refresh Token 可能已失效"}"
+                                            }
+                                        } else {
+                                            val res = AppGraph.tokenManager.refreshPikPakToken()
+                                            res.onSuccess { updated ->
+                                                val expMs = if (updated.expiresAt > 9_999_999_999L) updated.expiresAt else updated.expiresAt * 1000L
+                                                verifyBanner = true to "续期成功：新有效期 ${formatTokenExpirySummary(expMs, provider = CloudProvider.PIKPAK)}"
+                                                toast = "PikPak Token 已续期"
+                                                refreshTick++
+                                            }.onFailure { err ->
+                                                if (err is CancellationException) throw err
+                                                verifyBanner = false to "续期失败：${err.message ?: "Refresh Token 可能已失效"}"
+                                            }
                                         }
                                         busyAction = ""
                                     }
@@ -928,6 +942,7 @@ internal fun TokenImportSheet(
         Text(
             when (provider) {
                 CloudProvider.GUANGYA -> "支持粘贴 token.json、含 access_token / refresh_token 的 JSON，或仅粘贴 refresh_token 自动换取登录态。"
+                CloudProvider.PIKPAK -> "支持粘贴含 access_token / refresh_token 的 PikPak JSON，或仅粘贴 refresh_token 自动换取登录态。"
                 CloudProvider.CLOUD123 -> "支持粘贴 123 Bearer Token 或本机导出的 Token JSON。"
                 CloudProvider.PAN115 -> "支持粘贴 115 Cookie（含 UID / CID / SEID）或本机导出的凭证 JSON。"
                 CloudProvider.BAIDU -> "支持粘贴百度网盘 Cookie（含 BDUSS，推荐同时包含 STOKEN）或本机导出的凭证 JSON。"
@@ -1031,7 +1046,7 @@ internal fun TokenImportSheet(
             onValueChange = { accessTokenInput = it; errorMsg = "" },
             modifier = Modifier.fillMaxWidth(),
             label = when (provider) {
-                CloudProvider.GUANGYA -> "Access Token（可留空仅填 Refresh Token）"
+                CloudProvider.GUANGYA, CloudProvider.PIKPAK -> "Access Token（可留空仅填 Refresh Token）"
                 CloudProvider.CLOUD123 -> "Access Token（必填）"
                 CloudProvider.PAN115 -> "115 Cookie（含 UID / CID / SEID，必填）"
                 CloudProvider.BAIDU -> "百度 Cookie（含 BDUSS，推荐含 STOKEN，必填）"
@@ -1042,7 +1057,7 @@ internal fun TokenImportSheet(
             textStyle = TextStyle(fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurface),
         )
 
-        if (provider == CloudProvider.GUANGYA) {
+        if (provider == CloudProvider.GUANGYA || provider == CloudProvider.PIKPAK) {
             Spacer(Modifier.height(Space.xs))
             TextField(
                 value = refreshTokenInput,

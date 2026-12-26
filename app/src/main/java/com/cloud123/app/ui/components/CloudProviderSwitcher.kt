@@ -44,6 +44,7 @@ internal fun providerBrandDrawableRes(provider: CloudProvider): Int = when (prov
     CloudProvider.GUANGYA -> R.drawable.ic_brand_guangya
     CloudProvider.PAN115 -> R.drawable.ic_brand_pan115
     CloudProvider.BAIDU -> R.drawable.ic_brand_baidu
+    CloudProvider.PIKPAK -> R.drawable.ic_brand_pikpak
 }
 
 /** 各网盘统一品牌图标（支持登录页大图标、顶栏胶囊与下拉切换菜单）。 */
@@ -77,6 +78,7 @@ internal fun TopBarProviderSwitcher(
     val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
     val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
     val authBaidu by AppGraph.baiduAuth.state.collectAsStateWithLifecycle()
+    val authPikPak by AppGraph.pikpakAuth.state.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -130,6 +132,7 @@ internal fun TopBarProviderSwitcher(
                     CloudProvider.GUANGYA -> authGuangya is AuthState.LoggedIn
                     CloudProvider.PAN115 -> authPan115 is AuthState.LoggedIn
                     CloudProvider.BAIDU -> authBaidu is AuthState.LoggedIn
+                    CloudProvider.PIKPAK -> authPikPak is AuthState.LoggedIn
                 }
                 AnchoredActionMenuItem(
                     text = if (signedIn) target.displayName else "${target.displayName}（未登录）",

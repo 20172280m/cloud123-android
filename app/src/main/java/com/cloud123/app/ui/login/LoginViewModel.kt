@@ -19,7 +19,10 @@ import com.cloud123.app.auth.LoginOutcome
 import com.cloud123.app.auth.Pan115AuthRepository
 import com.cloud123.app.auth.Pan115QrInit
 import com.cloud123.app.auth.Pan115QrPollOutcome
+import com.cloud123.app.auth.PikPakAuthRepository
+import com.cloud123.app.auth.PikPakDevicePollOutcome
 import com.cloud123.app.core.Pan115QrApp
+import io.github.nihildigit.pikpak.DeviceAuthorization
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -41,11 +44,17 @@ enum class BaiduLoginMode(val label: String) {
     COOKIE("Cookie 导入"),
 }
 
+enum class PikPakLoginMode(val label: String) {
+    PASSWORD("账号密码"),
+    DEVICE("浏览器 / 扫码授权"),
+}
+
 class LoginViewModel(
     private val auth123: AuthRepository,
     private val authGuangya: GuangyaAuthRepository = AppGraph.guangyaAuth,
     private val authPan115: Pan115AuthRepository = AppGraph.pan115Auth,
     private val authBaidu: BaiduAuthRepository = AppGraph.baiduAuth,
+    private val authPikPak: PikPakAuthRepository = AppGraph.pikpakAuth,
 ) : ViewModel() {
     // --- 123 云盘密码登录态 ---
     var busy by mutableStateOf(false)
@@ -345,6 +354,117 @@ class LoginViewModel(
         }
     }
 
+    // --- PikPak 账号密码 / RFC 8628 设备授权登录态 ---
+    var pikpakMode by mutableStateOf(PikPakLoginMode.PASSWORD)
+        private set
+    var pikpakAccount by mutableStateOf("")
+    var pikpakPassword by mutableStateOf("")
+    var pikpakBusy by mutableStateOf(false)
+        private set
+    var pikpakError by mutableStateOf("")
+        private set
+    var pikpakDeviceLoading by mutableStateOf(false)
+        private set
+    var pikpakDeviceAuth by mutableStateOf<DeviceAuthorization?>(null)
+        private set
+    var pikpakDeviceStatusText by mutableStateOf("正在准备授权链接…")
+        private set
+    var pikpakDeviceExpired by mutableStateOf(false)
+        private set
+    var pikpakDeviceError by mutableStateOf("")
+        private set
+    private var pikpakDevicePollJob: Job? = null
+
+    fun clearPikPakError() {
+        pikpakError = ""
+    }
+
+    fun selectPikPakMode(mode: PikPakLoginMode) {
+        if (pikpakMode == mode) return
+        pikpakMode = mode
+        pikpakError = ""
+        pikpakDeviceError = ""
+        if (mode == PikPakLoginMode.DEVICE && (pikpakDeviceAuth == null || pikpakDeviceExpired)) {
+            startPikPakDeviceAuth()
+        } else if (mode != PikPakLoginMode.DEVICE) {
+            stopPikPakDeviceAuth()
+        }
+    }
+
+    fun submitPikPakPassword() {
+        if (pikpakBusy) return
+        pikpakBusy = true
+        pikpakError = ""
+        viewModelScope.launch {
+            when (val outcome = authPikPak.loginWithPassword(pikpakAccount, pikpakPassword)) {
+                is LoginOutcome.Ok -> pikpakPassword = ""
+                is LoginOutcome.Failure -> pikpakError = outcome.message
+                is LoginOutcome.NeedVerify -> pikpakError = "需要安全验证，请切换浏览器授权登录"
+            }
+            pikpakBusy = false
+        }
+    }
+
+    fun startPikPakDeviceAuth() {
+        pikpakDevicePollJob?.cancel()
+        pikpakDeviceLoading = true
+        pikpakDeviceError = ""
+        pikpakDeviceExpired = false
+        pikpakDeviceStatusText = "正在向 PikPak 申请设备授权…"
+        pikpakDevicePollJob = viewModelScope.launch {
+            val initResult = authPikPak.startDeviceAuthorization()
+            val auth = initResult.getOrElse { err ->
+                pikpakDeviceLoading = false
+                pikpakDeviceError = err.message?.takeIf { it.isNotBlank() } ?: "获取 PikPak 授权链接失败"
+                pikpakDeviceStatusText = "授权链接加载失败"
+                return@launch
+            }
+            pikpakDeviceAuth = auth
+            pikpakDeviceLoading = false
+            pikpakDeviceStatusText = "点击下方按钮在浏览器确认，或使用手机扫码完成登录"
+            var intervalSec = auth.intervalSeconds.coerceAtLeast(3L)
+            val deadline = System.currentTimeMillis() + auth.expiresInSeconds.coerceAtLeast(60L) * 1000L
+            var consecutiveFailures = 0
+            while (isActive && System.currentTimeMillis() < deadline) {
+                delay(intervalSec * 1000L)
+                when (val outcome = authPikPak.pollDeviceAuthorization(auth)) {
+                    PikPakDevicePollOutcome.Waiting -> {
+                        consecutiveFailures = 0
+                        pikpakDeviceStatusText = "等待在浏览器中确认授权…"
+                    }
+                    is PikPakDevicePollOutcome.SlowDown -> {
+                        consecutiveFailures = 0
+                        intervalSec = outcome.nextIntervalSeconds.coerceAtLeast(5L)
+                    }
+                    is PikPakDevicePollOutcome.LoggedIn -> {
+                        pikpakDeviceStatusText = "授权成功，正在进入 PikPak…"
+                        return@launch
+                    }
+                    is PikPakDevicePollOutcome.Expired -> {
+                        pikpakDeviceExpired = true
+                        pikpakDeviceStatusText = outcome.message
+                        return@launch
+                    }
+                    is PikPakDevicePollOutcome.Failure -> {
+                        consecutiveFailures += 1
+                        if (consecutiveFailures >= 3) {
+                            pikpakDeviceError = outcome.message
+                            pikpakDeviceStatusText = "授权状态异常，点击刷新重试"
+                            return@launch
+                        }
+                    }
+                }
+            }
+            pikpakDeviceExpired = true
+            pikpakDeviceStatusText = "授权码已过期，请点击刷新"
+        }
+    }
+
+    fun stopPikPakDeviceAuth() {
+        pikpakDevicePollJob?.cancel()
+        pikpakDevicePollJob = null
+    }
+
     fun clearError() {
         errorText = ""
     }
@@ -533,6 +653,7 @@ class LoginViewModel(
         stopGuangyaQr()
         stopPan115Qr()
         stopBaiduQr()
+        stopPikPakDeviceAuth()
         countdownJob?.cancel()
         super.onCleared()
     }

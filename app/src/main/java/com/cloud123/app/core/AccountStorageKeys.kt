@@ -25,6 +25,10 @@ internal object AccountStorageKeys {
                 require(uid.isNotBlank()) { "百度账号缺少有效UID，不能关联本机数据" }
                 "baidu-account:$uid"
             }
+            CloudProvider.PIKPAK -> {
+                require(uid.isNotBlank()) { "PikPak账号缺少有效UID，不能关联本机数据" }
+                "pikpak-account:$uid"
+            }
         }
         return MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -55,6 +59,10 @@ internal object AccountStorageKeys {
         )
         CloudProvider.BAIDU -> sessionFingerprint(
             "baidu:" + session.token.length.toString() + ":" + session.token + ":" +
+                session.loginUuid.length.toString() + ":" + session.loginUuid + ":" + session.expiresAt,
+        )
+        CloudProvider.PIKPAK -> sessionFingerprint(
+            "pikpak:" + session.token.length.toString() + ":" + session.token + ":" +
                 session.loginUuid.length.toString() + ":" + session.loginUuid + ":" + session.expiresAt,
         )
     }

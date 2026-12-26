@@ -75,6 +75,10 @@ object PlaybackCache {
                     put("Referer", com.cloud123.app.core.GuangyaConfig.SHARE_REFERER)
                     put("Accept", "*/*")
                 }
+            com.cloud123.app.core.CloudProvider.PIKPAK ->
+                DeviceIdentity.headers().toMutableMap().apply {
+                    put("Accept", "*/*")
+                }
             com.cloud123.app.core.CloudProvider.CLOUD123 ->
                 DeviceIdentity.headers().toMutableMap().apply {
                     put("Referer", "https://www.123pan.com/")

@@ -114,6 +114,11 @@ object MediaMetaRepository {
                 forStreaming = url.contains("/api/streaming", ignoreCase = true),
             )
         }
+        if (com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK ||
+            com.cloud123.app.core.PikPakConfig.isPikPakUrl(url)
+        ) {
+            return com.cloud123.app.core.DeviceIdentity.headers().toMutableMap().apply { put("Accept", "*/*") }
+        }
         val headers = com.cloud123.app.core.DeviceIdentity.headers().toMutableMap()
         if (com.cloud123.app.AppGraph.provider.current != com.cloud123.app.core.CloudProvider.GUANGYA &&
             !url.contains("guangya", ignoreCase = true)

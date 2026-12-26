@@ -135,8 +135,9 @@ fun SettingsScreen(
     val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
     val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
     val authBaidu by AppGraph.baiduAuth.state.collectAsStateWithLifecycle()
+    val authPikPak by AppGraph.pikpakAuth.state.collectAsStateWithLifecycle()
     val tokenProfileList by AppGraph.tokenProfiles.profiles.collectAsStateWithLifecycle()
-    val presetCount = remember(activeProvider, auth123, authGuangya, authPan115, authBaidu) {
+    val presetCount = remember(activeProvider, auth123, authGuangya, authPan115, authBaidu, authPikPak) {
         RenamePresetStore.presets(context, AccountStorage.namespace).size
     }
     var clearing by remember { mutableStateOf(false) }
@@ -316,6 +317,7 @@ fun SettingsScreen(
             CloudProvider.GUANGYA -> authGuangya is AuthState.LoggedIn
             CloudProvider.PAN115 -> authPan115 is AuthState.LoggedIn
             CloudProvider.BAIDU -> authBaidu is AuthState.LoggedIn
+            CloudProvider.PIKPAK -> authPikPak is AuthState.LoggedIn
         }
         when {
             target == activeProvider && loggedIn -> "当前使用"
@@ -344,6 +346,7 @@ fun SettingsScreen(
         guangyaStatus = providerStatus(CloudProvider.GUANGYA),
         pan115Status = providerStatus(CloudProvider.PAN115),
         baiduStatus = providerStatus(CloudProvider.BAIDU),
+        pikpakStatus = providerStatus(CloudProvider.PIKPAK),
         onClose = onClose,
         onOpenTheme = onOpenTheme,
         onOpenHomeNav = onOpenHomeNav,
@@ -412,6 +415,7 @@ internal fun SettingsContent(
     guangyaStatus: String = "未登录",
     pan115Status: String = "未登录",
     baiduStatus: String = "未登录",
+    pikpakStatus: String = "未登录",
     onClose: () -> Unit,
     onOpenTheme: () -> Unit,
     onOpenHomeNav: () -> Unit = {},
@@ -506,7 +510,7 @@ internal fun SettingsContent(
                     symbol = MiuixIcons.Symbol.Edit,
                     title = "重命名常用组合",
                     value = if (presetCount > 0) "$presetCount 组" else "默认",
-                    summary = "批量重命名预设在 123云盘、光鸭云盘 与 115网盘 间共用",
+                    summary = "批量重命名预设在各网盘间共用",
                     onClick = onOpenRenamePresets,
                 )
                 PreferenceEntry(
@@ -571,10 +575,17 @@ internal fun SettingsContent(
                     summary = "扫码/Cookie 登录管理、媒体库目录与协议能力",
                     onClick = { onOpenProvider(CloudProvider.BAIDU) },
                 )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.CloudFill,
+                    title = "PikPak 设置",
+                    value = pikpakStatus,
+                    summary = "密码/浏览器授权/Token 登录、离线秒离、上传与媒体库目录",
+                    onClick = { onOpenProvider(CloudProvider.PIKPAK) },
+                )
             }
             PreferenceGroup("关于") {
                 PreferenceEntry(MiuixIcons.Symbol.GridView, "应用", "云合 · 多网盘聚合客户端")
-                PreferenceEntry(MiuixIcons.Symbol.CloudFill, "已支持", "123 / 光鸭 / 115 / 百度")
+                PreferenceEntry(MiuixIcons.Symbol.CloudFill, "已支持", "123 / 光鸭 / 115 / 百度 / PikPak")
                 PreferenceEntry(MiuixIcons.Symbol.IdCard, "身份", "第三方聚合客户端，与各官方无关联")
                 PreferenceEntry(MiuixIcons.Symbol.Security2, "隐私说明", onClick = onOpenPrivacy)
                 PreferenceEntry(MiuixIcons.Symbol.BookCourseSchedule, "第三方许可", onClick = onOpenLicenses)

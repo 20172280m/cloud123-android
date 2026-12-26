@@ -227,6 +227,7 @@ fun SharedLinkScreen(
                 CloudProvider.GUANGYA -> "未识别到光鸭分享链接（请粘贴 guangyapan.com/s/...）"
                 CloudProvider.PAN115 -> "未识别到 115 分享链接（请粘贴 115cdn.com/s/... 或 115.com/s/...）"
                 CloudProvider.BAIDU -> "未识别到百度网盘分享链接（请粘贴 pan.baidu.com/s/...）"
+                CloudProvider.PIKPAK -> "未识别到 PikPak 分享链接（请粘贴 mypikpak.com/s/...）"
                 CloudProvider.CLOUD123 -> "未识别到 123 分享链接"
             }
             return
@@ -1053,6 +1054,7 @@ internal fun SharedLinkContent(
             CloudProvider.GUANGYA -> "光鸭分享与秒传"
             CloudProvider.PAN115 -> "115 分享与转存"
             CloudProvider.BAIDU -> "百度分享与转存"
+            CloudProvider.PIKPAK -> "PikPak 分享与转存"
             CloudProvider.CLOUD123 -> "123 分享与秒传"
         },
         scrollState = if (!hasLink) rememberScrollState() else null,
@@ -1076,6 +1078,7 @@ internal fun SharedLinkContent(
                         CloudProvider.GUANGYA -> "打开光鸭分享"
                         CloudProvider.PAN115 -> "打开 115 分享"
                         CloudProvider.BAIDU -> "打开百度网盘分享"
+                        CloudProvider.PIKPAK -> "打开 PikPak 分享"
                         CloudProvider.CLOUD123 -> "打开 123 分享"
                     },
                     fontSize = FontSize.sub,
@@ -1100,6 +1103,7 @@ internal fun SharedLinkContent(
                             CloudProvider.GUANGYA -> "粘贴光鸭分享链接"
                             CloudProvider.PAN115 -> "粘贴 115 分享链接"
                             CloudProvider.BAIDU -> "粘贴百度网盘分享链接（可带提取码）"
+                            CloudProvider.PIKPAK -> "粘贴 PikPak 分享链接（可带提取码）"
                             CloudProvider.CLOUD123 -> "粘贴 123 分享链接"
                         },
                         useLabelAsPlaceholder = true,

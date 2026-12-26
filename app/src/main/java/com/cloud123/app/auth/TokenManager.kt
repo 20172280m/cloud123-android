@@ -142,6 +142,7 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
             providerRaw.contains("guangya") || providerRaw.contains("光鸭") -> CloudProvider.GUANGYA
             providerRaw.contains("pan115") || providerRaw.contains("115") -> CloudProvider.PAN115
             providerRaw.contains("baidu") || providerRaw.contains("百度") -> CloudProvider.BAIDU
+            providerRaw.contains("pikpak") -> CloudProvider.PIKPAK
             providerRaw.contains("123") -> CloudProvider.CLOUD123
             looksLikePan115Cookie(access) -> CloudProvider.PAN115
             looksLikeBaiduCookie(access) -> CloudProvider.BAIDU
@@ -353,10 +354,12 @@ class TokenManager(
     private val guangyaAuth: GuangyaAuthRepository,
     private val pan115Auth: Pan115AuthRepository,
     private val baiduAuth: BaiduAuthRepository,
+    private val pikpakAuth: PikPakAuthRepository,
     private val cloud123Users: CloudUserBackend,
     private val guangyaUsers: CloudUserBackend,
     private val pan115Users: CloudUserBackend,
     private val baiduUsers: CloudUserBackend,
+    private val pikpakUsers: CloudUserBackend,
     val profileStore: TokenProfileStore,
     private val onResetActiveSessionCache: suspend () -> Unit,
 ) {
@@ -423,6 +426,24 @@ class TokenManager(
                 phone = "",
             )
         }
+        CloudProvider.PIKPAK -> {
+            val s = pikpakAuth.currentSdkSessionOrNull()
+            val jwtExp = s?.accessToken?.let { parseJwtExpiryMillis(it) }
+                ?: s?.expiresAt?.takeIf { it > 0L }?.let { if (it > 9_999_999_999L) it else it * 1000L }
+                ?: 0L
+            ProviderTokenSnapshot(
+                provider = provider,
+                loggedIn = pikpakAuth.currentTokenOrNull() != null,
+                isActiveProvider = providerStore.current == provider,
+                accessToken = s?.accessToken.orEmpty(),
+                refreshToken = s?.refreshToken.orEmpty(),
+                expiresAtMillis = jwtExp,
+                loginUuid = pikpakAuth.loginUuid(),
+                deviceId = pikpakAuth.currentDeviceId(),
+                userId = s?.sub.orEmpty(),
+                phone = pikpakAuth.currentAccountLabel(),
+            )
+        }
     }
 
     suspend fun verifyActiveToken(provider: CloudProvider): Result<UserProfile> {
@@ -436,6 +457,7 @@ class TokenManager(
                 }
                 CloudProvider.PAN115 -> pan115Users.profile()
                 CloudProvider.BAIDU -> baiduUsers.profile()
+                CloudProvider.PIKPAK -> pikpakUsers.profile()
             }
             Result.success(profile)
         } catch (cancel: CancellationException) {
@@ -446,6 +468,8 @@ class TokenManager(
     }
 
     suspend fun refreshGuangyaToken(): Result<GuangyaCredentials> = guangyaAuth.refreshSessionNow()
+
+    suspend fun refreshPikPakToken(): Result<io.github.nihildigit.pikpak.Session> = pikpakAuth.refreshSessionNow()
 
     suspend fun importToken(
         provider: CloudProvider,
@@ -533,6 +557,17 @@ class TokenManager(
                     is LoginOutcome.Failure -> Result.failure(IllegalStateException(outcome.message))
                     is LoginOutcome.NeedVerify -> Result.failure(IllegalStateException("请使用百度网盘扫码登录完成验证"))
                 }
+            }
+            CloudProvider.PIKPAK -> {
+                pikpakAuth.importTokenCredentials(
+                    accessToken = accessToken,
+                    refreshToken = refreshToken,
+                    expiresAtMillis = expiresAtMillis,
+                    deviceId = deviceId,
+                    userId = userId,
+                    label = profileLabel.ifBlank { phone },
+                    beforeCommit = beforeCommit,
+                ).map { Unit }
             }
         }
         if (applyingResult.isFailure) {

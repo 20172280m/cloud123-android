@@ -1,0 +1,165 @@
+package com.cloud123.app.data.pikpak
+
+import com.cloud123.app.auth.parseTokenImportPayload
+import com.cloud123.app.core.AccountStorageKeys
+import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.PikPakConfig
+import com.cloud123.app.core.Session
+import com.cloud123.app.core.VerifiedAccountBinding
+import com.cloud123.app.core.validCloudFileId
+import com.cloud123.app.data.ShareExport
+import com.cloud123.app.data.detectSharedLinkProvider
+import com.cloud123.app.data.parseSharedLinkForProvider
+import io.github.nihildigit.pikpak.DownloadLink
+import io.github.nihildigit.pikpak.DriveTask
+import io.github.nihildigit.pikpak.FileDetail
+import io.github.nihildigit.pikpak.FileKind
+import io.github.nihildigit.pikpak.FileStat
+import io.github.nihildigit.pikpak.MediaVariant
+import io.github.nihildigit.pikpak.QuotaInfo
+import io.github.nihildigit.pikpak.QuotaResponse
+import io.github.nihildigit.pikpak.ShareStatus
+import io.github.nihildigit.pikpak.ShareSummary
+import io.github.nihildigit.pikpak.TaskPhase
+import io.github.nihildigit.pikpak.UserProfile as SdkUserProfile
+import io.github.nihildigit.pikpak.VideoInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PikPakBackendTest {
+
+    @Test
+    fun providerMetadataAndFileIdValidation() {
+        assertEquals(CloudProvider.PIKPAK, CloudProvider.fromId("pikpak"))
+        assertEquals(CloudProvider.PIKPAK, CloudProvider.fromId("PIKPAK"))
+        assertEquals("pikpak_my_shares.csv", ShareExport.fileNameFor(CloudProvider.PIKPAK))
+
+        assertTrue(validCloudFileId("0", CloudProvider.PIKPAK, rootAllowed = true))
+        assertTrue(validCloudFileId("", CloudProvider.PIKPAK, rootAllowed = true))
+        assertFalse(validCloudFileId("", CloudProvider.PIKPAK, rootAllowed = false))
+        assertTrue(validCloudFileId("VN_abc123XYZ", CloudProvider.PIKPAK))
+        assertFalse(validCloudFileId("a/b", CloudProvider.PIKPAK))
+        assertFalse(validCloudFileId("*", CloudProvider.PIKPAK))
+        assertFalse(validCloudFileId("..", CloudProvider.PIKPAK))
+    }
+
+    @Test
+    fun storageNamespaceAndBindingAreIsolated() {
+        val ppNs = AccountStorageKeys.namespace(CloudProvider.PIKPAK, "sub-123")
+        val gyNs = AccountStorageKeys.namespace(CloudProvider.GUANGYA, "sub-123")
+        assertNotEquals(ppNs, gyNs)
+        assertTrue(ppNs.matches(Regex("[a-f0-9]{64}")))
+
+        val session = Session(token = "rt_token_value", expiresAt = PikPakConfig.SENTINEL_EXPIRES_AT_MS, loginUuid = "u1")
+        val binding = VerifiedAccountBinding.verified(CloudProvider.PIKPAK, session, "sub-123", now = 1000L)
+        assertTrue(binding.matches(session, now = 2000L))
+        assertFalse(binding.matches(session.copy(loginUuid = "u2"), now = 2000L))
+    }
+
+    @Test
+    fun sharedLinkDetectionAndParsing() {
+        val text = "资源在这里 https://mypikpak.com/s/VOM123_abc 提取码：a1b2"
+        assertEquals(CloudProvider.PIKPAK, detectSharedLinkProvider(text))
+        val parsed = parseSharedLinkForProvider(text, CloudProvider.PIKPAK)
+        assertNotNull(parsed)
+        assertEquals("VOM123_abc", parsed?.shareKey)
+        assertEquals("a1b2", parsed?.sharePwd)
+
+        val queryUrl = "https://mypikpak.net/s/XYZ999?pass_code=9876"
+        assertEquals(CloudProvider.PIKPAK, detectSharedLinkProvider(queryUrl))
+        val parsedQuery = parseSharedLinkForProvider(queryUrl, CloudProvider.PIKPAK)
+        assertEquals("XYZ999", parsedQuery?.shareKey)
+        assertEquals("9876", parsedQuery?.sharePwd)
+    }
+
+    @Test
+    fun tokenImportRecognizesPikPakProvider() {
+        val json = """{"provider":"pikpak","access_token":"at_12345678","refresh_token":"rt_87654321","user_id":"u42"}"""
+        val parsed = parseTokenImportPayload(json)
+        assertEquals(CloudProvider.PIKPAK, parsed.providerHint)
+        assertEquals("at_12345678", parsed.accessToken)
+        assertEquals("rt_87654321", parsed.refreshToken)
+        assertEquals("u42", parsed.userId)
+    }
+
+    @Test
+    fun mappersConvertSdkModelsCorrectly() {
+        val fileStat = FileStat(
+            kind = FileKind.FILE,
+            id = "f1",
+            parentId = "",
+            name = "movie.mkv",
+            size = "1024",
+            mimeType = "video/x-matroska",
+            createdTime = "2026-12-01T10:00:00Z",
+            modifiedTime = "2026-12-02T10:00:00Z",
+            hash = "ABCDEF",
+        )
+        val mapped = PikPakMappers.toPanFile(fileStat)
+        assertEquals("0", mapped.parentId)
+        assertEquals(1024L, mapped.size)
+        assertEquals("ABCDEF", mapped.etag)
+        assertFalse(mapped.isFolder)
+        assertTrue(mapped.modifiedAt > mapped.createdAt)
+
+        val profile = PikPakMappers.toUserProfile(
+            profile = SdkUserProfile(sub = "u_pp", name = "测试账号", email = "a@b.com"),
+            quota = QuotaResponse(
+                quota = QuotaInfo(limit = "10000", usage = "2500"),
+                userType = 1,
+                expiresAt = "2027-01-01T00:00:00Z",
+            ),
+        )
+        assertEquals(CloudProvider.PIKPAK, profile.provider)
+        assertEquals("u_pp", profile.stableUid)
+        assertTrue(profile.isVip)
+        assertEquals(2500L, profile.spaceUsed)
+        assertEquals(10000L, profile.spaceTotal)
+
+        val share = PikPakMappers.toShareRecord(
+            ShareSummary(
+                shareId = "sh1",
+                shareUrl = "https://mypikpak.com/s/sh1",
+                shareStatus = ShareStatus.OK,
+                title = "动画合集",
+                fileNum = "3",
+                fileKind = FileKind.FOLDER,
+                expirationAt = "-1",
+            ),
+        )
+        assertEquals(true, share.isFolder)
+        assertFalse(share.expired)
+        assertEquals("", share.expiration)
+
+        val task = PikPakMappers.toOfflineTask(
+            DriveTask(
+                id = "t1",
+                name = "sample.iso",
+                phase = TaskPhase.RUNNING,
+                progress = 50,
+                fileSize = "2000",
+                params = mapOf("parent_id" to "dirA"),
+            ),
+        )
+        assertEquals(0, task.status)
+        assertEquals(1000L, task.downloaded)
+        assertEquals("dirA", task.parentFileId)
+
+        val detail = FileDetail(
+            id = "f1",
+            name = "movie.mkv",
+            links = mapOf("application/octet-stream" to DownloadLink(url = "https://dl-z.mypikpak.com/raw")),
+            medias = listOf(
+                MediaVariant(mediaId = "m1", isOrigin = false, video = VideoInfo(height = 720), link = DownloadLink(url = "https://dl-z.mypikpak.com/720p")),
+                MediaVariant(mediaId = "m2", isOrigin = false, video = VideoInfo(height = 1080), link = DownloadLink(url = "https://dl-z.mypikpak.com/1080p")),
+            ),
+        )
+        val urls = PikPakMappers.extractDownloadUrls(detail)
+        assertEquals("https://dl-z.mypikpak.com/raw", urls.first())
+        assertTrue(urls.indexOf("https://dl-z.mypikpak.com/1080p") < urls.indexOf("https://dl-z.mypikpak.com/720p"))
+    }
+}

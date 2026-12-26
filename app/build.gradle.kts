@@ -124,6 +124,10 @@ dependencies {
     // MIT libass/Media3 integration: full ASS/SSA rendering, including Matroska attachments.
     implementation("io.github.peerless2012:ass-media:0.5.1")
     implementation(libs.androidx.media3.effect)
+    // MIT PikPak KMP SDK (Ktor compileOnly baseline is 3.1.1, which aligns with OkHttp 4.12.0).
+    implementation(libs.pikpak.kotlin)
+    implementation(libs.ktor.client.core)
+    implementation(libs.ktor.client.okhttp)
 
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")

@@ -80,17 +80,21 @@ fun SaveMagnetSheet(
     val cloud123State by AppGraph.authFor(CloudProvider.CLOUD123).state.collectAsStateWithLifecycle()
     val guangyaState by AppGraph.authFor(CloudProvider.GUANGYA).state.collectAsStateWithLifecycle()
     val pan115State by AppGraph.authFor(CloudProvider.PAN115).state.collectAsStateWithLifecycle()
+    val pikpakState by AppGraph.authFor(CloudProvider.PIKPAK).state.collectAsStateWithLifecycle()
     val cloud123LoggedIn = cloud123State is AuthState.LoggedIn
     val guangyaLoggedIn = guangyaState is AuthState.LoggedIn
     val pan115LoggedIn = pan115State is AuthState.LoggedIn
+    val pikpakLoggedIn = pikpakState is AuthState.LoggedIn
     val cloud123Namespace = remember(cloud123State) { AppGraph.verifiedNamespace(CloudProvider.CLOUD123).orEmpty() }
     val guangyaNamespace = remember(guangyaState) { AppGraph.verifiedNamespace(CloudProvider.GUANGYA).orEmpty() }
     val pan115Namespace = remember(pan115State) { AppGraph.verifiedNamespace(CloudProvider.PAN115).orEmpty() }
+    val pikpakNamespace = remember(pikpakState) { AppGraph.verifiedNamespace(CloudProvider.PIKPAK).orEmpty() }
 
     var targetProvider by remember {
         val saved = ResourceSourcePrefs.loadLastSaveProvider()
         val fallbackActive = if (activeProvider == CloudProvider.BAIDU) {
             when {
+                pikpakLoggedIn -> CloudProvider.PIKPAK
                 cloud123LoggedIn -> CloudProvider.CLOUD123
                 guangyaLoggedIn -> CloudProvider.GUANGYA
                 pan115LoggedIn -> CloudProvider.PAN115
@@ -100,6 +104,7 @@ fun SaveMagnetSheet(
             activeProvider
         }
         val initial = when {
+            saved == CloudProvider.PIKPAK && pikpakLoggedIn -> CloudProvider.PIKPAK
             saved == CloudProvider.GUANGYA && guangyaLoggedIn -> CloudProvider.GUANGYA
             saved == CloudProvider.PAN115 && pan115LoggedIn -> CloudProvider.PAN115
             saved == CloudProvider.CLOUD123 && cloud123LoggedIn -> CloudProvider.CLOUD123
@@ -107,12 +112,13 @@ fun SaveMagnetSheet(
         }
         mutableStateOf(initial)
     }
-    var targetFolderByProvider by remember(cloud123Namespace, guangyaNamespace, pan115Namespace) {
+    var targetFolderByProvider by remember(cloud123Namespace, guangyaNamespace, pan115Namespace, pikpakNamespace) {
         mutableStateOf(
             mapOf(
                 CloudProvider.CLOUD123 to ResourceSourcePrefs.loadLastSaveFolder(CloudProvider.CLOUD123, cloud123Namespace),
                 CloudProvider.GUANGYA to ResourceSourcePrefs.loadLastSaveFolder(CloudProvider.GUANGYA, guangyaNamespace),
                 CloudProvider.PAN115 to ResourceSourcePrefs.loadLastSaveFolder(CloudProvider.PAN115, pan115Namespace),
+                CloudProvider.PIKPAK to ResourceSourcePrefs.loadLastSaveFolder(CloudProvider.PIKPAK, pikpakNamespace),
             ),
         )
     }
@@ -129,6 +135,7 @@ fun SaveMagnetSheet(
         CloudProvider.GUANGYA -> guangyaLoggedIn
         CloudProvider.PAN115 -> pan115LoggedIn
         CloudProvider.CLOUD123 -> cloud123LoggedIn
+        CloudProvider.PIKPAK -> pikpakLoggedIn
         CloudProvider.BAIDU -> false
     }
     val (targetDirId, targetDirName) = targetFolderByProvider[targetProvider] ?: ("0" to "根目录")
@@ -164,6 +171,7 @@ fun SaveMagnetSheet(
                     CloudProvider.GUANGYA -> guangyaNamespace
                     CloudProvider.PAN115 -> pan115Namespace
                     CloudProvider.CLOUD123 -> cloud123Namespace
+                    CloudProvider.PIKPAK -> pikpakNamespace
                     CloudProvider.BAIDU -> ""
                 }
                 ResourceSourcePrefs.saveLastSaveFolder(targetProvider, ns, cleanId, cleanName)
@@ -201,6 +209,9 @@ fun SaveMagnetSheet(
                         // 115 lixianssp / add_task_url 支持直接携带 wp_path_id 提交磁力
                         AppGraph.pan115Offline.submitToFolder(cleanMagnet, emptyList(), dirId)
                     }
+                    CloudProvider.PIKPAK -> {
+                        AppGraph.pikpakOffline.submitToFolder(cleanMagnet, emptyList(), dirId)
+                    }
                     CloudProvider.CLOUD123 -> {
                         val account = AppGraph.verifiedNamespace(CloudProvider.CLOUD123)
                             ?: error("123 云盘账号状态未验证，请重新登录后再试")
@@ -221,6 +232,7 @@ fun SaveMagnetSheet(
                     CloudProvider.GUANGYA -> guangyaNamespace
                     CloudProvider.PAN115 -> pan115Namespace
                     CloudProvider.CLOUD123 -> cloud123Namespace
+                    CloudProvider.PIKPAK -> pikpakNamespace
                     CloudProvider.BAIDU -> ""
                 }
                 ResourceSourcePrefs.saveLastSaveFolder(selectedProvider, ns, dirId, dirName)
@@ -246,6 +258,7 @@ fun SaveMagnetSheet(
         cloud123LoggedIn = cloud123LoggedIn,
         guangyaLoggedIn = guangyaLoggedIn,
         pan115LoggedIn = pan115LoggedIn,
+        pikpakLoggedIn = pikpakLoggedIn,
         targetDirName = targetDirName,
         resolvedInfo = resolvedInfo,
         busy = busy,
@@ -275,6 +288,7 @@ internal fun SaveMagnetSheetDialog(
     cloud123LoggedIn: Boolean,
     guangyaLoggedIn: Boolean,
     pan115LoggedIn: Boolean = false,
+    pikpakLoggedIn: Boolean = false,
     targetDirName: String,
     resolvedInfo: OfflineApi.Resolved?,
     busy: Boolean,
@@ -290,6 +304,7 @@ internal fun SaveMagnetSheetDialog(
         CloudProvider.GUANGYA -> guangyaLoggedIn
         CloudProvider.PAN115 -> pan115LoggedIn
         CloudProvider.CLOUD123 -> cloud123LoggedIn
+        CloudProvider.PIKPAK -> pikpakLoggedIn
         CloudProvider.BAIDU -> false
     }
     OverlayDialog(
@@ -351,33 +366,39 @@ internal fun SaveMagnetSheetDialog(
             // 选择目标云盘
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("目标云盘", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                    verticalArrangement = Arrangement.spacedBy(Space.xs),
                 ) {
                     listOf(
                         CloudProvider.CLOUD123 to cloud123LoggedIn,
                         CloudProvider.GUANGYA to guangyaLoggedIn,
                         CloudProvider.PAN115 to pan115LoggedIn,
-                    ).forEach { (provider, loggedIn) ->
-                        val selected = targetProvider == provider
-                        val canSwitch = !busy && !resolvingMagnet
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(Radius.md))
-                                .background(
-                                    if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                    else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                                )
-                                .border(
-                                    width = if (selected) 1.dp else Control.hairline,
-                                    color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
-                                    shape = RoundedCornerShape(Radius.md),
-                                )
-                                .clickable(enabled = canSwitch) { onSelectProvider(provider) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        CloudProvider.PIKPAK to pikpakLoggedIn,
+                    ).chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                        ) {
+                            pair.forEach { (provider, loggedIn) ->
+                                val selected = targetProvider == provider
+                                val canSwitch = !busy && !resolvingMagnet
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(Radius.md))
+                                        .background(
+                                            if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.05f),
+                                        )
+                                        .border(
+                                            width = if (selected) 1.dp else Control.hairline,
+                                            color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
+                                            shape = RoundedCornerShape(Radius.md),
+                                        )
+                                        .clickable(enabled = canSwitch) { onSelectProvider(provider) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
                                 text = provider.displayName,
@@ -390,6 +411,8 @@ internal fun SaveMagnetSheetDialog(
                                 color = if (loggedIn) Color(0xFF15803D) else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 fontSize = 11.sp,
                             )
+                        }
+                            }
                         }
                     }
                 }

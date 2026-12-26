@@ -12,6 +12,8 @@ import com.cloud123.app.auth.GuangyaSessionStore
 import com.cloud123.app.auth.MultiProviderAuthGateway
 import com.cloud123.app.auth.Pan115AuthRepository
 import com.cloud123.app.auth.Pan115SessionStore
+import com.cloud123.app.auth.PikPakAuthRepository
+import com.cloud123.app.auth.PikPakSessionStore
 import com.cloud123.app.core.AppConfig
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.CloudProviderStore
@@ -58,6 +60,12 @@ import com.cloud123.app.data.pan115.Pan115OfflineBackend
 import com.cloud123.app.data.pan115.Pan115ShareBackend
 import com.cloud123.app.data.pan115.Pan115SharedLinkBackend
 import com.cloud123.app.data.pan115.Pan115UserBackend
+import com.cloud123.app.data.pikpak.PikPakFileBackend
+import com.cloud123.app.data.pikpak.PikPakOfflineBackend
+import com.cloud123.app.data.pikpak.PikPakShareBackend
+import com.cloud123.app.data.pikpak.PikPakSharedLinkBackend
+import com.cloud123.app.data.pikpak.PikPakUploadBackend
+import com.cloud123.app.data.pikpak.PikPakUserBackend
 import com.cloud123.app.data.remote.BaiduHttpClient
 import com.cloud123.app.data.remote.GuangyaHttpClient
 import com.cloud123.app.data.remote.OpenApiClient
@@ -144,6 +152,7 @@ object AppGraph {
         CloudProvider.GUANGYA -> guangyaAuth
         CloudProvider.PAN115 -> pan115Auth
         CloudProvider.BAIDU -> baiduAuth
+        CloudProvider.PIKPAK -> pikpakAuth
     }
 
     fun filesFor(target: CloudProvider): CloudFileBackend = when (target) {
@@ -151,6 +160,7 @@ object AppGraph {
         CloudProvider.GUANGYA -> guangyaFiles
         CloudProvider.PAN115 -> pan115Files
         CloudProvider.BAIDU -> baiduFiles
+        CloudProvider.PIKPAK -> pikpakFiles
     }
 
     fun offlineFor(target: CloudProvider): CloudOfflineBackend = when (target) {
@@ -158,6 +168,7 @@ object AppGraph {
         CloudProvider.GUANGYA -> guangyaOffline
         CloudProvider.PAN115 -> pan115Offline
         CloudProvider.BAIDU -> baiduOffline
+        CloudProvider.PIKPAK -> pikpakOffline
     }
 
     fun verifiedNamespace(target: CloudProvider): String? {
@@ -220,7 +231,9 @@ object AppGraph {
     val baiduSessionStore: BaiduSessionStore by lazy { BaiduSessionStore(appContext) }
     val baiduHttp: BaiduHttpClient by lazy { BaiduHttpClient() }
     val baiduAuth: BaiduAuthRepository by lazy { BaiduAuthRepository(baiduSessionStore, baiduHttp) }
-    val auth: AuthGateway by lazy { MultiProviderAuthGateway(provider, cloud123Auth, guangyaAuth, pan115Auth, baiduAuth) }
+    val pikpakSessionStore: PikPakSessionStore by lazy { PikPakSessionStore(appContext) }
+    val pikpakAuth: PikPakAuthRepository by lazy { PikPakAuthRepository(pikpakSessionStore) }
+    val auth: AuthGateway by lazy { MultiProviderAuthGateway(provider, cloud123Auth, guangyaAuth, pan115Auth, baiduAuth, pikpakAuth) }
     val api: OpenApiClient by lazy { OpenApiClient(cloud123Auth) }
 
     /** 网页口径备份客户端：默认不启用（AppConfig.USE_WEB_API_BACKUP=false 时不会被实例化使用）。 */
@@ -252,7 +265,8 @@ object AppGraph {
     val guangyaFiles: GuangyaFileBackend by lazy { GuangyaFileBackend(guangyaHttp) }
     val pan115Files: Pan115FileBackend by lazy { Pan115FileBackend(pan115Http) }
     val baiduFiles: BaiduFileBackend by lazy { BaiduFileBackend(baiduHttp) }
-    val files: CloudFileBackend by lazy { RoutingFileBackend(provider, cloud123Files, guangyaFiles, pan115Files, baiduFiles) }
+    val pikpakFiles: PikPakFileBackend by lazy { PikPakFileBackend(pikpakAuth) }
+    val files: CloudFileBackend by lazy { RoutingFileBackend(provider, cloud123Files, guangyaFiles, pan115Files, baiduFiles, pikpakFiles) }
     val guangyaFastTransfer: GuangyaFastTransferBackend by lazy { GuangyaFastTransferBackend(guangyaHttp, guangyaFiles) }
     val fastlink: FastlinkRepository by lazy { FastlinkRepository(files, UploadApi(api), provider, guangyaFastTransfer) }
     val fastlinkImporter: FastlinkImporter by lazy { FastlinkImporter(files, UploadApi(api), provider, guangyaFastTransfer) }
@@ -270,7 +284,8 @@ object AppGraph {
     val guangyaUsers: GuangyaUserBackend by lazy { GuangyaUserBackend(guangyaHttp) }
     val pan115Users: Pan115UserBackend by lazy { Pan115UserBackend(pan115Http) }
     val baiduUsers: BaiduUserBackend by lazy { BaiduUserBackend(baiduHttp) }
-    val users: CloudUserBackend by lazy { RoutingUserBackend(provider, cloud123Users, guangyaUsers, pan115Users, baiduUsers) }
+    val pikpakUsers: PikPakUserBackend by lazy { PikPakUserBackend(pikpakAuth) }
+    val users: CloudUserBackend by lazy { RoutingUserBackend(provider, cloud123Users, guangyaUsers, pan115Users, baiduUsers, pikpakUsers) }
     val tokenProfiles: com.cloud123.app.auth.TokenProfileStore by lazy {
         com.cloud123.app.auth.TokenProfileStore(appContext)
     }
@@ -281,10 +296,12 @@ object AppGraph {
             guangyaAuth = guangyaAuth,
             pan115Auth = pan115Auth,
             baiduAuth = baiduAuth,
+            pikpakAuth = pikpakAuth,
             cloud123Users = cloud123Users,
             guangyaUsers = guangyaUsers,
             pan115Users = pan115Users,
             baiduUsers = baiduUsers,
+            pikpakUsers = pikpakUsers,
             profileStore = tokenProfiles,
             onResetActiveSessionCache = { clearSessionWork(discardCurrentTransfers = false) },
         )
@@ -295,12 +312,14 @@ object AppGraph {
     val guangyaShares: GuangyaShareBackend by lazy { GuangyaShareBackend(guangyaHttp) }
     val pan115Shares: Pan115ShareBackend by lazy { Pan115ShareBackend(pan115Http) { pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty() } }
     val baiduShares: BaiduShareBackend by lazy { BaiduShareBackend(baiduHttp, baiduFiles) }
-    val shares: CloudShareBackend by lazy { RoutingShareBackend(provider, cloud123Shares, guangyaShares, pan115Shares, baiduShares) }
+    val pikpakShares: PikPakShareBackend by lazy { PikPakShareBackend(pikpakAuth) }
+    val shares: CloudShareBackend by lazy { RoutingShareBackend(provider, cloud123Shares, guangyaShares, pan115Shares, baiduShares, pikpakShares) }
     val cloud123SharedLinks: SharedLinkApi by lazy { SharedLinkApi(api) }
     val guangyaSharedLinks: GuangyaSharedLinkBackend by lazy { GuangyaSharedLinkBackend(guangyaHttp) }
     val pan115SharedLinks: Pan115SharedLinkBackend by lazy { Pan115SharedLinkBackend(pan115Http) }
     val baiduSharedLinks: BaiduSharedLinkBackend by lazy { BaiduSharedLinkBackend(baiduHttp) }
-    val sharedLinks: CloudSharedLinkBackend by lazy { RoutingSharedLinkBackend(provider, cloud123SharedLinks, guangyaSharedLinks, pan115SharedLinks, baiduSharedLinks) }
+    val pikpakSharedLinks: PikPakSharedLinkBackend by lazy { PikPakSharedLinkBackend(pikpakAuth) }
+    val sharedLinks: CloudSharedLinkBackend by lazy { RoutingSharedLinkBackend(provider, cloud123SharedLinks, guangyaSharedLinks, pan115SharedLinks, baiduSharedLinks, pikpakSharedLinks) }
     val tmdb: com.cloud123.app.data.TmdbApi by lazy { com.cloud123.app.data.TmdbApi() }
     val strategySources: com.cloud123.app.data.remote.StrategySourceApi by lazy {
         com.cloud123.app.data.remote.StrategySourceApi()
@@ -347,6 +366,8 @@ object AppGraph {
     val guangyaOffline: GuangyaOfflineBackend by lazy { GuangyaOfflineBackend(guangyaHttp) }
     val pan115Offline: Pan115OfflineBackend by lazy { Pan115OfflineBackend(pan115Http) { pan115Auth.currentCredentialOrNull()?.numericUserId.orEmpty() } }
     val baiduOffline: BaiduOfflineBackend by lazy { BaiduOfflineBackend() }
+    val pikpakOffline: PikPakOfflineBackend by lazy { PikPakOfflineBackend(pikpakAuth) }
+    val pikpakUploads: PikPakUploadBackend by lazy { PikPakUploadBackend(pikpakAuth) }
     val pan115Chat: com.cloud123.app.data.pan115.Pan115ChatBackend by lazy {
         com.cloud123.app.data.pan115.Pan115ChatBackend(
             http = pan115Http,
@@ -361,7 +382,7 @@ object AppGraph {
                 com.cloud123.app.data.pan115.Pan115LocalGroupStore(appContext)
             }
         }
-    val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline, pan115Offline, baiduOffline) }
+    val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline, pan115Offline, baiduOffline, pikpakOffline) }
     val offlineBatch: com.cloud123.app.data.OfflineBatchRunner by lazy { com.cloud123.app.data.OfflineBatchRunner(offline) }
     private val playbackStores = mutableMapOf<String, PlaybackStore>()
     val playback: PlaybackStore get() = synchronized(playbackStores) { playbackStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { PlaybackStore(appContext) } }

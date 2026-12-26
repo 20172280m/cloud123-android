@@ -113,7 +113,8 @@ object MediaSourceRepository {
         return when (AppGraph.provider.current) {
             com.cloud123.app.core.CloudProvider.GUANGYA,
             com.cloud123.app.core.CloudProvider.PAN115,
-            com.cloud123.app.core.CloudProvider.BAIDU -> AppGraph.files.directDownloadUrls(file)
+            com.cloud123.app.core.CloudProvider.BAIDU,
+            com.cloud123.app.core.CloudProvider.PIKPAK -> AppGraph.files.directDownloadUrls(file)
             com.cloud123.app.core.CloudProvider.CLOUD123 -> downloadCandidates123(file)
         }
     }

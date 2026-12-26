@@ -18,12 +18,14 @@ object ShareExport {
     const val GUANGYA_FILE_NAME = "guangya_my_shares.csv"
     const val PAN115_FILE_NAME = "pan115_my_shares.csv"
     const val BAIDU_FILE_NAME = "baidu_my_shares.csv"
+    const val PIKPAK_FILE_NAME = "pikpak_my_shares.csv"
 
     fun fileNameFor(provider: CloudProvider): String = when (provider) {
         CloudProvider.CLOUD123 -> FILE_NAME
         CloudProvider.GUANGYA -> GUANGYA_FILE_NAME
         CloudProvider.PAN115 -> PAN115_FILE_NAME
         CloudProvider.BAIDU -> BAIDU_FILE_NAME
+        CloudProvider.PIKPAK -> PIKPAK_FILE_NAME
     }
 
     fun writeToDownloads(

@@ -306,6 +306,9 @@ internal class ManagedDownloads(context: Context) {
                     header("Referer", com.cloud123.app.core.GuangyaConfig.SHARE_REFERER)
                     header("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
                 }
+                com.cloud123.app.core.CloudProvider.PIKPAK -> {
+                    header("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
+                }
                 com.cloud123.app.core.CloudProvider.CLOUD123 -> {
                     header("Referer", "https://www.123pan.com/")
                     header("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())

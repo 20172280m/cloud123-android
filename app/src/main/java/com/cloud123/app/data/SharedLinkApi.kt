@@ -593,18 +593,24 @@ private fun findBaiduSharedLink(text: String): PositionedSharedLink? {
     return PositionedSharedLink(match.range.first, SharedLinkRef(shareKey = shareKey, sharePwd = pwdFromText))
 }
 
+private fun findPikPakSharedLink(text: String): PositionedSharedLink? {
+    val (idx, shareId, pwd) = com.cloud123.app.core.PikPakConfig.parseShareLinkMatch(text) ?: return null
+    return PositionedSharedLink(idx, SharedLinkRef(shareKey = shareId, sharePwd = pwd))
+}
+
 private fun detectAndParseSharedLink(text: String): Pair<com.cloud123.app.core.CloudProvider, SharedLinkRef>? {
     val candidates = listOfNotNull(
         findGuangyaSharedLink(text)?.let { com.cloud123.app.core.CloudProvider.GUANGYA to it },
         findPan115SharedLink(text)?.let { com.cloud123.app.core.CloudProvider.PAN115 to it },
         findBaiduSharedLink(text)?.let { com.cloud123.app.core.CloudProvider.BAIDU to it },
+        findPikPakSharedLink(text)?.let { com.cloud123.app.core.CloudProvider.PIKPAK to it },
         parse123SharedLinkMatch(text)?.let { com.cloud123.app.core.CloudProvider.CLOUD123 to it },
     )
     return candidates.minByOrNull { it.second.startIndex }?.let { it.first to it.second.ref }
 }
 
 /**
- * 从任意文本解析 123 / 光鸭 / 115 / 百度网盘分享链接；同时出现时按文本中先出现的链接决定归属。
+ * 从任意文本解析 123 / 光鸭 / 115 / 百度 / PikPak 网盘分享链接；同时出现时按文本中先出现的链接决定归属。
  * 123 逻辑与 share-parser 一致：分享码优先认 /s/<code>、/ps/<code>、/123pan/<code> 路径（不限域名），
  * 其次裸分享码；提取码优先查询参数，其次正文标注。无分享码时返回 null。
  */
@@ -620,6 +626,8 @@ fun parseSharedLinkForProvider(text: String, provider: com.cloud123.app.core.Clo
         findPan115SharedLink(text)?.ref
     com.cloud123.app.core.CloudProvider.BAIDU ->
         findBaiduSharedLink(text)?.ref
+    com.cloud123.app.core.CloudProvider.PIKPAK ->
+        findPikPakSharedLink(text)?.ref
     com.cloud123.app.core.CloudProvider.CLOUD123 ->
         parse123SharedLinkMatch(text)?.ref
 }
@@ -633,7 +641,8 @@ private fun parse123SharedLinkMatch(text: String): PositionedSharedLink? {
         ownerUrl == null || (
             com.cloud123.app.data.guangya.GuangyaMappers.parseShareLink(ownerUrl.value) == null &&
                 findPan115SharedLink(ownerUrl.value) == null &&
-                findBaiduSharedLink(ownerUrl.value) == null
+                findBaiduSharedLink(ownerUrl.value) == null &&
+                findPikPakSharedLink(ownerUrl.value) == null
             )
     }
         ?: SHARE_BARE.findAll(text).firstOrNull { match -> isBareShareCandidate(match, text) }
