@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +47,9 @@ import com.cloud123.app.data.OfflineApi
 import com.cloud123.app.data.OfflineSubmitPending
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
+import com.cloud123.app.data.pikpak.PikPakInstantItem
+import com.cloud123.app.data.pikpak.PikPakInstantPreview
+import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.organize.OrganizeFolderPicker
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
@@ -127,6 +131,10 @@ fun SaveMagnetSheet(
     var magnet by remember(item.id) { mutableStateOf(item.magnet) }
     var resolvingMagnet by remember(item.id) { mutableStateOf(false) }
     var resolvedInfo by remember(item.id, targetProvider) { mutableStateOf<OfflineApi.Resolved?>(null) }
+    var pikpakPreview by remember(item.id, magnet) { mutableStateOf<PikPakInstantPreview?>(null) }
+    var pikpakPreviewChecked by remember(item.id, magnet) { mutableStateOf(false) }
+    var pikpakResolvingInstant by remember(item.id, magnet) { mutableStateOf(false) }
+    var pikpakSelectedPaths by remember(item.id, magnet) { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf("") }
@@ -250,6 +258,80 @@ fun SaveMagnetSheet(
         }
     }
 
+    fun resolvePikPakInstant() {
+        if (busy || pikpakResolvingInstant || !pikpakLoggedIn) return
+        val cleanMagnet = magnet.trim()
+        if (!cleanMagnet.startsWith("magnet:", ignoreCase = true)) {
+            errorText = "未获取到有效磁力链接"
+            return
+        }
+        pikpakResolvingInstant = true
+        errorText = ""
+        statusText = "正在查询 PikPak 秒转索引…"
+        scope.launch {
+            try {
+                val preview = AppGraph.pikpakInstant.resolvePreview(cleanMagnet)
+                pikpakPreview = preview
+                pikpakPreviewChecked = true
+                pikpakSelectedPaths = preview?.files
+                    ?.filter { it.canInstant }
+                    ?.mapTo(linkedSetOf()) { it.path }
+                    .orEmpty()
+                statusText = if (preview == null) "未收录秒转索引，可改点「提交离线」" else ""
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                errorText = err.message ?: "解析秒转索引失败"
+                statusText = ""
+            } finally {
+                pikpakResolvingInstant = false
+            }
+        }
+    }
+
+    fun submitPikPakInstant() {
+        if (busy || resolvingMagnet || !pikpakLoggedIn) return
+        val preview = pikpakPreview ?: return
+        val chosen = preview.files.filter { it.canInstant && it.path in pikpakSelectedPaths }
+        if (chosen.isEmpty()) {
+            errorText = "请至少勾选一个可秒转的文件"
+            return
+        }
+        busy = true
+        errorText = ""
+        val dirId = targetDirId
+        val dirName = targetDirName
+        scope.launch {
+            try {
+                val result = AppGraph.pikpakInstant.instantCreateSelected(
+                    items = chosen,
+                    targetParentId = dirId,
+                ) { done, total, name ->
+                    statusText = "正在秒转 $done/$total：$name"
+                }
+                ResourceSourcePrefs.saveLastSaveProvider(CloudProvider.PIKPAK)
+                ResourceSourcePrefs.saveLastSaveFolder(CloudProvider.PIKPAK, pikpakNamespace, dirId, dirName)
+                if (result.unavailableNames.isEmpty() && result.failedMessages.isEmpty()) {
+                    onSaved(CloudProvider.PIKPAK, "已免离线秒转 ${result.createdCount} 个文件至「$dirName」")
+                } else {
+                    val parts = buildList {
+                        if (result.createdCount > 0) add("已秒转 ${result.createdCount} 个")
+                        if (result.unavailableNames.isNotEmpty()) add("${result.unavailableNames.size} 个索引未就绪（可改走离线）")
+                        if (result.failedMessages.isNotEmpty()) add("失败 ${result.failedMessages.size} 个：${result.failedMessages.first()}")
+                    }
+                    errorText = parts.joinToString("；")
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                errorText = err.message ?: "免离线秒转失败"
+            } finally {
+                busy = false
+                statusText = ""
+            }
+        }
+    }
+
     SaveMagnetSheetDialog(
         item = item,
         magnet = magnet,
@@ -264,6 +346,27 @@ fun SaveMagnetSheet(
         busy = busy,
         statusText = statusText,
         errorText = errorText,
+        pikpakPreview = pikpakPreview,
+        pikpakPreviewChecked = pikpakPreviewChecked,
+        pikpakResolvingInstant = pikpakResolvingInstant,
+        pikpakSelectedPaths = pikpakSelectedPaths,
+        onResolvePikPakInstant = ::resolvePikPakInstant,
+        onTogglePikPakItem = { path ->
+            pikpakSelectedPaths = if (path in pikpakSelectedPaths) {
+                pikpakSelectedPaths - path
+            } else {
+                pikpakSelectedPaths + path
+            }
+        },
+        onToggleAllPikPakItems = {
+            val allInstant = pikpakPreview?.files?.filter { it.canInstant }?.map { it.path }.orEmpty().toSet()
+            pikpakSelectedPaths = if (allInstant.isNotEmpty() && pikpakSelectedPaths.containsAll(allInstant)) {
+                emptySet()
+            } else {
+                allInstant
+            }
+        },
+        onSubmitPikPakInstant = ::submitPikPakInstant,
         onSelectProvider = { provider ->
             targetProvider = provider
             ResourceSourcePrefs.saveLastSaveProvider(provider)
@@ -299,6 +402,14 @@ internal fun SaveMagnetSheetDialog(
     onPickFolder: () -> Unit,
     onDismiss: () -> Unit,
     onSubmit: () -> Unit,
+    pikpakPreview: PikPakInstantPreview? = null,
+    pikpakPreviewChecked: Boolean = false,
+    pikpakResolvingInstant: Boolean = false,
+    pikpakSelectedPaths: Set<String> = emptySet(),
+    onResolvePikPakInstant: () -> Unit = {},
+    onTogglePikPakItem: (String) -> Unit = {},
+    onToggleAllPikPakItems: () -> Unit = {},
+    onSubmitPikPakInstant: () -> Unit = {},
 ) {
     val targetLoggedIn = when (targetProvider) {
         CloudProvider.GUANGYA -> guangyaLoggedIn
@@ -449,6 +560,114 @@ internal fun SaveMagnetSheetDialog(
                 }
             }
 
+            // PikPak 专属：免离线索引解析与文件勾选秒转
+            if (targetProvider == CloudProvider.PIKPAK && targetLoggedIn && magnet.startsWith("magnet:", ignoreCase = true)) {
+                if (pikpakPreview == null) {
+                    TextButton(
+                        text = when {
+                            pikpakResolvingInstant -> "正在查询秒转索引…"
+                            pikpakPreviewChecked -> "重新查询秒转索引"
+                            else -> "解析秒转（免离线选文件）"
+                        },
+                        enabled = !busy && !resolvingMagnet && !pikpakResolvingInstant,
+                        colors = ButtonDefaults.textButtonColors(
+                            color = MiuixTheme.colorScheme.secondaryContainer,
+                            textColor = MiuixTheme.colorScheme.primary,
+                        ),
+                        insideMargin = PaddingValues(horizontal = Space.sm, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onResolvePikPakInstant,
+                    )
+                } else {
+                    val instantPaths = pikpakPreview.files.filter { it.canInstant }.map { it.path }.toSet()
+                    val selectedCount = pikpakSelectedPaths.intersect(instantPaths).size
+                    val allPicked = instantPaths.isNotEmpty() && selectedCount == instantPaths.size
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.04f))
+                            .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Radius.md))
+                            .padding(horizontal = Space.sm, vertical = Space.xs),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "秒转候选 $selectedCount/${instantPaths.size}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (instantPaths.isNotEmpty()) {
+                                Text(
+                                    text = if (allPicked) "清空" else "全选",
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(Radius.pill))
+                                        .clickable(enabled = !busy) { onToggleAllPikPakItems() }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (pikpakPreview.truncated) {
+                            Text(
+                                text = "资源超过 500 项，仅显示前 500 项；完整转存请改走离线。",
+                                fontSize = 11.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            pikpakPreview.files.forEach { rf: PikPakInstantItem ->
+                                val picked = rf.canInstant && rf.path in pikpakSelectedPaths
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(Radius.sm))
+                                        .clickable(enabled = rf.canInstant && !busy) { onTogglePikPakItem(rf.path) }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    SelectionCheck(selected = picked) {
+                                        if (rf.canInstant && !busy) onTogglePikPakItem(rf.path)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = rf.path.ifBlank { rf.name },
+                                            fontSize = 12.sp,
+                                            color = if (rf.canInstant) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = if (rf.canInstant) formatSize(rf.size) else "${formatSize(rf.size)} · 索引未收录（需离线）",
+                                            fontSize = 10.5.sp,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = "秒转免排队，但会消耗上传额度（约文件大小 15%）。",
+                            fontSize = 10.5.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+
             if (resolvedInfo != null) {
                 Text(
                     text = "已解析：${resolvedInfo.name} · ${formatSize(resolvedInfo.size)} · ${resolvedInfo.fileIds.size} 个文件",
@@ -473,25 +692,39 @@ internal fun SaveMagnetSheetDialog(
                 }
             }
 
+            val usePikPakInstant = targetProvider == CloudProvider.PIKPAK &&
+                pikpakPreview != null &&
+                pikpakPreview.instantCount > 0
+            val pikpakInstantSelectedCount = if (usePikPakInstant) {
+                pikpakPreview!!.files.count { it.canInstant && it.path in pikpakSelectedPaths }
+            } else {
+                0
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Space.sm),
             ) {
                 TextButton(
-                    text = "取消",
+                    text = if (usePikPakInstant) "改走离线" else "取消",
                     enabled = !busy,
                     colors = ButtonDefaults.textButtonColors(),
                     insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
-                    onClick = onDismiss,
+                    onClick = if (usePikPakInstant) onSubmit else onDismiss,
                 )
                 TextButton(
-                    text = if (busy) "提交中…" else "提交离线",
-                    enabled = !busy && !resolvingMagnet && magnet.startsWith("magnet:", ignoreCase = true) && targetLoggedIn,
+                    text = when {
+                        busy && usePikPakInstant -> "秒转中…"
+                        busy -> "提交中…"
+                        usePikPakInstant -> "秒转 $pikpakInstantSelectedCount 项"
+                        else -> "提交离线"
+                    },
+                    enabled = !busy && !resolvingMagnet && magnet.startsWith("magnet:", ignoreCase = true) && targetLoggedIn &&
+                        (!usePikPakInstant || pikpakInstantSelectedCount > 0),
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
-                    onClick = onSubmit,
+                    onClick = if (usePikPakInstant) onSubmitPikPakInstant else onSubmit,
                 )
             }
         }

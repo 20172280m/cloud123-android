@@ -60,7 +60,9 @@ import com.cloud123.app.data.pan115.Pan115OfflineBackend
 import com.cloud123.app.data.pan115.Pan115ShareBackend
 import com.cloud123.app.data.pan115.Pan115SharedLinkBackend
 import com.cloud123.app.data.pan115.Pan115UserBackend
+import com.cloud123.app.data.pikpak.PikPakArchiveBackend
 import com.cloud123.app.data.pikpak.PikPakFileBackend
+import com.cloud123.app.data.pikpak.PikPakInstantTransfer
 import com.cloud123.app.data.pikpak.PikPakOfflineBackend
 import com.cloud123.app.data.pikpak.PikPakShareBackend
 import com.cloud123.app.data.pikpak.PikPakSharedLinkBackend
@@ -368,6 +370,8 @@ object AppGraph {
     val baiduOffline: BaiduOfflineBackend by lazy { BaiduOfflineBackend() }
     val pikpakOffline: PikPakOfflineBackend by lazy { PikPakOfflineBackend(pikpakAuth) }
     val pikpakUploads: PikPakUploadBackend by lazy { PikPakUploadBackend(pikpakAuth) }
+    val pikpakArchives: PikPakArchiveBackend by lazy { PikPakArchiveBackend(pikpakAuth) }
+    val pikpakInstant: PikPakInstantTransfer by lazy { PikPakInstantTransfer(pikpakAuth) }
     val pan115Chat: com.cloud123.app.data.pan115.Pan115ChatBackend by lazy {
         com.cloud123.app.data.pan115.Pan115ChatBackend(
             http = pan115Http,

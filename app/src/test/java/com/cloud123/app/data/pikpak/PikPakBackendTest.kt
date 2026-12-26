@@ -13,6 +13,7 @@ import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.data.detectSharedLinkProvider
 import com.cloud123.app.data.parseSharedLinkForProvider
 import kotlinx.coroutines.runBlocking
+import io.github.nihildigit.pikpak.ArchiveEntry
 import io.github.nihildigit.pikpak.DownloadLink
 import io.github.nihildigit.pikpak.DriveTask
 import io.github.nihildigit.pikpak.FileDetail
@@ -241,5 +242,40 @@ class PikPakBackendTest {
         )
         assertNull(extractPikPakRetryUrl(mapOf("parent_id" to "d1", "other" to "ftp://example.com/x")))
         assertNull(extractPikPakRetryUrl(emptyMap()))
+    }
+
+    @Test
+    fun instantTransferPathSplittingAndArchiveMapping() {
+        assertEquals("specials" to "S00E01.mkv", splitPikPakRelativeDirAndName("specials/S00E01.mkv"))
+        assertEquals("" to "movie.mp4", splitPikPakRelativeDirAndName("/movie.mp4"))
+        assertEquals("a/b" to "sub.srt", splitPikPakRelativeDirAndName("a\\..\\b/./sub.srt"))
+        assertEquals("" to "file", splitPikPakRelativeDirAndName("/.././"))
+
+        val preview = PikPakInstantPreview(
+            name = "pack",
+            files = listOf(
+                PikPakInstantItem("a.mkv", "a.mkv", 100L, "GCID123"),
+                PikPakInstantItem("b.mkv", "b.mkv", 200L, null),
+            ),
+            truncated = false,
+        )
+        assertEquals(1, preview.instantCount)
+
+        val folderNode = mapPikPakArchiveEntry(
+            ArchiveEntry(name = "Extras", path = "Season1/Extras", kind = FileKind.FOLDER, gcid = ""),
+            parentPath = "Season1",
+        )
+        assertTrue(folderNode.isFolder)
+        assertEquals("Season1/Extras", folderNode.key)
+        assertEquals(0L, folderNode.size)
+
+        val fileNode = mapPikPakArchiveEntry(
+            ArchiveEntry(name = "ep01.mkv", path = "Season1/ep01.mkv", size = "2048", kind = FileKind.FILE, gcid = "G1"),
+            parentPath = "Season1",
+        )
+        assertFalse(fileNode.isFolder)
+        assertEquals("Season1/ep01.mkv", fileNode.key)
+        assertEquals(2048L, fileNode.size)
+        assertEquals("Season1/ep01.mkv", fileNode.payload["path"].toString().trim('"'))
     }
 }

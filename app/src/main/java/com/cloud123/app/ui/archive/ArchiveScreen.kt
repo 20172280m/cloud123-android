@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.ArchiveListResult
 import com.cloud123.app.data.ArchiveNode
@@ -71,12 +73,14 @@ import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.launch
 
-/** 云解压：列包内文件树 → 勾选 → 选目标目录 → 提交并轮询。 */
+/** 云解压 / 免解压浏览：123 云盘一次拉整棵树；PikPak 逐层免解压浏览并支持选择性解压。 */
 @Composable
 fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit = {}) {
+    val isPikPak = AppGraph.provider.current == CloudProvider.PIKPAK
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<ArchiveListResult?>(null) }
+    val pikpakCache = remember(file.id) { mutableStateMapOf<String, List<ArchiveNode>>() }
     var path by remember { mutableStateOf<List<ArchiveNode>>(emptyList()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var password by remember { mutableStateOf("") }
@@ -84,7 +88,9 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
     var passwordInput by remember { mutableStateOf("") }
     var passwordError by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
-    var submitOutcomeUnknown by remember(file.id) { mutableStateOf(AppGraph.archives.isUncompressPending(file.id)) }
+    var submitOutcomeUnknown by remember(file.id, isPikPak) {
+        mutableStateOf(if (isPikPak) false else AppGraph.archives.isUncompressPending(file.id))
+    }
     var confirmClearPending by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf<Crumb>(rootCrumb()) }
     var showPicker by remember { mutableStateOf(false) }
@@ -96,7 +102,43 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
         onToast(message)
     }
 
+    fun loadPikPakLevel(dirPath: String, pwd: String, forceRefresh: Boolean = false) {
+        if (!forceRefresh && dirPath in pikpakCache) {
+            loading = false
+            error = ""
+            return
+        }
+        loading = true
+        error = ""
+        scope.launch {
+            runCatching { AppGraph.pikpakArchives.listLevel(file, path = dirPath, password = pwd) }
+                .onSuccess { nodes ->
+                    if (forceRefresh && dirPath.isEmpty()) pikpakCache.clear()
+                    pikpakCache[dirPath] = nodes
+                    password = pwd
+                    needPassword = false
+                    passwordError = ""
+                    loading = false
+                }
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    loading = false
+                    if (it is ArchivePasswordRequired) {
+                        needPassword = true
+                        passwordError = it.message.orEmpty()
+                    } else {
+                        error = it.message ?: "读取 PikPak 压缩包失败"
+                    }
+                }
+        }
+    }
+
     fun load(pwd: String) {
+        if (isPikPak) {
+            val currentDir = path.lastOrNull()?.key.orEmpty()
+            loadPikPakLevel(currentDir, pwd, forceRefresh = pwd != password || currentDir.isEmpty())
+            return
+        }
         loading = true
         error = ""
         scope.launch {
@@ -121,7 +163,7 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
         }
     }
 
-    LaunchedEffect(file.id) { load("") }
+    LaunchedEffect(file.id, isPikPak) { load("") }
     LaunchedEffect(toast) {
         if (toast.isNotEmpty()) {
             kotlinx.coroutines.delay(2000)
@@ -129,8 +171,13 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
         }
     }
 
-    val allNodes = result?.nodes.orEmpty()
-    val level = path.fold(allNodes) { nodes, node -> nodes.firstOrNull { it.key == node.key }?.children.orEmpty() }
+    val allNodes = if (isPikPak) pikpakCache[""].orEmpty() else result?.nodes.orEmpty()
+    val level = if (isPikPak) {
+        val currentDir = path.lastOrNull()?.key.orEmpty()
+        pikpakCache[currentDir].orEmpty()
+    } else {
+        path.fold(allNodes) { nodes, node -> nodes.firstOrNull { it.key == node.key }?.children.orEmpty() }
+    }
     val levelKeys = level.map { it.key }
     val allSelected = levelKeys.isNotEmpty() && levelKeys.all { it in selected }
 
@@ -153,7 +200,10 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
             showToast("解压任务正在提交或查询，请等待确认后再离开")
             return
         }
-        if (path.isNotEmpty()) path = path.dropLast(1) else onClose()
+        if (path.isNotEmpty()) {
+            path = path.dropLast(1)
+            if (isPikPak) loadPikPakLevel(path.lastOrNull()?.key.orEmpty(), password)
+        } else onClose()
     }
     BackHandler {
         if (confirmClearPending) confirmClearPending = false else back()
@@ -172,15 +222,47 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
         submitOutcomeUnknown = submitOutcomeUnknown,
         target = target,
         toast = toast,
+        isPikPak = isPikPak,
         back = ::back,
-        onPath = { path = it },
+        onPath = { nextPath ->
+            path = nextPath
+            if (isPikPak) loadPikPakLevel(nextPath.lastOrNull()?.key.orEmpty(), password)
+        },
         toggleAll = ::toggleAll,
         toggle = ::toggle,
         onRetry = { load(password) },
         onPick = { showPicker = true },
         onClearPending = { confirmClearPending = true },
         onExtract = {
-            if (submitOutcomeUnknown) {
+            if (isPikPak) {
+                submitting = true
+                val selectedPaths = selected.toList()
+                scope.launch {
+                    runCatching {
+                        AppGraph.pikpakArchives.extract(
+                            file = file,
+                            targetParentId = target.id,
+                            password = password,
+                            paths = selectedPaths,
+                        )
+                    }.onSuccess {
+                        submitting = false
+                        showToast(
+                            if (selectedPaths.isEmpty()) "已全部解压至「${target.name}」"
+                            else "解压完成，已保存至「${target.name}」",
+                        )
+                    }.onFailure { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                        submitting = false
+                        if (err is ArchivePasswordRequired) {
+                            needPassword = true
+                            passwordError = err.message ?: "需要压缩包密码"
+                        } else {
+                            showToast(err.message ?: "解压失败")
+                        }
+                    }
+                }
+            } else if (submitOutcomeUnknown) {
                 showToast("上次解压结果尚未确认；请先检查目标目录，当前会话不会重复提交")
             } else {
                 submitting = true
@@ -361,15 +443,16 @@ internal fun ArchiveContent(
     onPick: () -> Unit,
     onClearPending: () -> Unit,
     onExtract: () -> Unit,
+    isPikPak: Boolean = false,
 ) {
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
-            title = "云解压",
+            title = if (isPikPak) "压缩包浏览" else "云解压",
             onBack = { back() },
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.xs)) {
                 Text(
-                    text = file.name,
+                    text = if (isPikPak) "免解压浏览 · ${file.name}" else file.name,
                     fontSize = FontSize.caption,
                     color = MiuixTheme.colorScheme.onSurfaceVariantActions,
                     maxLines = 1,
@@ -409,7 +492,7 @@ internal fun ArchiveContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "共 ${countFiles(allNodes)} 个文件",
+                        if (isPikPak) "当前层 ${level.size} 项" else "共 ${countFiles(allNodes)} 个文件",
                         fontSize = FontSize.caption,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.weight(1f),
@@ -467,7 +550,7 @@ internal fun ArchiveContent(
                         if (node.isFolder) {
                             ArrowPreference(
                                 title = node.name,
-                                summary = "文件夹 · ${node.children.size} 项",
+                                summary = if (isPikPak) "文件夹 · 点击浏览" else "文件夹 · ${node.children.size} 项",
                                 startAction = { Icon(MiuixSymbols.compress, null, Modifier.padding(end = Space.sm)) },
                                 onClick = { onPath(path + node) },
                             )
@@ -514,12 +597,13 @@ internal fun ArchiveContent(
                         text = when {
                             submitting -> "解压中…"
                             submitOutcomeUnknown -> "结果待核对"
+                            selected.isEmpty() && isPikPak -> "全部解压"
                             selected.isEmpty() -> "请勾选要解压的文件"
                             else -> "解压 ${selected.size} 项"
                         },
                         onClick = onExtract,
                         modifier = Modifier.fillMaxWidth().height(Control.buttonHeight),
-                        enabled = !submitting && !submitOutcomeUnknown && selected.isNotEmpty(),
+                        enabled = !submitting && !submitOutcomeUnknown && (isPikPak || selected.isNotEmpty()),
                         colors = ButtonDefaults.textButtonColorsPrimary(),
                         insideMargin = PaddingValues(horizontal = 8.dp),
                         minWidth = 0.dp,
