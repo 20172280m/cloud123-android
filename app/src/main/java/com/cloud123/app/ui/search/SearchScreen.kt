@@ -104,6 +104,7 @@ import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.ui.files.FileDetailSheet
 import com.cloud123.app.ui.files.FastlinkSheet
 import com.cloud123.app.ui.files.GuangyaTo123Sheet
+import com.cloud123.app.ui.files.PikPakToGuangyaSheet
 import com.cloud123.app.ui.files.MovePickerSheet
 import com.cloud123.app.ui.files.NameInputSheet
 import com.cloud123.app.ui.files.SafeBoxMoveSheet
@@ -179,6 +180,7 @@ fun SearchScreen(
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var transferTo123Targets by remember { mutableStateOf<List<PanFile>?>(null) }
+    var transferToGuangyaTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var batchBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val attemptedShareLinks = remember { mutableSetOf<Triple<CloudProvider, String, String>>() }
@@ -446,6 +448,13 @@ fun SearchScreen(
                     transferTo123Targets = listOf(file)
                 }
             } else null,
+            onTransferToGuangya = if (activeProvider == CloudProvider.PIKPAK) {
+                {
+                    val file = target.file
+                    closeSheet()
+                    transferToGuangyaTargets = listOf(file)
+                }
+            } else null,
         )
 
         is SearchSheet.Detail -> {
@@ -488,6 +497,13 @@ fun SearchScreen(
                         val file = target.file
                         closeSheet()
                         transferTo123Targets = listOf(file)
+                    }
+                } else null,
+                onTransferToGuangya = if (activeProvider == CloudProvider.PIKPAK) {
+                    {
+                        val file = target.file
+                        closeSheet()
+                        transferToGuangyaTargets = listOf(file)
                     }
                 } else null,
             )
@@ -671,6 +687,13 @@ fun SearchScreen(
                     transferTo123Targets = files
                 }
             } else null,
+            onTransferToGuangya = if (activeProvider == CloudProvider.PIKPAK) {
+                {
+                    val files = target.files
+                    closeSheet()
+                    transferToGuangyaTargets = files
+                }
+            } else null,
             onTags = { sheet = SearchSheet.BatchTags(target.files) },
             onDelete = { sheet = SearchSheet.BatchDelete },
             onEnableDirectLink = {
@@ -799,6 +822,14 @@ fun SearchScreen(
         GuangyaTo123Sheet(
             files = files,
             onDismiss = { transferTo123Targets = null },
+            onToast = { toast = it },
+        )
+    }
+
+    transferToGuangyaTargets?.let { files ->
+        PikPakToGuangyaSheet(
+            files = files,
+            onDismiss = { transferToGuangyaTargets = null },
             onToast = { toast = it },
         )
     }

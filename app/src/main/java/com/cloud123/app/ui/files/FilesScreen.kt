@@ -353,6 +353,7 @@ fun FilesScreen(
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     var fastlinkTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var transferTo123Targets by remember { mutableStateOf<List<PanFile>?>(null) }
+    var transferToGuangyaTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var multiTransferTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var ed2kTargets by remember { mutableStateOf<List<PanFile>?>(null) }
     var safeBoxTarget by remember { mutableStateOf<PanFile?>(null) }
@@ -769,6 +770,13 @@ fun FilesScreen(
                         transferTo123Targets = listOf(target)
                     }
                 } else null,
+                onTransferToGuangya = if (activeProvider == CloudProvider.PIKPAK) {
+                    {
+                        val target = current.file
+                        sheet = null
+                        transferToGuangyaTargets = listOf(target)
+                    }
+                } else null,
                 onMultiTransfer = if (activeProvider == CloudProvider.GUANGYA) {
                     {
                         val target = current.file
@@ -834,6 +842,13 @@ fun FilesScreen(
                         val target = current.file
                         sheet = null
                         transferTo123Targets = listOf(target)
+                    }
+                } else null,
+                onTransferToGuangya = if (activeProvider == CloudProvider.PIKPAK) {
+                    {
+                        val target = current.file
+                        sheet = null
+                        transferToGuangyaTargets = listOf(target)
                     }
                 } else null,
                 onMultiTransfer = if (activeProvider == CloudProvider.GUANGYA) {
@@ -1210,6 +1225,13 @@ fun FilesScreen(
                         transferTo123Targets = targets
                     }
                 } else null,
+                onTransferToGuangya = if (activeProvider == CloudProvider.PIKPAK) {
+                    {
+                        val targets = current.files
+                        sheet = null
+                        transferToGuangyaTargets = targets
+                    }
+                } else null,
                 onMultiTransfer = if (activeProvider == CloudProvider.GUANGYA) {
                     {
                         val targets = current.files
@@ -1427,6 +1449,14 @@ fun FilesScreen(
             GuangyaTo123Sheet(
                 files = targets,
                 onDismiss = { transferTo123Targets = null },
+                onToast = { toast(it) },
+            )
+        }
+
+        transferToGuangyaTargets?.let { targets ->
+            PikPakToGuangyaSheet(
+                files = targets,
+                onDismiss = { transferToGuangyaTargets = null },
                 onToast = { toast(it) },
             )
         }

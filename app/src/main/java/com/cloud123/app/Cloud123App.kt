@@ -282,6 +282,13 @@ object AppGraph {
             tempDirProvider = { appContext.cacheDir },
         )
     }
+    val pikpakToGuangya: com.cloud123.app.data.PikPakToGuangyaTransfer by lazy {
+        com.cloud123.app.data.PikPakToGuangyaTransfer(
+            pikpakFiles = pikpakFiles,
+            guangyaFastTransfer = guangyaFastTransfer,
+            ensureGuangyaSessionValid = { guangyaAuth.requireToken() },
+        )
+    }
     val cloud123Users: UserApi by lazy { UserApi(api) }
     val guangyaUsers: GuangyaUserBackend by lazy { GuangyaUserBackend(guangyaHttp) }
     val pan115Users: Pan115UserBackend by lazy { Pan115UserBackend(pan115Http) }

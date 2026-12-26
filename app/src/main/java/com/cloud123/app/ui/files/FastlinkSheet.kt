@@ -78,8 +78,17 @@ fun FastlinkSheet(
 ) {
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     var transferTo123Mode by remember(files) { mutableStateOf(false) }
+    var transferToGuangyaMode by remember(files) { mutableStateOf(false) }
     if (activeProvider == CloudProvider.GUANGYA && transferTo123Mode) {
         GuangyaTo123Sheet(
+            files = files,
+            onDismiss = onDismiss,
+            onToast = onToast,
+        )
+        return
+    }
+    if (activeProvider == CloudProvider.PIKPAK && transferToGuangyaMode) {
+        PikPakToGuangyaSheet(
             files = files,
             onDismiss = onDismiss,
             onToast = onToast,
@@ -145,6 +154,7 @@ fun FastlinkSheet(
             successes = successes,
             copy = ::copy,
             onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) ({ transferTo123Mode = true }) else null,
+            onTransferToGuangya = if (activeProvider == CloudProvider.PIKPAK) ({ transferToGuangyaMode = true }) else null,
         )
     }
 }
@@ -181,6 +191,7 @@ internal fun ColumnScope.FastlinkSheetContent(
     successes: List<FastlinkResultItem>,
     copy: (String, String) -> Unit,
     onTransferTo123: (() -> Unit)? = null,
+    onTransferToGuangya: (() -> Unit)? = null,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -192,6 +203,44 @@ internal fun ColumnScope.FastlinkSheetContent(
         )
         IconButton(onClick = onDismiss) {
             Icon(MiuixSymbols.close1, "关闭", Modifier.size(23.dp))
+        }
+    }
+    if (onTransferToGuangya != null) {
+        Spacer(Modifier.height(Space.xs))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.defaultColors(color = MiuixTheme.colorScheme.secondaryContainer),
+            cornerRadius = Radius.md,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.sm, vertical = Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f).padding(end = Space.xs)) {
+                    Text(
+                        "秒传到光鸭云盘",
+                        fontSize = FontSize.sub,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "复用 GCID 并可选 60KB 采样 CID 写入光鸭",
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                TextButton(
+                    text = "直接秒传",
+                    onClick = onTransferToGuangya,
+                    colors = ButtonDefaults.textButtonColors(
+                        color = MiuixTheme.colorScheme.tertiaryContainer,
+                        textColor = MiuixTheme.colorScheme.onTertiaryContainer,
+                    ),
+                    insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    minWidth = 0.dp,
+                )
+            }
         }
     }
     if (onTransferTo123 != null) {

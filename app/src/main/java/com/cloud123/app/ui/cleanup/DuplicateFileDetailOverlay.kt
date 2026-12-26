@@ -20,6 +20,7 @@ import com.cloud123.app.ui.files.DeleteConfirmSheet
 import com.cloud123.app.ui.files.FastlinkSheet
 import com.cloud123.app.ui.files.FileDetailSheet
 import com.cloud123.app.ui.files.GuangyaTo123Sheet
+import com.cloud123.app.ui.files.PikPakToGuangyaSheet
 import com.cloud123.app.ui.files.MovePickerSheet
 import com.cloud123.app.ui.files.NameInputSheet
 import com.cloud123.app.ui.files.ShareSheet
@@ -34,6 +35,7 @@ private sealed interface DupDetailSubSheet {
     data object Delete : DupDetailSubSheet
     data object Fastlink : DupDetailSubSheet
     data object TransferTo123 : DupDetailSubSheet
+    data object TransferToGuangya : DupDetailSubSheet
 }
 
 /**
@@ -131,6 +133,9 @@ internal fun DuplicateFileDetailOverlay(
         onFastlink = { subSheet = DupDetailSubSheet.Fastlink },
         onTransferTo123 = if (provider == CloudProvider.GUANGYA) {
             { subSheet = DupDetailSubSheet.TransferTo123 }
+        } else null,
+        onTransferToGuangya = if (provider == CloudProvider.PIKPAK) {
+            { subSheet = DupDetailSubSheet.TransferToGuangya }
         } else null,
         enableDuplicateCheck = false,
         onFilesChanged = onFilesChanged,
@@ -268,6 +273,12 @@ internal fun DuplicateFileDetailOverlay(
         )
 
         DupDetailSubSheet.TransferTo123 -> GuangyaTo123Sheet(
+            files = listOf(currentFile),
+            onDismiss = ::closeSub,
+            onToast = onToast,
+        )
+
+        DupDetailSubSheet.TransferToGuangya -> PikPakToGuangyaSheet(
             files = listOf(currentFile),
             onDismiss = ::closeSub,
             onToast = onToast,
