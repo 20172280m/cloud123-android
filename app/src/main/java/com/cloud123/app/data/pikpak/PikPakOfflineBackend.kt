@@ -11,17 +11,40 @@ import io.github.nihildigit.pikpak.TaskPhase
 import io.github.nihildigit.pikpak.clearOfflineTasks
 import io.github.nihildigit.pikpak.createUrlFile
 import io.github.nihildigit.pikpak.deleteOfflineTasks
+import io.github.nihildigit.pikpak.getTasks
 import io.github.nihildigit.pikpak.listOfflineTasks
 import io.github.nihildigit.pikpak.resolveMagnet
 import kotlinx.coroutines.CancellationException
+import java.util.concurrent.ConcurrentHashMap
+
+private val RETRY_URL_PARAM_KEYS = listOf("url", "source_url", "original_url", "link", "magnet")
+
+private fun isSupportedOfflineUrl(raw: String): Boolean {
+    val clean = raw.trim()
+    return clean.startsWith("magnet:", ignoreCase = true) ||
+        clean.startsWith("http://", ignoreCase = true) ||
+        clean.startsWith("https://", ignoreCase = true)
+}
+
+/** 从 PikPak 离线任务的 params 中提取可用于重新提交的原始下载/磁力链接。 */
+internal fun extractPikPakRetryUrl(params: Map<String, String>): String? {
+    for (key in RETRY_URL_PARAM_KEYS) {
+        val candidate = params[key]?.trim().orEmpty()
+        if (isSupportedOfflineUrl(candidate)) return candidate
+    }
+    return params.values
+        .map { it.trim() }
+        .firstOrNull(::isSupportedOfflineUrl)
+}
 
 /**
  * PikPak 离线下载后端（复用 pikpak-kotlin 的 resolveMagnet / createUrlFile / listOfflineTasks）。
- * PikPak 离线任务下载整个磁力或直链，支持指定目标父目录。
+ * PikPak 离线任务下载整个磁力或直链，支持指定目标父目录；重试通过提取原链接重新提交并清理旧失败记录实现。
  */
 class PikPakOfflineBackend(
     private val auth: PikPakAuthRepository,
 ) : CloudOfflineBackend {
+    private val submittedTargets = ConcurrentHashMap<String, Pair<String, String>>()
 
     override suspend fun listAll(): List<OfflineTask> = try {
         val cli = auth.client()
@@ -87,8 +110,13 @@ class PikPakOfflineBackend(
         val clean = resourceId.trim()
         require(clean.isNotEmpty()) { "离线链接不能为空" }
         try {
-            when (val res = auth.client().createUrlFile(PikPakConfig.toApiParentId(targetParentId), clean)) {
-                is CreateUrlResult.Queued -> Unit
+            val apiParent = PikPakConfig.toApiParentId(targetParentId)
+            when (val res = auth.client().createUrlFile(apiParent, clean)) {
+                is CreateUrlResult.Queued -> {
+                    if (res.task.id.isNotBlank()) {
+                        submittedTargets[res.task.id] = clean to apiParent
+                    }
+                }
                 is CreateUrlResult.InstantComplete -> Unit
             }
         } catch (cancel: CancellationException) {
@@ -101,13 +129,71 @@ class PikPakOfflineBackend(
     override suspend fun abort(ids: List<String>) =
         throw ApiException("PikPak 暂不支持暂停离线任务，可直接删除")
 
-    override suspend fun retry(ids: List<String>) =
-        throw ApiException("PikPak 暂不支持重试离线任务，请重新添加链接")
+    override suspend fun retry(ids: List<String>) {
+        val targetIds = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (targetIds.isEmpty()) return
+        val cli = auth.client()
+        val tasksById = try {
+            cli.getTasks(targetIds).associateBy { it.id }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Throwable) {
+            PikPakMappers.rethrowAsAppError(error)
+        }
+        val retriedOldIds = mutableListOf<String>()
+        var missingUrlCount = 0
+        var lastError: String? = null
+        for (oldId in targetIds) {
+            val task = tasksById[oldId]
+            val local = submittedTargets[oldId]
+            val url = task?.let { extractPikPakRetryUrl(it.params) } ?: local?.first
+            if (url.isNullOrBlank()) {
+                missingUrlCount++
+                continue
+            }
+            val parentId = task?.params?.get("parent_id")?.takeIf { it.isNotBlank() } ?: local?.second.orEmpty()
+            try {
+                when (val res = cli.createUrlFile(PikPakConfig.toApiParentId(parentId), url)) {
+                    is CreateUrlResult.Queued -> {
+                        if (res.task.id.isNotBlank()) {
+                            submittedTargets[res.task.id] = url to PikPakConfig.toApiParentId(parentId)
+                        }
+                    }
+                    is CreateUrlResult.InstantComplete -> Unit
+                }
+                submittedTargets.remove(oldId)
+                retriedOldIds += oldId
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Throwable) {
+                lastError = PikPakMappers.friendlyError(error)
+            }
+        }
+        if (retriedOldIds.isNotEmpty()) {
+            // 仅在新任务提交成功后再清理旧的失败记录，避免重试失败时丢失原任务。
+            runCatching { cli.deleteOfflineTasks(retriedOldIds, deleteFiles = false) }
+        }
+        if (retriedOldIds.size < targetIds.size) {
+            val reason = when {
+                lastError != null -> lastError
+                missingUrlCount > 0 -> "该离线任务未保留原始链接，请重新添加"
+                else -> "离线任务重试失败"
+            }
+            throw ApiException(
+                if (retriedOldIds.isNotEmpty()) {
+                    "已重试 ${retriedOldIds.size} 条，另有 ${targetIds.size - retriedOldIds.size} 条失败：$reason"
+                } else {
+                    reason
+                },
+            )
+        }
+    }
 
     override suspend fun remove(ids: List<String>) {
         if (ids.isEmpty()) return
         try {
             auth.client().deleteOfflineTasks(ids, deleteFiles = false)
+            ids.forEach { submittedTargets.remove(it) }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Throwable) {

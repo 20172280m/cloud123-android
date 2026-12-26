@@ -57,8 +57,18 @@ class PikPakShareBackend(
         }
     }
 
-    override suspend fun create(name: String, fileIds: List<String>, password: String): String {
+    override suspend fun create(name: String, fileIds: List<String>, password: String): String =
+        createWithExpiry(name, fileIds, password, expirationDays = -1)
+
+    /** 支持指定有效期天数（-1 为永久有效，正数为天数，如 1/7/14/30）。 */
+    suspend fun createWithExpiry(
+        name: String,
+        fileIds: List<String>,
+        password: String,
+        expirationDays: Int = -1,
+    ): String {
         require(fileIds.isNotEmpty()) { "请至少选择一个文件或文件夹" }
+        require(expirationDays == -1 || expirationDays > 0) { "分享有效期天数无效：$expirationDays" }
         val cleanPwd = password.trim()
         if (cleanPwd.isNotEmpty() && !cleanPwd.matches(Regex("^[A-Za-z0-9]{4,10}$"))) {
             throw ApiException("PikPak 提取码需为 4~10 位字母或数字")
@@ -68,7 +78,7 @@ class PikPakShareBackend(
                 fileIds = fileIds,
                 requirePassCode = cleanPwd.isNotEmpty(),
                 customPassCode = cleanPwd,
-                expirationDays = -1,
+                expirationDays = expirationDays,
             )
             val url = created.shareUrl.ifBlank { PikPakConfig.shareUrl(created.shareId) }
             if (created.passCode.isNotBlank()) "$url 提取码：${created.passCode}" else url
@@ -83,19 +93,36 @@ class PikPakShareBackend(
         files: List<PanFile>,
         onProgress: ((done: Int, total: Int) -> Unit)?,
         onResult: ((ShareResultItem) -> Unit)?,
+    ): List<ShareResultItem> = createSharesForFilesWithExpiry(files, expirationDays = -1, onProgress = onProgress, onResult = onResult)
+
+    override suspend fun createSharesForFilesWithExpiry(
+        files: List<PanFile>,
+        expirationDays: Int,
+        onProgress: ((done: Int, total: Int) -> Unit)?,
+        onResult: ((ShareResultItem) -> Unit)?,
     ): List<ShareResultItem> {
+        require(expirationDays == -1 || expirationDays > 0) { "分享有效期天数无效：$expirationDays" }
         val results = mutableListOf<ShareResultItem>()
-        val existing = runCatching { listAll().records }.getOrDefault(emptyList())
+        val allowReuse = expirationDays == -1
+        val existing = if (allowReuse) runCatching { listAll().records }.getOrDefault(emptyList()) else emptyList()
         files.forEachIndexed { idx, file ->
             currentCoroutineContext().ensureActive()
-            val reuse = existing.firstOrNull { !it.expired && it.fileIds.size == 1 && it.fileIds.first() == file.id }
+            val reuse = if (allowReuse) {
+                existing.firstOrNull { !it.expired && it.fileIds.size == 1 && it.fileIds.first() == file.id }
+            } else {
+                null
+            }
             val item = if (reuse != null) {
                 val url = reuse.plainUrl
                 val copyText = if (reuse.sharePwd.isNotBlank()) "${file.name}\n$url 提取码：${reuse.sharePwd}" else "${file.name}\n$url"
                 ShareResultItem(name = file.name, url = url, copyText = copyText, reused = true, fileId = file.id)
             } else {
                 val created = try {
-                    auth.client().createShare(fileIds = listOf(file.id), requirePassCode = false, expirationDays = -1)
+                    auth.client().createShare(
+                        fileIds = listOf(file.id),
+                        requirePassCode = false,
+                        expirationDays = expirationDays,
+                    )
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Throwable) {

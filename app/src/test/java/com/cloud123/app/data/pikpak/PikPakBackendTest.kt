@@ -9,8 +9,10 @@ import com.cloud123.app.core.Session
 import com.cloud123.app.core.VerifiedAccountBinding
 import com.cloud123.app.core.validCloudFileId
 import com.cloud123.app.data.ShareExport
+import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.data.detectSharedLinkProvider
 import com.cloud123.app.data.parseSharedLinkForProvider
+import kotlinx.coroutines.runBlocking
 import io.github.nihildigit.pikpak.DownloadLink
 import io.github.nihildigit.pikpak.DriveTask
 import io.github.nihildigit.pikpak.FileDetail
@@ -189,5 +191,55 @@ class PikPakBackendTest {
         assertEquals(0L, resolvePikPakByteRange(1000L, C.LENGTH_UNSET.toLong(), 1000L))
         assertNull(resolvePikPakByteRange(1001L, C.LENGTH_UNSET.toLong(), 1000L))
         assertNull(resolvePikPakByteRange(-1L, 100L, 1000L))
+    }
+
+    @Test
+    fun shareRecursiveSearchTraversesNestedFoldersAndHandlesErrors() = runBlocking {
+        val tree = mapOf(
+            "0" to listOf(
+                SharedLinkFile(id = "d1", name = "Season 1", isFolder = true, size = 0L, etag = ""),
+                SharedLinkFile(id = "d_bad", name = "Broken", isFolder = true, size = 0L, etag = ""),
+                SharedLinkFile(id = "f_root", name = "OP.mp4", isFolder = false, size = 100L, etag = ""),
+            ),
+            "d1" to listOf(
+                SharedLinkFile(id = "d2", name = "OVA", isFolder = true, size = 0L, etag = ""),
+                SharedLinkFile(id = "f1", name = "EP01.mkv", isFolder = false, size = 200L, etag = ""),
+                // 循环引用不应导致死循环
+                SharedLinkFile(id = "0", name = "LoopRoot", isFolder = true, size = 0L, etag = ""),
+            ),
+            "d2" to listOf(
+                SharedLinkFile(id = "f2", name = "OVA EP02.mkv", isFolder = false, size = 300L, etag = ""),
+                SharedLinkFile(id = "d_match", name = "EP_Extras", isFolder = true, size = 0L, etag = ""),
+            ),
+            "d_match" to emptyList(),
+        )
+        val results = searchShareTreeBfs(rootParentId = "0", keyword = "ep") { dirId ->
+            if (dirId == "d_bad") throw IllegalStateException("folder unavailable")
+            tree[dirId].orEmpty()
+        }
+        assertEquals(listOf("d_match", "f1", "f2"), results.map { it.id })
+
+        val limited = searchShareTreeBfs(rootParentId = "0", keyword = "ep", maxResults = 2) { dirId ->
+            if (dirId == "d_bad") emptyList() else tree[dirId].orEmpty()
+        }
+        assertEquals(2, limited.size)
+    }
+
+    @Test
+    fun offlineRetryUrlExtractionSupportsKnownKeysAndRejectsInvalid() {
+        assertEquals(
+            "magnet:?xt=urn:btih:0123456789abcdef",
+            extractPikPakRetryUrl(mapOf("url" to "magnet:?xt=urn:btih:0123456789abcdef", "parent_id" to "d1")),
+        )
+        assertEquals(
+            "https://example.com/a.iso",
+            extractPikPakRetryUrl(mapOf("source_url" to "https://example.com/a.iso")),
+        )
+        assertEquals(
+            "http://example.com/b.zip",
+            extractPikPakRetryUrl(mapOf("custom" to "http://example.com/b.zip")),
+        )
+        assertNull(extractPikPakRetryUrl(mapOf("parent_id" to "d1", "other" to "ftp://example.com/x")))
+        assertNull(extractPikPakRetryUrl(emptyMap()))
     }
 }

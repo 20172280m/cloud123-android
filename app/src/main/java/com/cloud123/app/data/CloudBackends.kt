@@ -67,6 +67,13 @@ interface CloudShareBackend {
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
         onResult: ((ShareResultItem) -> Unit)? = null,
     ): List<ShareResultItem>
+    /** 带有效期的批量分享创建（expirationDays = -1 表示永久有效，默认退回原实现）。 */
+    suspend fun createSharesForFilesWithExpiry(
+        files: List<PanFile>,
+        expirationDays: Int,
+        onProgress: ((done: Int, total: Int) -> Unit)? = null,
+        onResult: ((ShareResultItem) -> Unit)? = null,
+    ): List<ShareResultItem> = createSharesForFiles(files, onProgress, onResult)
     suspend fun listAll(keyword: String = ""): SharesFetchResult
 }
 
@@ -195,6 +202,12 @@ class RoutingShareBackend(
         onProgress: ((Int, Int) -> Unit)?,
         onResult: ((ShareResultItem) -> Unit)?,
     ) = active().createSharesForFiles(files, onProgress, onResult)
+    override suspend fun createSharesForFilesWithExpiry(
+        files: List<PanFile>,
+        expirationDays: Int,
+        onProgress: ((Int, Int) -> Unit)?,
+        onResult: ((ShareResultItem) -> Unit)?,
+    ) = active().createSharesForFilesWithExpiry(files, expirationDays, onProgress, onResult)
     override suspend fun listAll(keyword: String) = active().listAll(keyword)
 }
 

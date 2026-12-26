@@ -140,8 +140,19 @@ class PikPakSharedLinkBackend(
 
     override suspend fun searchAll(ref: SharedLinkRef, keyword: String): List<SharedLinkFile> {
         val kw = keyword.trim()
-        val rootFiles = listAll(ref, "0")
-        return if (kw.isEmpty()) rootFiles else rootFiles.filter { it.name.contains(kw, ignoreCase = true) }
+        if (kw.isEmpty()) return listAll(ref, "0")
+        // 复用 list() 进行 BFS 递归遍历，确保子目录文件的 ancestorIds 一并写入缓存以便直接转存。
+        return searchShareTreeBfs(
+            rootParentId = "0",
+            keyword = kw,
+            maxDirs = MAX_SEARCH_DIRS,
+            maxResults = MAX_SEARCH_RESULTS,
+        ) { dirId -> listAll(ref, dirId) }
+    }
+
+    private companion object {
+        const val MAX_SEARCH_DIRS = 200
+        const val MAX_SEARCH_RESULTS = 500
     }
 
     override suspend fun normalizeSelection(ref: SharedLinkRef, items: List<SharedLinkFile>): List<SharedLinkFile> =
@@ -188,4 +199,47 @@ class PikPakSharedLinkBackend(
             PikPakMappers.rethrowAsAppError(error)
         }
     }
+}
+
+/** 通用 BFS 分享目录递归搜索：防循环、限目录数与结果数，根目录错误上抛、子目录异常跳过。 */
+internal suspend fun searchShareTreeBfs(
+    rootParentId: String,
+    keyword: String,
+    maxDirs: Int = 200,
+    maxResults: Int = 500,
+    listDir: suspend (parentId: String) -> List<SharedLinkFile>,
+): List<SharedLinkFile> {
+    val kw = keyword.trim()
+    if (kw.isEmpty()) return listDir(rootParentId)
+    val queue = ArrayDeque<String>()
+    val visited = HashSet<String>()
+    val matches = LinkedHashMap<String, SharedLinkFile>()
+    queue.add(rootParentId)
+    visited.add(rootParentId)
+    var visitedDirs = 0
+
+    while (queue.isNotEmpty() && visitedDirs < maxDirs && matches.size < maxResults) {
+        currentCoroutineContext().ensureActive()
+        val currentDir = queue.removeFirst()
+        visitedDirs++
+        val entries = try {
+            listDir(currentDir)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Throwable) {
+            if (visitedDirs == 1) throw error
+            continue
+        }
+        for (entry in entries) {
+            if (entry.name.contains(kw, ignoreCase = true) && matches.size < maxResults) {
+                matches.putIfAbsent(entry.id, entry)
+            }
+            if (entry.isFolder && entry.id.isNotBlank() && visited.size < maxDirs && visited.add(entry.id)) {
+                queue.add(entry.id)
+            }
+        }
+    }
+    return matches.values.sortedWith(
+        compareByDescending<SharedLinkFile> { it.isFolder }.thenBy { it.name.lowercase() },
+    )
 }
