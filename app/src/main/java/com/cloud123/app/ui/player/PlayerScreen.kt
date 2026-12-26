@@ -320,6 +320,9 @@ private fun PlayerRuntime(
     val onlineConfigRevision = OnlineSubtitlePrefs.revision
     val onlineSubtitleConfig = remember(onlineConfigRevision) { OnlineSubtitlePrefs.load() }
     val aiFileKey = remember(fileIdentity) { fileIdentity.etag.ifBlank { fileIdentity.fileId } }
+    val isPikPakProvider = remember(fileIdentity) {
+        AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK
+    }
     var onlineSearchState by remember(fileIdentity) {
         mutableStateOf(
             OnlineSubtitlePanelState(
@@ -327,6 +330,7 @@ private fun PlayerRuntime(
                 thunderEnabled = onlineSubtitleConfig.thunderEnabled,
                 assrtEnabled = onlineSubtitleConfig.assrtEnabled,
                 assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
+                pikpakAvailable = isPikPakProvider,
             ),
         )
     }
@@ -344,6 +348,7 @@ private fun PlayerRuntime(
             thunderEnabled = onlineSubtitleConfig.thunderEnabled,
             assrtEnabled = onlineSubtitleConfig.assrtEnabled,
             assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
+            pikpakAvailable = isPikPakProvider,
         )
     }
     LaunchedEffect(fileIdentity, aiFileKey) {
@@ -2062,7 +2067,7 @@ private fun PlayerRuntime(
                 onOnlineSubtitleSearch = { rawQuery ->
                     onlineSearchJob?.cancel()
                     val q = rawQuery.trim()
-                    if (q.isEmpty()) {
+                    if (q.isEmpty() && !isPikPakProvider) {
                         onlineSearchState = onlineSearchState.copy(error = "请输入搜索关键词", searching = false)
                         return@PlayerMenuOverlay
                     }
@@ -2077,6 +2082,7 @@ private fun PlayerRuntime(
                         thunderEnabled = onlineSubtitleConfig.thunderEnabled,
                         assrtEnabled = onlineSubtitleConfig.assrtEnabled,
                         assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
+                        pikpakAvailable = isPikPakProvider,
                     )
                     onlineSearchJob = scope.launch {
                         try {
@@ -2085,6 +2091,11 @@ private fun PlayerRuntime(
                                 config = onlineSubtitleConfig,
                                 videoUrl = source?.url.orEmpty(),
                                 fileSize = file.size,
+                                pikpakFetcher = if (isPikPakProvider) {
+                                    { AppGraph.pikpakFiles.cloudSubtitles(file.id, file.etag) }
+                                } else {
+                                    null
+                                },
                             )
                             onlineSearchState = onlineSearchState.copy(
                                 searching = false,

@@ -313,6 +313,86 @@ class OnlineSubtitleServiceTest {
     }
 
     @Test
+    fun pikpakCloudSubtitlesMergePriorityFailureAndDirectDownload() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        try {
+            val srtBytes = "1\n00:00:01,000 --> 00:00:03,000\n你好，世界\n".toByteArray(Charsets.UTF_8)
+            server.createContext("/pikpak.srt") { ex ->
+                ex.responseHeaders.add("Content-Type", "text/plain; charset=utf-8")
+                ex.sendResponseHeaders(200, srtBytes.size.toLong())
+                ex.responseBody.use { it.write(srtBytes) }
+            }
+            server.createContext("/oracle/subtitle") { ex ->
+                val body = """
+                    {"code":0,"data":[{"cid":"0000","url":"http://127.0.0.1:$port/thunder.srt","ext":"srt","name":"Thunder Fallback","languages":["简体"]}]}
+                """.trimIndent().toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            server.start()
+
+            val pikpakCandidate = OnlineSubtitleCandidate(
+                id = "pikpak:1",
+                source = OnlineSubtitleSource.PIKPAK,
+                title = "Official Cloud Sub",
+                format = "srt",
+                language = "简体",
+                isHashMatch = true,
+                detailText = "用户上传",
+                downloadUrl = "http://127.0.0.1:$port/pikpak.srt",
+            )
+            val client = OkHttpClient()
+
+            // Merged with Thunder: PikPak exact GCID match stays first
+            val merged = OnlineSubtitleService.searchAll(
+                query = "movie",
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = false),
+                thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
+                client = client,
+                pikpakFetcher = { listOf(pikpakCandidate) },
+            )
+            assertEquals(2, merged.items.size)
+            assertEquals(OnlineSubtitleSource.PIKPAK, merged.items[0].source)
+            assertTrue(merged.items[0].isHashMatch)
+
+            // Empty query still fetches PikPak cloud subtitles without requiring keyword
+            val emptyQuery = OnlineSubtitleService.searchAll(
+                query = "",
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = false),
+                thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
+                client = client,
+                pikpakFetcher = { listOf(pikpakCandidate) },
+            )
+            assertEquals(1, emptyQuery.items.size)
+            assertEquals(OnlineSubtitleSource.PIKPAK, emptyQuery.items[0].source)
+            assertTrue(emptyQuery.warnings.isEmpty())
+
+            // PikPak failure emits warning without hiding Thunder results
+            val partial = OnlineSubtitleService.searchAll(
+                query = "movie",
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = false),
+                thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
+                client = client,
+                pikpakFetcher = { error("timeout") },
+            )
+            assertEquals(1, partial.items.size)
+            assertEquals(OnlineSubtitleSource.THUNDER, partial.items[0].source)
+            assertTrue(partial.warnings.any { it.contains("PikPak") })
+
+            // Direct download validates UTF-8 SRT cleanly
+            val downloaded = OnlineSubtitleService.downloadSubtitle(pikpakCandidate, client = client)
+            assertTrue(downloaded is OnlineSubtitleDownloadResult.Single)
+            val single = downloaded as OnlineSubtitleDownloadResult.Single
+            assertEquals("Official Cloud Sub.srt", single.fileName)
+            assertEquals("srt", single.format)
+            assertTrue(String(single.utf8Bytes, Charsets.UTF_8).contains("你好，世界"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun extractFormatUsesExtensionAndWordBoundaries() {
         assertEquals("ass", OnlineSubtitleService.extractFormat("ASS/SRT"))
         assertEquals("srt", OnlineSubtitleService.extractFormat("Glass.2019.srt"))

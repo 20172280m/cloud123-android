@@ -8,6 +8,7 @@ import com.cloud123.app.core.fileCategoryOf
 import com.cloud123.app.data.CloudFileBackend
 import com.cloud123.app.data.FolderBrowser
 import com.cloud123.app.data.FolderStats
+import com.cloud123.app.data.OnlineSubtitleCandidate
 import com.cloud123.app.model.Crumb
 import com.cloud123.app.model.FilePage
 import com.cloud123.app.model.FileTypeFilter
@@ -22,6 +23,7 @@ import io.github.nihildigit.pikpak.batchTrash
 import io.github.nihildigit.pikpak.batchUntrash
 import io.github.nihildigit.pikpak.createFolder
 import io.github.nihildigit.pikpak.emptyTrash
+import io.github.nihildigit.pikpak.getCloudSubtitles
 import io.github.nihildigit.pikpak.getFile
 import io.github.nihildigit.pikpak.listFiles
 import io.github.nihildigit.pikpak.listFilesPaged
@@ -374,6 +376,23 @@ class PikPakFileBackend(
         throw cancel
     } catch (error: Throwable) {
         PikPakMappers.rethrowAsAppError(error)
+    }
+
+    /** 查询 PikPak 官方云端字幕库（/oracle/subtitle，按视频 GCID 精确匹配）。 */
+    suspend fun cloudSubtitles(fileId: String, knownGcid: String = ""): List<OnlineSubtitleCandidate> {
+        val cleanKnown = knownGcid.trim()
+        val cleanFileId = fileId.trim()
+        if (cleanKnown.isEmpty() && cleanFileId.isEmpty()) return emptyList()
+        return try {
+            val cli = auth.client()
+            val gcid = cleanKnown.ifBlank { cli.getFile(cleanFileId).hash.trim() }
+            if (gcid.isEmpty()) return emptyList()
+            PikPakMappers.toOnlineSubtitleCandidates(cli.getCloudSubtitles(gcid = gcid))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Throwable) {
+            PikPakMappers.rethrowAsAppError(error)
+        }
     }
 
     override suspend fun directDownloadUrls(file: PanFile): List<String> {

@@ -8,12 +8,15 @@ import com.cloud123.app.core.PlayerCacheLevel
 import com.cloud123.app.core.Session
 import com.cloud123.app.core.VerifiedAccountBinding
 import com.cloud123.app.core.validCloudFileId
+import com.cloud123.app.data.OnlineSubtitleSource
 import com.cloud123.app.data.ShareExport
 import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.data.detectSharedLinkProvider
 import com.cloud123.app.data.parseSharedLinkForProvider
 import kotlinx.coroutines.runBlocking
 import io.github.nihildigit.pikpak.ArchiveEntry
+import io.github.nihildigit.pikpak.CloudSubtitle
+import io.github.nihildigit.pikpak.CloudSubtitleSource
 import io.github.nihildigit.pikpak.DownloadLink
 import io.github.nihildigit.pikpak.DriveTask
 import io.github.nihildigit.pikpak.FileDetail
@@ -277,5 +280,91 @@ class PikPakBackendTest {
         assertEquals("Season1/ep01.mkv", fileNode.key)
         assertEquals(2048L, fileNode.size)
         assertEquals("Season1/ep01.mkv", fileNode.payload["path"].toString().trim('"'))
+    }
+
+    @Test
+    fun cloudSubtitleMappingFiltersFormatsDedupesAndRanks() {
+        val raw = listOf(
+            CloudSubtitle(
+                gcid = "G1",
+                url = "https://cdn.example.com/en.srt",
+                ext = ".srt",
+                name = "English",
+                languages = listOf("en-US"),
+                source = CloudSubtitleSource.UPLOADED,
+                score = 999L,
+            ),
+            CloudSubtitle(
+                gcid = "G1",
+                url = "https://cdn.example.com/en.srt",
+                ext = "srt",
+                name = "English Dup",
+                languages = listOf("en"),
+                source = CloudSubtitleSource.UPLOADED,
+                score = 1000L,
+            ),
+            CloudSubtitle(
+                gcid = "G1",
+                url = "https://cdn.example.com/bitmap.sup",
+                ext = "sup",
+                name = "Bitmap",
+                languages = listOf("zh-CN"),
+                source = CloudSubtitleSource.EXTRACTED,
+                score = 1000L,
+            ),
+            CloudSubtitle(
+                gcid = "G1",
+                url = "ftp://cdn.example.com/bad.srt",
+                ext = "srt",
+                name = "BadScheme",
+                languages = listOf("zh-CN"),
+                source = CloudSubtitleSource.UPLOADED,
+                score = 1000L,
+            ),
+            CloudSubtitle(
+                gcid = "G1",
+                url = "https://cdn.example.com/chs_speech.vtt",
+                ext = "vtt",
+                name = "Speech CHS",
+                languages = listOf("zh-CN"),
+                source = CloudSubtitleSource.SPEECH,
+                score = 100L,
+            ),
+            CloudSubtitle(
+                gcid = "G1",
+                url = "https://cdn.example.com/chs_upload.ass",
+                ext = "ass",
+                name = "",
+                languages = listOf("zh-Hans"),
+                source = CloudSubtitleSource.UPLOADED,
+                score = 100L,
+            ),
+            CloudSubtitle(
+                gcid = "G1",
+                url = "https://cdn.example.com/cht.srt",
+                ext = "srt",
+                name = "CHT Sub",
+                languages = listOf("zh-TW"),
+                source = CloudSubtitleSource.EXTRACTED,
+                score = 500L,
+            ),
+        )
+        val mapped = PikPakMappers.toOnlineSubtitleCandidates(raw)
+        assertEquals(4, mapped.size)
+        // Simplified Chinese tie on score=100 prefers UPLOADED over SPEECH
+        assertEquals(OnlineSubtitleSource.PIKPAK, mapped[0].source)
+        assertEquals("ass", mapped[0].format)
+        assertEquals("简体", mapped[0].language)
+        assertEquals("用户上传", mapped[0].detailText)
+        assertTrue(mapped[0].isHashMatch)
+        assertTrue(mapped[0].title.startsWith("PikPak 云端字幕"))
+        assertEquals("Speech CHS", mapped[1].title)
+        assertEquals("语音识别", mapped[1].detailText)
+        // Traditional Chinese ranks ahead of English
+        assertEquals("CHT Sub", mapped[2].title)
+        assertEquals("繁体", mapped[2].language)
+        assertEquals("视频提取", mapped[2].detailText)
+        assertEquals("English", mapped[3].title)
+        assertEquals("英文", mapped[3].language)
     }
 }

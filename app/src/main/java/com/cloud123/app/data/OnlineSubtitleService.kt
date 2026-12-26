@@ -25,6 +25,7 @@ import java.util.Locale
 import java.util.zip.ZipInputStream
 
 enum class OnlineSubtitleSource(val id: String, val label: String) {
+    PIKPAK("pikpak", "PikPak"),
     THUNDER("thunder", "迅雷"),
     ASSRT("assrt", "伪射手"),
 }
@@ -128,15 +129,17 @@ object OnlineSubtitleService {
         thunderSearchUrl: String = THUNDER_SEARCH_URL,
         assrtBaseUrl: String = ASSRT_BASE_URL,
         client: OkHttpClient = AppGraph.http,
+        pikpakFetcher: (suspend () -> List<OnlineSubtitleCandidate>)? = null,
     ): OnlineSubtitleSearchResult = withContext(Dispatchers.IO) {
         val trimmedQuery = query.trim()
-        if (trimmedQuery.isEmpty()) {
+        val runPikPak = pikpakFetcher != null
+        if (trimmedQuery.isEmpty() && !runPikPak) {
             return@withContext OnlineSubtitleSearchResult(emptyList(), warnings = listOf("请输入搜索关键词"))
         }
-        val runThunder = config.thunderEnabled
-        val runAssrt = config.assrtEnabled && config.isAssrtConfigured
+        val runThunder = trimmedQuery.isNotEmpty() && config.thunderEnabled
+        val runAssrt = trimmedQuery.isNotEmpty() && config.assrtEnabled && config.isAssrtConfigured
         val warnings = mutableListOf<String>()
-        if (!runThunder && !runAssrt) {
+        if (!runPikPak && !runThunder && !runAssrt) {
             return@withContext OnlineSubtitleSearchResult(
                 items = emptyList(),
                 warnings = if (config.assrtEnabled && !config.isAssrtConfigured) {
@@ -148,6 +151,18 @@ object OnlineSubtitleService {
         }
 
         coroutineScope {
+            val pikpakDeferred = pikpakFetcher?.let { fetcher ->
+                async {
+                    try {
+                        fetcher() to null
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (err: Exception) {
+                        emptyList<OnlineSubtitleCandidate>() to "PikPak 官方字幕查询失败：${err.message ?: "网络异常"}"
+                    }
+                }
+            }
+
             val cidDeferred = if (runThunder) {
                 async { computeVideoCidCancellable(videoUrl, fileSize, client) }
             } else null
@@ -176,9 +191,11 @@ object OnlineSubtitleService {
                 }
             } else null
 
+            val pikpakPair = pikpakDeferred?.await()
             val computedCid = cidDeferred?.await().orEmpty()
             val thunderPair = thunderDeferred?.await()
             val assrtPair = assrtDeferred?.await()
+            pikpakPair?.second?.let { warnings += it }
             thunderPair?.second?.let { warnings += it }
             assrtPair?.second?.let { warnings += it }
 
@@ -194,13 +211,17 @@ object OnlineSubtitleService {
                 .take(20)
 
             val combined = buildList {
+                addAll(pikpakPair?.first.orEmpty())
                 addAll(thunderItems)
                 addAll(assrtPair?.first.orEmpty())
             }.sortedWith(
                 compareByDescending<OnlineSubtitleCandidate> { it.isHashMatch }
                     .thenByDescending { it.language.contains("简体") || it.language.contains("简中") }
-                    .thenByDescending { it.language.contains("双语") || it.language.contains("中") }
-                    .thenBy { if (it.source == OnlineSubtitleSource.THUNDER) 0 else 1 },
+                    .thenByDescending {
+                        it.language.contains("繁体") || it.language.contains("繁中") ||
+                            it.language.contains("双语") || it.language.contains("中")
+                    }
+                    .thenBy { sourceOrder(it.source) },
             )
 
             OnlineSubtitleSearchResult(
@@ -209,6 +230,12 @@ object OnlineSubtitleService {
                 warnings = warnings,
             )
         }
+    }
+
+    private fun sourceOrder(source: OnlineSubtitleSource): Int = when (source) {
+        OnlineSubtitleSource.PIKPAK -> 0
+        OnlineSubtitleSource.THUNDER -> 1
+        OnlineSubtitleSource.ASSRT -> 2
     }
 
     private suspend fun computeVideoCidCancellable(
@@ -512,20 +539,9 @@ object OnlineSubtitleService {
         client: OkHttpClient = AppGraph.http,
     ): OnlineSubtitleDownloadResult = withContext(Dispatchers.IO) {
         when (candidate.source) {
-            OnlineSubtitleSource.THUNDER -> {
-                val req = Request.Builder()
-                    .url(candidate.downloadUrl)
-                    .header("User-Agent", BROWSER_UA)
-                    .build()
-                CancellableHttp.use(client.newCall(req)) { res, _ ->
-                    if (!res.isSuccessful) error("下载字幕失败（HTTP ${res.code}）")
-                    val bytes = readBoundedStream(res.body?.byteStream(), MAX_DOWNLOAD_BYTES)
-                    val format = normalizeFormat(candidate.format) ?: "srt"
-                    val utf8 = validateAndConvertToUtf8(bytes, format, res.header("Content-Type"))
-                    val fileName = ensureExtension(candidate.title, format)
-                    OnlineSubtitleDownloadResult.Single(fileName = fileName, format = format, utf8Bytes = utf8)
-                }
-            }
+            OnlineSubtitleSource.PIKPAK,
+            OnlineSubtitleSource.THUNDER,
+            -> downloadDirectSubtitle(candidate, client)
             OnlineSubtitleSource.ASSRT -> {
                 val trimmedToken = assrtToken.trim()
                 require(trimmedToken.isNotEmpty()) { "请先在「播放设置 → 在线字幕搜索」配置 Assrt API Token" }
@@ -577,6 +593,24 @@ object OnlineSubtitleService {
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun downloadDirectSubtitle(
+        candidate: OnlineSubtitleCandidate,
+        client: OkHttpClient,
+    ): OnlineSubtitleDownloadResult.Single {
+        val req = Request.Builder()
+            .url(candidate.downloadUrl)
+            .header("User-Agent", BROWSER_UA)
+            .build()
+        return CancellableHttp.use(client.newCall(req)) { res, _ ->
+            if (!res.isSuccessful) error("下载字幕失败（HTTP ${res.code}）")
+            val bytes = readBoundedStream(res.body?.byteStream(), MAX_DOWNLOAD_BYTES)
+            val format = normalizeFormat(candidate.format) ?: "srt"
+            val utf8 = validateAndConvertToUtf8(bytes, format, res.header("Content-Type"))
+            val fileName = ensureExtension(candidate.title, format)
+            OnlineSubtitleDownloadResult.Single(fileName = fileName, format = format, utf8Bytes = utf8)
         }
     }
 

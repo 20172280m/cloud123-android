@@ -71,6 +71,7 @@ data class OnlineSubtitlePanelState(
     val thunderEnabled: Boolean = true,
     val assrtEnabled: Boolean = true,
     val assrtConfigured: Boolean = false,
+    val pikpakAvailable: Boolean = false,
 )
 
 private val OnlineCardSurface = Color(0xFFF7F8FA)
@@ -291,11 +292,12 @@ internal fun OnlineSubtitleSearchOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val chips: List<Pair<OnlineSubtitleSource?, String>> = listOf(
-                            null to "全部",
-                            OnlineSubtitleSource.THUNDER to "迅雷",
-                            OnlineSubtitleSource.ASSRT to "伪射手",
-                        )
+                        val chips: List<Pair<OnlineSubtitleSource?, String>> = buildList {
+                            add(null to "全部")
+                            if (state.pikpakAvailable) add(OnlineSubtitleSource.PIKPAK to "PikPak")
+                            add(OnlineSubtitleSource.THUNDER to "迅雷")
+                            add(OnlineSubtitleSource.ASSRT to "伪射手")
+                        }
                         chips.forEach { (source, label) ->
                             val selected = sourceFilter == source
                             Text(
@@ -363,10 +365,13 @@ internal fun OnlineSubtitleSearchOverlay(
                         }
                         filteredItems.isEmpty() -> {
                             val hint = when {
+                                sourceFilter == OnlineSubtitleSource.PIKPAK && state.searchedOnce ->
+                                    "PikPak 官方云端暂未收录该视频的字幕，可切换至「迅雷」或「全部」继续搜索。"
                                 sourceFilter == OnlineSubtitleSource.ASSRT && !state.assrtConfigured ->
                                     "伪射手未配置 API Token，可在「播放设置 → 在线字幕搜索」填写。"
                                 !state.searchedOnce -> {
                                     buildList {
+                                        if (state.pikpakAvailable) add("PikPak 官方云端字幕已就绪")
                                         if (state.thunderEnabled) add("迅雷免配置开箱即用")
                                         if (state.assrtEnabled && state.assrtConfigured) add("伪射手已就绪")
                                     }.joinToString(" · ").ifBlank { "请在播放设置中启用字幕源" }
@@ -412,7 +417,7 @@ internal fun OnlineSubtitleSearchOverlay(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                             ) {
-                                                SourcePill(item.source.label, item.source == OnlineSubtitleSource.THUNDER)
+                                                SourcePill(item.source)
                                                 FormatPill(item.format.uppercase())
                                                 if (item.isHashMatch) {
                                                     Text(
@@ -470,11 +475,14 @@ internal fun OnlineSubtitleSearchOverlay(
 }
 
 @Composable
-private fun SourcePill(text: String, isThunder: Boolean) {
-    val bg = if (isThunder) OnlineAccent.copy(alpha = 0.12f) else Color(0x168B5CF6)
-    val fg = if (isThunder) OnlineAccent else Color(0xFF6D28D9)
+private fun SourcePill(source: OnlineSubtitleSource) {
+    val (bg, fg) = when (source) {
+        OnlineSubtitleSource.PIKPAK -> Color(0x140D9488) to Color(0xFF0F766E)
+        OnlineSubtitleSource.THUNDER -> OnlineAccent.copy(alpha = 0.12f) to OnlineAccent
+        OnlineSubtitleSource.ASSRT -> Color(0x168B5CF6) to Color(0xFF6D28D9)
+    }
     Text(
-        text = text,
+        text = source.label,
         color = fg,
         fontSize = 10.5.sp,
         fontWeight = FontWeight.Medium,

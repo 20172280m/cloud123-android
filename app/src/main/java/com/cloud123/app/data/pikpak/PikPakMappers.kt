@@ -5,10 +5,15 @@ import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.PikPakConfig
 import com.cloud123.app.data.OfflineTask
+import com.cloud123.app.data.OnlineSubtitleCandidate
+import com.cloud123.app.data.OnlineSubtitleService
+import com.cloud123.app.data.OnlineSubtitleSource
 import com.cloud123.app.data.ShareRecord
 import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.UserProfile
+import io.github.nihildigit.pikpak.CloudSubtitle
+import io.github.nihildigit.pikpak.CloudSubtitleSource
 import io.github.nihildigit.pikpak.DeviceAuthorizationException
 import io.github.nihildigit.pikpak.DeviceAuthorizationFailureReason
 import io.github.nihildigit.pikpak.DriveTask
@@ -23,6 +28,7 @@ import io.github.nihildigit.pikpak.ShareSummary
 import io.github.nihildigit.pikpak.ShareUnavailableException
 import io.github.nihildigit.pikpak.TaskPhase
 import io.github.nihildigit.pikpak.UserProfile as SdkUserProfile
+import java.util.Locale
 
 /** pikpak-kotlin SDK 模型与异常到云合领域模型的统一映射层。 */
 object PikPakMappers {
@@ -205,6 +211,81 @@ object PikPakMappers {
             }
         return urls.toList()
     }
+
+    /** 将 PikPak 官方 /oracle/subtitle 返回映射为播放器在线字幕候选，过滤不支持格式并按语言与评分排序。 */
+    fun toOnlineSubtitleCandidates(subtitles: List<CloudSubtitle>): List<OnlineSubtitleCandidate> {
+        val seenUrls = HashSet<String>()
+        data class Ranked(val candidate: OnlineSubtitleCandidate, val langRank: Int, val score: Long, val sourceRank: Int)
+        val ranked = mutableListOf<Ranked>()
+        subtitles.forEachIndexed { index, sub ->
+            val url = sub.url.trim()
+            if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+                return@forEachIndexed
+            }
+            val format = OnlineSubtitleService.normalizeFormat(sub.ext.trim().trimStart('.')) ?: return@forEachIndexed
+            if (!seenUrls.add(url.lowercase(Locale.ROOT))) return@forEachIndexed
+
+            val title = sub.name.trim().ifBlank { "PikPak 云端字幕 ${index + 1}" }
+            val normalizedLangs = sub.languages
+                .mapNotNull { normalizeSubtitleLanguage(it) }
+                .distinct()
+            val langLabel = normalizedLangs.joinToString("/").ifBlank { "未知语言" }
+            val (sourceLabel, sourceRank) = when (sub.source) {
+                CloudSubtitleSource.UPLOADED -> "用户上传" to 0
+                CloudSubtitleSource.EXTRACTED -> "视频提取" to 1
+                CloudSubtitleSource.SPEECH -> "语音识别" to 2
+                else -> "官方云端" to 3
+            }
+            ranked += Ranked(
+                candidate = OnlineSubtitleCandidate(
+                    id = "pikpak:${url.hashCode()}:$index",
+                    source = OnlineSubtitleSource.PIKPAK,
+                    title = title,
+                    format = format,
+                    language = langLabel,
+                    isHashMatch = true,
+                    detailText = sourceLabel,
+                    downloadUrl = url,
+                ),
+                langRank = subtitleLanguageRank(langLabel),
+                score = sub.score,
+                sourceRank = sourceRank,
+            )
+        }
+        return ranked
+            .sortedWith(
+                compareByDescending<Ranked> { it.langRank }
+                    .thenByDescending { it.score }
+                    .thenBy { it.sourceRank },
+            )
+            .take(MAX_CLOUD_SUBTITLES)
+            .map { it.candidate }
+    }
+
+    private fun normalizeSubtitleLanguage(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        return when (trimmed.lowercase(Locale.ROOT).replace('_', '-')) {
+            "zh-cn", "zh-hans", "zh-sg", "chs", "sc", "simp" -> "简体"
+            "zh-tw", "zh-hk", "zh-hant", "cht", "tc", "trad" -> "繁体"
+            "zh", "zho", "chi" -> "中文"
+            "en", "eng", "en-us", "en-gb" -> "英文"
+            "ja", "jpn", "ja-jp" -> "日文"
+            "ko", "kor", "ko-kr" -> "韩文"
+            else -> trimmed
+        }
+    }
+
+    private fun subtitleLanguageRank(label: String): Int {
+        val lower = label.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("简体") || lower.contains("简中") -> 2
+            lower.contains("繁体") || lower.contains("繁中") || lower.contains("双语") || lower.contains("中") -> 1
+            else -> 0
+        }
+    }
+
+    private const val MAX_CLOUD_SUBTITLES = 20
 
     /** 将 SDK 异常转换为云合异常（交互登录失效转换为 AuthExpiredException）。 */
     fun rethrowAsAppError(error: Throwable): Nothing {
