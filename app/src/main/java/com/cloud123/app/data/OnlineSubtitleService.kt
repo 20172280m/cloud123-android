@@ -27,6 +27,7 @@ import java.util.zip.ZipInputStream
 enum class OnlineSubtitleSource(val id: String, val label: String) {
     PIKPAK("pikpak", "PikPak"),
     THUNDER("thunder", "迅雷"),
+    SUBHD("subhd", "SubHD"),
     ASSRT("assrt", "伪射手"),
 }
 
@@ -40,6 +41,7 @@ data class OnlineSubtitleCandidate(
     val detailText: String = "",
     val downloadUrl: String = "",
     val assrtId: String = "",
+    val subhdId: String = "",
 )
 
 data class ExtractedSubtitleEntry(
@@ -137,9 +139,10 @@ object OnlineSubtitleService {
             return@withContext OnlineSubtitleSearchResult(emptyList(), warnings = listOf("请输入搜索关键词"))
         }
         val runThunder = trimmedQuery.isNotEmpty() && config.thunderEnabled
+        val runSubhd = trimmedQuery.isNotEmpty() && config.subhdEnabled
         val runAssrt = trimmedQuery.isNotEmpty() && config.assrtEnabled && config.isAssrtConfigured
         val warnings = mutableListOf<String>()
-        if (!runPikPak && !runThunder && !runAssrt) {
+        if (!runPikPak && !runThunder && !runSubhd && !runAssrt) {
             return@withContext OnlineSubtitleSearchResult(
                 items = emptyList(),
                 warnings = if (config.assrtEnabled && !config.isAssrtConfigured) {
@@ -179,6 +182,23 @@ object OnlineSubtitleService {
                 }
             } else null
 
+            val subhdDeferred = if (runSubhd) {
+                async {
+                    try {
+                        SubhdSubtitleService.search(
+                            query = trimmedQuery,
+                            domain = config.subhdDomain,
+                            cookie = config.subhdCookie,
+                            client = client,
+                        ) to null
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (err: Exception) {
+                        emptyList<OnlineSubtitleCandidate>() to "SubHD 搜索失败：${err.message ?: "网络异常"}"
+                    }
+                }
+            } else null
+
             val assrtDeferred = if (runAssrt) {
                 async {
                     try {
@@ -194,9 +214,11 @@ object OnlineSubtitleService {
             val pikpakPair = pikpakDeferred?.await()
             val computedCid = cidDeferred?.await().orEmpty()
             val thunderPair = thunderDeferred?.await()
+            val subhdPair = subhdDeferred?.await()
             val assrtPair = assrtDeferred?.await()
             pikpakPair?.second?.let { warnings += it }
             thunderPair?.second?.let { warnings += it }
+            subhdPair?.second?.let { warnings += it }
             assrtPair?.second?.let { warnings += it }
 
             val thunderItems = thunderPair?.first.orEmpty()
@@ -213,6 +235,7 @@ object OnlineSubtitleService {
             val combined = buildList {
                 addAll(pikpakPair?.first.orEmpty())
                 addAll(thunderItems)
+                addAll(subhdPair?.first.orEmpty())
                 addAll(assrtPair?.first.orEmpty())
             }.sortedWith(
                 compareByDescending<OnlineSubtitleCandidate> { it.isHashMatch }
@@ -235,7 +258,8 @@ object OnlineSubtitleService {
     private fun sourceOrder(source: OnlineSubtitleSource): Int = when (source) {
         OnlineSubtitleSource.PIKPAK -> 0
         OnlineSubtitleSource.THUNDER -> 1
-        OnlineSubtitleSource.ASSRT -> 2
+        OnlineSubtitleSource.SUBHD -> 2
+        OnlineSubtitleSource.ASSRT -> 3
     }
 
     private suspend fun computeVideoCidCancellable(
@@ -542,6 +566,7 @@ object OnlineSubtitleService {
             OnlineSubtitleSource.PIKPAK,
             OnlineSubtitleSource.THUNDER,
             -> downloadDirectSubtitle(candidate, client)
+            OnlineSubtitleSource.SUBHD -> error("SubHD 下载需在内置页面中点击下载并完成验证")
             OnlineSubtitleSource.ASSRT -> {
                 val trimmedToken = assrtToken.trim()
                 require(trimmedToken.isNotEmpty()) { "请先在「播放设置 → 在线字幕搜索」配置 Assrt API Token" }
@@ -555,44 +580,55 @@ object OnlineSubtitleService {
                     parseAssrtDetailResponse(body)
                 }
                 val (payload, contentType) = downloadWithManualRedirects(downloadUrl, client)
-                val directFormat = extractFormat(remoteFileName)
-                if (directFormat != null && !isZipBytes(payload) && !isRarBytes(payload) && !isSevenZipBytes(payload)) {
-                    val utf8 = validateAndConvertToUtf8(payload, directFormat, contentType)
-                    OnlineSubtitleDownloadResult.Single(
-                        fileName = ensureExtension(remoteFileName.ifBlank { candidate.title }, directFormat),
-                        format = directFormat,
-                        utf8Bytes = utf8,
-                    )
-                } else if (isRarBytes(payload) || isSevenZipBytes(payload) ||
-                    remoteFileName.lowercase(Locale.ROOT).let { it.endsWith(".rar") || it.endsWith(".7z") }
-                ) {
-                    error("该结果是 RAR/7Z 压缩包，当前仅支持直链或 ZIP 压缩包，请尝试其他结果")
-                } else if (isZipBytes(payload) || remoteFileName.lowercase(Locale.ROOT).endsWith(".zip")) {
-                    val entries = extractSubtitlesFromZip(payload)
-                    if (entries.isEmpty()) error("ZIP 压缩包内未找到受支持的 .srt / .ass / .ssa / .vtt 字幕")
-                    if (entries.size == 1) {
-                        val only = entries.first()
-                        OnlineSubtitleDownloadResult.Single(
-                            fileName = ensureExtension(only.entryName.substringAfterLast('/'), only.format),
-                            format = only.format,
-                            utf8Bytes = only.utf8Bytes,
-                        )
-                    } else {
-                        OnlineSubtitleDownloadResult.ArchiveChoices(
-                            archiveName = remoteFileName.ifBlank { candidate.title },
-                            entries = entries,
-                        )
-                    }
-                } else {
-                    val fallbackFmt = normalizeFormat(candidate.format) ?: "srt"
-                    val utf8 = validateAndConvertToUtf8(payload, fallbackFmt, contentType)
-                    OnlineSubtitleDownloadResult.Single(
-                        fileName = ensureExtension(remoteFileName.ifBlank { candidate.title }, fallbackFmt),
-                        format = fallbackFmt,
-                        utf8Bytes = utf8,
-                    )
-                }
+                parseDownloadedPayload(payload, remoteFileName, candidate.title, candidate.format, contentType)
             }
+        }
+    }
+
+    /** 统一处理已下载的字幕字节流（支持单文件直解与 ZIP 压缩包列表，拒绝 RAR/7Z）。 */
+    internal fun parseDownloadedPayload(
+        payload: ByteArray,
+        remoteFileName: String,
+        fallbackTitle: String,
+        fallbackFormat: String,
+        contentType: String?,
+    ): OnlineSubtitleDownloadResult {
+        val directFormat = extractFormat(remoteFileName)
+        return if (directFormat != null && !isZipBytes(payload) && !isRarBytes(payload) && !isSevenZipBytes(payload)) {
+            val utf8 = validateAndConvertToUtf8(payload, directFormat, contentType)
+            OnlineSubtitleDownloadResult.Single(
+                fileName = ensureExtension(remoteFileName.ifBlank { fallbackTitle }, directFormat),
+                format = directFormat,
+                utf8Bytes = utf8,
+            )
+        } else if (isRarBytes(payload) || isSevenZipBytes(payload) ||
+            remoteFileName.lowercase(Locale.ROOT).let { it.endsWith(".rar") || it.endsWith(".7z") }
+        ) {
+            error("该结果是 RAR/7Z 压缩包，当前仅支持直链或 ZIP 压缩包，请尝试其他结果")
+        } else if (isZipBytes(payload) || remoteFileName.lowercase(Locale.ROOT).endsWith(".zip")) {
+            val entries = extractSubtitlesFromZip(payload)
+            if (entries.isEmpty()) error("ZIP 压缩包内未找到受支持的 .srt / .ass / .ssa / .vtt 字幕")
+            if (entries.size == 1) {
+                val only = entries.first()
+                OnlineSubtitleDownloadResult.Single(
+                    fileName = ensureExtension(only.entryName.substringAfterLast('/'), only.format),
+                    format = only.format,
+                    utf8Bytes = only.utf8Bytes,
+                )
+            } else {
+                OnlineSubtitleDownloadResult.ArchiveChoices(
+                    archiveName = remoteFileName.ifBlank { fallbackTitle },
+                    entries = entries,
+                )
+            }
+        } else {
+            val fallbackFmt = normalizeFormat(fallbackFormat) ?: "srt"
+            val utf8 = validateAndConvertToUtf8(payload, fallbackFmt, contentType)
+            OnlineSubtitleDownloadResult.Single(
+                fileName = ensureExtension(remoteFileName.ifBlank { fallbackTitle }, fallbackFmt),
+                format = fallbackFmt,
+                utf8Bytes = utf8,
+            )
         }
     }
 

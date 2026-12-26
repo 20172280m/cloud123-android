@@ -928,6 +928,7 @@ internal fun SubtitleCornerOverlay(
                     val onlineDetail = buildList {
                         if (onlineSubtitleState.pikpakAvailable) add("PikPak")
                         if (onlineSubtitleState.thunderEnabled) add("迅雷")
+                        if (onlineSubtitleState.subhdEnabled) add("SubHD")
                         if (onlineSubtitleState.assrtEnabled && onlineSubtitleState.assrtConfigured) add("伪射手")
                     }.joinToString(" · ")
                     PopoverActionRow(

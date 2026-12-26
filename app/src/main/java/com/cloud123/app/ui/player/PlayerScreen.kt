@@ -328,12 +328,14 @@ private fun PlayerRuntime(
             OnlineSubtitlePanelState(
                 query = OnlineSubtitleService.defaultQueryFromFileName(file.name),
                 thunderEnabled = onlineSubtitleConfig.thunderEnabled,
+                subhdEnabled = onlineSubtitleConfig.subhdEnabled,
                 assrtEnabled = onlineSubtitleConfig.assrtEnabled,
                 assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
                 pikpakAvailable = isPikPakProvider,
             ),
         )
     }
+    var subhdDownloadCandidate by remember(fileIdentity) { mutableStateOf<OnlineSubtitleCandidate?>(null) }
     var onlineSearchJob by remember(fileIdentity) { mutableStateOf<Job?>(null) }
     var onlineDownloadJob by remember(fileIdentity) { mutableStateOf<Job?>(null) }
     var aiTranslationMap by remember(fileIdentity) { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -346,6 +348,7 @@ private fun PlayerRuntime(
     LaunchedEffect(onlineConfigRevision, fileIdentity) {
         onlineSearchState = onlineSearchState.copy(
             thunderEnabled = onlineSubtitleConfig.thunderEnabled,
+            subhdEnabled = onlineSubtitleConfig.subhdEnabled,
             assrtEnabled = onlineSubtitleConfig.assrtEnabled,
             assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
             pikpakAvailable = isPikPakProvider,
@@ -1072,6 +1075,7 @@ private fun PlayerRuntime(
 
     BackHandler {
         when {
+            subhdDownloadCandidate != null -> subhdDownloadCandidate = null
             menu != PlayerMenu.NONE -> closeMenu()
             locked -> toggleLock()
             else -> {
@@ -2080,6 +2084,7 @@ private fun PlayerRuntime(
                         archiveEntries = emptyList(),
                         archiveName = "",
                         thunderEnabled = onlineSubtitleConfig.thunderEnabled,
+                        subhdEnabled = onlineSubtitleConfig.subhdEnabled,
                         assrtEnabled = onlineSubtitleConfig.assrtEnabled,
                         assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
                         pikpakAvailable = isPikPakProvider,
@@ -2114,6 +2119,10 @@ private fun PlayerRuntime(
                     }
                 },
                 onOnlineSubtitleDownload = { candidate ->
+                    if (candidate.source == com.cloud123.app.data.OnlineSubtitleSource.SUBHD) {
+                        subhdDownloadCandidate = candidate
+                        return@PlayerMenuOverlay
+                    }
                     onlineDownloadJob?.cancel()
                     onlineSearchState = onlineSearchState.copy(downloadingId = candidate.id, error = "")
                     onlineDownloadJob = scope.launch {
@@ -2529,6 +2538,79 @@ private fun PlayerRuntime(
                 },
                 onOpenMenu = { openMenu(it) },
                 onShowNotice = { showNotice(it) },
+            )
+        }
+
+        subhdDownloadCandidate?.let { subhdCandidate ->
+            SubhdWebViewOverlay(
+                domain = onlineSubtitleConfig.subhdDomain,
+                candidate = subhdCandidate,
+                onDismiss = { subhdDownloadCandidate = null },
+                onDownloaded = { result ->
+                    subhdDownloadCandidate = null
+                    when (result) {
+                        is OnlineSubtitleDownloadResult.Single -> {
+                            scope.launch {
+                                try {
+                                    val saved = OnlineSubtitleCache.save(
+                                        context = context,
+                                        fileKey = aiFileKey,
+                                        displayName = result.fileName,
+                                        format = result.format,
+                                        sourceLabel = subhdCandidate.source.label,
+                                        language = subhdCandidate.language,
+                                        utf8Bytes = result.utf8Bytes,
+                                    )
+                                    val savedPan = saved.toPanFile()
+                                    val updatedOnline = onlineSubtitles.filterNot { it.id == savedPan.id } + savedPan
+                                    onlineSubtitles = updatedOnline
+                                    pendingSelectSubtitleId = savedPan.id
+                                    pendingSelectSubtitleLabel = MediaSourceRepository.episodeDisplayName(savedPan.name)
+                                    disableSubtitleForFile = false
+                                    record = record.copy(subtitlesDisabled = false)
+                                    val engine = player
+                                    val src = source
+                                    if (engine != null && src != null) {
+                                        val resumePos = engine.currentPosition.coerceAtLeast(0L)
+                                        val wasPlaying = engine.playWhenReady
+                                        val item = buildMediaItem(
+                                            src,
+                                            src.subtitles + localSubtitles + updatedOnline,
+                                            defaultSubtitleId = savedPan.id,
+                                            overrideVideoUri = activePikPakUri,
+                                        )
+                                            .buildUpon()
+                                            .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                                            .build()
+                                        engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
+                                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                            .build()
+                                        engine.setMediaItem(item, resumePos)
+                                        engine.prepare()
+                                        engine.playWhenReady = wasPlaying
+                                    }
+                                    onlineSearchState = onlineSearchState.copy(downloadingId = "")
+                                    closeMenu()
+                                    showNotice("已加载 SubHD 字幕并保存验证状态：${saved.name}")
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (err: Exception) {
+                                    onlineSearchState = onlineSearchState.copy(error = err.message ?: "挂载 SubHD 字幕失败")
+                                }
+                            }
+                        }
+                        is OnlineSubtitleDownloadResult.ArchiveChoices -> {
+                            onlineSearchState = onlineSearchState.copy(
+                                downloadingId = "",
+                                archiveName = result.archiveName,
+                                archiveSourceLabel = subhdCandidate.source.label,
+                                archiveLanguage = subhdCandidate.language,
+                                archiveEntries = result.entries,
+                            )
+                        }
+                    }
+                },
             )
         }
     }

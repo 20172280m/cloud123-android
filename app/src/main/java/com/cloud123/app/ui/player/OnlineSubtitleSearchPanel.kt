@@ -69,6 +69,7 @@ data class OnlineSubtitlePanelState(
     val archiveLanguage: String = "",
     val archiveEntries: List<ExtractedSubtitleEntry> = emptyList(),
     val thunderEnabled: Boolean = true,
+    val subhdEnabled: Boolean = true,
     val assrtEnabled: Boolean = true,
     val assrtConfigured: Boolean = false,
     val pikpakAvailable: Boolean = false,
@@ -296,6 +297,7 @@ internal fun OnlineSubtitleSearchOverlay(
                             add(null to "全部")
                             if (state.pikpakAvailable) add(OnlineSubtitleSource.PIKPAK to "PikPak")
                             add(OnlineSubtitleSource.THUNDER to "迅雷")
+                            if (state.subhdEnabled) add(OnlineSubtitleSource.SUBHD to "SubHD")
                             add(OnlineSubtitleSource.ASSRT to "伪射手")
                         }
                         chips.forEach { (source, label) ->
@@ -373,6 +375,7 @@ internal fun OnlineSubtitleSearchOverlay(
                                     buildList {
                                         if (state.pikpakAvailable) add("PikPak 官方云端字幕已就绪")
                                         if (state.thunderEnabled) add("迅雷免配置开箱即用")
+                                        if (state.subhdEnabled) add("SubHD 双语特效多")
                                         if (state.assrtEnabled && state.assrtConfigured) add("伪射手已就绪")
                                     }.joinToString(" · ").ifBlank { "请在播放设置中启用字幕源" }
                                 }
@@ -479,6 +482,7 @@ private fun SourcePill(source: OnlineSubtitleSource) {
     val (bg, fg) = when (source) {
         OnlineSubtitleSource.PIKPAK -> Color(0x140D9488) to Color(0xFF0F766E)
         OnlineSubtitleSource.THUNDER -> OnlineAccent.copy(alpha = 0.12f) to OnlineAccent
+        OnlineSubtitleSource.SUBHD -> Color(0x14DC2626) to Color(0xFFB91C1C)
         OnlineSubtitleSource.ASSRT -> Color(0x168B5CF6) to Color(0xFF6D28D9)
     }
     Text(

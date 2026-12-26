@@ -240,7 +240,7 @@ class OnlineSubtitleServiceTest {
             val client = OkHttpClient()
             val result = OnlineSubtitleService.searchAll(
                 query = "video",
-                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = true, assrtApiToken = "tok123"),
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = true, assrtApiToken = "tok123", subhdEnabled = false),
                 videoUrl = "http://127.0.0.1:$port/video.mkv",
                 fileSize = syntheticVideo.size.toLong(),
                 thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
@@ -289,7 +289,7 @@ class OnlineSubtitleServiceTest {
 
             val result = OnlineSubtitleService.searchAll(
                 query = "rescue",
-                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = true, assrtApiToken = "tok"),
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = true, assrtApiToken = "tok", subhdEnabled = false),
                 thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
                 assrtBaseUrl = "http://127.0.0.1:$port/v1",
                 client = OkHttpClient(),
@@ -301,7 +301,7 @@ class OnlineSubtitleServiceTest {
             // Missing Assrt token while Thunder works should NOT emit a yellow warning banner
             val thunderOnly = OnlineSubtitleService.searchAll(
                 query = "rescue",
-                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = true, assrtApiToken = ""),
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = true, assrtApiToken = "", subhdEnabled = false),
                 thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
                 assrtBaseUrl = "http://127.0.0.1:$port/v1",
                 client = OkHttpClient(),
@@ -347,7 +347,7 @@ class OnlineSubtitleServiceTest {
             // Merged with Thunder: PikPak exact GCID match stays first
             val merged = OnlineSubtitleService.searchAll(
                 query = "movie",
-                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = false),
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = false, subhdEnabled = false),
                 thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
                 client = client,
                 pikpakFetcher = { listOf(pikpakCandidate) },
@@ -359,7 +359,7 @@ class OnlineSubtitleServiceTest {
             // Empty query still fetches PikPak cloud subtitles without requiring keyword
             val emptyQuery = OnlineSubtitleService.searchAll(
                 query = "",
-                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = false),
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = false, subhdEnabled = false),
                 thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
                 client = client,
                 pikpakFetcher = { listOf(pikpakCandidate) },
@@ -371,7 +371,7 @@ class OnlineSubtitleServiceTest {
             // PikPak failure emits warning without hiding Thunder results
             val partial = OnlineSubtitleService.searchAll(
                 query = "movie",
-                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = false),
+                config = OnlineSubtitleConfig(thunderEnabled = true, assrtEnabled = false, subhdEnabled = false),
                 thunderSearchUrl = "http://127.0.0.1:$port/oracle/subtitle",
                 client = client,
                 pikpakFetcher = { error("timeout") },
