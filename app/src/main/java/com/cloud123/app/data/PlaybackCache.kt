@@ -65,11 +65,26 @@ object PlaybackCache {
         return current
     }
     fun upstream(): OkHttpDataSource.Factory {
-        val headers = when (AppGraph.provider.current) {
+        val provider = AppGraph.provider.current
+        if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
+            // 百度 /api/streaming（HLS M3U8）需浏览器 UA，普通 PCS 下载需客户端 UA；按每个请求 URL 动态切换。
+            val dynamicClient = AppGraph.http.newBuilder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val forStreaming = req.url.encodedPath.contains("/api/streaming", ignoreCase = true)
+                    val dynamicHeaders = AppGraph.baiduHttp.downloadHeaders(forStreaming = forStreaming)
+                    val builder = req.newBuilder()
+                    dynamicHeaders.forEach { (k, v) -> builder.header(k, v) }
+                    builder.header("Accept", "*/*")
+                    chain.proceed(builder.build())
+                }
+                .build()
+            return OkHttpDataSource.Factory(dynamicClient)
+        }
+        val headers = when (provider) {
             com.cloud123.app.core.CloudProvider.PAN115 ->
                 AppGraph.pan115Http.downloadHeaders().toMutableMap().apply { put("Accept", "*/*") }
-            com.cloud123.app.core.CloudProvider.BAIDU ->
-                AppGraph.baiduHttp.downloadHeaders().toMutableMap().apply { put("Accept", "*/*") }
+            com.cloud123.app.core.CloudProvider.BAIDU -> emptyMap()
             com.cloud123.app.core.CloudProvider.GUANGYA ->
                 DeviceIdentity.headers().toMutableMap().apply {
                     put("Referer", com.cloud123.app.core.GuangyaConfig.SHARE_REFERER)

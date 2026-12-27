@@ -24,11 +24,14 @@ import io.github.nihildigit.pikpak.TransferDemand
 import io.github.nihildigit.pikpak.fileHandle
 import io.github.nihildigit.pikpak.getFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.Closeable
 import java.io.IOException
@@ -85,13 +88,27 @@ internal fun pikpakReadAheadBytes(cacheLevel: PlayerCacheLevel): Long = when (ca
  * - 自动并发 Range 拉取 256 KiB 分块、绕开拥堵 CDN 节点、过期直链自动续签、失效 fileId 自动重建；
  * - Seek 时仅关闭当前 [ReadTicket]，保留已缓存分块与热连接池。
  */
-internal class PikPakSdkPlaybackSession(
-    private val auth: PikPakAuthRepository,
+internal class PikPakSdkPlaybackSession internal constructor(
+    private val clientProvider: () -> io.github.nihildigit.pikpak.PikPakClient,
     private val fileId: String,
     private val fallbackSize: Long,
     private val cacheLevel: PlayerCacheLevel,
     private val onBackgroundError: ((Throwable) -> Unit)? = null,
 ) : PikPakByteRangeReader {
+
+    constructor(
+        auth: PikPakAuthRepository,
+        fileId: String,
+        fallbackSize: Long,
+        cacheLevel: PlayerCacheLevel,
+        onBackgroundError: ((Throwable) -> Unit)? = null,
+    ) : this(
+        clientProvider = { auth.client() },
+        fileId = fileId,
+        fallbackSize = fallbackSize,
+        cacheLevel = cacheLevel,
+        onBackgroundError = onBackgroundError,
+    )
 
     private val lock = Any()
     private val fatalError = AtomicReference<Throwable?>(null)
@@ -107,6 +124,9 @@ internal class PikPakSdkPlaybackSession(
 
     @Volatile private var closed = false
     @Volatile private var fileSize: Long = -1L
+    private var readyState: ReadyState? = null
+    private var initDeferred: CompletableDeferred<ReadyState>? = null
+    private var initJob: Job? = null
     private var handle: PikPakFileHandle? = null
     private var fileCache: PikPakFileCache? = null
     private var demand: TransferDemand? = null
@@ -114,6 +134,7 @@ internal class PikPakSdkPlaybackSession(
     override fun fatalBackgroundError(): Throwable? = fatalError.get()
 
     private data class ReadyState(
+        val handle: PikPakFileHandle,
         val cache: PikPakFileCache,
         val demand: TransferDemand,
         val size: Long,
@@ -123,59 +144,96 @@ internal class PikPakSdkPlaybackSession(
         fatalError.get()?.let { bg ->
             throw IOException(PikPakMappers.friendlyError(bg), bg)
         }
+        val deferred: CompletableDeferred<ReadyState>
         synchronized(lock) {
             fatalError.get()?.let { bg ->
                 throw IOException(PikPakMappers.friendlyError(bg), bg)
             }
             if (closed) throw IOException("PikPak 播放会话已关闭")
-            val existingCache = fileCache
-            val existingDemand = demand
-            if (existingCache != null && existingDemand != null && fileSize > 0L) {
-                return ReadyState(existingCache, existingDemand, fileSize)
-            }
-            return try {
-                runBlocking {
-                    val client = auth.client()
-                    val detail = client.getFile(fileId)
-                    if (detail.kind == FileKind.FOLDER) {
-                        throw IOException("无法播放文件夹")
-                    }
-                    val resolvedSize = detail.sizeBytes.takeIf { it > 0L } ?: fallbackSize
-                    if (resolvedSize <= 0L) {
-                        throw IOException("PikPak 文件大小无效，无法开启多连接播放")
-                    }
-                    val newHandle = client.fileHandle(detail)
-                    val newCache = try {
-                        newHandle.openCache(coroutineContext = ioScope.coroutineContext)
-                    } catch (error: Throwable) {
-                        runCatching { newHandle.close() }
-                        throw error
-                    }
-                    val readAhead = pikpakReadAheadBytes(cacheLevel)
-                    val newDemand = TransferDemand(
-                        ConsumerIntent(
-                            epoch = 1L,
-                            service = ServiceIntent.PLAYING,
-                            bufferBudget = BufferBudget(
-                                targetBuffer = cacheLevel.readaheadSeconds.coerceAtLeast(10).seconds,
-                                maxReadAheadBytes = readAhead,
-                                waitingReadAheadBytes = minOf(readAhead, 8L * 1024 * 1024),
+            readyState?.let { return it }
+            val existing = initDeferred
+            if (existing != null) {
+                deferred = existing
+            } else {
+                // 初始化放在 ioScope 异步执行，lock 仅保护状态切换，绝不跨越网络 I/O 避免主线程 close() ANR。
+                deferred = CompletableDeferred()
+                initDeferred = deferred
+                initJob = ioScope.launch {
+                    var createdHandle: PikPakFileHandle? = null
+                    var createdCache: PikPakFileCache? = null
+                    var createdDemand: TransferDemand? = null
+                    try {
+                        val client = clientProvider()
+                        val detail = client.getFile(fileId)
+                        if (detail.kind == FileKind.FOLDER) {
+                            throw IOException("无法播放文件夹")
+                        }
+                        val resolvedSize = detail.sizeBytes.takeIf { it > 0L } ?: fallbackSize
+                        if (resolvedSize <= 0L) {
+                            throw IOException("PikPak 文件大小无效，无法开启多连接播放")
+                        }
+                        val newHandle = client.fileHandle(detail)
+                        createdHandle = newHandle
+                        val newCache = newHandle.openCache(coroutineContext = ioScope.coroutineContext)
+                        createdCache = newCache
+                        val readAhead = pikpakReadAheadBytes(cacheLevel)
+                        val newDemand = TransferDemand(
+                            ConsumerIntent(
+                                epoch = 1L,
+                                service = ServiceIntent.PLAYING,
+                                bufferBudget = BufferBudget(
+                                    targetBuffer = cacheLevel.readaheadSeconds.coerceAtLeast(10).seconds,
+                                    maxReadAheadBytes = readAhead,
+                                    waitingReadAheadBytes = minOf(readAhead, 8L * 1024 * 1024),
+                                ),
                             ),
-                        ),
-                    )
-                    handle = newHandle
-                    fileCache = newCache
-                    demand = newDemand
-                    fileSize = resolvedSize
-                    ReadyState(newCache, newDemand, resolvedSize)
+                        )
+                        createdDemand = newDemand
+                        val ready = ReadyState(newHandle, newCache, newDemand, resolvedSize)
+                        val discarded = synchronized(lock) {
+                            if (closed) {
+                                true
+                            } else {
+                                readyState = ready
+                                handle = newHandle
+                                fileCache = newCache
+                                demand = newDemand
+                                fileSize = resolvedSize
+                                initJob = null
+                                false
+                            }
+                        }
+                        if (discarded) {
+                            runCatching { newCache.close() }
+                            runCatching { newDemand.close() }
+                            runCatching { newHandle.close() }
+                            deferred.completeExceptionally(CancellationException("PikPak 播放会话已关闭"))
+                        } else {
+                            deferred.complete(ready)
+                        }
+                    } catch (error: Throwable) {
+                        runCatching { createdCache?.close() }
+                        runCatching { createdDemand?.close() }
+                        runCatching { createdHandle?.close() }
+                        synchronized(lock) {
+                            if (initDeferred === deferred) {
+                                initDeferred = null
+                                initJob = null
+                            }
+                        }
+                        deferred.completeExceptionally(error)
+                    }
                 }
-            } catch (cancel: CancellationException) {
-                throw InterruptedIOException("PikPak 多连接播放初始化被取消").apply { initCause(cancel) }
-            } catch (io: IOException) {
-                throw io
-            } catch (error: Throwable) {
-                throw IOException(PikPakMappers.friendlyError(error), error)
             }
+        }
+        return try {
+            runBlocking { deferred.await() }
+        } catch (cancel: CancellationException) {
+            throw InterruptedIOException("PikPak 多连接播放初始化被取消").apply { initCause(cancel) }
+        } catch (io: IOException) {
+            throw io
+        } catch (error: Throwable) {
+            throw IOException(PikPakMappers.friendlyError(error), error)
         }
     }
 
@@ -207,19 +265,28 @@ internal class PikPakSdkPlaybackSession(
     }
 
     override fun close() {
+        val deferredToCancel: CompletableDeferred<ReadyState>?
+        val jobToCancel: Job?
         val cacheToClose: PikPakFileCache?
         val demandToClose: TransferDemand?
         val handleToClose: PikPakFileHandle?
         synchronized(lock) {
             if (closed) return
             closed = true
+            deferredToCancel = initDeferred
+            jobToCancel = initJob
             cacheToClose = fileCache
             demandToClose = demand
             handleToClose = handle
+            initDeferred = null
+            initJob = null
+            readyState = null
             fileCache = null
             demand = null
             handle = null
         }
+        deferredToCancel?.cancel(CancellationException("PikPak 播放会话已关闭"))
+        jobToCancel?.cancel()
         runCatching { cacheToClose?.close() }
         runCatching { demandToClose?.close() }
         runCatching { handleToClose?.close() }

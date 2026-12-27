@@ -291,6 +291,7 @@ fun SharedLinkScreen(
         if (lastProvider != activeProvider) {
             lastProvider = activeProvider
             requestVersion++
+            pickerVersion++
             ref = null
             communityTid = null
             communityReplacedLinkHashes = emptySet()
@@ -303,6 +304,16 @@ fun SharedLinkScreen(
             mismatchProvider = null
             searchMode = false
             searchQuery = ""
+            pickerOpen = false
+            pickerLoading = false
+            pickerError = ""
+            pickerForImport = false
+            pickerFolders = emptyList()
+            saveTarget = "0"
+            importTargetFolderId = "0"
+            confirmClearSavePending = false
+            pickerCrumbs.clear()
+            pickerCrumbs.add("0" to "全部文件")
             generatedLink = ""
             generatedJson = ""
             generatedUnavailableItems = emptyList()
@@ -433,6 +444,10 @@ fun SharedLinkScreen(
 
     fun generateFastlink() {
         if (generating || saving) return
+        if (activeProvider != CloudProvider.CLOUD123 && activeProvider != CloudProvider.GUANGYA) {
+            toast = "${activeProvider.displayName}不支持 123/光鸭秒传生成"
+            return
+        }
         val target = ref ?: return
         if (selected.isEmpty() && searchMode) {
             toast = "搜索模式下请先勾选要生成秒传的文件"
@@ -517,6 +532,10 @@ fun SharedLinkScreen(
 
     fun startImport() {
         if (importing) return
+        if (activeProvider != CloudProvider.CLOUD123 && activeProvider != CloudProvider.GUANGYA) {
+            toast = "${activeProvider.displayName}不支持 123/光鸭秒传导入"
+            return
+        }
         if (importResult != null) {
             toast = "本次内容已有操作结果；请只重试明确失败项，或核对云端后清空重开"
             return
@@ -1142,16 +1161,19 @@ internal fun SharedLinkContent(
                     }
                 }
 
-                Spacer(Modifier.height(Space.lg))
-                HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
-                Spacer(Modifier.height(Space.md))
+                val supportsFastlink = activeProvider == CloudProvider.CLOUD123 || activeProvider == CloudProvider.GUANGYA
+                if (supportsFastlink) {
+                    Spacer(Modifier.height(Space.lg))
+                    HorizontalDivider(thickness = Control.hairline, color = MiuixTheme.colorScheme.dividerLine)
+                    Spacer(Modifier.height(Space.md))
+                }
                 if (isGuangya) {
                     GuangyaFastTransferPanel(
                         jsonInput = guangyaFastInput,
                         onJsonInputChange = onGuangyaFastInput,
                         onShowToast = onShowToast,
                     )
-                } else {
+                } else if (activeProvider == CloudProvider.CLOUD123) {
                     Text("123 秒传转存导入", fontSize = FontSize.sub, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
                     Spacer(Modifier.height(Space.xs))
                     Text(
@@ -1362,15 +1384,17 @@ internal fun SharedLinkContent(
                         minHeight = 34.dp,
                     )
                     Spacer(Modifier.weight(1f))
-                    Button(
-                        onClick = onGenerateFastlink,
-                        enabled = !generating && !saving && (selected.isNotEmpty() || (!searchMode && files.isNotEmpty())),
-                        colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.secondaryContainer),
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text(if (generating) "生成中…" else "生成秒传", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onSurface)
+                    if (activeProvider == CloudProvider.CLOUD123 || activeProvider == CloudProvider.GUANGYA) {
+                        Button(
+                            onClick = onGenerateFastlink,
+                            enabled = !generating && !saving && (selected.isNotEmpty() || (!searchMode && files.isNotEmpty())),
+                            colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.secondaryContainer),
+                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(if (generating) "生成中…" else "生成秒传", fontSize = FontSize.body, color = MiuixTheme.colorScheme.onSurface)
+                        }
+                        Spacer(Modifier.width(Space.sm))
                     }
-                    Spacer(Modifier.width(Space.sm))
                     Button(
                         onClick = onSave,
                         enabled = !saving && !saveOutcomeUnknown && selected.isNotEmpty(),

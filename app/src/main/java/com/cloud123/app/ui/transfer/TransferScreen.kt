@@ -101,20 +101,29 @@ fun TransferScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
     val supportsOffline = activeProvider != CloudProvider.BAIDU
-    var tab by remember { mutableStateOf(if (supportsOffline) TransferTab.UPLOAD else TransferTab.DOWNLOAD) }
-    var snapshots by remember { mutableStateOf<List<DownloadSnapshot>>(emptyList()) }
-    var offlineTasks by remember { mutableStateOf<List<OfflineTask>>(emptyList()) }
-    var offlineError by remember { mutableStateOf("") }
-    var offlineStatusMessage by remember { mutableStateOf("") }
-    var offlineActionBusy by remember { mutableStateOf(false) }
+    val supportsUpload = activeProvider != CloudProvider.BAIDU && activeProvider != CloudProvider.PAN115
+    var tab by remember {
+        mutableStateOf(
+            when {
+                supportsUpload -> TransferTab.UPLOAD
+                supportsOffline -> TransferTab.OFFLINE
+                else -> TransferTab.DOWNLOAD
+            },
+        )
+    }
+    var snapshots by remember(repository) { mutableStateOf<List<DownloadSnapshot>>(emptyList()) }
+    var offlineTasks by remember(activeProvider) { mutableStateOf<List<OfflineTask>>(emptyList()) }
+    var offlineError by remember(activeProvider) { mutableStateOf("") }
+    var offlineStatusMessage by remember(activeProvider) { mutableStateOf("") }
+    var offlineActionBusy by remember(activeProvider) { mutableStateOf(false) }
     var offlineRefresh by remember { mutableStateOf(0) }
     var showOfflineAdd by remember { mutableStateOf(false) }
     var handledOfflineAdd by remember { mutableStateOf(0) }
     var showAddMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var downloadMessage by remember { mutableStateOf("") }
-    var destinationLabel by remember { mutableStateOf(repository.destinationLabel()) }
-    var isDefaultDestination by remember { mutableStateOf(repository.isDefaultDestination()) }
+    var downloadMessage by remember(repository) { mutableStateOf("") }
+    var destinationLabel by remember(repository) { mutableStateOf(repository.destinationLabel()) }
+    var isDefaultDestination by remember(repository) { mutableStateOf(repository.isDefaultDestination()) }
     val destinationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if(uri!=null)scope.launch {
             val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.setDestination(uri) }
@@ -161,10 +170,14 @@ fun TransferScreen(
         }
     }
 
-    LaunchedEffect(supportsOffline) {
+    LaunchedEffect(supportsOffline, supportsUpload) {
         if (!supportsOffline && tab == TransferTab.OFFLINE) {
             tab = TransferTab.DOWNLOAD
             showOfflineAdd = false
+        }
+        if (!supportsUpload && tab == TransferTab.UPLOAD) {
+            tab = TransferTab.DOWNLOAD
+            showAddMenu = false
         }
     }
     LaunchedEffect(offlineRequest, supportsOffline) {
@@ -187,8 +200,11 @@ fun TransferScreen(
     LaunchedEffect(downloadRequest) {
         if (downloadRequest > 0) tab = TransferTab.DOWNLOAD
     }
-    LaunchedEffect(uploadRequest) {
-        if (uploadRequest > 0) tab = TransferTab.UPLOAD
+    LaunchedEffect(uploadRequest, supportsUpload) {
+        if (uploadRequest > 0) {
+            if (supportsUpload) tab = TransferTab.UPLOAD
+            else downloadMessage = "${activeProvider.displayName}暂未接入上传"
+        }
     }
 
     LaunchedEffect(tab, active) {
@@ -200,8 +216,8 @@ fun TransferScreen(
             delay(1_000)
         }
     }
-    LaunchedEffect(tab, offlineRefresh, active) {
-        if (!active || tab != TransferTab.OFFLINE) return@LaunchedEffect
+    LaunchedEffect(tab, offlineRefresh, active, activeProvider) {
+        if (!active || !supportsOffline || tab != TransferTab.OFFLINE) return@LaunchedEffect
         while (isActive) {
             val result = runCatching { AppGraph.offline.listAll() }
             result.onSuccess {
@@ -259,6 +275,7 @@ fun TransferScreen(
     TransferContent(
         tab = tab,
         supportsOffline = supportsOffline,
+        supportsUpload = supportsUpload,
         showAddMenu = showAddMenu,
         onClose = onClose,
         onTab = { tab = it },
@@ -431,17 +448,23 @@ fun TransferScreen(
 private fun TransferSegments(
     current: TransferTab,
     supportsOffline: Boolean,
+    supportsUpload: Boolean,
     onSelect: (TransferTab) -> Unit,
 ) {
-    val visibleTabs = remember(supportsOffline) {
-        if (supportsOffline) TransferTab.entries else listOf(TransferTab.UPLOAD, TransferTab.DOWNLOAD)
+    val visibleTabs = remember(supportsOffline, supportsUpload) {
+        buildList {
+            if (supportsUpload) add(TransferTab.UPLOAD)
+            add(TransferTab.DOWNLOAD)
+            if (supportsOffline) add(TransferTab.OFFLINE)
+        }
     }
+    if (visibleTabs.size <= 1) return
     val selectedIndex = visibleTabs.indexOf(current).coerceAtLeast(0)
     TabRowWithContour(
         tabs = visibleTabs.map { it.label },
         selectedTabIndex = selectedIndex,
         modifier = Modifier.padding(horizontal = Space.md),
-        maxWidth = if (supportsOffline) 320.dp else 220.dp,
+        maxWidth = if (visibleTabs.size >= 3) 320.dp else 220.dp,
         onTabSelected = { onSelect(visibleTabs[it]) },
     )
 }
@@ -753,6 +776,7 @@ private fun EmptyTransfer(title: String, subtitle: String, icon: androidx.compos
 internal fun TransferContent(
     tab: TransferTab,
     supportsOffline: Boolean = true,
+    supportsUpload: Boolean = true,
     showAddMenu: Boolean,
     onClose: (() -> Unit)? = null,
     onTab: (TransferTab) -> Unit,
@@ -770,20 +794,23 @@ internal fun TransferContent(
                 Spacer(Modifier.width(Space.xs))
             }
             Box {
-                val addTask: () -> Unit = {
-                    if (supportsOffline && tab == TransferTab.OFFLINE) onAddOffline() else onShowAddMenu(true)
-                }
-                val addDescription = if (supportsOffline && tab == TransferTab.OFFLINE) "新建任务" else "继续添加"
-                PageIconButton(onClick = addTask) {
-                    Icon(MiuixSymbols.add, addDescription, Modifier.size(24.dp))
-                }
-                if (showAddMenu) {
-                    OverlayListPopup(
-                        show = true,
-                        onDismissRequest = { onShowAddMenu(false) },
-                    ) {
-                        ListPopupColumn {
-                            UploadMenuContent(onShowAddMenu, onUpload)
+                val showAdd = (supportsOffline && tab == TransferTab.OFFLINE) || supportsUpload
+                if (showAdd) {
+                    val addTask: () -> Unit = {
+                        if (supportsOffline && tab == TransferTab.OFFLINE) onAddOffline() else onShowAddMenu(true)
+                    }
+                    val addDescription = if (supportsOffline && tab == TransferTab.OFFLINE) "新建任务" else "继续添加"
+                    PageIconButton(onClick = addTask) {
+                        Icon(MiuixSymbols.add, addDescription, Modifier.size(24.dp))
+                    }
+                    if (showAddMenu && supportsUpload) {
+                        OverlayListPopup(
+                            show = true,
+                            onDismissRequest = { onShowAddMenu(false) },
+                        ) {
+                            ListPopupColumn {
+                                UploadMenuContent(onShowAddMenu, onUpload)
+                            }
                         }
                     }
                 }
@@ -791,7 +818,7 @@ internal fun TransferContent(
         },
     ) {
 
-        TransferSegments(current = tab, supportsOffline = supportsOffline, onSelect = onTab)
+        TransferSegments(current = tab, supportsOffline = supportsOffline, supportsUpload = supportsUpload, onSelect = onTab)
         Spacer(Modifier.height(Space.xs))
         content()
     }

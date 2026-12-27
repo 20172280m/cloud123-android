@@ -18,8 +18,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class BaiduRawResponse(
@@ -27,6 +29,7 @@ data class BaiduRawResponse(
     val body: String,
     val setCookies: List<String>,
     val location: String,
+    val usedCookie: String = "",
 )
 
 /**
@@ -40,8 +43,7 @@ class BaiduHttpClient {
     private val rateMutex = Mutex()
     private val bdsTokenMutex = Mutex()
     private var lastRequestAtMs: Long = 0L
-    @Volatile private var cachedBdsToken: String = ""
-    @Volatile private var cachedBdsTokenOwner: String = ""
+    @Volatile private var cachedBds: Pair<String, String>? = null
 
     private val longPollClient by lazy {
         Http.client.newBuilder()
@@ -60,11 +62,18 @@ class BaiduHttpClient {
     var credentialProvider: () -> BaiduCredential? = { null }
 
     @Volatile
-    var onSessionExpired: (suspend () -> Unit)? = null
+    var onSessionExpired: (suspend (failedCookie: String) -> Unit)? = null
 
     fun clearCachedBdsToken() {
-        cachedBdsToken = ""
-        cachedBdsTokenOwner = ""
+        cachedBds = null
+    }
+
+    /** 返回当前激活凭据的不可逆摘要，用于缓存按账号隔离且不在内存键中保留明文 BDUSS。 */
+    fun activeOwnerKey(): String {
+        val bduss = credentialProvider()?.bduss?.trim().orEmpty()
+        if (bduss.isEmpty()) return ""
+        val digest = MessageDigest.getInstance("SHA-256").digest(bduss.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
     /** 下载、播放与 Range 探测必须携带与百度接口一致的 Cookie / UA / Referer。 */
@@ -75,11 +84,8 @@ class BaiduHttpClient {
     }
 
     fun isBaiduUrl(url: String): Boolean {
-        val host = url.lowercase()
-        return host.contains("baidupcs.com") ||
-            host.contains("pan.baidu.com") ||
-            host.contains("pcs.baidu.com") ||
-            host.contains("yun.baidu.com")
+        val host = url.trim().toHttpUrlOrNull()?.host?.lowercase() ?: return false
+        return BAIDU_DOMAINS.any { domain -> host == domain || host.endsWith(".$domain") }
     }
 
     suspend fun ensureBdsToken(
@@ -89,14 +95,15 @@ class BaiduHttpClient {
         val cred = credentialOverride ?: credentialProvider()
             ?: throw AuthExpiredException("请先登录百度网盘")
         val owner = cred.bduss
-        if (!forceRefresh && cachedBdsToken.isNotBlank() && cachedBdsTokenOwner == owner) {
-            return cachedBdsToken
+        val isActiveCred = credentialOverride == null || credentialOverride.bduss == credentialProvider()?.bduss
+        if (!forceRefresh) {
+            cachedBds?.takeIf { it.first == owner && it.second.isNotBlank() }?.let { return it.second }
         }
         return bdsTokenMutex.withLock {
-            if (!forceRefresh && cachedBdsToken.isNotBlank() && cachedBdsTokenOwner == owner) {
-                return@withLock cachedBdsToken
+            if (!forceRefresh) {
+                cachedBds?.takeIf { it.first == owner && it.second.isNotBlank() }?.let { return@withLock it.second }
             }
-            val tokenFromVar = runCatching {
+            val tokenFromVar = try {
                 val resp = getJson(
                     url = BaiduConfig.API_TEMPLATE_VAR,
                     query = mapOf(
@@ -110,19 +117,30 @@ class BaiduHttpClient {
                 )
                 val result = resp["result"] as? JsonObject ?: resp
                 JsonDeep.findString(result, listOf("bdstoken")).orEmpty()
-            }.getOrDefault("")
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (expired: AuthExpiredException) {
+                throw expired
+            } catch (_: Exception) {
+                ""
+            }
             val resolved = tokenFromVar.ifBlank {
-                runCatching {
+                try {
                     val html = getRaw(
                         url = BaiduConfig.API_DISK_HOME,
                         credentialOverride = cred,
                     )
                     extractBdsTokenFromHtml(html)
-                }.getOrDefault("")
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (expired: AuthExpiredException) {
+                    throw expired
+                } catch (_: Exception) {
+                    ""
+                }
             }
-            if (resolved.isNotBlank()) {
-                cachedBdsToken = resolved
-                cachedBdsTokenOwner = owner
+            if (resolved.isNotBlank() && isActiveCred) {
+                cachedBds = owner to resolved
             }
             resolved
         }
@@ -151,7 +169,12 @@ class BaiduHttpClient {
             extraCookies = extraCookies,
             longPoll = longPoll,
         )
-        parseAndCheck(raw.body, checkErrno = checkErrno, authenticated = authenticated)
+        parseAndCheck(
+            raw.body,
+            checkErrno = checkErrno,
+            authenticated = authenticated && credentialOverride == null,
+            failedCookie = raw.usedCookie,
+        )
     }
 
     suspend fun postForm(
@@ -179,7 +202,12 @@ class BaiduHttpClient {
             credentialOverride = credentialOverride,
             extraCookies = extraCookies,
         )
-        parseAndCheck(raw.body, checkErrno = checkErrno, authenticated = authenticated)
+        parseAndCheck(
+            raw.body,
+            checkErrno = checkErrno,
+            authenticated = authenticated && credentialOverride == null,
+            failedCookie = raw.usedCookie,
+        )
     }
 
     suspend fun getRaw(
@@ -264,6 +292,7 @@ class BaiduHttpClient {
             !followRedirects -> noRedirectClient
             else -> Http.client
         }
+        val usedCookie = if (authenticated && credentialOverride == null) cred?.toCookieHeader().orEmpty() else ""
         val response = CancellableHttp.use(activeClient.newCall(builder.build())) { res, _ ->
             val bodyText = res.body?.byteStream()?.use { BoundedInput.read(it, 16L * 1024 * 1024) }
                 ?.toString(Charsets.UTF_8).orEmpty()
@@ -272,13 +301,14 @@ class BaiduHttpClient {
                 body = bodyText,
                 setCookies = res.headers("Set-Cookie"),
                 location = res.header("Location").orEmpty(),
+                usedCookie = usedCookie,
             )
         }
         if (!allowNon2xx) {
             if (response.statusCode == 401 || response.statusCode == 403) {
-                if (authenticated && response.statusCode == 401) {
+                if (authenticated && credentialOverride == null && response.statusCode == 401) {
                     clearCachedBdsToken()
-                    onSessionExpired?.invoke()
+                    onSessionExpired?.invoke(usedCookie)
                     throw AuthExpiredException("百度网盘登录已失效，请重新登录")
                 }
                 throw ApiException("百度网盘请求被拒绝（HTTP ${response.statusCode}）", code = response.statusCode)
@@ -305,6 +335,7 @@ class BaiduHttpClient {
         raw: String,
         checkErrno: Boolean,
         authenticated: Boolean,
+        failedCookie: String = "",
     ): JsonObject {
         val trimmed = stripJsonp(raw)
         if (trimmed.isEmpty()) throw ApiException("百度网盘返回空响应")
@@ -321,7 +352,7 @@ class BaiduHttpClient {
                 ?: ""
             if (authenticated && errno in EXPIRED_ERRNOS) {
                 clearCachedBdsToken()
-                onSessionExpired?.invoke()
+                onSessionExpired?.invoke(failedCookie)
                 throw AuthExpiredException(serverMsg.ifBlank { "百度网盘登录已失效，请重新登录" })
             }
             throw ApiException(friendlyError(errno, serverMsg), code = errno)
@@ -339,7 +370,14 @@ class BaiduHttpClient {
     }
 
     internal companion object {
-        private val EXPIRED_ERRNOS = setOf(-6, 110, 111)
+        internal val BAIDU_DOMAINS = listOf(
+            "baidupcs.com",
+            "pan.baidu.com",
+            "pcs.baidu.com",
+            "yun.baidu.com",
+        )
+        // Cookie 网页接口下 110/111 为业务限流或任务冲突错误，仅 -6 表示会话失效。
+        private val EXPIRED_ERRNOS = setOf(-6)
         private val BDSTOKEN_REGEX = Regex("""["']bdstoken["']\s*[:=]\s*["']([A-Za-z0-9]{16,64})["']""")
 
         internal fun stripJsonp(raw: String): String {
@@ -374,7 +412,9 @@ class BaiduHttpClient {
         }
 
         internal fun friendlyError(errno: Int, serverMsg: String): String = when (errno) {
-            -6, 110, 111 -> "百度网盘登录已失效，请重新登录"
+            -6 -> "百度网盘登录已失效，请重新登录"
+            110 -> serverMsg.ifBlank { "操作过于频繁或分享次数超限，请稍后再试" }
+            111 -> serverMsg.ifBlank { "当前存在未完成任务或转存受限，请稍后重试" }
             -7 -> "文件名或路径包含不支持的特殊字符"
             -8 -> "目标位置已存在同名文件或文件夹"
             -9 -> "文件或目录不存在"

@@ -4,6 +4,7 @@ import com.cloud123.app.auth.BaiduAuthRepository
 import com.cloud123.app.auth.buildTokenExportJson
 import com.cloud123.app.auth.parseTokenImportPayload
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.core.BaiduConfig
 import com.cloud123.app.core.BaiduCredential
 import com.cloud123.app.core.CloudProvider
@@ -15,9 +16,11 @@ import com.cloud123.app.data.parseSharedLink
 import com.cloud123.app.data.parseSharedLinkForProvider
 import com.cloud123.app.data.remote.BaiduHttpClient
 import com.cloud123.app.model.PanFile
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import java.net.InetSocketAddress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -270,6 +273,105 @@ class BaiduBackendTest {
             val err = runCatching { offline.resolve("magnet:?xt=urn:btih:1234567890123456789012345678901234567890") }.exceptionOrNull()
             assertTrue(err is ApiException)
             assertTrue(err!!.message!!.contains("不支持离线下载"))
+        }
+    }
+
+    @Test
+    fun `isBaiduUrl rejects spoofed domains and query substrings`() {
+        val http = BaiduHttpClient()
+        assertTrue(http.isBaiduUrl("https://pan.baidu.com/api/list"))
+        assertTrue(http.isBaiduUrl("https://d1.baidupcs.com/file/abc"))
+        assertTrue(http.isBaiduUrl("https://yun.baidu.com/s/123"))
+        assertFalse(http.isBaiduUrl("https://evil.com/?next=pan.baidu.com"))
+        assertFalse(http.isBaiduUrl("https://pan.baidu.com.evil.com/api/list"))
+        assertFalse(http.isBaiduUrl("https://notpan.baidu.com/api/list"))
+        assertFalse(http.isBaiduUrl("not-a-url"))
+    }
+
+    @Test
+    fun `formatIdListJson and checkInfoErrors handle edge cases safely`() {
+        assertEquals(
+            """[12345,"0123","a\"b"]""",
+            BaiduFileBackend.formatIdListJson(listOf("", "  ", "12345", "0123", """a"b""")),
+        )
+        // 全部成功不应抛出
+        BaiduFileBackend.checkInfoErrors(obj("""{"errno":0,"info":[{"errno":0,"path":"/ok"}]}"""), "移动")
+        // 存在单项 errno 非 0 必须抛出 ApiException
+        val err = runCatching {
+            BaiduFileBackend.checkInfoErrors(
+                obj("""{"errno":0,"info":[{"errno":0,"path":"/ok"},{"errno":-8,"path":"/dup"}]}"""),
+                "移动",
+            )
+        }.exceptionOrNull()
+        assertTrue(err is ApiException)
+        assertTrue(err!!.message!!.contains("/dup"))
+        assertTrue(err.message!!.contains("-8"))
+    }
+
+    @Test
+    fun `activeOwnerKey isolates accounts without leaking raw bduss`() {
+        val http = BaiduHttpClient()
+        val secretA = "SECRET_BDUSS_VALUE_ACCOUNT_A_123456"
+        val secretB = "SECRET_BDUSS_VALUE_ACCOUNT_B_654321"
+        http.credentialProvider = { BaiduCredential(bduss = secretA) }
+        val keyA = http.activeOwnerKey()
+        http.credentialProvider = { BaiduCredential(bduss = secretB) }
+        val keyB = http.activeOwnerKey()
+        assertTrue(keyA.isNotBlank() && keyB.isNotBlank())
+        assertTrue(keyA != keyB)
+        assertFalse(keyA.contains("SECRET"))
+        http.credentialProvider = { null }
+        assertEquals("", http.activeOwnerKey())
+    }
+
+    @Test
+    fun `http errno 110 and 111 and credentialOverride never expire active session`() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        var responseBody = """{"errno":110,"errmsg":"too frequent"}"""
+        server.createContext("/test") { ex ->
+            val bytes = responseBody.toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val activeCred = BaiduCredential(bduss = "active_bduss_1234567890")
+            val overrideCred = BaiduCredential(bduss = "override_bduss_9876543210")
+            val expiredCookies = mutableListOf<String>()
+            val http = BaiduHttpClient().apply {
+                credentialProvider = { activeCred }
+                onSessionExpired = { expiredCookies += it }
+            }
+            runBlocking {
+                // 110 不触发掉登录
+                responseBody = """{"errno":110,"errmsg":"too frequent"}"""
+                val e110 = runCatching { http.getJson("http://127.0.0.1:$port/test") }.exceptionOrNull()
+                assertTrue(e110 is ApiException && e110 !is AuthExpiredException)
+                assertTrue(expiredCookies.isEmpty())
+
+                // 111 不触发掉登录
+                responseBody = """{"errno":111}"""
+                val e111 = runCatching { http.getJson("http://127.0.0.1:$port/test") }.exceptionOrNull()
+                assertTrue(e111 is ApiException && e111 !is AuthExpiredException)
+                assertTrue(expiredCookies.isEmpty())
+
+                // credentialOverride 收到 -6 不触发当前会话失效回调
+                responseBody = """{"errno":-6}"""
+                val eOverride = runCatching {
+                    http.getJson("http://127.0.0.1:$port/test", credentialOverride = overrideCred)
+                }.exceptionOrNull()
+                assertTrue(eOverride is ApiException && eOverride !is AuthExpiredException)
+                assertTrue(expiredCookies.isEmpty())
+
+                // 真实当前会话收到 -6 时，传递精准的 Cookie 给回调并抛 AuthExpiredException
+                val eActive = runCatching { http.getJson("http://127.0.0.1:$port/test") }.exceptionOrNull()
+                assertTrue(eActive is AuthExpiredException)
+                assertEquals(listOf(activeCred.toCookieHeader()), expiredCookies)
+            }
+        } finally {
+            server.stop(0)
         }
     }
 }

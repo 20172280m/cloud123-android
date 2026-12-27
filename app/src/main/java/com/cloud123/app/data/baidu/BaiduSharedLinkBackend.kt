@@ -1,6 +1,7 @@
 package com.cloud123.app.data.baidu
 
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.core.BaiduConfig
 import com.cloud123.app.data.CloudSharedLinkBackend
 import com.cloud123.app.data.SharedLinkFile
@@ -9,6 +10,7 @@ import com.cloud123.app.data.SharedLinkPage
 import com.cloud123.app.data.SharedLinkRef
 import com.cloud123.app.data.remote.BaiduHttpClient
 import com.cloud123.app.data.remote.JsonDeep
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 
 /** 百度网盘他人分享解析与转存后端（`share/verify` + `share/list` + `share/transfer`）。 */
@@ -32,9 +34,34 @@ class BaiduSharedLinkBackend(
 
     private val shareContexts = ConcurrentHashMap<String, ShareContext>()
     private val folderPaths = ConcurrentHashMap<String, String>()
+    private val pendingSaves = ConcurrentHashMap<String, Boolean>()
 
-    override fun isSavePending(shareKey: String, account: String): Boolean = false
-    override fun clearSavePending(shareKey: String, account: String): Boolean = false
+    fun clearSession() {
+        shareContexts.clear()
+        folderPaths.clear()
+        pendingSaves.clear()
+    }
+
+    private fun pendingKey(shareKey: String, account: String): String =
+        "${account.trim()}|${BaiduConfig.normalizeShareKey(shareKey)}"
+
+    private fun capContexts() {
+        if (shareContexts.size >= MAX_SHARE_CONTEXTS) {
+            shareContexts.keys.take(shareContexts.size - MAX_SHARE_CONTEXTS + 1).forEach { shareContexts.remove(it) }
+        }
+    }
+
+    private fun capFolderPaths() {
+        if (folderPaths.size >= MAX_FOLDER_PATHS) {
+            folderPaths.keys.take(folderPaths.size - MAX_FOLDER_PATHS + 1).forEach { folderPaths.remove(it) }
+        }
+    }
+
+    override fun isSavePending(shareKey: String, account: String): Boolean =
+        pendingSaves[pendingKey(shareKey, account)] == true
+
+    override fun clearSavePending(shareKey: String, account: String): Boolean =
+        pendingSaves.remove(pendingKey(shareKey, account)) != null
 
     override suspend fun info(ref: SharedLinkRef): SharedLinkInfo {
         val ctx = resolveContext(ref, forceRefresh = true)
@@ -97,13 +124,21 @@ class BaiduSharedLinkBackend(
         val uk = BaiduMappers.directString(resp, "uk").orEmpty().ifBlank { ctx.uk }
         val title = BaiduMappers.directString(resp, "title").orEmpty().ifBlank { ctx.title }
         if (shareId != ctx.shareId || uk != ctx.uk || title != ctx.title) {
-            shareContexts[cacheKey(ref)] = ctx.copy(shareId = shareId, uk = uk, title = title)
+            shareContexts.compute(cacheKey(ref)) { _, existing ->
+                val base = existing ?: ctx
+                base.copy(
+                    shareId = shareId.ifBlank { base.shareId },
+                    uk = uk.ifBlank { base.uk },
+                    title = title.ifBlank { base.title },
+                )
+            }
         }
 
         val rows = BaiduMappers.extractJsonObjects(resp["list"])
         val files = rows.mapNotNull { row ->
             val (file, path) = BaiduMappers.toSharedLinkFile(row) ?: return@mapNotNull null
             if (file.isFolder && path.isNotBlank()) {
+                capFolderPaths()
                 folderPaths[folderKey(ctx.fullKey, file.id)] = path
             }
             file
@@ -143,7 +178,14 @@ class BaiduSharedLinkBackend(
         var ctx = resolveContext(ref, forceRefresh = false)
         if (ctx.shareId.isBlank() || ctx.uk.isBlank()) {
             // 通过一次 list(root=1) 补齐 shareid 与 uk
-            runCatching { list(ref, "0", 1, 20) }
+            try {
+                list(ref, "0", 1, 20)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (expired: AuthExpiredException) {
+                throw expired
+            } catch (_: Exception) {
+            }
             ctx = shareContexts[cacheKey(ref)] ?: ctx
         }
         if (ctx.shareId.isBlank() || ctx.uk.isBlank()) {
@@ -152,7 +194,7 @@ class BaiduSharedLinkBackend(
         val targetPath = BaiduMappers.normalizeDirPath(targetParentId)
         val bdstoken = http.ensureBdsToken()
         val extraCookies = if (ctx.randsk.isNotBlank()) mapOf("BDCLND" to ctx.randsk) else emptyMap()
-        http.postForm(
+        val resp = http.postForm(
             url = BaiduConfig.API_SHARE_TRANSFER,
             query = buildMap {
                 put("shareid", ctx.shareId)
@@ -172,11 +214,22 @@ class BaiduSharedLinkBackend(
                 "path" to targetPath,
             ),
         )
-        return ""
+        BaiduFileBackend.checkInfoErrors(resp, "转存")
+        val taskId = BaiduMappers.directString(resp, "task_id", "taskid")
+            .orEmpty()
+            .trim()
+            .takeIf { it.isNotEmpty() && it != "0" }
+            .orEmpty()
+        if (taskId.isNotEmpty()) {
+            pendingSaves[pendingKey(ref.shareKey, account)] = true
+        }
+        return taskId
     }
 
     override suspend fun awaitSave(taskId: String) {
-        // 百度 share/transfer 同步返回成功或错误码，无需额外轮询。
+        if (taskId.isNotBlank()) {
+            throw ApiException("百度网盘已提交后台转存任务（ID：$taskId），请稍后在目标目录刷新确认结果")
+        }
     }
 
     private suspend fun resolveContext(ref: SharedLinkRef, forceRefresh: Boolean): ShareContext {
@@ -193,7 +246,15 @@ class BaiduSharedLinkBackend(
 
         // 1) 若携带提取码则先调用 share/verify 获取 randsk（写入 BDCLND）
         if (ref.sharePwd.isNotBlank() && (forceRefresh || randsk.isBlank())) {
-            val bdstoken = runCatching { http.ensureBdsToken() }.getOrDefault("")
+            val bdstoken = try {
+                http.ensureBdsToken()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (expired: AuthExpiredException) {
+                throw expired
+            } catch (_: Exception) {
+                ""
+            }
             val verifyResp = http.postForm(
                 url = BaiduConfig.API_SHARE_VERIFY,
                 query = buildMap {
@@ -223,7 +284,7 @@ class BaiduSharedLinkBackend(
         var title = ""
         var hasPwd = false
         var expired = false
-        val listAttempt = runCatching {
+        val listAttempt = try {
             http.getJson(
                 url = BaiduConfig.API_SHARE_LIST,
                 query = mapOf(
@@ -239,7 +300,13 @@ class BaiduSharedLinkBackend(
                 extraCookies = extraCookies,
                 checkErrno = false,
             )
-        }.getOrNull()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (expired: AuthExpiredException) {
+            throw expired
+        } catch (_: Exception) {
+            null
+        }
 
         if (listAttempt != null) {
             val errno = BaiduMappers.directInt(listAttempt, "errno") ?: -1
@@ -258,13 +325,19 @@ class BaiduSharedLinkBackend(
         var sharerName = ""
         var sharerAvatar = ""
         if (shareId.isBlank() || uk.isBlank() || title.isBlank()) {
-            val html = runCatching {
+            val html = try {
                 http.getRaw(
                     url = referer,
                     referer = "https://pan.baidu.com/",
                     extraCookies = extraCookies,
                 )
-            }.getOrDefault("")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (expired: AuthExpiredException) {
+                throw expired
+            } catch (_: Exception) {
+                ""
+            }
             if (html.isNotBlank()) {
                 val parsed = parseShareHtmlMeta(html)
                 if (shareId.isBlank()) shareId = parsed.shareId
@@ -290,6 +363,7 @@ class BaiduSharedLinkBackend(
             hasPwd = hasPwd,
             expired = expired,
         )
+        capContexts()
         shareContexts[key] = ctx
         return ctx
     }
@@ -310,6 +384,8 @@ class BaiduSharedLinkBackend(
     )
 
     internal companion object {
+        private const val MAX_SHARE_CONTEXTS = 64
+        private const val MAX_FOLDER_PATHS = 2000
         private val RE_SHARE_ID = Regex("""["']shareid["']\s*:\s*["']?(\d+)["']?""")
         private val RE_UK = Regex("""["'](?:share_uk|uk)["']\s*:\s*["']?(\d+)["']?""")
         private val RE_TITLE = Regex("""["']title["']\s*:\s*["']([^"']+)["']""")

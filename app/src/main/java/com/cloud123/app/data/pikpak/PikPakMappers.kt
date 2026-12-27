@@ -192,15 +192,23 @@ object PikPakMappers {
         )
     }
 
-    /** 将 FileDetail 中的直链与高画质转码候选按优先级去重排序，供播放器与下载器消费。 */
-    fun extractDownloadUrls(detail: FileDetail): List<String> {
+    /**
+     * 将 FileDetail 中的直链与高画质转码候选按优先级去重排序，供播放器与下载器消费。
+     * 当 [includeTranscoded] 为 false 时仅保留原画/原始二进制直链（避免 CID 采样误读转码流）。
+     */
+    fun extractDownloadUrls(detail: FileDetail, includeTranscoded: Boolean = true): List<String> {
         val urls = LinkedHashSet<String>()
         detail.downloadUrl?.takeIf { it.isNotBlank() }?.let { urls += it }
         detail.octetStream.url.takeIf { it.isNotBlank() }?.let { urls += it }
-        detail.links.values.forEach { link ->
-            link.url.takeIf { it.isNotBlank() }?.let { urls += it }
+        if (includeTranscoded) {
+            detail.links.values.forEach { link ->
+                link.url.takeIf { it.isNotBlank() }?.let { urls += it }
+            }
+        } else {
+            detail.links["application/octet-stream"]?.url?.takeIf { it.isNotBlank() }?.let { urls += it }
         }
-        detail.medias
+        val mediaCandidates = if (includeTranscoded) detail.medias else detail.medias.filter { it.isOrigin }
+        mediaCandidates
             .sortedByDescending { variant ->
                 val height = variant.video?.height ?: 0
                 val originBonus = if (variant.isOrigin) 100_000 else 0

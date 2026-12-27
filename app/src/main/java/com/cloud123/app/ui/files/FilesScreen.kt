@@ -401,6 +401,10 @@ fun FilesScreen(
 
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
+            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115) {
+                toast("${activeProvider.displayName}暂未接入上传")
+                return@rememberLauncherForActivityResult
+            }
             runCatching {
                 AppGraph.uploads.requireCapacity(uris.size)
                 uris.forEach { AppGraph.uploads.enqueue(it, state.crumbs.lastOrNull()?.id ?: "0") }
@@ -410,6 +414,10 @@ fun FilesScreen(
     }
     val folderUploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree: Uri? ->
         if (tree != null) {
+            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115) {
+                toast("${activeProvider.displayName}暂未接入上传")
+                return@rememberLauncherForActivityResult
+            }
             val resolver = context.contentResolver
             runCatching {
                 resolver.takePersistableUriPermission(tree, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -464,6 +472,10 @@ fun FilesScreen(
         }
     }
     fun uploadDirectFolder(root: java.io.File) {
+        if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115) {
+            toast("${activeProvider.displayName}暂未接入上传")
+            return
+        }
         val parentId = state.crumbs.lastOrNull()?.id ?: "0"
         toast("正在创建目录并加入上传队列…")
         scope.launch(Dispatchers.IO) {
@@ -522,11 +534,20 @@ fun FilesScreen(
     }
     val photoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
+            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115) {
+                toast("${activeProvider.displayName}暂未接入上传")
+                return@rememberLauncherForActivityResult
+            }
             runCatching {
                 AppGraph.uploads.requireCapacity(uris.size)
-                uris.forEach { AppGraph.uploads.enqueue(it, state.crumbs.lastOrNull()?.id ?: "0", detectMotion = true) }
-            }.onSuccess { toast("已加入 ${uris.size} 个照片/视频任务；标准动态照片将配对上传，其他格式保留原文件") }
-                .onFailure { toast(it.message ?: "照片上传准备失败") }
+                val detectMotion = activeProvider == CloudProvider.CLOUD123
+                uris.forEach { AppGraph.uploads.enqueue(it, state.crumbs.lastOrNull()?.id ?: "0", detectMotion = detectMotion) }
+            }.onSuccess {
+                toast(
+                    if (activeProvider == CloudProvider.CLOUD123) "已加入 ${uris.size} 个照片/视频任务；标准动态照片将配对上传，其他格式保留原文件"
+                    else "已加入 ${uris.size} 个照片/视频上传任务，进度见传输页",
+                )
+            }.onFailure { toast(it.message ?: "照片上传准备失败") }
         }
     }
 
@@ -561,7 +582,13 @@ fun FilesScreen(
                     ) -> toast("无法识别此音频格式")
                 }
             }
-            fileCategoryOf(file.name) == FileCategory.ARCHIVE -> onOpenArchive(file)
+            fileCategoryOf(file.name) == FileCategory.ARCHIVE -> {
+                if (activeProvider == CloudProvider.CLOUD123 || activeProvider == CloudProvider.PIKPAK) {
+                    onOpenArchive(file)
+                } else {
+                    toast("${activeProvider.displayName}暂不支持云端压缩包浏览/解压")
+                }
+            }
             previewKindOf(file) in setOf(PreviewKind.PDF, PreviewKind.TEXT, PreviewKind.OFFICE) -> previewFile = file
             else -> toast("该类型暂不支持内置预览")
         }
@@ -741,7 +768,10 @@ fun FilesScreen(
                         }
                     }
                 } else null,
-                onUnzip = if (!current.file.isFolder && fileCategoryOf(current.file.name) == FileCategory.ARCHIVE) {
+                onUnzip = if (!current.file.isFolder &&
+                    fileCategoryOf(current.file.name) == FileCategory.ARCHIVE &&
+                    (activeProvider == CloudProvider.CLOUD123 || activeProvider == CloudProvider.PIKPAK)
+                ) {
                     {
                         val target = current.file
                         sheet = null
@@ -832,11 +862,13 @@ fun FilesScreen(
                 },
                 onMore = { openSheet(FileSheet.Actions(current.file)) },
                 onDelete = { openSheet(FileSheet.Delete(current.file)) },
-                onFastlink = {
-                    val target = current.file
-                    sheet = null
-                    fastlinkTargets = listOf(target)
-                },
+                onFastlink = if (activeProvider == CloudProvider.CLOUD123 || activeProvider == CloudProvider.GUANGYA) {
+                    {
+                        val target = current.file
+                        sheet = null
+                        fastlinkTargets = listOf(target)
+                    }
+                } else null,
                 onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
                     {
                         val target = current.file
@@ -1213,11 +1245,13 @@ fun FilesScreen(
                     sheet = null
                     onOpenOrganize(targets)
                 },
-                onFastlink = {
-                    val targets = current.files
-                    sheet = null
-                    fastlinkTargets = targets
-                },
+                onFastlink = if (activeProvider == CloudProvider.CLOUD123 || activeProvider == CloudProvider.GUANGYA) {
+                    {
+                        val targets = current.files
+                        sheet = null
+                        fastlinkTargets = targets
+                    }
+                } else null,
                 onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
                     {
                         val targets = current.files

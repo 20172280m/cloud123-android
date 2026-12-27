@@ -167,9 +167,11 @@ internal fun PikPakToGuangyaSheet(
             onToggleCidProbe = { if (!busy) includeCidProbe = it },
             onSelectDuplicatePolicy = { if (!busy) duplicatePolicy = it },
             onGoLoginGuangya = {
-                AppGraph.provider.set(CloudProvider.GUANGYA)
-                onDismiss()
-                onToast("已切换至光鸭云盘登录，完成后可随时从顶栏切回 PikPak")
+                scope.launch {
+                    AppGraph.switchProvider(CloudProvider.GUANGYA)
+                    onDismiss()
+                    onToast("已切换至光鸭云盘登录，完成后可随时从顶栏切回 PikPak")
+                }
             },
             onStartTransfer = { launchTransfer(requiresGuangyaTarget = true) },
             onExportJsonOnly = { launchTransfer(requiresGuangyaTarget = false) },

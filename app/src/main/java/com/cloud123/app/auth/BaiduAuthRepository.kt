@@ -57,9 +57,11 @@ class BaiduAuthRepository(
 
     init {
         http.credentialProvider = { current.credential.takeIf { it.isValid } }
-        http.onSessionExpired = {
+        http.onSessionExpired = { failedCookie ->
             val token = currentTokenOrNull()
-            if (token != null) invalidate(token)
+            if (token != null && failedCookie.isNotBlank() && token == failedCookie) {
+                invalidate(token)
+            }
         }
     }
 
@@ -101,29 +103,26 @@ class BaiduAuthRepository(
     }
 
     override suspend fun invalidate(expectedToken: String) {
-        val changed = lock.withLock {
-            if (currentTokenOrNull() != expectedToken) return@withLock false
+        lock.withLock {
+            if (currentTokenOrNull() != expectedToken) return@withLock
             current = BaiduStoredSession()
             http.clearCachedBdsToken()
+            store.clear()
             _state.value = AuthState.LoggedOut
-            true
-        }
-        if (changed) {
-            runCatching { store.clear() }
         }
     }
 
     override suspend fun watchExpiry(expected: Session) {
-        // Cookie 会话无固定本地过期时间，由服务端 errno=-6/110 实时触发。
+        // Cookie 会话无固定本地过期时间，由服务端 errno=-6 实时触发。
     }
 
     override suspend fun logout() {
         lock.withLock {
             current = BaiduStoredSession()
             http.clearCachedBdsToken()
+            store.clear()
             _state.value = AuthState.LoggedOut
         }
-        runCatching { store.clear() }
     }
 
     suspend fun startQrLogin(): Result<BaiduQrInit> = withContext(Dispatchers.IO) {
@@ -231,13 +230,17 @@ class BaiduAuthRepository(
         }
     }
 
-    suspend fun loginWithCookie(rawCookie: String): LoginOutcome = withContext(Dispatchers.IO) {
+    suspend fun loginWithCookie(
+        rawCookie: String,
+        beforeCommit: suspend () -> Unit = {},
+    ): LoginOutcome = withContext(Dispatchers.IO) {
         val parsed = BaiduCredential.fromCookieString(rawCookie)
             ?: return@withContext LoginOutcome.Failure("Cookie 格式无效，请包含 BDUSS（推荐同时包含 STOKEN）")
         try {
             val enriched = enrichStokenIfNeeded(parsed)
             val uinfo = fetchUserInfo(enriched)
                 ?: return@withContext LoginOutcome.Failure("百度网盘 Cookie 已失效或无效，请重新获取")
+            beforeCommit()
             commitCredential(enriched, uinfo)
             LoginOutcome.Ok
         } catch (cancel: CancellationException) {
@@ -256,7 +259,7 @@ class BaiduAuthRepository(
         val collected = linkedMapOf<String, String>()
         var working = cred
         repeat(6) {
-            val res = runCatching {
+            val res = try {
                 http.getRawWithHeaders(
                     url = currentUrl,
                     referer = "https://pan.baidu.com/",
@@ -265,7 +268,11 @@ class BaiduAuthRepository(
                     credentialOverride = working,
                     followRedirects = false,
                 )
-            }.getOrNull() ?: return working
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                return working
+            }
             val newCookies = BaiduHttpClient.parseCookiesFromSetCookieHeaders(res.setCookies)
             collected.putAll(newCookies)
             working = working.copy(
@@ -277,26 +284,35 @@ class BaiduAuthRepository(
             if (working.stoken.isNotBlank()) return working
             val nextLocation = res.location.trim()
             if (res.statusCode !in 300..399 || nextLocation.isEmpty()) return working
-            currentUrl = runCatching { URI(currentUrl).resolve(nextLocation).toString() }.getOrDefault(nextLocation)
+            val resolved = runCatching { URI(currentUrl).resolve(nextLocation) }.getOrNull() ?: return working
+            val host = resolved.host?.lowercase(Locale.ROOT).orEmpty()
+            val safeHost = host == "baidu.com" || host.endsWith(".baidu.com")
+            if (!resolved.scheme.equals("https", ignoreCase = true) || !safeHost) return working
+            currentUrl = resolved.toString()
         }
         return working
     }
 
     private suspend fun fetchUserInfo(cred: BaiduCredential): JsonObject? {
-        val uinfo = runCatching {
+        val uinfo = try {
             http.getJson(
                 url = BaiduConfig.API_USER_INFO,
                 query = mapOf("method" to "uinfo"),
+                authenticated = false,
                 credentialOverride = cred,
                 checkErrno = true,
             )
-        }.getOrNull()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
         if (uinfo != null) {
             val uk = JsonDeep.findString(uinfo, listOf("uk")).orEmpty()
             val name = JsonDeep.findString(uinfo, listOf("netdisk_name", "baidu_name")).orEmpty()
             if (uk.isNotBlank() || name.isNotBlank()) return uinfo
         }
-        val tpl = runCatching {
+        val tpl = try {
             http.getJson(
                 url = BaiduConfig.API_TEMPLATE_VAR,
                 query = mapOf(
@@ -304,10 +320,15 @@ class BaiduAuthRepository(
                     "web" to "1",
                     "app_id" to BaiduConfig.APP_ID,
                 ),
+                authenticated = false,
                 credentialOverride = cred,
                 checkErrno = true,
             )
-        }.getOrNull() ?: return null
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        } ?: return null
         val result = tpl["result"] as? JsonObject ?: tpl
         val uk = JsonDeep.findString(result, listOf("uk")).orEmpty()
         return if (uk.isNotBlank()) result else null
@@ -326,8 +347,8 @@ class BaiduAuthRepository(
             cachedUserId = userId,
             cachedName = userName,
         )
-        store.save(stored)
         lock.withLock {
+            store.save(stored)
             current = stored
             http.clearCachedBdsToken()
             _state.value = AuthState.LoggedIn(stored.toSession())

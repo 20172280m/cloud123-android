@@ -20,7 +20,7 @@ object PikPakConfig {
     )
 
     private val PIKPAK_PWD_TEXT = Regex(
-        """(?:提取码|提取密码|访问码|密码|pwd|pass_?code)[：:\s=]*([A-Za-z0-9]{4,10})""",
+        """(?:(?:提取码|提取密码|访问码|密码)[：:\s=]*|\b(?:pwd|password|code|pass_?code)[：:\s=]+)([A-Za-z0-9]{4,10})""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -78,14 +78,19 @@ object PikPakConfig {
         val match = PIKPAK_SHARE_URL.find(text) ?: return null
         val shareId = match.groupValues[1].trim()
         if (shareId.isEmpty()) return null
-        val fullUrl = match.value.replace("&amp;", "&", ignoreCase = true)
+        var urlEnd = match.range.last + 1
+        while (urlEnd < text.length) {
+            val ch = text[urlEnd]
+            if (ch.isWhitespace() || ch in "，。；、）)】》\"'<>") break
+            urlEnd++
+        }
+        val fullUrl = text.substring(match.range.first, urlEnd).replace("&amp;", "&", ignoreCase = true)
         val pwdFromQuery = PIKPAK_PWD_QUERY.find(fullUrl)?.groupValues?.getOrNull(1).orEmpty()
         val pwd = if (pwdFromQuery.isNotBlank()) {
             pwdFromQuery
         } else {
-            val tailStart = match.range.first
-            val tailEnd = (match.range.last + 1 + 80).coerceAtMost(text.length)
-            PIKPAK_PWD_TEXT.find(text.substring(tailStart, tailEnd))?.groupValues?.getOrNull(1).orEmpty()
+            val tailEnd = (urlEnd + 80).coerceAtMost(text.length)
+            PIKPAK_PWD_TEXT.find(text.substring(urlEnd, tailEnd))?.groupValues?.getOrNull(1).orEmpty()
         }
         return Triple(match.range.first, shareId, pwd)
     }

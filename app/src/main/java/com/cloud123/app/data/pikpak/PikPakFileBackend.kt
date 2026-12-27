@@ -25,7 +25,6 @@ import io.github.nihildigit.pikpak.createFolder
 import io.github.nihildigit.pikpak.emptyTrash
 import io.github.nihildigit.pikpak.getCloudSubtitles
 import io.github.nihildigit.pikpak.getFile
-import io.github.nihildigit.pikpak.listFiles
 import io.github.nihildigit.pikpak.listFilesPaged
 import io.github.nihildigit.pikpak.rename
 import kotlinx.coroutines.CancellationException
@@ -33,13 +32,81 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonElement
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** PikPak 文件域后端（全部复用 pikpak-kotlin 的 list/crud/trash/getFile 接口）。 */
 class PikPakFileBackend(
     private val auth: PikPakAuthRepository,
 ) : CloudFileBackend {
+    private val cacheLock = Any()
+    @Volatile private var cacheOwnerUuid: String = ""
     private val pageTokens = ConcurrentHashMap<String, String>()
+    private val dirGenerations = ConcurrentHashMap<String, AtomicLong>()
     private val downloadCache = ConcurrentHashMap<String, Pair<Long, List<String>>>()
+
+    fun clearSession() {
+        synchronized(cacheLock) {
+            cacheOwnerUuid = ""
+            pageTokens.clear()
+            dirGenerations.clear()
+            downloadCache.clear()
+        }
+    }
+
+    private fun syncOwner(): String {
+        val uuid = auth.loginUuid()
+        synchronized(cacheLock) {
+            if (uuid != cacheOwnerUuid) {
+                cacheOwnerUuid = uuid
+                pageTokens.clear()
+                dirGenerations.clear()
+                downloadCache.clear()
+            }
+            return uuid
+        }
+    }
+
+    private fun beginPageOne(owner: String, keyPrefix: String): Long {
+        val scopedPrefix = "$owner|$keyPrefix"
+        val gen = dirGenerations.computeIfAbsent(scopedPrefix) { AtomicLong(0L) }.incrementAndGet()
+        pageTokens.keys.removeAll { it.startsWith("$scopedPrefix|") }
+        return gen
+    }
+
+    private fun currentGen(owner: String, keyPrefix: String): Long =
+        dirGenerations["$owner|$keyPrefix"]?.get() ?: 0L
+
+    private fun storeNextToken(owner: String, keyPrefix: String, gen: Long, nextPage: Int, currentToken: String, nextToken: String) {
+        if (nextToken.isEmpty() || nextToken == currentToken) return
+        if (nextPage > MAX_LIST_PAGES) return
+        synchronized(cacheLock) {
+            if (cacheOwnerUuid != owner || currentGen(owner, keyPrefix) != gen) return
+            if (pageTokens.size >= MAX_PAGE_TOKENS) {
+                pageTokens.keys.take(pageTokens.size - MAX_PAGE_TOKENS + 1).forEach { pageTokens.remove(it) }
+            }
+            pageTokens["$owner|$keyPrefix|$gen|$nextPage"] = nextToken
+        }
+    }
+
+    private fun readPageToken(owner: String, keyPrefix: String, gen: Long, page: Int): String =
+        pageTokens["$owner|$keyPrefix|$gen|$page"].orEmpty()
+
+    private fun invalidateDownloadCache(fileIds: Iterable<String>) {
+        val targets = fileIds.toSet()
+        if (targets.isEmpty()) return
+        downloadCache.keys.removeAll { key -> targets.contains(key.substringAfterLast('|')) }
+    }
+
+    private fun pruneDownloadCache(now: Long) {
+        downloadCache.entries.removeAll { now - it.value.first >= DOWNLOAD_CACHE_TTL_MS }
+        if (downloadCache.size >= MAX_DOWNLOAD_CACHE) {
+            val overflow = downloadCache.entries
+                .sortedBy { it.value.first }
+                .take(downloadCache.size - MAX_DOWNLOAD_CACHE + 1)
+                .map { it.key }
+            overflow.forEach { downloadCache.remove(it) }
+        }
+    }
 
     override suspend fun livePhotoLink(fileId: String): String = ""
 
@@ -58,10 +125,9 @@ class PikPakFileBackend(
         val hasLocalFilter = trimmedKeyword.isNotEmpty() || (filter != null && filter != FileTypeFilter.FOLDER)
 
         if (hasLocalFilter) {
-            // PikPak /drive/v1/files 服务端不支持按 name 过滤（会 404 或忽略），因此拉取当前目录后本地筛选排序。
-            val all = cli.listFiles(parentId = apiParent, pageSize = PAGE_SIZE)
+            // PikPak /drive/v1/files 服务端不支持按 name 过滤（会 404 或忽略），因此使用有界拉取后本地筛选排序。
+            val all = listAll(parentId = parentId)
             val filtered = all
-                .map(PikPakMappers::toPanFile)
                 .filter { file ->
                     (trimmedKeyword.isEmpty() || file.name.contains(trimmedKeyword, ignoreCase = true)) &&
                         (filter == null || matchesFilter(file, filter))
@@ -75,11 +141,10 @@ class PikPakFileBackend(
         } else {
             emptyMap()
         }
+        val owner = syncOwner()
         val keyPrefix = "${apiParent}|${filter?.name.orEmpty()}"
-        if (safePage == 1) {
-            pageTokens.keys.removeAll { it.startsWith("$keyPrefix|") }
-        }
-        val token = if (safePage == 1) "" else pageTokens["$keyPrefix|$safePage"].orEmpty()
+        val gen = if (safePage == 1) beginPageOne(owner, keyPrefix) else currentGen(owner, keyPrefix)
+        val token = if (safePage == 1) "" else readPageToken(owner, keyPrefix, gen, safePage)
         if (safePage > 1 && token.isEmpty()) {
             return FilePage(files = emptyList(), hasMore = false, nextPage = 1)
         }
@@ -90,14 +155,15 @@ class PikPakFileBackend(
             extraFilters = extraFilters,
         )
         val nextToken = result.nextPageToken
-        if (nextToken.isNotEmpty()) {
-            pageTokens["$keyPrefix|${safePage + 1}"] = nextToken
+        val hasRealNext = nextToken.isNotEmpty() && nextToken != token && safePage < MAX_LIST_PAGES
+        if (hasRealNext) {
+            storeNextToken(owner, keyPrefix, gen, safePage + 1, token, nextToken)
         }
         val sorted = sortFiles(result.files.map(PikPakMappers::toPanFile), sortKey, ascending)
         FilePage(
             files = sorted,
-            hasMore = nextToken.isNotEmpty(),
-            nextPage = if (nextToken.isNotEmpty()) safePage + 1 else 1,
+            hasMore = hasRealNext,
+            nextPage = if (hasRealNext) safePage + 1 else 1,
         )
     } catch (cancel: CancellationException) {
         throw cancel
@@ -137,11 +203,10 @@ class PikPakFileBackend(
         val cli = auth.client()
         val apiParent = PikPakConfig.toApiParentId(parentId)
         val safePage = page.coerceAtLeast(1)
+        val owner = syncOwner()
         val keyPrefix = "folders|$apiParent"
-        if (safePage == 1) {
-            pageTokens.keys.removeAll { it.startsWith("$keyPrefix|") }
-        }
-        val token = if (safePage == 1) "" else pageTokens["$keyPrefix|$safePage"].orEmpty()
+        val gen = if (safePage == 1) beginPageOne(owner, keyPrefix) else currentGen(owner, keyPrefix)
+        val token = if (safePage == 1) "" else readPageToken(owner, keyPrefix, gen, safePage)
         if (safePage > 1 && token.isEmpty()) {
             return FolderBrowser.Page(
                 folders = emptyList(),
@@ -158,19 +223,20 @@ class PikPakFileBackend(
             pageToken = token,
             extraFilters = mapOf(FileFilter.kind(FileKind.FOLDER)),
         )
-        if (result.nextPageToken.isNotEmpty()) {
-            pageTokens["$keyPrefix|${safePage + 1}"] = result.nextPageToken
+        val hasRealNext = result.nextPageToken.isNotEmpty() && result.nextPageToken != token && safePage < MAX_LIST_PAGES
+        if (hasRealNext) {
+            storeNextToken(owner, keyPrefix, gen, safePage + 1, token, result.nextPageToken)
         }
         val folders = result.files
             .filter { it.isFolder && !it.trashed }
             .map { Crumb(id = it.id, name = it.name) }
         FolderBrowser.Page(
             folders = folders,
-            hasMore = result.nextPageToken.isNotEmpty(),
+            hasMore = hasRealNext,
             skipped = 0,
             rowCount = result.files.size,
-            firstId = null,
-            lastId = null,
+            firstId = result.files.firstOrNull()?.id?.hashCode()?.toLong(),
+            lastId = result.files.lastOrNull()?.id?.hashCode()?.toLong(),
         )
     } catch (cancel: CancellationException) {
         throw cancel
@@ -219,7 +285,7 @@ class PikPakFileBackend(
         if (fileIds.isEmpty()) return
         try {
             auth.client().batchTrash(fileIds, awaitCompletion = true)
-            fileIds.forEach { downloadCache.remove(it) }
+            invalidateDownloadCache(fileIds)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Throwable) {
@@ -245,11 +311,10 @@ class PikPakFileBackend(
     override suspend fun trashList(page: Int): FilePage = try {
         val cli = auth.client()
         val safePage = page.coerceAtLeast(1)
+        val owner = syncOwner()
         val keyPrefix = "trash|all"
-        if (safePage == 1) {
-            pageTokens.keys.removeAll { it.startsWith("$keyPrefix|") }
-        }
-        val token = if (safePage == 1) "" else pageTokens["$keyPrefix|$safePage"].orEmpty()
+        val gen = if (safePage == 1) beginPageOne(owner, keyPrefix) else currentGen(owner, keyPrefix)
+        val token = if (safePage == 1) "" else readPageToken(owner, keyPrefix, gen, safePage)
         if (safePage > 1 && token.isEmpty()) {
             return FilePage(files = emptyList(), hasMore = false, nextPage = 1)
         }
@@ -259,13 +324,14 @@ class PikPakFileBackend(
             pageToken = token,
             extraFilters = mapOf(FileFilter.trashed(true)),
         )
-        if (resp.nextPageToken.isNotEmpty()) {
-            pageTokens["$keyPrefix|${safePage + 1}"] = resp.nextPageToken
+        val hasRealNext = resp.nextPageToken.isNotEmpty() && resp.nextPageToken != token && safePage < MAX_LIST_PAGES
+        if (hasRealNext) {
+            storeNextToken(owner, keyPrefix, gen, safePage + 1, token, resp.nextPageToken)
         }
         FilePage(
             files = resp.files.map { PikPakMappers.toPanFile(it.copy(trashed = true)) },
-            hasMore = resp.nextPageToken.isNotEmpty(),
-            nextPage = if (resp.nextPageToken.isNotEmpty()) safePage + 1 else 1,
+            hasMore = hasRealNext,
+            nextPage = if (hasRealNext) safePage + 1 else 1,
         )
     } catch (cancel: CancellationException) {
         throw cancel
@@ -288,7 +354,7 @@ class PikPakFileBackend(
         if (fileIds.isEmpty()) return
         try {
             auth.client().batchDelete(fileIds, awaitCompletion = true)
-            fileIds.forEach { downloadCache.remove(it) }
+            invalidateDownloadCache(fileIds)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Throwable) {
@@ -395,18 +461,33 @@ class PikPakFileBackend(
         }
     }
 
-    override suspend fun directDownloadUrls(file: PanFile): List<String> {
+    /** 获取原画直链（排除转码流），供跨网盘秒传 CID 采样等要求字节级一致的场景使用。 */
+    suspend fun directOriginalDownloadUrls(file: PanFile): List<String> =
+        fetchDownloadUrls(file, includeTranscoded = false)
+
+    override suspend fun directDownloadUrls(file: PanFile): List<String> =
+        fetchDownloadUrls(file, includeTranscoded = true)
+
+    private suspend fun fetchDownloadUrls(file: PanFile, includeTranscoded: Boolean): List<String> {
+        val owner = syncOwner()
+        val variant = if (includeTranscoded) "all" else "orig"
+        val cacheKey = "$owner|$variant|${file.id}"
         val now = System.currentTimeMillis()
-        downloadCache[file.id]?.let { (cachedAt, cachedUrls) ->
+        downloadCache[cacheKey]?.let { (cachedAt, cachedUrls) ->
             if (now - cachedAt < DOWNLOAD_CACHE_TTL_MS && cachedUrls.isNotEmpty()) {
                 return cachedUrls
             }
         }
         return try {
             val detail = auth.client().getFile(file.id)
-            val urls = PikPakMappers.extractDownloadUrls(detail)
+            val urls = PikPakMappers.extractDownloadUrls(detail, includeTranscoded = includeTranscoded)
             if (urls.isNotEmpty()) {
-                downloadCache[file.id] = now to urls
+                synchronized(cacheLock) {
+                    if (cacheOwnerUuid == owner) {
+                        pruneDownloadCache(now)
+                        downloadCache[cacheKey] = now to urls
+                    }
+                }
             }
             urls
         } catch (cancel: CancellationException) {
@@ -451,6 +532,9 @@ class PikPakFileBackend(
     private companion object {
         const val PAGE_SIZE = 500
         const val MAX_STATS_DIRS = 200
+        const val MAX_LIST_PAGES = 200
+        const val MAX_PAGE_TOKENS = 1024
+        const val MAX_DOWNLOAD_CACHE = 256
         const val DOWNLOAD_CACHE_TTL_MS = 5 * 60_000L
     }
 }

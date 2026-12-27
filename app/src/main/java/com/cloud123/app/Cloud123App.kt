@@ -117,6 +117,11 @@ object AppGraph {
         // 播放历史已按UID隔离，退出只停止任务，不清掉用户历史；旧播放器回调绑定原分区。
         attempt("会话缓存") {
             fastlink.clearSession()
+            baiduHttp.clearCachedBdsToken()
+            baiduFiles.clearSession()
+            baiduSharedLinks.clearSession()
+            pikpakFiles.clearSession()
+            pikpakSharedLinks.clearSession()
             com.cloud123.app.data.AudioTagRepository.clearSession()
             com.cloud123.app.data.MediaMetaRepository.clearSession()
             com.cloud123.app.data.InstallerIconRepository.clearSession()

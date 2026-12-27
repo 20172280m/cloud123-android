@@ -137,6 +137,7 @@ object OnlineSubtitleService {
         assrtBaseUrl: String = ASSRT_BASE_URL,
         client: OkHttpClient = AppGraph.http,
         pikpakFetcher: (suspend () -> List<OnlineSubtitleCandidate>)? = null,
+        videoRequestHeaders: Map<String, String> = emptyMap(),
     ): OnlineSubtitleSearchResult = withContext(Dispatchers.IO) {
         val trimmedQuery = query.trim()
         val runPikPak = pikpakFetcher != null
@@ -172,7 +173,7 @@ object OnlineSubtitleService {
             }
 
             val cidDeferred = if (runThunder) {
-                async { computeVideoCidCancellable(videoUrl, fileSize, client) }
+                async { computeVideoCidCancellable(videoUrl, fileSize, client, videoRequestHeaders) }
             } else null
 
             val thunderDeferred = if (runThunder) {
@@ -271,13 +272,14 @@ object OnlineSubtitleService {
         videoUrl: String,
         fileSize: Long,
         client: OkHttpClient,
+        headers: Map<String, String> = emptyMap(),
     ): String {
         val url = videoUrl.trim()
         if (url.isEmpty()) return ""
         return try {
             when {
                 url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> {
-                    if (fileSize <= 0L) "" else computeRemoteCidCancellable(url, fileSize, client)
+                    if (fileSize <= 0L) "" else computeRemoteCidCancellable(url, fileSize, client, headers)
                 }
                 url.startsWith("file://", ignoreCase = true) -> {
                     val file = File(URI(url))
@@ -292,7 +294,12 @@ object OnlineSubtitleService {
         }
     }
 
-    private suspend fun computeRemoteCidCancellable(videoUrl: String, fileSize: Long, client: OkHttpClient): String {
+    private suspend fun computeRemoteCidCancellable(
+        videoUrl: String,
+        fileSize: Long,
+        client: OkHttpClient,
+        headers: Map<String, String> = emptyMap(),
+    ): String {
         val ranges = GuangyaHashes.cidRangesFor(fileSize)
         if (ranges.isEmpty()) return ""
         val buffers = ArrayList<ByteArray>(ranges.size)
@@ -301,6 +308,9 @@ object OnlineSubtitleService {
             val endInclusive = range.last
             val req = Request.Builder()
                 .url(videoUrl)
+                .apply {
+                    headers.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) header(k, v) }
+                }
                 .header("Range", "bytes=$start-$endInclusive")
                 .build()
             val expectedLen = (endInclusive - start + 1).toInt()

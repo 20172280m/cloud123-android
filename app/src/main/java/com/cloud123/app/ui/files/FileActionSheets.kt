@@ -1240,26 +1240,37 @@ internal fun ColumnScope.FileCreateContent(
             subtitle = "在「$folderName」中创建",
             onClick = onCreateFolder,
         )
-        CreateOptionRow(
-            icon = MiuixSymbols.uploadCloud,
-            title = "上传文件",
-            subtitle = "一次多选文件，也可选整个文件夹",
-            onClick = onPickUpload,
-            onPickFolder = onPickFolder,
-        )
-        CreateOptionRow(
-            icon = MiuixSymbols.photos,
-            title = "上传照片/视频",
-            subtitle = "自动识别 JPEG 动态照片，其他格式保留原文件",
-            onClick = onPickPhoto,
-        )
-        CreateOptionRow(
-            icon = MiuixSymbols.photos,
-            title = "上传动态照片配对",
-            subtitle = "先选图片，再选对应短视频，文件名可不同",
-            onClick = onPickLivePair,
-        )
-        if (com.cloud123.app.AppGraph.provider.current != com.cloud123.app.core.CloudProvider.BAIDU) {
+        val activeProvider = com.cloud123.app.AppGraph.provider.current
+        val supportsUpload = activeProvider != com.cloud123.app.core.CloudProvider.BAIDU &&
+            activeProvider != com.cloud123.app.core.CloudProvider.PAN115
+        if (supportsUpload) {
+            CreateOptionRow(
+                icon = MiuixSymbols.uploadCloud,
+                title = "上传文件",
+                subtitle = "一次多选文件，也可选整个文件夹",
+                onClick = onPickUpload,
+                onPickFolder = onPickFolder,
+            )
+            CreateOptionRow(
+                icon = MiuixSymbols.photos,
+                title = "上传照片/视频",
+                subtitle = if (activeProvider == com.cloud123.app.core.CloudProvider.CLOUD123) {
+                    "自动识别 JPEG 动态照片，其他格式保留原文件"
+                } else {
+                    "上传原图与视频文件"
+                },
+                onClick = onPickPhoto,
+            )
+            if (activeProvider == com.cloud123.app.core.CloudProvider.CLOUD123) {
+                CreateOptionRow(
+                    icon = MiuixSymbols.photos,
+                    title = "上传动态照片配对",
+                    subtitle = "先选图片，再选对应短视频，文件名可不同",
+                    onClick = onPickLivePair,
+                )
+            }
+        }
+        if (activeProvider != com.cloud123.app.core.CloudProvider.BAIDU) {
             CreateOptionRow(
                 icon = MiuixSymbols.download,
                 title = "离线下载",

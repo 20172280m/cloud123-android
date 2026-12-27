@@ -206,10 +206,21 @@ fun SearchScreen(
             return
         }
         val provider = activeProvider
-        val shareUrl = if (provider == CloudProvider.GUANGYA) {
-            GuangyaConfig.shareUrl(ref.shareKey, ref.sharePwd)
-        } else {
-            ShareApi.shareUrl(ref.shareKey, ref.sharePwd)
+        val shareUrl = when (provider) {
+            CloudProvider.GUANGYA -> GuangyaConfig.shareUrl(ref.shareKey, ref.sharePwd)
+            CloudProvider.PIKPAK -> {
+                val base = com.cloud123.app.core.PikPakConfig.shareUrl(ref.shareKey)
+                if (ref.sharePwd.isNotBlank()) "$base?pass_code=${ref.sharePwd}" else base
+            }
+            CloudProvider.BAIDU -> {
+                val base = com.cloud123.app.core.BaiduConfig.sharePageUrl(ref.shareKey)
+                if (ref.sharePwd.isNotBlank()) "$base?pwd=${ref.sharePwd}" else base
+            }
+            CloudProvider.PAN115 -> {
+                val base = "https://115.com/s/${ref.shareKey}"
+                if (ref.sharePwd.isNotBlank()) "$base?password=${ref.sharePwd}" else base
+            }
+            CloudProvider.CLOUD123 -> ShareApi.shareUrl(ref.shareKey, ref.sharePwd)
         }
         val key = Triple(provider, ref.shareKey, ref.sharePwd)
         when {
@@ -487,11 +498,13 @@ fun SearchScreen(
                     onOpenDirectory(folderTarget)
                 },
                 onFilesChanged = { vm.search() },
-                onFastlink = {
-                    val file = target.file
-                    closeSheet()
-                    fastlinkTargets = listOf(file)
-                },
+                onFastlink = if (activeProvider == CloudProvider.CLOUD123 || activeProvider == CloudProvider.GUANGYA) {
+                    {
+                        val file = target.file
+                        closeSheet()
+                        fastlinkTargets = listOf(file)
+                    }
+                } else null,
                 onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
                     {
                         val file = target.file
@@ -653,16 +666,18 @@ fun SearchScreen(
                 closeSheet()
                 if (files.isNotEmpty()) batchRenameFiles = files
             },
-            onMoveToSafeBox = {
-                val files = target.files
-                closeSheet()
-                if (SafeBoxSession.unlocked) {
-                    moveToSafeBox(files)
-                } else {
-                    safeBoxError = ""
-                    safeBoxTargets = files
+            onMoveToSafeBox = if (activeProvider == CloudProvider.CLOUD123) {
+                {
+                    val files = target.files
+                    closeSheet()
+                    if (SafeBoxSession.unlocked) {
+                        moveToSafeBox(files)
+                    } else {
+                        safeBoxError = ""
+                        safeBoxTargets = files
+                    }
                 }
-            },
+            } else null,
             onUnfavorite = {
                 val files = target.files
                 LocalLibraryStore.removeFavorites(files.map { it.id })
@@ -675,11 +690,13 @@ fun SearchScreen(
                 closeSheet()
                 onOrganize(files)
             },
-            onFastlink = {
-                val files = target.files
-                closeSheet()
-                fastlinkTargets = files
-            },
+            onFastlink = if (activeProvider == CloudProvider.CLOUD123 || activeProvider == CloudProvider.GUANGYA) {
+                {
+                    val files = target.files
+                    closeSheet()
+                    fastlinkTargets = files
+                }
+            } else null,
             onTransferTo123 = if (activeProvider == CloudProvider.GUANGYA) {
                 {
                     val files = target.files

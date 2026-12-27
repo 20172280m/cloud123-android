@@ -10,6 +10,7 @@ import io.github.nihildigit.pikpak.DeviceAuthorization
 import io.github.nihildigit.pikpak.DeviceAuthorizationException
 import io.github.nihildigit.pikpak.DevicePollResult
 import io.github.nihildigit.pikpak.InMemorySessionStore
+import io.github.nihildigit.pikpak.InteractiveLoginRequiredException
 import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.Session as SdkSession
 import io.github.nihildigit.pikpak.getQuota
@@ -17,6 +18,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,19 +61,18 @@ class PikPakAuthRepository(
     override val state: StateFlow<AuthState> = _state.asStateFlow()
 
     private val lock = Mutex()
+    private val clientLock = Any()
     @Volatile private var storageWarning: String? = null
     @Volatile private var cachedSdkSession: SdkSession? = null
     @Volatile private var activeClient: PikPakClient? = null
+    private var sessionCollectorJob: Job? = null
 
     /** 返回当前持有的 PikPakClient 实例；SDK 内置自动刷新 access_token 与 captcha 重试。 */
-    fun client(): PikPakClient {
-        activeClient?.let { return it }
-        return synchronized(this) {
-            activeClient ?: buildClient().also { activeClient = it }
-        }
+    fun client(): PikPakClient = synchronized(clientLock) {
+        activeClient ?: buildClientLocked().also { activeClient = it }
     }
 
-    private fun buildClient(): PikPakClient {
+    private fun buildClientLocked(): PikPakClient {
         val deviceId = store.ensureDeviceId()
         return PikPakClient(
             account = PikPakConfig.ACTIVE_ACCOUNT_KEY,
@@ -80,14 +82,19 @@ class PikPakAuthRepository(
             authProfile = AuthClientProfile.AndroidDefault,
         ).also { cli ->
             cli.onInteractiveLoginRequired = {
-                val token = currentTokenOrNull()
-                if (token != null) {
-                    scope.launch { invalidate(token) }
+                val boundToken = cli.currentSession
+                    ?.let { it.refreshToken.ifBlank { it.accessToken } }
+                    ?.takeIf { it.isNotBlank() }
+                if (boundToken != null && clientOrNull() === cli) {
+                    scope.launch { invalidateForClient(cli, boundToken) }
                 }
             }
-            scope.launch {
+            sessionCollectorJob?.cancel()
+            sessionCollectorJob = scope.launch {
                 cli.sessionFlow.collect { updated ->
-                    if (updated != null && updated.accessToken.isNotBlank()) {
+                    if (updated == null || updated.accessToken.isBlank()) return@collect
+                    lock.withLock {
+                        if (clientOrNull() !== cli) return@withLock
                         cachedSdkSession = updated
                         val appSession = store.toAppSession(updated)
                         if (_state.value is AuthState.LoggedIn) {
@@ -99,10 +106,21 @@ class PikPakAuthRepository(
         }
     }
 
-    private fun replaceClientLocked() {
-        val old = activeClient
-        activeClient = null
-        old?.close()
+    private fun detachClient(): PikPakClient? {
+        val old: PikPakClient?
+        val oldCollector: Job?
+        synchronized(clientLock) {
+            old = activeClient
+            oldCollector = sessionCollectorJob
+            activeClient = null
+            sessionCollectorJob = null
+        }
+        oldCollector?.cancel()
+        return old
+    }
+
+    private fun replaceClient() {
+        detachClient()?.close()
     }
 
     override fun takeStorageWarning(): String? {
@@ -136,7 +154,7 @@ class PikPakAuthRepository(
     fun currentSdkSessionOrNull(): SdkSession? =
         clientOrNull()?.currentSession ?: cachedSdkSession ?: store.loadSessionSync()
 
-    private fun clientOrNull(): PikPakClient? = synchronized(this) { activeClient }
+    private fun clientOrNull(): PikPakClient? = synchronized(clientLock) { activeClient }
 
     fun currentAccountLabel(): String = store.loadAccountLabel()
 
@@ -159,6 +177,19 @@ class PikPakAuthRepository(
         if (actual != expectedToken) throw AuthExpiredException("PikPak 登录会话已变更")
     }
 
+    private suspend fun invalidateForClient(expectedClient: PikPakClient, expectedToken: String) {
+        lock.withLock {
+            if (clientOrNull() !== expectedClient) return@withLock
+            val actual = currentTokenOrNull() ?: return@withLock
+            if (actual != expectedToken) return@withLock
+            cachedSdkSession = null
+            runCatching { expectedClient.logout() }
+            store.clear(PikPakConfig.ACTIVE_ACCOUNT_KEY)
+            replaceClient()
+            _state.value = AuthState.LoggedOut
+        }
+    }
+
     override suspend fun invalidate(expectedToken: String) {
         lock.withLock {
             val actual = currentTokenOrNull() ?: return
@@ -166,7 +197,7 @@ class PikPakAuthRepository(
             cachedSdkSession = null
             runCatching { clientOrNull()?.logout() }
             store.clear(PikPakConfig.ACTIVE_ACCOUNT_KEY)
-            replaceClientLocked()
+            replaceClient()
             _state.value = AuthState.LoggedOut
         }
     }
@@ -180,7 +211,7 @@ class PikPakAuthRepository(
             cachedSdkSession = null
             runCatching { clientOrNull()?.logout() }
             store.clear(PikPakConfig.ACTIVE_ACCOUNT_KEY)
-            replaceClientLocked()
+            replaceClient()
             _state.value = AuthState.LoggedOut
         }
     }
@@ -252,28 +283,74 @@ class PikPakAuthRepository(
             }
         }
 
-    /** 立即强制验证/刷新当前会话（用 getQuota 触发 SDK 必要的 token 刷新与验证码握手）。 */
+    /** 立即强制验证/刷新当前会话（串行化执行，避免并发刷新覆盖新凭据或复活已注销会话）。 */
     suspend fun refreshSessionNow(): Result<SdkSession> = withContext(Dispatchers.IO) {
-        val prev = currentSdkSessionOrNull()
-            ?: return@withContext Result.failure(IllegalStateException("当前未登录 PikPak"))
-        try {
-            // 将 expiresAt 临时回退到 0 以促使 SDK 在下一次请求前走 refresh_token 刷新
-            val expiredForRefresh = prev.copy(expiresAt = 0L)
-            store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, expiredForRefresh)
-            lock.withLock { replaceClientLocked() }
-            val cli = client()
-            val refreshed = cli.login()
-            cli.getQuota()
-            cachedSdkSession = refreshed
-            store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, refreshed)
-            _state.value = AuthState.LoggedIn(store.toAppSession(refreshed))
-            Result.success(refreshed)
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            // 若刷新失败，恢复原 session 避免无谓丢失未失效 access_token
-            runCatching { store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, prev) }
-            Result.failure(Exception(PikPakMappers.friendlyError(error), error))
+        lock.withLock {
+            val prev = currentSdkSessionOrNull()
+                ?: return@withLock Result.failure(IllegalStateException("当前未登录 PikPak"))
+            val expectedUuid = store.loadLoginUuid()
+            var activeRef: PikPakClient? = null
+            var refreshedSession: SdkSession? = null
+            var rotated = false
+            try {
+                // 将 expiresAt 临时回退到 0 以促使 SDK 在下一次请求前走 refresh_token 刷新
+                val expiredForRefresh = prev.copy(expiresAt = 0L)
+                store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, expiredForRefresh)
+                replaceClient()
+                val cli = client()
+                activeRef = cli
+                val loginSession = cli.login()
+                refreshedSession = loginSession
+                if (loginSession.refreshToken != prev.refreshToken || loginSession.accessToken != prev.accessToken) {
+                    rotated = true
+                }
+                cli.getQuota()
+                val latest = cli.currentSession?.takeIf { it.accessToken.isNotBlank() || it.refreshToken.isNotBlank() }
+                    ?: loginSession
+                cachedSdkSession = latest
+                store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, latest)
+                _state.value = AuthState.LoggedIn(store.toAppSession(latest))
+                Result.success(latest)
+            } catch (cancel: CancellationException) {
+                withContext(NonCancellable) {
+                    val observed = activeRef?.currentSession?.takeIf {
+                        it.expiresAt > 0L && (it.refreshToken != prev.refreshToken || it.accessToken != prev.accessToken)
+                    } ?: refreshedSession?.takeIf { rotated }
+                    if (store.loadLoginUuid() == expectedUuid) {
+                        if (observed != null) {
+                            runCatching {
+                                cachedSdkSession = observed
+                                store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, observed)
+                                _state.value = AuthState.LoggedIn(store.toAppSession(observed))
+                            }
+                        } else if (!rotated) {
+                            runCatching { store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, prev) }
+                        }
+                    }
+                }
+                throw cancel
+            } catch (expired: InteractiveLoginRequiredException) {
+                if (store.loadLoginUuid() == expectedUuid) {
+                    cachedSdkSession = null
+                    runCatching { store.clear(PikPakConfig.ACTIVE_ACCOUNT_KEY) }
+                    replaceClient()
+                    _state.value = AuthState.LoggedOut
+                }
+                Result.failure(Exception(PikPakMappers.friendlyError(expired), expired))
+            } catch (error: Exception) {
+                val observed = activeRef?.currentSession?.takeIf {
+                    it.expiresAt > 0L && (it.refreshToken != prev.refreshToken || it.accessToken != prev.accessToken)
+                } ?: refreshedSession?.takeIf { rotated }
+                if (observed != null) {
+                    // 刷新已轮换凭据，严禁回滚覆盖为旧的已失效 refresh_token。
+                    cachedSdkSession = observed
+                    runCatching { store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, observed) }
+                    _state.value = AuthState.LoggedIn(store.toAppSession(observed))
+                } else {
+                    runCatching { store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, prev) }
+                }
+                Result.failure(Exception(PikPakMappers.friendlyError(error), error))
+            }
         }
     }
 
@@ -322,9 +399,12 @@ class PikPakAuthRepository(
         try {
             val verifiedSession = tempClient.login()
             tempClient.getQuota()
+            val latestSession = tempClient.currentSession
+                ?.takeIf { it.accessToken.isNotBlank() || it.refreshToken.isNotBlank() }
+                ?: verifiedSession
             beforeCommit()
-            commitSdkSession(verifiedSession, label = label)
-            Result.success(verifiedSession)
+            commitSdkSession(latestSession, label = label, clearBlankLabel = true)
+            Result.success(latestSession)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -334,13 +414,22 @@ class PikPakAuthRepository(
         }
     }
 
-    private suspend fun commitSdkSession(sdkSession: SdkSession, label: String) {
+    private suspend fun commitSdkSession(
+        sdkSession: SdkSession,
+        label: String,
+        clearBlankLabel: Boolean = false,
+    ) {
         lock.withLock {
+            val prevSub = cachedSdkSession?.sub.orEmpty()
             store.ensureLoginUuid(forceNew = true)
             store.save(PikPakConfig.ACTIVE_ACCOUNT_KEY, sdkSession)
-            if (label.isNotBlank()) store.saveAccountLabel(label)
+            if (label.isNotBlank()) {
+                store.saveAccountLabel(label)
+            } else if (clearBlankLabel && (prevSub.isBlank() || prevSub != sdkSession.sub)) {
+                store.saveAccountLabel("")
+            }
             cachedSdkSession = sdkSession
-            replaceClientLocked()
+            replaceClient()
             _state.value = AuthState.LoggedIn(store.toAppSession(sdkSession))
             // 预初始化新客户端使其读取最新持久化会话
             runCatching { client() }

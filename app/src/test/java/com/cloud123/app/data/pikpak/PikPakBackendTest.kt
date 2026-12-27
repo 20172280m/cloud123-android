@@ -83,6 +83,14 @@ class PikPakBackendTest {
         val parsedQuery = parseSharedLinkForProvider(queryUrl, CloudProvider.PIKPAK)
         assertEquals("XYZ999", parsedQuery?.shareKey)
         assertEquals("9876", parsedQuery?.sharePwd)
+
+        // 查询参数覆盖 password / code / &amp; 转义与中文句号尾边界
+        assertEquals("abcd", PikPakConfig.parseShareLinkMatch("https://mypikpak.com/s/ABC1?password=abcd。")?.third)
+        assertEquals("7788", PikPakConfig.parseShareLinkMatch("https://mypikpak.com/s/ABC2?foo=1&amp;code=7788")?.third)
+        // shareId 本身含 pwd/code 或英文单词粘连不得误识别为提取码
+        assertEquals("", PikPakConfig.parseShareLinkMatch("https://mypikpak.com/s/VO_pwd1234")?.third)
+        assertEquals("", PikPakConfig.parseShareLinkMatch("https://mypikpak.com/s/VO_abc mycode1234")?.third)
+        assertEquals("9k2m", PikPakConfig.parseShareLinkMatch("https://mypikpak.com/s/VO_abc pwd=9k2m")?.third)
     }
 
     @Test
@@ -161,7 +169,10 @@ class PikPakBackendTest {
         val detail = FileDetail(
             id = "f1",
             name = "movie.mkv",
-            links = mapOf("application/octet-stream" to DownloadLink(url = "https://dl-z.mypikpak.com/raw")),
+            links = mapOf(
+                "application/octet-stream" to DownloadLink(url = "https://dl-z.mypikpak.com/raw"),
+                "application/x-mpegURL" to DownloadLink(url = "https://dl-z.mypikpak.com/transcoded.m3u8"),
+            ),
             medias = listOf(
                 MediaVariant(mediaId = "m1", isOrigin = false, video = VideoInfo(height = 720), link = DownloadLink(url = "https://dl-z.mypikpak.com/720p")),
                 MediaVariant(mediaId = "m2", isOrigin = false, video = VideoInfo(height = 1080), link = DownloadLink(url = "https://dl-z.mypikpak.com/1080p")),
@@ -170,6 +181,10 @@ class PikPakBackendTest {
         val urls = PikPakMappers.extractDownloadUrls(detail)
         assertEquals("https://dl-z.mypikpak.com/raw", urls.first())
         assertTrue(urls.indexOf("https://dl-z.mypikpak.com/1080p") < urls.indexOf("https://dl-z.mypikpak.com/720p"))
+        assertTrue("https://dl-z.mypikpak.com/transcoded.m3u8" in urls)
+
+        val originalOnly = PikPakMappers.extractDownloadUrls(detail, includeTranscoded = false)
+        assertEquals(listOf("https://dl-z.mypikpak.com/raw"), originalOnly)
     }
 
     @Test

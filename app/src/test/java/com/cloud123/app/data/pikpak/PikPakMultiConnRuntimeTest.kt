@@ -36,7 +36,10 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.seconds
 
 class PikPakMultiConnRuntimeTest {
@@ -147,17 +150,19 @@ class PikPakMultiConnRuntimeTest {
         }
 
         val sessionStore = InMemorySessionStore().apply {
-            save(
-                "active",
-                Session(
-                    accessToken = "dummy_access",
-                    refreshToken = "dummy_refresh",
-                    sub = "u1",
-                    expiresAt = (System.currentTimeMillis() / 1000L) + 86_400L,
-                    profileId = AuthClientProfile.ANDROID_DEFAULT_ID,
-                    deviceId = "dev1234567890",
-                ),
-            )
+            runBlocking {
+                save(
+                    "active",
+                    Session(
+                        accessToken = "dummy_access",
+                        refreshToken = "dummy_refresh",
+                        sub = "u1",
+                        expiresAt = (System.currentTimeMillis() / 1000L) + 86_400L,
+                        profileId = AuthClientProfile.ANDROID_DEFAULT_ID,
+                        deviceId = "dev1234567890",
+                    ),
+                )
+            }
         }
 
         val client = PikPakClient(
@@ -403,5 +408,97 @@ class PikPakMultiConnRuntimeTest {
         assertNotNull(caught)
         assertEquals("bg-mid-stream", caught?.cause?.message)
         ds.close()
+    }
+
+    @Test
+    fun sdkPlaybackSessionCloseDoesNotBlockWhileEnsureReadyHangs() {
+        val requestArrived = CountDownLatch(1)
+        val releaseServer = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        server.createContext("/drive/v1/files/f_slow") { ex ->
+            requestArrived.countDown()
+            releaseServer.await(5, TimeUnit.SECONDS)
+            runCatching {
+                val bytes = """{"kind":"drive#file","id":"f_slow","name":"slow.mkv","size":"1024"}""".toByteArray()
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+        }
+        server.start()
+
+        val apiClient = HttpClient(OkHttp) {
+            engine {
+                config {
+                    addInterceptor { chain ->
+                        val req = chain.request()
+                        val rewritten = req.url.newBuilder()
+                            .scheme("http")
+                            .host("127.0.0.1")
+                            .port(port)
+                            .build()
+                        chain.proceed(req.newBuilder().url(rewritten).build())
+                    }
+                }
+            }
+            expectSuccess = false
+        }
+        val sessionStore = InMemorySessionStore().apply {
+            runBlocking {
+                save(
+                    "active",
+                    Session(
+                        accessToken = "dummy_access",
+                        refreshToken = "dummy_refresh",
+                        sub = "u1",
+                        expiresAt = (System.currentTimeMillis() / 1000L) + 86_400L,
+                        profileId = AuthClientProfile.ANDROID_DEFAULT_ID,
+                        deviceId = "dev1234567890",
+                    ),
+                )
+            }
+        }
+        val client = PikPakClient(
+            account = "active",
+            passwordSupplier = null,
+            sessionStore = sessionStore,
+            httpClient = apiClient,
+            cdnHttpClient = null,
+            explicitDeviceId = "dev1234567890",
+            authProfile = AuthClientProfile.AndroidDefault,
+        )
+        val playbackSession = PikPakSdkPlaybackSession(
+            clientProvider = { client },
+            fileId = "f_slow",
+            fallbackSize = 1024L,
+            cacheLevel = PlayerCacheLevel.GB1,
+        )
+        val workerError = AtomicReference<Throwable?>(null)
+        val workerDone = CountDownLatch(1)
+        try {
+            thread(name = "slow-ensure-size") {
+                try {
+                    playbackSession.ensureSize()
+                } catch (err: Throwable) {
+                    workerError.set(err)
+                } finally {
+                    workerDone.countDown()
+                }
+            }
+            assertTrue("Server did not receive getFile request in time", requestArrived.await(3, TimeUnit.SECONDS))
+            val closeStartMs = System.currentTimeMillis()
+            playbackSession.close()
+            val closeElapsedMs = System.currentTimeMillis() - closeStartMs
+            assertTrue("close() blocked for ${closeElapsedMs}ms while ensureReady hung", closeElapsedMs < 1_500L)
+            assertTrue("ensureSize() did not unblock after close()", workerDone.await(2, TimeUnit.SECONDS))
+            assertTrue("Expected IOException after close(), got ${workerError.get()}", workerError.get() is IOException)
+        } finally {
+            releaseServer.countDown()
+            playbackSession.close()
+            client.close()
+            apiClient.close()
+            server.stop(0)
+        }
     }
 }

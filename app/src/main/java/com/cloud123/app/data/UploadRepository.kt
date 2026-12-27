@@ -123,6 +123,12 @@ class UploadRepository(
     init { restore() }
 
     fun requireCapacity(count: Int) {
+        if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
+            throw com.cloud123.app.core.ApiException("百度网盘第一版暂未接入上传，请先使用 123、光鸭或 PikPak 上传")
+        }
+        if (provider == com.cloud123.app.core.CloudProvider.PAN115) {
+            throw com.cloud123.app.core.ApiException("115网盘第一版暂未接入上传，请先使用 123、光鸭或 PikPak 上传")
+        }
         check(storageError.isBlank()) { storageError }
         require(count >= 0 && tasks.size <= 10_000 - count) { "上传任务最多10000个，请先清理已完成记录或分批上传" }
     }
@@ -159,6 +165,9 @@ class UploadRepository(
 
     /** 用户明确选择一张照片及其短视频；不靠同名猜测配对。 */
     fun enqueuePair(image: Uri, video: Uri, parentId: String): Result<Long> = runCatching {
+        if (provider != com.cloud123.app.core.CloudProvider.CLOUD123) {
+            throw com.cloud123.app.core.ApiException("${provider.displayName}暂不支持动态照片配对上传")
+        }
         requireCapacity(1)
         require(image != video) { "图片和视频不能是同一个文件" }
         val (name, size) = queryMeta(image)

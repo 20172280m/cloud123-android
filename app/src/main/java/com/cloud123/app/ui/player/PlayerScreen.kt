@@ -534,7 +534,7 @@ private fun PlayerRuntime(
                 extSubtitles,
                 defaultSubtitleId = defaultSubId,
                 overrideVideoUri = sessionUri,
-            ).buildUpon().setCustomCacheKey(file.etag.ifEmpty { file.id }).build()
+            ).buildUpon().setCustomCacheKey(playbackCacheKey(file)).build()
             if (defaultSubId != null) {
                 engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                     .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -627,7 +627,7 @@ private fun PlayerRuntime(
                 runCatching {
                     val url = next.downloadUrl.takeIf(MediaSourceRepository::isDirectMediaUrl)
                         ?: MediaSourceRepository.downloadInfo(next)
-                    com.cloud123.app.data.PlaybackCache.preload(context, url, next.etag.ifEmpty { next.id }, PlayerSettings.cacheLevel)
+                    com.cloud123.app.data.PlaybackCache.preload(context, url, playbackCacheKey(next), PlayerSettings.cacheLevel)
                 }
                 break
             }
@@ -1060,7 +1060,7 @@ private fun PlayerRuntime(
                 defaultSubtitleId = subId,
                 overrideVideoUri = activePikPakUri,
             ).buildUpon()
-                .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                .setCustomCacheKey(playbackCacheKey(file))
                 .build()
             engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -2094,16 +2094,25 @@ private fun PlayerRuntime(
                     )
                     onlineSearchJob = scope.launch {
                         try {
+                            val currentVideoUrl = source?.url.orEmpty()
+                            val videoHeaders = if (providerNow == com.cloud123.app.core.CloudProvider.BAIDU && currentVideoUrl.isNotBlank()) {
+                                AppGraph.baiduHttp.downloadHeaders(
+                                    forStreaming = currentVideoUrl.contains("/api/streaming", ignoreCase = true),
+                                )
+                            } else {
+                                emptyMap()
+                            }
                             val result = OnlineSubtitleService.searchAll(
                                 query = q,
                                 config = onlineSubtitleConfig,
-                                videoUrl = source?.url.orEmpty(),
+                                videoUrl = currentVideoUrl,
                                 fileSize = file.size,
                                 pikpakFetcher = if (isPikPakProvider) {
                                     { AppGraph.pikpakFiles.cloudSubtitles(file.id, file.etag) }
                                 } else {
                                     null
                                 },
+                                videoRequestHeaders = videoHeaders,
                             )
                             onlineSearchState = onlineSearchState.copy(
                                 searching = false,
@@ -2160,7 +2169,7 @@ private fun PlayerRuntime(
                                             overrideVideoUri = activePikPakUri,
                                         )
                                             .buildUpon()
-                                            .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                                            .setCustomCacheKey(playbackCacheKey(file))
                                             .build()
                                         engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                                             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -2234,7 +2243,7 @@ private fun PlayerRuntime(
                                     overrideVideoUri = activePikPakUri,
                                 )
                                     .buildUpon()
-                                    .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                                    .setCustomCacheKey(playbackCacheKey(file))
                                     .build()
                                 engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                                     .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -2583,7 +2592,7 @@ private fun PlayerRuntime(
                                             overrideVideoUri = activePikPakUri,
                                         )
                                             .buildUpon()
-                                            .setCustomCacheKey(file.etag.ifEmpty { file.id })
+                                            .setCustomCacheKey(playbackCacheKey(file))
                                             .build()
                                         engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                                             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -3016,6 +3025,9 @@ private fun recordPikPakPlaybackDiagnostic(context: Context, stage: String, erro
     }
 }
 
+private fun playbackCacheKey(file: PanFile): String =
+    "${com.cloud123.app.core.AccountStorage.namespace}|${file.etag.ifEmpty { file.id }}"
+
 private fun buildMediaItem(
     source: MediaSource,
     subtitles: List<PanFile>,
@@ -3036,8 +3048,16 @@ private fun buildMediaItem(
                 .build()
         }.getOrNull()
     }
+    val finalUri = overrideVideoUri ?: source.url
     return MediaItem.Builder()
-        .setUri(overrideVideoUri ?: source.url)
+        .setUri(finalUri)
+        .apply {
+            if (finalUri.contains("/api/streaming", ignoreCase = true) ||
+                finalUri.substringBefore('?').substringBefore('#').endsWith(".m3u8", ignoreCase = true)
+            ) {
+                setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+        }
         .setSubtitleConfigurations(subtitlesConfig)
         .build()
 }

@@ -78,11 +78,21 @@ class FastlinkRepository(
     private val seedFolderLock = Mutex()
     fun clearSession() { seedFolderId = "" }
 
+    private fun requireFastlinkProvider() {
+        val current = providerStore?.current ?: return
+        if (current != com.cloud123.app.core.CloudProvider.CLOUD123 &&
+            current != com.cloud123.app.core.CloudProvider.GUANGYA
+        ) {
+            throw com.cloud123.app.core.ApiException("${current.displayName}不支持 123/光鸭秒传生成")
+        }
+    }
+
     suspend fun generate(
         targets: List<PanFile>,
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
         onResult: (FastlinkResultItem) -> Unit = {},
     ): List<FastlinkResultItem> {
+        requireFastlinkProvider()
         require(fastlinkGenerationTargetCountAllowed(targets.size)) {
             "单批最多生成 $MAX_FASTLINK_GENERATION_TARGETS 条秒传，请分批选择"
         }
@@ -173,6 +183,7 @@ class FastlinkRepository(
 
     /** 从分享元数据直接生成二级链接与 JSON；不转存分享文件本身。 */
     suspend fun generateFromEntries(name: String, entries: List<FastlinkEntry>): FastlinkGeneratedData {
+        requireFastlinkProvider()
         require(entries.isNotEmpty()) { "没有可生成的文件（可能缺少可靠 etag）" }
         require(entries.size <= 10_000) { "文件数量超过10000项限制" }
         val seen = mutableSetOf<String>()

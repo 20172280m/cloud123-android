@@ -1,5 +1,26 @@
 # 更新日志（Changelog）
 
+## v1.2.35 (2026-12-27)
+
+全面修复 **PikPak、百度网盘与跨网盘共享层** 的 P0/P1 稳定性与安全缺陷，并加固 PikPak 多连接并发播放异常隔离与直链自动回退（131 套件 / 850 项 Android 单测全通过）。
+
+### PikPak 稳定性与播放加固
+
+- **消除主线程 `close()` ANR / 死锁**：重构 `PikPakSdkPlaybackSession` 初始化流程，改为在 `ioScope` 异步建立连接并由轻量状态锁保护，`close()` 立即取消任务并返回，不再阻塞在网络请求上。
+- **多连接播放异常隔离与直链回退**：为后台协程补齐 `SupervisorJob` + `CoroutineExceptionHandler`，异常时自动透明回退直链播放并记录 `pikpak_play_error.txt` 诊断日志（含 `fcd8748`）。
+- **认证与缓存隔离修复**：统一 `clientLock` 并回收 `sessionCollectorJob`，杜绝旧客户端回调误清/复活会话；串行化 `refreshSessionNow()`，避免轮换后回滚覆盖新 token 或复活已注销会话；`importTokenCredentials()` 持久化最新会话并在切号且无标签时清空旧账号标签；文件列表与分页缓存按会话及代数隔离，修复目录选择器 `firstId`/`lastId` 重复分页误判；跨网盘 CID 采样排除转码流，分享转存按 `parentAncestors` 分组提交，修复分享链接提取码边界与 `shareId` 误匹配。
+- **跨网盘切号规范化**：`PikPakToGuangyaSheet`「去登录光鸭」改为走 `AppGraph.switchProvider`，退出会话时统一清理百度与 PikPak 会话缓存。
+
+### 百度网盘安全性与正确性修复
+
+- **域名与会话防误伤**：`isBaiduUrl` 改为解析真实 host 精确/子域匹配，重定向校验 `https` 与 `*.baidu.com`；仅 `errno=-6` 判定会话失效（`110`/`111` 保留为业务错误），`onSessionExpired` 仅在非覆盖凭据且匹配请求 Cookie 时触发，认证态变更统一落锁持久化。
+- **目录统计、下载缓存与操作结果校验**：`folderStats` 改为 BFS 递归统计并在触及上限时抛错防缓存半截大小；`downloadCache` 按账号摘要隔离、清理过期项且不缓存单独兜底链接；`formatIdListJson` 改用 `buildJsonArray` 防注入；`fileManager`/回收站/分享转存逐项检查 `info[].errno`，异步 `task_id` 记录待核对状态并原子合并分享上下文；取消与登录过期异常不再被静默吞掉。
+
+### 跨网盘共享功能边界与播放兼容
+
+- **能力边界守卫**：秒传生成/导入仅限 `CLOUD123`/`GUANGYA`，上传仅限支持网盘，动态照片配对仅限 `CLOUD123`，云解压入口仅限 `CLOUD123`/`PIKPAK`；传输页按网盘动态显示上传/离线页签与菜单，并补回 `+` 菜单选择照片/文件入口。
+- **搜索分享链接、HLS 与缓存隔离**：修复搜索页五网盘分享链接拼装与批量操作守卫；分享页切网盘时重置目录选择与待核对状态；补齐 `media3-exoplayer-hls` 支持百度 `/api/streaming` M3U8 回退播放并动态携带请求头；播放缓存键与在线字幕 CID 探测按账号命名空间及百度请求头隔离。
+
 ## v1.2.34 (2026-12-27)
 
 在线字幕系统新增 **SubHD**（含三域名网络测速与验证后自动保存），并补齐 **RAR / 7Z** 字幕压缩包本地解压支持。

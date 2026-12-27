@@ -452,11 +452,21 @@ class FastlinkImporter(
     private val providerStore: com.cloud123.app.core.CloudProviderStore? = null,
     private val guangyaFastTransfer: com.cloud123.app.data.guangya.GuangyaFastTransferBackend? = null,
 ) {
+    private fun requireFastlinkImportProvider() {
+        val current = providerStore?.current ?: return
+        if (current != com.cloud123.app.core.CloudProvider.CLOUD123 &&
+            current != com.cloud123.app.core.CloudProvider.GUANGYA
+        ) {
+            throw com.cloud123.app.core.ApiException("${current.displayName}不支持 123/光鸭秒传导入")
+        }
+    }
+
     suspend fun importText(
         input: String,
         targetFolderId: String,
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
     ): FastlinkImportResult {
+        requireFastlinkImportProvider()
         if (providerStore?.current == com.cloud123.app.core.CloudProvider.GUANGYA && guangyaFastTransfer != null) {
             return guangyaFastTransfer.importText(input, targetFolderId, onProgress)
         }
@@ -468,6 +478,7 @@ class FastlinkImporter(
         targetFolderId: String,
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
     ): FastlinkImportResult {
+        requireFastlinkImportProvider()
         if (providerStore?.current == com.cloud123.app.core.CloudProvider.GUANGYA && guangyaFastTransfer != null) {
             return guangyaFastTransfer.importFastlinkEntries(
                 entries = parsed.files,
@@ -591,6 +602,7 @@ class FastlinkImporter(
         targetFolderId: String,
         onProgress: (done: Int, total: Int, name: String) -> Unit = { _, _, _ -> },
     ): FastlinkImportResult {
+        requireFastlinkImportProvider()
         if (providerStore?.current == com.cloud123.app.core.CloudProvider.GUANGYA && guangyaFastTransfer != null) {
             return guangyaFastTransfer.retryFailed(previous, targetFolderId, onProgress)
         }

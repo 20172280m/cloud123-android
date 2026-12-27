@@ -1,6 +1,7 @@
 package com.cloud123.app.data.baidu
 
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.core.BaiduConfig
 import com.cloud123.app.core.FileCategory
 import com.cloud123.app.core.fileCategoryOf
@@ -13,6 +14,7 @@ import com.cloud123.app.model.FilePage
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.SortKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
@@ -22,6 +24,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
@@ -31,6 +34,34 @@ class BaiduFileBackend(
     private val http: BaiduHttpClient,
 ) : CloudFileBackend {
     private val downloadCache = ConcurrentHashMap<String, Pair<Long, List<String>>>()
+
+    fun clearSession() {
+        downloadCache.clear()
+    }
+
+    private fun downloadCacheKey(path: String): String = "${http.activeOwnerKey()}|$path"
+
+    private fun invalidateDownloadCache(paths: Iterable<String>) {
+        val ownerPrefix = "${http.activeOwnerKey()}|"
+        val normalized = paths.map { BaiduMappers.normalizeDirPath(it) }.filter { it != "/" }
+        if (normalized.isEmpty()) return
+        downloadCache.keys.removeAll { key ->
+            if (!key.startsWith(ownerPrefix)) return@removeAll false
+            val cachedPath = key.removePrefix(ownerPrefix)
+            normalized.any { p -> cachedPath == p || cachedPath.startsWith("$p/") }
+        }
+    }
+
+    private fun pruneDownloadCache(now: Long) {
+        downloadCache.entries.removeAll { now - it.value.first >= CACHE_TTL_MS }
+        if (downloadCache.size >= MAX_DOWNLOAD_CACHE) {
+            val overflow = downloadCache.entries
+                .sortedBy { it.value.first }
+                .take(downloadCache.size - MAX_DOWNLOAD_CACHE + 1)
+                .map { it.key }
+            overflow.forEach { downloadCache.remove(it) }
+        }
+    }
 
     override suspend fun livePhotoLink(fileId: String): String = ""
 
@@ -201,6 +232,7 @@ class BaiduFileBackend(
             )
         }
         fileManager("rename", payload.toString())
+        invalidateDownloadCache(listOf(path))
     }
 
     override suspend fun trash(fileIds: List<String>) {
@@ -209,6 +241,7 @@ class BaiduFileBackend(
             fileIds.forEach { id -> add(BaiduMappers.normalizeDirPath(id)) }
         }
         fileManager("delete", payload.toString())
+        invalidateDownloadCache(fileIds)
     }
 
     override suspend fun move(fileIds: List<String>, targetParentId: String) {
@@ -228,6 +261,7 @@ class BaiduFileBackend(
             }
         }
         fileManager("move", payload.toString())
+        invalidateDownloadCache(fileIds)
     }
 
     override suspend fun trashList(page: Int): FilePage {
@@ -252,29 +286,34 @@ class BaiduFileBackend(
     override suspend fun restore(fileIds: List<String>) {
         if (fileIds.isEmpty()) return
         val bdstoken = http.ensureBdsToken()
-        http.postForm(
+        val resp = http.postForm(
             url = BaiduConfig.API_RECYCLE_RESTORE,
             query = buildCommonQuery(bdstoken, "async" to "1"),
             form = listOf("fidlist" to formatIdListJson(fileIds)),
         )
+        checkInfoErrors(resp, "还原")
     }
 
     override suspend fun deleteForever(fileIds: List<String>, vCode: String) {
         if (fileIds.isEmpty()) return
         val bdstoken = http.ensureBdsToken()
-        http.postForm(
+        val resp = http.postForm(
             url = BaiduConfig.API_RECYCLE_DELETE,
             query = buildCommonQuery(bdstoken, "async" to "1"),
             form = listOf("fidlist" to formatIdListJson(fileIds)),
         )
+        checkInfoErrors(resp, "彻底删除")
+        downloadCache.clear()
     }
 
     override suspend fun clearTrash(vCode: String) {
         val bdstoken = http.ensureBdsToken()
-        http.postForm(
+        val resp = http.postForm(
             url = BaiduConfig.API_RECYCLE_CLEAR,
             query = buildCommonQuery(bdstoken, "async" to "1"),
         )
+        checkInfoErrors(resp, "清空回收站")
+        downloadCache.clear()
     }
 
     override suspend fun info(fileId: String): PanFile? {
@@ -286,11 +325,25 @@ class BaiduFileBackend(
         val normalized = BaiduMappers.normalizeDirPath(trimmed)
         val parent = BaiduMappers.parentDirOf(normalized)
         val name = BaiduMappers.fileNameOf(normalized)
-        val siblings = runCatching { listAll(parent, maxPages = 10, maxEntries = 2000) }.getOrDefault(emptyList())
+        val siblings = try {
+            listAll(parent, maxPages = 10, maxEntries = 2000)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (expired: AuthExpiredException) {
+            throw expired
+        } catch (_: Exception) {
+            emptyList()
+        }
         siblings.firstOrNull { it.id == normalized }?.let { return it }
-        val searched = runCatching {
+        val searched = try {
             list(parentId = parent, page = 1, keyword = name).files
-        }.getOrDefault(emptyList())
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (expired: AuthExpiredException) {
+            throw expired
+        } catch (_: Exception) {
+            emptyList()
+        }
         return searched.firstOrNull { it.id == normalized }
     }
 
@@ -302,11 +355,25 @@ class BaiduFileBackend(
         val results = mutableListOf<PanFile>()
         if (numericIds.isNotEmpty()) {
             numericIds.chunked(80).forEach { chunk ->
-                results += runCatching { fetchByFsIds(chunk) }.getOrDefault(emptyList())
+                try {
+                    results += fetchByFsIds(chunk)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (expired: AuthExpiredException) {
+                    throw expired
+                } catch (_: Exception) {
+                }
             }
         }
         pathIds.forEach { path ->
-            runCatching { info(path) }.getOrNull()?.let { results += it }
+            try {
+                info(path)?.let { results += it }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (expired: AuthExpiredException) {
+                throw expired
+            } catch (_: Exception) {
+            }
         }
         return results
     }
@@ -323,16 +390,49 @@ class BaiduFileBackend(
 
     override suspend fun folderStats(fileId: String): FolderStats {
         val rootPath = BaiduMappers.normalizeDirPath(fileId)
-        val entries = listAll(rootPath, maxPages = 20, maxEntries = 5000)
+        val queue = ArrayDeque<String>()
+        val visited = HashSet<String>()
+        queue.add(rootPath)
+        visited.add(rootPath)
         var totalSize = 0L
         var fileCount = 0L
         var dirCount = 0L
-        entries.forEach { item ->
-            if (item.isFolder) {
-                dirCount++
-            } else {
-                fileCount++
-                totalSize += item.size.coerceAtLeast(0L)
+        var scannedEntries = 0L
+        var scannedDirs = 0
+
+        while (queue.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            if (scannedDirs >= MAX_STATS_DIRS) {
+                throw ApiException("目录层级或子目录数超过上限（$MAX_STATS_DIRS），暂无法完整统计大小")
+            }
+            val currentDir = queue.removeFirst()
+            scannedDirs++
+            var page = 1
+            val seenIds = HashSet<String>()
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                if (page > MAX_STATS_PAGES) {
+                    throw ApiException("目录分页超过上限，暂无法完整统计大小")
+                }
+                val batch = list(parentId = currentDir, page = page, sortKey = SortKey.NAME, ascending = true)
+                var added = 0
+                for (item in batch.files) {
+                    if (!seenIds.add(item.id)) continue
+                    added++
+                    scannedEntries++
+                    if (scannedEntries > MAX_STATS_ENTRIES) {
+                        throw ApiException("目录文件数量超过上限（$MAX_STATS_ENTRIES），暂无法完整统计大小")
+                    }
+                    if (item.isFolder) {
+                        dirCount++
+                        if (visited.add(item.id)) queue.add(item.id)
+                    } else {
+                        fileCount++
+                        totalSize += item.size.coerceAtLeast(0L)
+                    }
+                }
+                if (!batch.hasMore || added == 0) break
+                page = batch.nextPage
             }
         }
         return FolderStats(size = totalSize, files = fileCount, dirs = dirCount)
@@ -342,13 +442,14 @@ class BaiduFileBackend(
         val path = BaiduMappers.normalizeDirPath(file.id)
         if (path == "/") throw ApiException("无法下载根目录")
         val now = System.currentTimeMillis()
-        downloadCache[path]?.let { (ts, cached) ->
+        val cacheKey = downloadCacheKey(path)
+        downloadCache[cacheKey]?.let { (ts, cached) ->
             if (now - ts < CACHE_TTL_MS && cached.isNotEmpty()) return cached
         }
         val candidates = linkedSetOf<String>()
 
         // 1) 首选 PCS locatedownload（支持多节点与高速直链）
-        runCatching {
+        try {
             val resp = http.getJson(
                 url = BaiduConfig.API_PCS_FILE,
                 query = mapOf(
@@ -362,18 +463,39 @@ class BaiduFileBackend(
                 checkErrno = false,
             )
             extractLocateDownloadUrls(resp).forEach { candidates += it }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (expired: AuthExpiredException) {
+            throw expired
+        } catch (_: Exception) {
         }
 
         // 2) 备用：filemetas dlink
         val fsId = file.s3KeyFlag.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
-            ?: runCatching { info(path)?.s3KeyFlag }.getOrNull()?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            ?: try {
+                info(path)?.s3KeyFlag?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (expired: AuthExpiredException) {
+                throw expired
+            } catch (_: Exception) {
+                null
+            }
         if (!fsId.isNullOrBlank()) {
-            runCatching {
+            try {
                 fetchByFsIds(listOf(fsId)).firstOrNull()?.downloadUrl
                     ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
                     ?.let { candidates += it }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (expired: AuthExpiredException) {
+                throw expired
+            } catch (_: Exception) {
             }
         }
+
+        // 仅在真实解析到直链时写入缓存，避免将单独的兜底端点缓存 2 分钟掩盖后续恢复。
+        val hasResolvedUrl = candidates.isNotEmpty()
 
         // 3) 兜底：PCS 标准下载端点
         val encodedPath = URLEncoder.encode(path, "UTF-8")
@@ -381,7 +503,10 @@ class BaiduFileBackend(
 
         val ordered = candidates.toList()
         if (ordered.isEmpty()) throw ApiException("未获取到百度网盘可用下载链接")
-        downloadCache[path] = now to ordered
+        if (hasResolvedUrl) {
+            pruneDownloadCache(now)
+            downloadCache[cacheKey] = now to ordered
+        }
         return ordered
     }
 
@@ -415,7 +540,7 @@ class BaiduFileBackend(
 
     private suspend fun fileManager(opera: String, fileListJson: String) {
         val bdstoken = http.ensureBdsToken()
-        http.postForm(
+        val resp = http.postForm(
             url = BaiduConfig.API_FILEMANAGER,
             query = buildCommonQuery(
                 bdstoken,
@@ -425,6 +550,14 @@ class BaiduFileBackend(
             ),
             form = listOf("filelist" to fileListJson),
         )
+        val actionLabel = when (opera) {
+            "copy" -> "复制"
+            "move" -> "移动"
+            "rename" -> "重命名"
+            "delete" -> "删除"
+            else -> opera
+        }
+        checkInfoErrors(resp, actionLabel)
     }
 
     private fun buildCommonQuery(bdstoken: String, vararg extra: Pair<String, String>): Map<String, String> =
@@ -474,12 +607,39 @@ class BaiduFileBackend(
     internal companion object {
         private const val PAGE_SIZE = 100
         private const val CACHE_TTL_MS = 120_000L
+        private const val MAX_DOWNLOAD_CACHE = 256
+        private const val MAX_STATS_DIRS = 500
+        private const val MAX_STATS_PAGES = 200
+        private const val MAX_STATS_ENTRIES = 20_000L
 
-        internal fun formatIdListJson(ids: List<String>): String =
-            ids.joinToString(prefix = "[", postfix = "]") { raw ->
-                val trimmed = raw.trim()
-                if (trimmed.all(Char::isDigit)) trimmed else "\"$trimmed\""
+        internal fun checkInfoErrors(resp: JsonObject, actionLabel: String) {
+            val infoArr = resp["info"] as? JsonArray ?: return
+            val failures = mutableListOf<String>()
+            infoArr.forEach { elem ->
+                val obj = elem as? JsonObject ?: return@forEach
+                val itemErrno = (obj["errno"] as? JsonPrimitive)?.intOrNull ?: 0
+                if (itemErrno != 0) {
+                    val path = (obj["path"] as? JsonPrimitive)?.contentOrNull
+                        ?: (obj["fs_id"] as? JsonPrimitive)?.contentOrNull
+                        ?: "项目"
+                    failures += "$path（错误码 $itemErrno）"
+                }
             }
+            if (failures.isNotEmpty()) {
+                val summary = failures.take(3).joinToString("；")
+                val suffix = if (failures.size > 3) " 等 ${failures.size} 项" else ""
+                throw ApiException("百度网盘${actionLabel}失败：$summary$suffix")
+            }
+        }
+
+        internal fun formatIdListJson(ids: List<String>): String = buildJsonArray {
+            ids.forEach { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) return@forEach
+                val numeric = trimmed.toLongOrNull()?.takeIf { it.toString() == trimmed }
+                if (numeric != null) add(JsonPrimitive(numeric)) else add(JsonPrimitive(trimmed))
+            }
+        }.toString()
 
         internal fun extractLocateDownloadUrls(resp: JsonObject): List<String> {
             val urlsArray = resp["urls"] as? JsonArray ?: return emptyList()

@@ -34,6 +34,10 @@ class PikPakSharedLinkBackend(
 
     private val shareCache = ConcurrentHashMap<String, CachedShare>()
 
+    fun clearSession() {
+        shareCache.clear()
+    }
+
     override fun isSavePending(shareKey: String, account: String): Boolean = false
     override fun clearSavePending(shareKey: String, account: String): Boolean = false
 
@@ -48,6 +52,9 @@ class PikPakSharedLinkBackend(
         val cached = CachedShare(passCodeToken = info.passCodeToken, info = info)
         info.files.forEach { entry ->
             cached.ancestorByFolderId[entry.id] = if (entry.isFolder) listOf(entry.id) else emptyList()
+        }
+        if (shareCache.size >= MAX_SHARE_CACHE) {
+            shareCache.keys.take(shareCache.size - MAX_SHARE_CACHE + 1).forEach { shareCache.remove(it) }
         }
         shareCache[key] = cached
         return cached
@@ -151,6 +158,7 @@ class PikPakSharedLinkBackend(
     }
 
     private companion object {
+        const val MAX_SHARE_CACHE = 32
         const val MAX_SEARCH_DIRS = 200
         const val MAX_SEARCH_RESULTS = 500
     }
@@ -167,21 +175,31 @@ class PikPakSharedLinkBackend(
         require(items.isNotEmpty()) { "请选择要转存的文件" }
         return try {
             val cached = ensureShare(ref, forceRefresh = false)
-            val firstItem = items.first()
-            val storedAncestors = cached.ancestorByFolderId[firstItem.id].orEmpty()
-            val parentAncestors = if (firstItem.isFolder && storedAncestors.isNotEmpty()) {
-                storedAncestors.dropLast(1)
-            } else {
-                storedAncestors
+            val cli = auth.client()
+            val toParentId = PikPakConfig.toApiParentId(targetParentId)
+            val groups = items.distinctBy { it.id }.groupBy { item ->
+                val storedAncestors = cached.ancestorByFolderId[item.id].orEmpty()
+                if (item.isFolder && storedAncestors.isNotEmpty()) {
+                    storedAncestors.dropLast(1)
+                } else {
+                    storedAncestors
+                }
             }
-            val result = auth.client().restoreShare(
-                shareId = ref.shareKey.trim(),
-                passCodeToken = cached.passCodeToken,
-                fileIds = items.map { it.id }.distinct(),
-                toParentId = PikPakConfig.toApiParentId(targetParentId),
-                ancestorIds = parentAncestors,
-            )
-            result.restoreTaskId
+            val taskIds = mutableListOf<String>()
+            for ((parentAncestors, groupItems) in groups) {
+                currentCoroutineContext().ensureActive()
+                val result = cli.restoreShare(
+                    shareId = ref.shareKey.trim(),
+                    passCodeToken = cached.passCodeToken,
+                    fileIds = groupItems.map { it.id },
+                    toParentId = toParentId,
+                    ancestorIds = parentAncestors,
+                )
+                if (result.restoreTaskId.isNotBlank()) {
+                    taskIds += result.restoreTaskId
+                }
+            }
+            taskIds.joinToString(",")
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Throwable) {
@@ -190,9 +208,10 @@ class PikPakSharedLinkBackend(
     }
 
     override suspend fun awaitSave(taskId: String) {
-        if (taskId.isBlank()) return
+        val ids = taskId.split(',').map(String::trim).filter(String::isNotEmpty)
+        if (ids.isEmpty()) return
         try {
-            auth.client().awaitTasks(listOf(taskId), pollIntervalMs = 500L, timeoutMs = 60_000L)
+            auth.client().awaitTasks(ids, pollIntervalMs = 500L, timeoutMs = 60_000L)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Throwable) {

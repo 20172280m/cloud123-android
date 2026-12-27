@@ -546,14 +546,8 @@ class TokenManager(
                 }
             }
             CloudProvider.BAIDU -> {
-                when (val outcome = baiduAuth.loginWithCookie(accessToken)) {
-                    is LoginOutcome.Ok -> {
-                        val nextCookie = snapshot(CloudProvider.BAIDU).accessToken
-                        if (wasActive && previousToken.isNotBlank() && previousToken != nextCookie) {
-                            onResetActiveSessionCache()
-                        }
-                        Result.success(Unit)
-                    }
+                when (val outcome = baiduAuth.loginWithCookie(accessToken, beforeCommit = beforeCommit)) {
+                    is LoginOutcome.Ok -> Result.success(Unit)
                     is LoginOutcome.Failure -> Result.failure(IllegalStateException(outcome.message))
                     is LoginOutcome.NeedVerify -> Result.failure(IllegalStateException("请使用百度网盘扫码登录完成验证"))
                 }
@@ -628,6 +622,7 @@ class TokenManager(
             deviceId = profile.deviceId,
             userId = profile.userId,
             phone = profile.phone,
+            profileLabel = profile.label,
             saveAsProfile = false,
         )
 }

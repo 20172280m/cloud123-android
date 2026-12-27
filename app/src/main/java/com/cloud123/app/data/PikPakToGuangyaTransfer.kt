@@ -389,7 +389,7 @@ private class DefaultPikPakTransferSource(
 ) : PikPakTransferSource {
     override suspend fun listAll(folderId: String): List<PanFile> = backend.listAll(folderId)
     override suspend fun info(fileId: String): PanFile? = backend.info(fileId)
-    override suspend fun directDownloadUrls(file: PanFile): List<String> = backend.directDownloadUrls(file)
+    override suspend fun directDownloadUrls(file: PanFile): List<String> = backend.directOriginalDownloadUrls(file)
 }
 
 private class DefaultGuangyaFlashImportTarget(
