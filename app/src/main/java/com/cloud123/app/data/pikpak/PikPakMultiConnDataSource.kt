@@ -24,6 +24,7 @@ import io.github.nihildigit.pikpak.TransferDemand
 import io.github.nihildigit.pikpak.fileHandle
 import io.github.nihildigit.pikpak.getFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,6 +33,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.Closeable
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.seconds
 
 /** 抽象单次 Range 读取票据，便于纯 JVM 单元测试验证并发播放 DataSource 行为。 */
@@ -42,6 +44,9 @@ internal interface PikPakByteTicket {
 
 /** 抽象可复用分块缓存的 PikPak 文件读取会话（底层由 pikpak-kotlin 多连接调度承担）。 */
 internal interface PikPakByteRangeReader : Closeable {
+    /** 若后台协程捕获到未处理异常，返回首个致命异常以便 DataSource 及时切换直链回退。 */
+    fun fatalBackgroundError(): Throwable? = null
+
     @Throws(IOException::class)
     fun ensureSize(): Long
 
@@ -85,16 +90,28 @@ internal class PikPakSdkPlaybackSession(
     private val fileId: String,
     private val fallbackSize: Long,
     private val cacheLevel: PlayerCacheLevel,
+    private val onBackgroundError: ((Throwable) -> Unit)? = null,
 ) : PikPakByteRangeReader {
 
     private val lock = Any()
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val fatalError = AtomicReference<Throwable?>(null)
+    private val ioJob = SupervisorJob()
+    private val ioExceptionHandler = CoroutineExceptionHandler { _, error ->
+        if (fatalError.compareAndSet(null, error)) {
+            runCatching { onBackgroundError?.invoke(error) }
+        }
+        // 不在此处加锁避免与 ensureReady 死锁，直接取消父 Job 阻止后台异常扩散为进程闪退。
+        runCatching { ioJob.cancel(CancellationException("PikPak 多连接后台异常", error)) }
+    }
+    private val ioScope = CoroutineScope(ioJob + Dispatchers.IO + ioExceptionHandler)
 
     @Volatile private var closed = false
     @Volatile private var fileSize: Long = -1L
     private var handle: PikPakFileHandle? = null
     private var fileCache: PikPakFileCache? = null
     private var demand: TransferDemand? = null
+
+    override fun fatalBackgroundError(): Throwable? = fatalError.get()
 
     private data class ReadyState(
         val cache: PikPakFileCache,
@@ -103,7 +120,13 @@ internal class PikPakSdkPlaybackSession(
     )
 
     private fun ensureReady(): ReadyState {
+        fatalError.get()?.let { bg ->
+            throw IOException(PikPakMappers.friendlyError(bg), bg)
+        }
         synchronized(lock) {
+            fatalError.get()?.let { bg ->
+                throw IOException(PikPakMappers.friendlyError(bg), bg)
+            }
             if (closed) throw IOException("PikPak 播放会话已关闭")
             val existingCache = fileCache
             val existingDemand = demand
@@ -218,6 +241,7 @@ class PikPakPlaybackSessionHandle internal constructor(
             auth: PikPakAuthRepository,
             file: PanFile,
             cacheLevel: PlayerCacheLevel,
+            onBackgroundError: ((Throwable) -> Unit)? = null,
         ): PikPakPlaybackSessionHandle? {
             if (file.isFolder || file.id.isBlank() || file.size <= 0L) return null
             if (auth.currentTokenOrNull().isNullOrBlank()) return null
@@ -229,15 +253,23 @@ class PikPakPlaybackSessionHandle internal constructor(
                     fileId = file.id,
                     fallbackSize = file.size,
                     cacheLevel = cacheLevel,
+                    onBackgroundError = onBackgroundError,
                 ),
             )
         }
     }
 }
 
+internal fun isHttpFallbackUrl(url: String?): Boolean {
+    val trimmed = url?.trim().orEmpty()
+    return trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("http://", ignoreCase = true)
+}
+
 /**
  * ExoPlayer (Media3) 多连接并发 DataSource：
  * - `pikpak-stream://` 走 PikPak 多连接分块缓存；
+ * - 多连接会话初始化或后台协程异常时，若提供 [fallbackUrl] 则透明回退到 [fallbackFactory] 直链播放；
  * - 其余协议（http/https 外挂字幕、content/file 本地字幕等）原样委托给 [fallbackFactory]。
  */
 @UnstableApi
@@ -245,6 +277,12 @@ internal class PikPakMultiConnDataSource(
     private val session: PikPakByteRangeReader,
     private val fallbackFactory: DataSource.Factory,
     transferListener: TransferListener? = null,
+    private val fallbackUrl: String? = null,
+    private val onFallback: ((Throwable) -> Unit)? = null,
+    private val fallbackSpecBuilder: (DataSpec, String) -> DataSpec = { spec, url ->
+        spec.buildUpon().setUri(android.net.Uri.parse(url)).build()
+    },
+    private val uriStringOf: (DataSpec) -> String = { it.uri.toString() },
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     init {
@@ -259,32 +297,64 @@ internal class PikPakMultiConnDataSource(
     private var bytesRemaining: Long = 0L
     private var openedStream = false
 
+    private fun openFallback(dataSpec: DataSpec, cause: Throwable): Long {
+        val target = fallbackUrl?.trim().orEmpty()
+        runCatching { onFallback?.invoke(cause) }
+        val next = fallbackFactory.createDataSource()
+        delegate = next
+        activeUri = null
+        bytesRemaining = 0L
+        return next.open(fallbackSpecBuilder(dataSpec, target))
+    }
+
     override fun open(dataSpec: DataSpec): Long {
-        val uri = dataSpec.uri
-        if (!PikPakConfig.isStreamUri(uri.toString())) {
+        val uriText = uriStringOf(dataSpec)
+        if (!PikPakConfig.isStreamUri(uriText)) {
             val next = fallbackFactory.createDataSource()
             delegate = next
             return next.open(dataSpec)
         }
-        activeUri = uri
-        val totalSize = try {
-            session.ensureSize()
-        } catch (io: IOException) {
-            throw io
-        } catch (error: Throwable) {
-            throw IOException(PikPakMappers.friendlyError(error), error)
+        activeTicket?.endRead(false)
+        activeTicket = null
+        val canFallback = isHttpFallbackUrl(fallbackUrl)
+        val bgError = session.fatalBackgroundError()
+        if (bgError != null) {
+            if (canFallback) return openFallback(dataSpec, bgError)
+            throw IOException(PikPakMappers.friendlyError(bgError), bgError)
         }
         val start = dataSpec.position
         if (start < 0L) {
             throw IOException("无效的播放偏移：$start")
         }
-        val remaining = resolvePikPakByteRange(start, dataSpec.length, totalSize)
-            ?: throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
-        bytesRemaining = remaining
-        transferInitializing(dataSpec)
-        if (remaining > 0L) {
-            activeTicket = session.openTicket(start, start + remaining)
+        val totalSize: Long
+        val remaining: Long
+        val ticket: PikPakByteTicket?
+        try {
+            totalSize = session.ensureSize()
+            remaining = resolvePikPakByteRange(start, dataSpec.length, totalSize)
+                ?: throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+            ticket = if (remaining > 0L) {
+                session.openTicket(start, start + remaining)
+            } else {
+                null
+            }
+        } catch (rangeOut: DataSourceException) {
+            throw rangeOut
+        } catch (interrupted: InterruptedIOException) {
+            val lateBg = session.fatalBackgroundError()
+            if (lateBg != null && canFallback) return openFallback(dataSpec, lateBg)
+            throw interrupted
+        } catch (error: Throwable) {
+            if (canFallback && !Thread.currentThread().isInterrupted) {
+                return openFallback(dataSpec, error)
+            }
+            if (error is IOException) throw error
+            throw IOException(PikPakMappers.friendlyError(error), error)
         }
+        activeUri = dataSpec.uri
+        bytesRemaining = remaining
+        activeTicket = ticket
+        transferInitializing(dataSpec)
         openedStream = true
         transferStarted(dataSpec)
         return remaining
@@ -294,11 +364,16 @@ internal class PikPakMultiConnDataSource(
         delegate?.let { return it.read(buffer, offset, length) }
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        session.fatalBackgroundError()?.let { bg ->
+            throw IOException(PikPakMappers.friendlyError(bg), bg)
+        }
         val ticket = activeTicket ?: return C.RESULT_END_OF_INPUT
         val toRead = minOf(length.toLong(), bytesRemaining).toInt()
         val read = try {
             runBlocking { ticket.readSome(buffer, offset, toRead) }
         } catch (cancel: CancellationException) {
+            val bg = session.fatalBackgroundError()
+            if (bg != null) throw IOException(PikPakMappers.friendlyError(bg), bg)
             throw InterruptedIOException("PikPak 播放读取已中断").apply { initCause(cancel) }
         } catch (io: IOException) {
             throw io
@@ -338,11 +413,15 @@ internal class PikPakMultiConnDataSourceFactory(
     private val session: PikPakByteRangeReader,
     private val fallbackFactory: DataSource.Factory,
     private val transferListener: TransferListener? = null,
+    private val fallbackUrl: String? = null,
+    private val onFallback: ((Throwable) -> Unit)? = null,
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource =
         PikPakMultiConnDataSource(
             session = session,
             fallbackFactory = fallbackFactory,
             transferListener = transferListener,
+            fallbackUrl = fallbackUrl,
+            onFallback = onFallback,
         )
 }

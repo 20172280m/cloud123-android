@@ -477,6 +477,7 @@ private fun PlayerRuntime(
                 subtitles = extSubtitles,
                 subtitleClock = subtitleClock,
                 speedMeter = speedMeter,
+                fallbackUrl = src.url,
                 onEnded = {
                     player?.let { saveProgress(it) }
                     autoNextCancelled = sleepEndAfterEpisode
@@ -515,7 +516,8 @@ private fun PlayerRuntime(
             )
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
+            recordPikPakPlaybackDiagnostic(context, "buildPlayer", error)
             ui.loading = false
             ui.error = error.message ?: "播放器初始化失败"
             return@LaunchedEffect
@@ -549,7 +551,8 @@ private fun PlayerRuntime(
             awaitCancellation()
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
+            recordPikPakPlaybackDiagnostic(context, "preparePlayer", error)
             ui.loading = false
             ui.buffering = false
             ui.error = error.message ?: "播放器初始化失败"
@@ -2638,6 +2641,7 @@ private fun buildPlayer(
     subtitles: List<PanFile>,
     subtitleClock: SubtitleClock,
     speedMeter: RealtimeSpeedMeter,
+    fallbackUrl: String = "",
     onEnded: () -> Unit,
     onVideoSize: (Int, Int) -> Unit,
     onTracksChanged: (Tracks) -> Unit,
@@ -2675,7 +2679,17 @@ private fun buildPlayer(
     }
     val fallbackDataSourceFactory = com.cloud123.app.data.PlaybackCache.factory(context, cacheLevel, transferListener)
     val pikpakSession = if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK) {
-        com.cloud123.app.data.pikpak.PikPakPlaybackSessionHandle.create(AppGraph.pikpakAuth, file, cacheLevel)
+        try {
+            com.cloud123.app.data.pikpak.PikPakPlaybackSessionHandle.create(
+                auth = AppGraph.pikpakAuth,
+                file = file,
+                cacheLevel = cacheLevel,
+                onBackgroundError = { err -> recordPikPakPlaybackDiagnostic(context, "sdkIoScope", err) },
+            )
+        } catch (error: Throwable) {
+            recordPikPakPlaybackDiagnostic(context, "createPikPakSession", error)
+            null
+        }
     } else {
         null
     }
@@ -2684,6 +2698,8 @@ private fun buildPlayer(
             session = pikpakSession.session,
             fallbackFactory = fallbackDataSourceFactory,
             transferListener = transferListener,
+            fallbackUrl = fallbackUrl,
+            onFallback = { err -> recordPikPakPlaybackDiagnostic(context, "fallbackToDirect", err) },
         )
     } else {
         fallbackDataSourceFactory
@@ -2989,6 +3005,17 @@ private fun buildPlayer(
 }
 
 @OptIn(UnstableApi::class)
+private fun recordPikPakPlaybackDiagnostic(context: Context, stage: String, error: Throwable) {
+    runCatching {
+        if (AppGraph.provider.current != com.cloud123.app.core.CloudProvider.PIKPAK) return
+        val text = "${java.util.Date()} [$stage]\n${error.stackTraceToString()}\n"
+        listOfNotNull(context.filesDir, context.getExternalFilesDir(null)).forEach { dir ->
+            runCatching { java.io.File(dir, "pikpak_play_error.txt").writeText(text) }
+        }
+        android.util.Log.e("PikPakPlayback", "stage=$stage", error)
+    }
+}
+
 private fun buildMediaItem(
     source: MediaSource,
     subtitles: List<PanFile>,

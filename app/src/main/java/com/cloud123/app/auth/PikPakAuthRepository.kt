@@ -14,6 +14,7 @@ import io.github.nihildigit.pikpak.PikPakClient
 import io.github.nihildigit.pikpak.Session as SdkSession
 import io.github.nihildigit.pikpak.getQuota
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,7 +49,11 @@ class PikPakAuthRepository(
     val store: PikPakSessionStore,
 ) : AuthGateway {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ ->
+            // 防止 SDK sessionFlow / 登录回调中的未捕获异常直接闪退整个进程
+        },
+    )
     private val _state = MutableStateFlow<AuthState>(AuthState.Loading)
     override val state: StateFlow<AuthState> = _state.asStateFlow()
 
