@@ -17,8 +17,37 @@ class ResourceSearchServiceTest {
     @Test
     fun builtInSourcesMatchExpectedCleanListAndExcludeAdultSites() {
         val ids = ResourceSourcePrefs.DEFAULT_BUILT_INS.map { it.id }.toSet()
-        assertEquals(setOf("btsow", "dmhy", "bangumi_moe", "nyaa", "cilimao", "zhongzisou", "heimacili"), ids)
+        assertEquals(setOf("btsow", "dmhy", "bangumi_moe", "nyaa", "cilimao", "zhongzisou", "heimacili", "btdigg"), ids)
         assertFalse(ids.any { it in setOf("u3c3", "u9a9", "sukebei") })
+        val btdigg = ResourceSourcePrefs.DEFAULT_BUILT_INS.first { it.id == "btdigg" }
+        assertFalse(btdigg.enabled)
+    }
+
+    @Test
+    fun parsesBtDiggHtmlAndBuildsZeroIndexedUrl() {
+        val source = ResourceSource("btdigg", "BTDigg", "https://btdig.com", ResourceSiteParser.BTDIGG_HTML, enabled = true)
+        assertEquals(
+            "https://btdig.com/search?q=big+buck+bunny&p=1&order=0",
+            ResourceSearchService.buildSearchUrl(source, "big buck bunny", 2),
+        )
+        val html = """
+            <div class="one_result">
+              <div class="torrent_name"><a href="/abcdef">Big Buck Bunny 1080p</a></div>
+              <div class="torrent_files">3 files</div>
+              <div class="torrent_size">263.6 MB</div>
+              <div class="torrent_age">found 2 days ago</div>
+              <div class="torrent_magnet"><a href="magnet:?xt=urn:btih:DD8255ECDC7CA55FB0BBF81323D87062DB1F6D1C">magnet</a></div>
+            </div>
+            <a href="/search?q=big+buck+bunny&p=2">Next →</a>
+        """.trimIndent()
+        val res = ResourceSearchService.parseBtDiggHtml(html, source, "https://btdig.com/search?q=big+buck+bunny&p=1", 2)
+        assertEquals(1, res.items.size)
+        assertTrue(res.hasNext)
+        assertEquals("Big Buck Bunny 1080p", res.items[0].title)
+        assertEquals("263.6 MB", res.items[0].sizeText)
+        assertEquals(3, res.items[0].fileCount)
+        assertEquals("2 days ago", res.items[0].dateText)
+        assertTrue(ResourceSearchService.isRateLimitedResponse("<h1>Too Many Requests</h1>"))
     }
 
     @Test

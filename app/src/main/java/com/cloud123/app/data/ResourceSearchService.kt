@@ -280,6 +280,7 @@ object ResourceSearchService {
             ResourceSiteParser.CILIMAO_HTML -> "$base/search-$encoded-0-0-$safePage.html"
             ResourceSiteParser.ZHONGZISOU_HTML -> "$base/list/$encoded/$safePage"
             ResourceSiteParser.HEIMACILI_HTML -> "$base/search?keyword=$encoded&page=$safePage"
+            ResourceSiteParser.BTDIGG_HTML -> "$base/search?q=$encoded&p=${safePage - 1}&order=0"
             ResourceSiteParser.GENERIC_RSS -> "$base/?q=$encoded&page=$safePage"
             ResourceSiteParser.GENERIC_HTML -> "$base/search?q=$encoded&page=$safePage"
         }
@@ -359,6 +360,13 @@ object ResourceSearchService {
                         pageUrl = searchUrl,
                     )
                 }
+            }
+            ResourceSiteParser.BTDIGG_HTML -> {
+                val html = fetchText(source, searchUrl, client, credentials)
+                if (isRateLimitedResponse(html)) {
+                    error("BTDigg 当前限流（Too Many Requests），请稍后重试或更换镜像域名")
+                }
+                parseBtDiggHtml(html, source, searchUrl, safePage)
             }
             ResourceSiteParser.ZHONGZISOU_HTML,
             ResourceSiteParser.GENERIC_HTML,
@@ -874,6 +882,54 @@ object ResourceSearchService {
         }
         val hasNext = hasNextPageLink(html, pageUrl, page) || items.size >= 10
         return ResourceSearchResult(items = items, page = page, hasNext = hasNext, pageUrl = pageUrl)
+    }
+
+    /** 解析 BTDigg 搜索结果页（`.one_result` / `.torrent_name a` / `.torrent_size` / `.torrent_files` / `.torrent_age` / `.torrent_magnet a`）。 */
+    internal fun parseBtDiggHtml(
+        html: String,
+        source: ResourceSource,
+        pageUrl: String,
+        page: Int,
+    ): ResourceSearchResult {
+        val doc = Jsoup.parse(html, pageUrl)
+        val seen = HashSet<String>()
+        val items = mutableListOf<ResourceSearchItem>()
+        for (row in doc.select(".one_result")) {
+            val titleAnchor = row.selectFirst(".torrent_name a")
+            val title = titleAnchor?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+            val detailUrl = titleAnchor?.absUrl("href")?.ifBlank { titleAnchor.attr("href") }.orEmpty()
+            val magnet = row.selectFirst(".torrent_magnet a")?.attr("href")?.trim().orEmpty()
+            if (title.isEmpty() || magnet.isEmpty()) continue
+            val hashKey = extractInfoHash(magnet) ?: magnet
+            if (!seen.add(hashKey)) continue
+            val sizeText = row.selectFirst(".torrent_size")?.text()?.trim().orEmpty()
+            val fileCount = row.selectFirst(".torrent_files")?.text()?.let {
+                Regex("(\\d+)").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            } ?: -1
+            val dateText = row.selectFirst(".torrent_age")?.text()
+                ?.replace("found", "", ignoreCase = true)?.trim().orEmpty()
+            items += ResourceSearchItem(
+                id = "${source.id}:$hashKey",
+                sourceId = source.id,
+                sourceName = source.name,
+                title = title,
+                magnet = magnet,
+                sizeText = sizeText,
+                dateText = dateText,
+                detailUrl = if (detailUrl.startsWith("http", ignoreCase = true)) detailUrl else "",
+                fileCount = fileCount,
+            )
+        }
+        val hasNext = doc.select("a[href*='&p='], a[href*='?p=']").any { a ->
+            val t = a.text().trim()
+            t.contains("Next", ignoreCase = true) || t.contains("→")
+        }
+        return ResourceSearchResult(items = items, page = page, hasNext = hasNext, pageUrl = pageUrl)
+    }
+
+    internal fun isRateLimitedResponse(body: String): Boolean {
+        val lower = body.take(2_000).lowercase(Locale.ROOT)
+        return "too many requests" in lower && body.length < 4_000
     }
 
     internal fun parseDmhyRss(xml: String, source: ResourceSource): List<ResourceSearchItem> =

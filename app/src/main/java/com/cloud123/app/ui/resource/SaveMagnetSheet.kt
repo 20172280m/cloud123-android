@@ -4,12 +4,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,7 +33,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,8 +51,12 @@ import com.cloud123.app.data.OfflineApi
 import com.cloud123.app.data.OfflineSubmitPending
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
+import com.cloud123.app.data.WhatsLinkPreview
+import com.cloud123.app.data.WhatsLinkService
 import com.cloud123.app.data.pikpak.PikPakInstantItem
 import com.cloud123.app.data.pikpak.PikPakInstantPreview
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cloud123.app.ui.components.SelectionCheck
 import com.cloud123.app.ui.organize.OrganizeFolderPicker
 import com.cloud123.app.ui.theme.Control
@@ -138,6 +146,30 @@ fun SaveMagnetSheet(
     var busy by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf("") }
+    var whatsLinkExpanded by remember(item.id, magnet) { mutableStateOf(false) }
+    var whatsLinkLoading by remember(item.id, magnet) { mutableStateOf(false) }
+    var whatsLinkPreview by remember(item.id, magnet) { mutableStateOf<WhatsLinkPreview?>(null) }
+    var whatsLinkError by remember(item.id, magnet) { mutableStateOf("") }
+
+    fun loadWhatsLinkPreview(force: Boolean = false) {
+        val cleanMagnet = magnet.trim()
+        if (!cleanMagnet.startsWith("magnet:", ignoreCase = true) || whatsLinkLoading) return
+        whatsLinkExpanded = true
+        if (!force && whatsLinkPreview != null) return
+        whatsLinkLoading = true
+        whatsLinkError = ""
+        scope.launch {
+            try {
+                whatsLinkPreview = WhatsLinkService.fetchPreview(cleanMagnet, forceRefresh = force)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                whatsLinkError = err.message ?: "获取内容预览失败"
+            } finally {
+                whatsLinkLoading = false
+            }
+        }
+    }
 
     val targetLoggedIn = when (targetProvider) {
         CloudProvider.GUANGYA -> guangyaLoggedIn
@@ -379,6 +411,17 @@ fun SaveMagnetSheet(
         onPickFolder = { pickingFolder = true },
         onDismiss = onDismiss,
         onSubmit = ::submitToCloud,
+        whatsLinkExpanded = whatsLinkExpanded,
+        whatsLinkLoading = whatsLinkLoading,
+        whatsLinkPreview = whatsLinkPreview,
+        whatsLinkError = whatsLinkError,
+        onToggleWhatsLink = {
+            if (whatsLinkExpanded && !whatsLinkLoading && whatsLinkError.isBlank()) {
+                whatsLinkExpanded = false
+            } else {
+                loadWhatsLinkPreview(force = whatsLinkError.isNotBlank())
+            }
+        },
     )
 }
 
@@ -410,7 +453,14 @@ internal fun SaveMagnetSheetDialog(
     onTogglePikPakItem: (String) -> Unit = {},
     onToggleAllPikPakItems: () -> Unit = {},
     onSubmitPikPakInstant: () -> Unit = {},
+    whatsLinkExpanded: Boolean = false,
+    whatsLinkLoading: Boolean = false,
+    whatsLinkPreview: WhatsLinkPreview? = null,
+    whatsLinkError: String = "",
+    onToggleWhatsLink: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    var zoomedShotUrl by remember { mutableStateOf<String?>(null) }
     val targetLoggedIn = when (targetProvider) {
         CloudProvider.GUANGYA -> guangyaLoggedIn
         CloudProvider.PAN115 -> pan115LoggedIn
@@ -469,6 +519,107 @@ internal fun SaveMagnetSheetDialog(
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text("复制", color = MiuixTheme.colorScheme.primary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+
+            // 按需折叠的内容预览（WhatsLink：文件名 / 大小 / 文件数 / 截图）
+            if (!resolvingMagnet && magnet.startsWith("magnet:", ignoreCase = true)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radius.md))
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.04f))
+                        .padding(horizontal = Space.sm, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !whatsLinkLoading, onClick = onToggleWhatsLink),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                    ) {
+                        Text(
+                            text = when {
+                                whatsLinkLoading -> "正在查询内容预览…"
+                                whatsLinkExpanded && whatsLinkPreview != null -> "内容预览 · 收起"
+                                whatsLinkError.isNotBlank() -> "内容预览 · 重试"
+                                else -> "内容预览"
+                            },
+                            color = MiuixTheme.colorScheme.primary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (whatsLinkLoading) {
+                            CircularProgressIndicator(size = 13.dp, strokeWidth = 1.8.dp)
+                        } else if (whatsLinkPreview != null && !whatsLinkExpanded) {
+                            val meta = buildList {
+                                if (whatsLinkPreview.sizeBytes > 0L) add(formatSize(whatsLinkPreview.sizeBytes))
+                                if (whatsLinkPreview.fileCount > 0) add("${whatsLinkPreview.fileCount} 文件")
+                            }.joinToString(" · ")
+                            if (meta.isNotEmpty()) {
+                                Text(meta, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    if (whatsLinkExpanded && !whatsLinkLoading) {
+                        if (whatsLinkError.isNotBlank()) {
+                            Text(
+                                text = whatsLinkError,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                fontSize = 11.5.sp,
+                            )
+                        } else if (whatsLinkPreview != null) {
+                            val summary = buildList {
+                                if (whatsLinkPreview.sizeBytes > 0L) add(formatSize(whatsLinkPreview.sizeBytes))
+                                if (whatsLinkPreview.fileCount > 0) add("${whatsLinkPreview.fileCount} 个文件")
+                                if (whatsLinkPreview.fileType.isNotBlank()) add(whatsLinkPreview.fileType)
+                            }.joinToString(" · ")
+                            if (whatsLinkPreview.name.isNotBlank()) {
+                                Text(
+                                    text = whatsLinkPreview.name,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (summary.isNotBlank()) {
+                                Text(
+                                    text = summary,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            if (whatsLinkPreview.screenshots.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    whatsLinkPreview.screenshots.take(8).forEach { shot ->
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(shot.url)
+                                                .crossfade(true)
+                                                .build(),
+                                            contentDescription = "磁力预览图",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .width(120.dp)
+                                                .aspectRatio(16f / 9f)
+                                                .clip(RoundedCornerShape(Radius.sm))
+                                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                                .clickable { zoomedShotUrl = shot.url },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -725,6 +876,37 @@ internal fun SaveMagnetSheetDialog(
                     insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
                     onClick = if (usePikPakInstant) onSubmitPikPakInstant else onSubmit,
+                )
+            }
+        }
+    }
+
+    val fullShot = zoomedShotUrl
+    if (fullShot != null) {
+        OverlayDialog(
+            show = true,
+            title = "预览截图",
+            onDismissRequest = { zoomedShotUrl = null },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(fullShot)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = "放大预览截图",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp, max = 380.dp)
+                        .clip(RoundedCornerShape(Radius.md))
+                        .background(Color.Black.copy(alpha = 0.88f)),
+                )
+                TextButton(
+                    text = "关闭",
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.textButtonColors(),
+                    onClick = { zoomedShotUrl = null },
                 )
             }
         }

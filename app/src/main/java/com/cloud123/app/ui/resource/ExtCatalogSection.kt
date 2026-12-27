@@ -1,0 +1,1815 @@
+package com.cloud123.app.ui.resource
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.cloud123.app.core.ResourceSourcePrefs
+import com.cloud123.app.data.ExtCatalogItem
+import com.cloud123.app.data.ExtCatalogPeriod
+import com.cloud123.app.data.ExtCatalogService
+import com.cloud123.app.data.ExtCatalogSort
+import com.cloud123.app.data.ExtCatalogStore
+import com.cloud123.app.data.ExtCatalogTab
+import com.cloud123.app.data.ResourceVerificationRequiredException
+import com.cloud123.app.ui.theme.MiuixSymbols
+import com.cloud123.app.ui.theme.Radius
+import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private enum class ExtBrowseMode {
+    TAB,
+    ALL,
+    CATEGORY,
+    MAGNET,
+    FAVORITES,
+    SEARCH,
+}
+
+private enum class ExtFollowFilter(val label: String) {
+    ALL("全部"),
+    SUB("含字幕"),
+    LATEST("最新"),
+}
+
+private data class ExtAccentPalette(
+    val pink: Color,
+    val pinkSoft: Color,
+    val amber: Color,
+    val cardBg: Color,
+    val surfaceSoft: Color,
+    val starDim: Color,
+)
+
+@Composable
+private fun rememberExtAccentPalette(): ExtAccentPalette {
+    val colors = MiuixTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
+    return remember(isDark, colors) {
+        if (isDark) {
+            ExtAccentPalette(
+                pink = Color(0xFFEC6F8C),
+                pinkSoft = Color(0xFFEC6F8C).copy(alpha = 0.18f),
+                amber = Color(0xFFF6A241),
+                cardBg = Color(0xFF1C1C21),
+                surfaceSoft = Color.White.copy(alpha = 0.07f),
+                starDim = Color.White.copy(alpha = 0.18f),
+            )
+        } else {
+            ExtAccentPalette(
+                pink = Color(0xFFD04A6A),
+                pinkSoft = Color(0xFFD04A6A).copy(alpha = 0.11f),
+                amber = Color(0xFFC97008),
+                cardBg = Color(0xFFF4F5F7),
+                surfaceSoft = colors.onSurface.copy(alpha = 0.055f),
+                starDim = colors.onSurface.copy(alpha = 0.15f),
+            )
+        }
+    }
+}
+
+private val PRIMARY_TABS = listOf(
+    ExtCatalogTab.HISTORY,
+    ExtCatalogTab.RECOMMEND,
+    ExtCatalogTab.RANKING,
+)
+
+private val DEFAULT_LATEST_FILTERS = listOf("全部", "高清", "中字", "4K", "热门")
+
+/**
+ * 扩展片库首页（默认关闭，用户自填域名启用），采用五层信息结构（去广告、适配浅/深色主题）：
+ * 1. 紧凑顶栏：左侧站点名 + 右侧搜索/刷新/网页验证图标；
+ * 2. 二级下划线 Tab：足迹 | 推荐 | 排行榜；
+ * 3. 推荐页上半部：4 格快捷入口（全部/分类/磁力/收藏）+「近期更新」横滑竖版海报区 +「我的关注」区；
+ * 4. 主内容流：单列宽版「左竖封面 + 右横预览轮播（左下圆点）」双联卡片，含标题、星级评分人数与三段元数据；
+ * 5. 本地足迹与关注列表均使用 SharedPreferences 持久化，无内置站点域名或私有签名常量。
+ */
+@Composable
+internal fun ExtCatalogSection(
+    siteName: String,
+    baseUrl: String,
+    bottomClearance: Dp,
+    reloadSignal: Int,
+    headerContent: @Composable () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenDetail: (ExtCatalogItem) -> Unit,
+    onVerifySite: (String) -> Unit,
+    onShowToast: (String) -> Unit,
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val configured = remember(baseUrl) { ExtCatalogService.isConfigured(baseUrl) }
+    val colors = MiuixTheme.colorScheme
+    val accent = rememberExtAccentPalette()
+    val sourceRev = ResourceSourcePrefs.revision
+
+    var activeTab by remember { mutableStateOf(ExtCatalogTab.RECOMMEND) }
+    var browseMode by remember { mutableStateOf(ExtBrowseMode.TAB) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var sort by remember { mutableStateOf(ExtCatalogSort.DEFAULT) }
+    var period by remember { mutableStateOf(ExtCatalogPeriod.WEEK) }
+    var latestFilter by remember { mutableStateOf("全部") }
+    var followFilter by remember { mutableStateOf(ExtFollowFilter.ALL) }
+    var browseCategory by remember { mutableStateOf("全部") }
+    var queryInput by remember { mutableStateOf("") }
+    var submittedQuery by remember { mutableStateOf("") }
+    var page by remember { mutableIntStateOf(1) }
+    var hasNext by remember { mutableStateOf(false) }
+    var items by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
+    var latestItems by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf("") }
+    var verifyUrl by remember { mutableStateOf("") }
+    var localReload by remember { mutableIntStateOf(0) }
+
+    val historyItems = remember(sourceRev) { ExtCatalogStore.loadHistory() }
+    val favoriteItems = remember(sourceRev) { ExtCatalogStore.loadFavorites() }
+    val favoriteKeys = remember(favoriteItems) { favoriteItems.map { it.storageKey }.toSet() }
+
+    val effectiveFetchTab = when (browseMode) {
+        ExtBrowseMode.SEARCH -> ExtCatalogTab.SEARCH
+        ExtBrowseMode.ALL, ExtBrowseMode.CATEGORY, ExtBrowseMode.MAGNET -> ExtCatalogTab.DISCOVER
+        ExtBrowseMode.FAVORITES -> null
+        ExtBrowseMode.TAB -> when (activeTab) {
+            ExtCatalogTab.HISTORY -> null
+            ExtCatalogTab.RANKING -> ExtCatalogTab.RANKING
+            else -> ExtCatalogTab.DISCOVER
+        }
+    }
+    val effectiveSort = when (browseMode) {
+        ExtBrowseMode.MAGNET -> ExtCatalogSort.MAGNET
+        else -> sort
+    }
+    val effectiveCategory = when {
+        browseMode == ExtBrowseMode.CATEGORY && browseCategory != "全部" -> browseCategory
+        else -> ""
+    }
+
+    LaunchedEffect(
+        baseUrl,
+        configured,
+        effectiveFetchTab,
+        effectiveSort,
+        period,
+        effectiveCategory,
+        submittedQuery,
+        page,
+        reloadSignal,
+        localReload,
+    ) {
+        val targetTab = effectiveFetchTab
+        if (!configured || targetTab == null) {
+            loading = false
+            return@LaunchedEffect
+        }
+        if (targetTab == ExtCatalogTab.SEARCH && submittedQuery.isBlank()) {
+            items = emptyList()
+            hasNext = false
+            errorText = ""
+            verifyUrl = ""
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        errorText = ""
+        verifyUrl = ""
+        try {
+            val res = ExtCatalogService.fetchList(
+                baseUrl = baseUrl,
+                siteName = siteName,
+                tab = targetTab,
+                sort = effectiveSort,
+                period = period,
+                query = submittedQuery,
+                page = page,
+                category = effectiveCategory,
+            )
+            items = res.items
+            if (targetTab == ExtCatalogTab.DISCOVER && browseMode == ExtBrowseMode.TAB && page == 1) {
+                latestItems = res.latestItems.ifEmpty { res.items.take(8) }
+            }
+            hasNext = res.hasNext
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (verify: ResourceVerificationRequiredException) {
+            items = emptyList()
+            hasNext = false
+            verifyUrl = verify.verifyUrl
+            errorText = verify.message ?: "该站点需要完成人工验证"
+        } catch (err: Exception) {
+            items = emptyList()
+            hasNext = false
+            errorText = err.message ?: "加载失败"
+        } finally {
+            loading = false
+        }
+    }
+
+    fun submitSearch() {
+        keyboard?.hide()
+        val clean = queryInput.trim()
+        if (clean.isEmpty()) {
+            onShowToast("请输入搜索关键词或编号")
+            return
+        }
+        browseMode = ExtBrowseMode.SEARCH
+        submittedQuery = clean
+        page = 1
+    }
+
+    fun returnToRecommend() {
+        browseMode = ExtBrowseMode.TAB
+        activeTab = ExtCatalogTab.RECOMMEND
+        sort = ExtCatalogSort.DEFAULT
+        browseCategory = "全部"
+        searchOpen = false
+        page = 1
+    }
+
+    fun toggleFavorite(item: ExtCatalogItem) {
+        val added = ExtCatalogStore.toggleFavorite(item)
+        onShowToast(if (added) "已加入我的关注" else "已取消关注")
+    }
+
+    val latestFilterOptions = remember(latestItems) {
+        val dynamic = latestItems.map { it.category.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (dynamic.size >= 2) listOf("全部") + dynamic.take(6) else DEFAULT_LATEST_FILTERS
+    }
+    val shownLatestItems = remember(latestItems, latestFilter) {
+        val raw = latestItems.ifEmpty { items.take(8) }
+        when (latestFilter) {
+            "全部" -> raw
+            "高清" -> raw.filter {
+                val t = (it.badge + " " + it.title + " " + it.category).lowercase(Locale.ROOT)
+                "hd" in t || "1080" in t || "4k" in t || "高清" in t
+            }
+            "中字" -> raw.filter { it.hasSub || it.badge.contains("字") }
+            "4K" -> raw.filter {
+                val t = (it.badge + " " + it.title + " " + it.category).lowercase(Locale.ROOT)
+                "4k" in t || "2160" in t
+            }
+            "热门" -> raw.sortedByDescending { it.rating * 100f + it.ratingCount.coerceAtMost(999) / 10f }
+            else -> raw.filter { it.category.equals(latestFilter, true) || it.badge.equals(latestFilter, true) }
+        }.ifEmpty { raw }
+    }
+
+    val shownFollowItems = remember(favoriteItems, followFilter) {
+        when (followFilter) {
+            ExtFollowFilter.ALL -> favoriteItems
+            ExtFollowFilter.SUB -> favoriteItems.filter { it.hasSub }
+            ExtFollowFilter.LATEST -> favoriteItems.sortedByDescending { it.date }
+        }
+    }
+
+    val categoryOptions = remember(items, latestItems) {
+        val fromData = (latestItems + items).map { it.category.trim() }.filter { it.isNotEmpty() }.distinct()
+        listOf("全部") + (fromData.ifEmpty { listOf("高清", "中字", "4K", "热门") }).take(8)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        headerContent()
+
+        if (!configured) {
+            ExtUnconfiguredState(
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            return@Column
+        }
+
+        // 第 1 层：紧凑顶栏（站点名 + 搜索 / 刷新 / 网页验证）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Space.md, end = Space.sm, top = 4.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = siteName.ifBlank { "扩展片库" },
+                color = colors.onSurface,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ExtHeaderIconBtn(
+                    icon = MiuixSymbols.search,
+                    contentDescription = "搜索",
+                    tint = if (searchOpen || browseMode == ExtBrowseMode.SEARCH) accent.pink else colors.onSurface,
+                    onClick = { searchOpen = !searchOpen },
+                )
+                ExtHeaderIconBtn(
+                    icon = MiuixSymbols.refresh,
+                    contentDescription = "刷新",
+                    tint = colors.onSurface,
+                    enabled = !loading,
+                    onClick = { localReload += 1 },
+                )
+                ExtHeaderIconBtn(
+                    icon = MiuixSymbols.openExternal,
+                    contentDescription = "网页验证",
+                    tint = colors.onSurface,
+                    onClick = {
+                        val fallback = runCatching {
+                            ExtCatalogService.buildListUrl(
+                                baseUrl = baseUrl,
+                                tab = effectiveFetchTab ?: ExtCatalogTab.DISCOVER,
+                                sort = effectiveSort,
+                                period = period,
+                                query = submittedQuery,
+                                page = page,
+                                category = effectiveCategory,
+                            )
+                        }.getOrDefault(baseUrl)
+                        onVerifySite(verifyUrl.ifBlank { fallback })
+                    },
+                )
+            }
+        }
+
+        // 可折叠内联搜索栏（不常驻占位）
+        if (searchOpen || browseMode == ExtBrowseMode.SEARCH) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(accent.surfaceSoft)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        MiuixSymbols.search,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariantSummary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (queryInput.isEmpty()) {
+                            Text(
+                                text = "搜索标题、编号或关键词",
+                                color = colors.onSurfaceVariantSummary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = queryInput,
+                            onValueChange = { queryInput = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = colors.onSurface, fontSize = 13.sp),
+                            cursorBrush = SolidColor(accent.pink),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (queryInput.isNotEmpty()) {
+                        Icon(
+                            MiuixSymbols.close1,
+                            contentDescription = "清空",
+                            tint = colors.onSurfaceVariantSummary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable {
+                                    queryInput = ""
+                                    if (browseMode == ExtBrowseMode.SEARCH) {
+                                        submittedQuery = ""
+                                        browseMode = ExtBrowseMode.TAB
+                                    }
+                                },
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(accent.pink)
+                        .clickable { submitSearch() }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        text = "搜索",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+
+        // 第 2 层：二级下划线 Tab（足迹 | 推荐 | 排行榜）或子模式返回条
+        if (browseMode == ExtBrowseMode.TAB) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PRIMARY_TABS.forEach { t ->
+                    val selected = activeTab == t
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clickable {
+                                if (activeTab != t) {
+                                    activeTab = t
+                                    page = 1
+                                }
+                            }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = t.label,
+                            color = if (selected) accent.pink else colors.onSurfaceVariantSummary,
+                            fontSize = 15.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(20.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(Radius.pill))
+                                .background(if (selected) accent.pink else Color.Transparent),
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (activeTab == ExtCatalogTab.HISTORY && historyItems.isNotEmpty()) {
+                    Text(
+                        text = "清空",
+                        color = colors.onSurfaceVariantSummary,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Radius.xs))
+                            .clickable {
+                                ExtCatalogStore.clearHistory()
+                                onShowToast("已清空浏览足迹")
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        } else {
+            val modeTitle = when (browseMode) {
+                ExtBrowseMode.ALL -> "全部影片"
+                ExtBrowseMode.CATEGORY -> "分类浏览"
+                ExtBrowseMode.MAGNET -> "含磁力"
+                ExtBrowseMode.FAVORITES -> "我的关注"
+                ExtBrowseMode.SEARCH -> "搜索：$submittedQuery"
+                ExtBrowseMode.TAB -> ""
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(accent.surfaceSoft)
+                        .clickable { returnToRecommend() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        MiuixSymbols.chevronBackward,
+                        contentDescription = "返回推荐",
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "推荐",
+                        color = colors.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Text(
+                    text = modeTitle,
+                    color = accent.pink,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // 内容区分发
+        when {
+            // 足迹 Tab
+            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.HISTORY -> {
+                ExtSimpleItemFeed(
+                    items = historyItems,
+                    emptyTitle = "暂无浏览足迹",
+                    emptyHint = "在推荐或排行榜打开任意条目后会自动记录在这里",
+                    favoriteKeys = favoriteKeys,
+                    accent = accent,
+                    bottomClearance = bottomClearance,
+                    onOpenDetail = onOpenDetail,
+                    onToggleFavorite = ::toggleFavorite,
+                )
+            }
+
+            // 收藏/管理子视图
+            browseMode == ExtBrowseMode.FAVORITES -> {
+                ExtSimpleItemFeed(
+                    items = favoriteItems,
+                    emptyTitle = "还没有关注条目",
+                    emptyHint = "点击卡片右上角爱心或详情页收藏按钮即可加入",
+                    favoriteKeys = favoriteKeys,
+                    accent = accent,
+                    bottomClearance = bottomClearance,
+                    onOpenDetail = onOpenDetail,
+                    onToggleFavorite = ::toggleFavorite,
+                )
+            }
+
+            // 首次加载骨架屏（匹配五层首页几何）
+            loading && items.isEmpty() -> {
+                ExtSkeletonFeed(
+                    isRecommend = browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RECOMMEND,
+                    accent = accent,
+                    bottomClearance = bottomClearance,
+                )
+            }
+
+            // 报错 / 人机验证提示
+            errorText.isNotBlank() && items.isEmpty() -> {
+                ExtErrorState(
+                    message = errorText,
+                    verifyUrl = verifyUrl,
+                    onVerify = { onVerifySite(verifyUrl) },
+                    onRetry = { localReload += 1 },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
+
+            // 推荐首页（完整 5 层复刻，无广告条）
+            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RECOMMEND -> {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        top = 6.dp,
+                        bottom = bottomClearance + Space.xl,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(Space.md),
+                ) {
+                    // 4 格快捷入口条（去广告、泛化分类）
+                    item(key = "quick_entries") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Space.md),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ExtQuickEntryCard(
+                                icon = MiuixSymbols.gridView,
+                                label = "全部",
+                                accent = accent,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    browseMode = ExtBrowseMode.ALL
+                                    sort = ExtCatalogSort.DEFAULT
+                                    page = 1
+                                },
+                            )
+                            ExtQuickEntryCard(
+                                icon = MiuixSymbols.tags,
+                                label = "分类",
+                                accent = accent,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    browseMode = ExtBrowseMode.CATEGORY
+                                    browseCategory = "全部"
+                                    page = 1
+                                },
+                            )
+                            ExtQuickEntryCard(
+                                icon = MiuixSymbols.link,
+                                label = "磁力",
+                                accent = accent,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    browseMode = ExtBrowseMode.MAGNET
+                                    page = 1
+                                },
+                            )
+                            ExtQuickEntryCard(
+                                icon = MiuixSymbols.favorites,
+                                label = "收藏",
+                                accent = accent,
+                                modifier = Modifier.weight(1f),
+                                onClick = { browseMode = ExtBrowseMode.FAVORITES },
+                            )
+                        }
+                    }
+
+                    // 近期更新（横滑竖版海报 + 分类胶囊 + 分页指示点）
+                    if (shownLatestItems.isNotEmpty()) {
+                        item(key = "latest_section") {
+                            ExtLatestPosterSection(
+                                items = shownLatestItems,
+                                filters = latestFilterOptions,
+                                activeFilter = latestFilter,
+                                accent = accent,
+                                onSelectFilter = { latestFilter = it },
+                                onSeeAll = {
+                                    browseMode = ExtBrowseMode.ALL
+                                    sort = ExtCatalogSort.NEWEST
+                                    page = 1
+                                },
+                                onOpenDetail = onOpenDetail,
+                            )
+                        }
+                    }
+
+                    // 我的关注（含字幕 / 最新筛选）
+                    item(key = "follow_section") {
+                        ExtFollowSection(
+                            items = shownFollowItems,
+                            activeFilter = followFilter,
+                            accent = accent,
+                            onSelectFilter = { followFilter = it },
+                            onManage = { browseMode = ExtBrowseMode.FAVORITES },
+                            onOpenDetail = onOpenDetail,
+                        )
+                    }
+
+                    // 推荐流主卡片标题
+                    item(key = "feed_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Space.md),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "精选推荐",
+                                color = colors.onSurface,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = if (items.isNotEmpty()) "${items.size} 部" else "",
+                                color = colors.onSurfaceVariantSummary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+
+                    // 主推荐流：单列宽版「左竖封面 + 右横预览轮播」双联卡片
+                    items(items, key = { "rec_${it.storageKey}" }) { item ->
+                        ExtDualPreviewCard(
+                            item = item,
+                            isFavorite = item.storageKey in favoriteKeys,
+                            accent = accent,
+                            rankNumber = null,
+                            modifier = Modifier.padding(horizontal = Space.md),
+                            onClick = { onOpenDetail(item) },
+                            onToggleFavorite = { toggleFavorite(item) },
+                        )
+                    }
+
+                    if (items.isEmpty()) {
+                        item(key = "rec_empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = Space.xl, vertical = Space.xl),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "当前页面未解析到条目，可尝试切换站点地址或网页验证",
+                                    color = colors.onSurfaceVariantSummary,
+                                    fontSize = 12.5.sp,
+                                )
+                            }
+                        }
+                    } else {
+                        item(key = "rec_pager") {
+                            ExtPaginationBar(
+                                page = page,
+                                hasNext = hasNext,
+                                onPrev = { if (page > 1) page -= 1 },
+                                onNext = { if (hasNext) page += 1 },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 排行榜 / 全部 / 分类 / 磁力 / 搜索 列表视图
+            else -> {
+                Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    // 筛选条
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = Space.md, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when {
+                            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RANKING -> {
+                                ExtCatalogPeriod.entries.forEach { p ->
+                                    ExtFilterPill(
+                                        text = p.label,
+                                        selected = period == p,
+                                        accent = accent,
+                                        onClick = {
+                                            if (period != p) {
+                                                period = p
+                                                page = 1
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            browseMode == ExtBrowseMode.CATEGORY -> {
+                                categoryOptions.forEach { cat ->
+                                    ExtFilterPill(
+                                        text = cat,
+                                        selected = browseCategory == cat,
+                                        accent = accent,
+                                        onClick = {
+                                            if (browseCategory != cat) {
+                                                browseCategory = cat
+                                                page = 1
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            else -> {
+                                ExtCatalogSort.entries.forEach { s ->
+                                    ExtFilterPill(
+                                        text = s.label,
+                                        selected = effectiveSort == s,
+                                        accent = accent,
+                                        onClick = {
+                                            if (browseMode == ExtBrowseMode.MAGNET) {
+                                                browseMode = ExtBrowseMode.ALL
+                                            }
+                                            if (sort != s) {
+                                                sort = s
+                                                page = 1
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (items.isEmpty()) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (browseMode == ExtBrowseMode.SEARCH && submittedQuery.isBlank()) {
+                                    "输入关键词或编号后点击搜索"
+                                } else {
+                                    "当前筛选下暂无条目"
+                                },
+                                color = colors.onSurfaceVariantSummary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(
+                                start = Space.md,
+                                end = Space.md,
+                                top = Space.xs,
+                                bottom = bottomClearance + Space.xl,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            val isRanking = browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RANKING
+                            itemsIndexed(
+                                items = items,
+                                key = { idx, item -> "${browseMode.name}_${activeTab.name}_${idx}_${item.storageKey}" },
+                            ) { idx, item ->
+                                val rankNum = if (isRanking) (page - 1) * items.size.coerceAtLeast(1) + idx + 1 else null
+                                ExtDualPreviewCard(
+                                    item = item,
+                                    isFavorite = item.storageKey in favoriteKeys,
+                                    accent = accent,
+                                    rankNumber = rankNum,
+                                    onClick = { onOpenDetail(item) },
+                                    onToggleFavorite = { toggleFavorite(item) },
+                                )
+                            }
+                            item(key = "list_pager") {
+                                ExtPaginationBar(
+                                    page = page,
+                                    hasNext = hasNext,
+                                    onPrev = { if (page > 1) page -= 1 },
+                                    onNext = { if (hasNext) page += 1 },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExtHeaderIconBtn(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) tint else tint.copy(alpha = 0.4f),
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun ExtQuickEntryCard(
+    icon: ImageVector,
+    label: String,
+    accent: ExtAccentPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(Radius.sm))
+            .background(accent.surfaceSoft)
+            .clickable(onClick = onClick)
+            .padding(vertical = 11.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.onSurface.copy(alpha = 0.88f),
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = label,
+            color = colors.onSurface.copy(alpha = 0.90f),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ExtFilterPill(
+    text: String,
+    selected: Boolean,
+    accent: ExtAccentPalette,
+    onClick: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(if (selected) accent.pinkSoft else accent.surfaceSoft)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text = text,
+            color = if (selected) accent.pink else colors.onSurfaceVariantSummary,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ExtLatestPosterSection(
+    items: List<ExtCatalogItem>,
+    filters: List<String>,
+    activeFilter: String,
+    accent: ExtAccentPalette,
+    onSelectFilter: (String) -> Unit,
+    onSeeAll: () -> Unit,
+    onOpenDetail: (ExtCatalogItem) -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val rowState = rememberLazyListState()
+    val dotCount = remember(items.size) { items.size.coerceIn(1, 4) }
+    val activeDot by remember(items.size, dotCount) {
+        derivedStateOf {
+            if (items.size <= 1 || dotCount <= 1) 0
+            else {
+                val maxIdx = (items.size - 1).coerceAtLeast(1)
+                ((rowState.firstVisibleItemIndex.toFloat() / maxIdx) * (dotCount - 1))
+                    .roundToInt()
+                    .coerceIn(0, dotCount - 1)
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Space.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "近期更新",
+                color = colors.onSurface,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Radius.xs))
+                    .clickable(onClick = onSeeAll)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "全部",
+                    color = colors.onSurfaceVariantSummary,
+                    fontSize = 12.5.sp,
+                )
+                Icon(
+                    MiuixSymbols.chevronForward,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariantSummary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Space.md),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            filters.forEach { f ->
+                ExtFilterPill(
+                    text = f,
+                    selected = activeFilter == f,
+                    accent = accent,
+                    onClick = { onSelectFilter(f) },
+                )
+            }
+        }
+
+        LazyRow(
+            state = rowState,
+            contentPadding = PaddingValues(horizontal = Space.md),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(items, key = { "latest_${it.storageKey}" }) { item ->
+                ExtPosterCard(
+                    item = item,
+                    accent = accent,
+                    onClick = { onOpenDetail(item) },
+                )
+            }
+        }
+
+        // 居中胶囊分页指示点
+        if (dotCount > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(accent.surfaceSoft)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    repeat(dotCount) { i ->
+                        Box(
+                            modifier = Modifier
+                                .width(if (i == activeDot) 14.dp else 5.dp)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(Radius.pill))
+                                .background(
+                                    if (i == activeDot) accent.pink else colors.onSurfaceVariantSummary.copy(alpha = 0.35f),
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExtPosterCard(
+    item: ExtCatalogItem,
+    accent: ExtAccentPalette,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = MiuixTheme.colorScheme
+    val headers = remember(item.referer, item.coverUrl) {
+        ExtCatalogService.imageHeadersFor(item.referer, item.coverUrl)
+    }
+    Column(
+        modifier = Modifier
+            .width(104.dp)
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.70f)
+                .clip(RoundedCornerShape(Radius.xs))
+                .background(accent.surfaceSoft),
+        ) {
+            if (item.coverUrl.isNotBlank()) {
+                AsyncImage(
+                    model = remember(item.coverUrl, headers) {
+                        ImageRequest.Builder(context)
+                            .data(item.coverUrl)
+                            .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+                            .crossfade(true)
+                            .build()
+                    },
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    MiuixSymbols.image,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariantSummary.copy(alpha = 0.45f),
+                    modifier = Modifier.size(22.dp).align(Alignment.Center),
+                )
+            }
+            if (item.rating > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "%.1f", item.rating),
+                        color = accent.amber,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+        Text(
+            text = item.title,
+            color = colors.onSurface,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = item.code.ifBlank { item.date.ifBlank { item.badge } },
+            color = if (item.code.isNotBlank()) accent.pink else colors.onSurfaceVariantSummary,
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ExtFollowSection(
+    items: List<ExtCatalogItem>,
+    activeFilter: ExtFollowFilter,
+    accent: ExtAccentPalette,
+    onSelectFilter: (ExtFollowFilter) -> Unit,
+    onManage: () -> Unit,
+    onOpenDetail: (ExtCatalogItem) -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Space.md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "我的关注",
+                color = colors.onSurface,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Radius.xs))
+                    .clickable(onClick = onManage)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "管理",
+                    color = colors.onSurfaceVariantSummary,
+                    fontSize = 12.5.sp,
+                )
+                Icon(
+                    MiuixSymbols.chevronForward,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariantSummary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Space.md),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ExtFollowFilter.entries.forEach { f ->
+                ExtFilterPill(
+                    text = f.label,
+                    selected = activeFilter == f,
+                    accent = accent,
+                    onClick = { onSelectFilter(f) },
+                )
+            }
+        }
+
+        if (items.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md)
+                    .clip(RoundedCornerShape(Radius.sm))
+                    .background(accent.surfaceSoft)
+                    .padding(horizontal = Space.md, vertical = 12.dp),
+            ) {
+                Text(
+                    text = "暂无关注条目，点卡片右上角爱心或详情页收藏即可在此快速回看",
+                    color = colors.onSurfaceVariantSummary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = Space.md),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(items.take(12), key = { "fav_${it.storageKey}" }) { item ->
+                    ExtPosterCard(
+                        item = item,
+                        accent = accent,
+                        onClick = { onOpenDetail(item) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 双联预览卡片：
+ * - 上部：左竖版封面（32% 宽） + 右横向预览图轮播（68% 宽），右侧左下角最多 5 颗圆点指示器，轻点切换帧；
+ * - 下部：标题（最多 2 行）+ 星级评分人数（有评分时展示）+ 彩色三段元数据（编号 / 日期 / 字幕或徽标）。
+ */
+@Composable
+private fun ExtDualPreviewCard(
+    item: ExtCatalogItem,
+    isFavorite: Boolean,
+    accent: ExtAccentPalette,
+    rankNumber: Int?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = MiuixTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val rightPreviews = remember(item.coverUrl, item.sampleUrls) { item.sidePreviews }
+    val pagerState = rememberPagerState(pageCount = { rightPreviews.size.coerceAtLeast(1) })
+    val dotCount = rightPreviews.size.coerceAtMost(5)
+    val coverHeaders = remember(item.referer, item.coverUrl) {
+        ExtCatalogService.imageHeadersFor(item.referer, item.coverUrl)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(accent.cardBg, RoundedCornerShape(Radius.sm))
+            .clickable(onClick = onClick),
+    ) {
+        // 双联媒体区：左竖封面 + 右横预览轮播
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(148.dp)
+                .clip(RoundedCornerShape(topStart = Radius.sm, topEnd = Radius.sm)),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            // 左竖版封面
+            Box(
+                modifier = Modifier
+                    .weight(0.33f)
+                    .fillMaxHeight()
+                    .background(accent.surfaceSoft),
+            ) {
+                if (item.coverUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = remember(item.coverUrl, coverHeaders) {
+                            ImageRequest.Builder(context)
+                                .data(item.coverUrl)
+                                .apply { coverHeaders.forEach { (k, v) -> addHeader(k, v) } }
+                                .crossfade(true)
+                                .build()
+                        },
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        MiuixSymbols.image,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariantSummary.copy(alpha = 0.4f),
+                        modifier = Modifier.size(22.dp).align(Alignment.Center),
+                    )
+                }
+                if (rankNumber != null) {
+                    val badgeBg = when (rankNumber) {
+                        1 -> accent.pink
+                        2 -> accent.amber
+                        3 -> Color(0xFF4A90D9)
+                        else -> Color.Black.copy(alpha = 0.68f)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(badgeBg)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "#$rankNumber",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            // 右横向预览图轮播
+            Box(
+                modifier = Modifier
+                    .weight(0.67f)
+                    .fillMaxHeight()
+                    .background(accent.surfaceSoft),
+            ) {
+                if (rightPreviews.isNotEmpty()) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable {
+                                if (rightPreviews.size > 1) {
+                                    val next = (pagerState.currentPage + 1) % rightPreviews.size
+                                    scope.launch { pagerState.animateScrollToPage(next) }
+                                } else {
+                                    onClick()
+                                }
+                            },
+                    ) { idx ->
+                        val url = rightPreviews[idx]
+                        val headers = remember(item.referer, url) {
+                            ExtCatalogService.imageHeadersFor(item.referer, url)
+                        }
+                        AsyncImage(
+                            model = remember(url, headers) {
+                                ImageRequest.Builder(context)
+                                    .data(url)
+                                    .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+                                    .crossfade(true)
+                                    .build()
+                            },
+                            contentDescription = "预览帧 ${idx + 1}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+
+                // 右上角轻量收藏开关
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .clickable(onClick = onToggleFavorite),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) MiuixSymbols.favoritesFill else MiuixSymbols.favorites,
+                        contentDescription = if (isFavorite) "取消关注" else "关注",
+                        tint = if (isFavorite) accent.pink else Color.White,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+
+                // 右侧预览图左下角 5 颗圆点指示器
+                if (dotCount > 1) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 8.dp, bottom = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val activeDot = pagerState.currentPage.coerceAtMost(dotCount - 1)
+                        repeat(dotCount) { i ->
+                            Box(
+                                modifier = Modifier
+                                    .size(if (i == activeDot) 6.dp else 5.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (i == activeDot) Color.White else Color.White.copy(alpha = 0.45f),
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 下半部 3 行信息块
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = item.title,
+                color = colors.onSurface,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 19.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (item.rating > 0f) {
+                val filledStars = (item.rating / 2f).roundToInt().coerceIn(0, 5)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    repeat(5) { idx ->
+                        Icon(
+                            imageVector = MiuixSymbols.starFill,
+                            contentDescription = null,
+                            tint = if (idx < filledStars) accent.amber else accent.starDim,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = String.format(Locale.US, "%.1f", item.rating),
+                        color = accent.amber,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (item.ratingCount > 0) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "${item.ratingCount}人",
+                            color = colors.onSurfaceVariantSummary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+
+            // 三段彩色元数据：编号 / 日期 / 字幕（或 badge）
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                var needSlash = false
+                if (item.code.isNotBlank()) {
+                    Text(
+                        text = item.code,
+                        color = accent.pink,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    needSlash = true
+                }
+                if (item.date.isNotBlank()) {
+                    if (needSlash) {
+                        Text("/", color = colors.onSurfaceVariantSummary.copy(alpha = 0.55f), fontSize = 11.sp)
+                    }
+                    Text(
+                        text = item.date,
+                        color = colors.onSurfaceVariantSummary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                    )
+                    needSlash = true
+                }
+                val tagLabel = when {
+                    item.hasSub -> "字幕"
+                    item.badge.isNotBlank() -> item.badge
+                    else -> ""
+                }
+                if (tagLabel.isNotBlank()) {
+                    if (needSlash) {
+                        Text("/", color = colors.onSurfaceVariantSummary.copy(alpha = 0.55f), fontSize = 11.sp)
+                    }
+                    Text(
+                        text = tagLabel,
+                        color = accent.amber,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExtSimpleItemFeed(
+    items: List<ExtCatalogItem>,
+    emptyTitle: String,
+    emptyHint: String,
+    favoriteKeys: Set<String>,
+    accent: ExtAccentPalette,
+    bottomClearance: Dp,
+    onOpenDetail: (ExtCatalogItem) -> Unit,
+    onToggleFavorite: (ExtCatalogItem) -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    if (items.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Space.xl, vertical = Space.xxl),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = emptyTitle,
+                color = colors.onSurface,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = emptyHint,
+                color = colors.onSurfaceVariantSummary,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+            )
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = Space.md,
+            end = Space.md,
+            top = Space.xs,
+            bottom = bottomClearance + Space.xl,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(items, key = { "saved_${it.storageKey}" }) { item ->
+            ExtDualPreviewCard(
+                item = item,
+                isFavorite = item.storageKey in favoriteKeys,
+                accent = accent,
+                rankNumber = null,
+                onClick = { onOpenDetail(item) },
+                onToggleFavorite = { onToggleFavorite(item) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExtPaginationBar(
+    page: Int,
+    hasNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = Space.xs),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ToolbarPill("上一页", enabled = page > 1, onClick = onPrev)
+        Spacer(Modifier.width(Space.md))
+        Text(
+            text = "第 $page 页",
+            color = colors.onSurfaceVariantSummary,
+            fontSize = 12.sp,
+        )
+        Spacer(Modifier.width(Space.md))
+        ToolbarPill("下一页", enabled = hasNext, onClick = onNext)
+    }
+}
+
+@Composable
+private fun ExtSkeletonFeed(
+    isRecommend: Boolean,
+    accent: ExtAccentPalette,
+    bottomClearance: Dp,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = Space.md,
+            end = Space.md,
+            top = 6.dp,
+            bottom = bottomClearance + Space.xl,
+        ),
+        verticalArrangement = Arrangement.spacedBy(Space.md),
+    ) {
+        if (isRecommend) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(4) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(60.dp)
+                                .clip(RoundedCornerShape(Radius.sm))
+                                .background(accent.surfaceSoft),
+                        )
+                    }
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(3) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(0.70f)
+                                    .clip(RoundedCornerShape(Radius.xs))
+                                    .background(accent.surfaceSoft),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.85f)
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(accent.surfaceSoft),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        items(2) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(accent.cardBg, RoundedCornerShape(Radius.sm)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(148.dp)
+                        .clip(RoundedCornerShape(topStart = Radius.sm, topEnd = Radius.sm)),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(Modifier.weight(0.33f).fillMaxHeight().background(accent.surfaceSoft))
+                    Box(Modifier.weight(0.67f).fillMaxHeight().background(accent.surfaceSoft))
+                }
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.fillMaxWidth(0.8f).height(14.dp).clip(RoundedCornerShape(4.dp)).background(accent.surfaceSoft))
+                    Box(Modifier.fillMaxWidth(0.45f).height(11.dp).clip(RoundedCornerShape(4.dp)).background(accent.surfaceSoft))
+                    Box(Modifier.fillMaxWidth(0.6f).height(11.dp).clip(RoundedCornerShape(4.dp)).background(accent.surfaceSoft))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExtUnconfiguredState(
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MiuixTheme.colorScheme
+    Column(
+        modifier = modifier.padding(horizontal = Space.xl, vertical = Space.xl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = MiuixSymbols.movie,
+            contentDescription = null,
+            tint = colors.onSurfaceVariantSummary.copy(alpha = 0.55f),
+            modifier = Modifier.size(44.dp),
+        )
+        Spacer(Modifier.height(Space.md))
+        Text(
+            text = "尚未填写站点地址",
+            color = colors.onSurface,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "本板块默认关闭且不内置站点域名。前往「站源设置」填写你的站点地址后即可浏览与保存磁力。",
+            color = colors.onSurfaceVariantSummary,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+        )
+        Spacer(Modifier.height(Space.md))
+        TextButton(
+            text = "前往站源设置",
+            colors = ButtonDefaults.textButtonColorsPrimary(),
+            insideMargin = PaddingValues(horizontal = Space.lg, vertical = 10.dp),
+            onClick = onOpenSettings,
+        )
+    }
+}
+
+@Composable
+private fun ExtErrorState(
+    message: String,
+    verifyUrl: String,
+    onVerify: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MiuixTheme.colorScheme
+    Column(
+        modifier = modifier.padding(horizontal = Space.xl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = message,
+            color = colors.onSurfaceVariantSummary,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(Space.md))
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+            if (verifyUrl.isNotBlank()) {
+                TextButton(
+                    text = "去网页验证",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 8.dp),
+                    onClick = onVerify,
+                )
+            }
+            TextButton(
+                text = "重试",
+                colors = ButtonDefaults.textButtonColors(),
+                insideMargin = PaddingValues(horizontal = Space.md, vertical = 8.dp),
+                onClick = onRetry,
+            )
+        }
+    }
+}

@@ -24,6 +24,7 @@ enum class ResourceSiteParser(val id: String, val label: String) {
     CILIMAO_HTML("cilimao_html", "磁力猫 HTML"),
     ZHONGZISOU_HTML("zhongzisou_html", "种子搜 HTML"),
     HEIMACILI_HTML("heimacili_html", "黑马磁力 HTML"),
+    BTDIGG_HTML("btdigg_html", "BTDigg HTML"),
     GENERIC_RSS("generic_rss", "通用 RSS"),
     GENERIC_HTML("generic_html", "通用 HTML");
 
@@ -61,9 +62,17 @@ object ResourceSourcePrefs {
     private const val KEY_LAST_SAVE_PROVIDER = "last_save_provider"
     private const val KEY_LAST_SAVE_FOLDERS = "last_save_folders_json"
     private const val KEY_SITE_VERIFICATION = "site_verification_json"
+    private const val KEY_WHATSLINK_URL = "whatslink_base_url"
+    private const val KEY_EXT_CATALOG_ENABLED = "ext_catalog_enabled"
+    private const val KEY_EXT_CATALOG_NAME = "ext_catalog_name"
+    private const val KEY_EXT_CATALOG_URL = "ext_catalog_base_url"
+    private const val KEY_EXT_CATALOG_HISTORY = "ext_catalog_history_json"
+    private const val KEY_EXT_CATALOG_FAVORITES = "ext_catalog_favorites_json"
 
     const val DEFAULT_MIKAN_URL = "https://mikanime.tv"
     const val DEFAULT_HGEME_URL = "https://www.xn--ykq321c.com/"
+    const val DEFAULT_WHATSLINK_URL = "https://whatslink.info"
+    const val DEFAULT_EXT_CATALOG_NAME = "扩展片库"
 
     val MIKAN_MIRRORS: List<Pair<String, String>> = listOf(
         "蜜柑国内直连 (mikanime.tv)" to "https://mikanime.tv",
@@ -90,6 +99,8 @@ object ResourceSourcePrefs {
         ResourceSource("cilimao", "磁力猫", "https://clmclm.com", ResourceSiteParser.CILIMAO_HTML),
         ResourceSource("zhongzisou", "种子搜", "https://www.zhongziso.com", ResourceSiteParser.ZHONGZISOU_HTML),
         ResourceSource("heimacili", "黑马磁力", "https://heimacili.org", ResourceSiteParser.HEIMACILI_HTML),
+        // BTDigg 公共节点较易触发限流，默认关闭，按需在「站源设置」中启用
+        ResourceSource("btdigg", "BTDigg", "https://btdig.com", ResourceSiteParser.BTDIGG_HTML, enabled = false),
     )
 
     private lateinit var prefs: SharedPreferences
@@ -158,6 +169,67 @@ object ResourceSourcePrefs {
         if (!::prefs.isInitialized) return
         val clean = url.trim().ifBlank { DEFAULT_HGEME_URL }
         prefs.edit().putString(KEY_HGEME_URL, clean).apply()
+        revision += 1
+    }
+
+    fun loadWhatsLinkBaseUrl(): String =
+        if (!::prefs.isInitialized) DEFAULT_WHATSLINK_URL
+        else prefs.getString(KEY_WHATSLINK_URL, DEFAULT_WHATSLINK_URL).orEmpty().trim().trimEnd('/').ifBlank { DEFAULT_WHATSLINK_URL }
+
+    fun saveWhatsLinkBaseUrl(url: String) {
+        if (!::prefs.isInitialized) return
+        val clean = url.trim().trimEnd('/').ifBlank { DEFAULT_WHATSLINK_URL }
+        prefs.edit().putString(KEY_WHATSLINK_URL, clean).apply()
+        revision += 1
+    }
+
+    fun isExtCatalogEnabled(): Boolean =
+        ::prefs.isInitialized && prefs.getBoolean(KEY_EXT_CATALOG_ENABLED, false)
+
+    fun saveExtCatalogEnabled(enabled: Boolean) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putBoolean(KEY_EXT_CATALOG_ENABLED, enabled).apply()
+        revision += 1
+    }
+
+    fun loadExtCatalogName(): String =
+        if (!::prefs.isInitialized) DEFAULT_EXT_CATALOG_NAME
+        else prefs.getString(KEY_EXT_CATALOG_NAME, DEFAULT_EXT_CATALOG_NAME).orEmpty().trim().ifBlank { DEFAULT_EXT_CATALOG_NAME }
+
+    fun saveExtCatalogName(name: String) {
+        if (!::prefs.isInitialized) return
+        val clean = name.trim().take(8).ifBlank { DEFAULT_EXT_CATALOG_NAME }
+        prefs.edit().putString(KEY_EXT_CATALOG_NAME, clean).apply()
+        revision += 1
+    }
+
+    fun loadExtCatalogBaseUrl(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_CATALOG_URL, "").orEmpty().trim().trimEnd('/')
+
+    fun saveExtCatalogBaseUrl(url: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_EXT_CATALOG_URL, url.trim().trimEnd('/')).apply()
+        revision += 1
+    }
+
+    fun loadExtCatalogHistoryJson(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_CATALOG_HISTORY, "").orEmpty()
+
+    fun saveExtCatalogHistoryJson(json: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_EXT_CATALOG_HISTORY, json).apply()
+        revision += 1
+    }
+
+    fun loadExtCatalogFavoritesJson(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_CATALOG_FAVORITES, "").orEmpty()
+
+    fun saveExtCatalogFavoritesJson(json: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_EXT_CATALOG_FAVORITES, json).apply()
         revision += 1
     }
 
@@ -297,6 +369,7 @@ object ResourceSourcePrefs {
             .remove(KEY_OVERRIDES)
             .remove(KEY_MIKAN_URL)
             .remove(KEY_HGEME_URL)
+            .remove(KEY_WHATSLINK_URL)
             .apply()
         revision += 1
     }
