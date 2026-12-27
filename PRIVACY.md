@@ -23,7 +23,7 @@
 
 - **五大网盘服务**：浏览、上传、下载、播放、分享、离线下载及账户查询时，必要的令牌/Cookie、文件标识与操作信息会发送至当前所选网盘（123 云盘、光鸭云盘、115 网盘、百度网盘或 PikPak）。
 - **跨网盘秒传（光鸭 → 123、PikPak → 光鸭）**：仅在发起任务时读取源文件元数据、校验值或直链（PikPak → 光鸭默认通过 HTTP Range 仅采样文件头/中/尾各 20KB 共 60KB 计算 CID）并提交给目标网盘；流式补传所需的大文件单片暂存完成后会立即删除，不经过第三方中转服务器。
-- **在线字幕与云端字幕**：启用在线字幕搜索时，按所选来源发送片名关键词或视频指纹——迅雷（`api-shoulei-ssl.xunlei.com`）使用 60KB Range CID；PikPak 模式下调用官方 `/oracle/subtitle` 使用视频 GCID；伪射手（`api.assrt.net`）发送关键词与自备 API Token；SubHD（`subhd.me` / `subhdtw.com` / `subhd.one`）发送搜索词并在内置 WebView 中由你亲自完成验证或下载。ZIP / 7Z / RAR 字幕压缩包均在本机解压与转码。
+- **在线字幕与云端字幕**：启用在线字幕搜索时，按所选来源发送片名关键词或视频指纹——迅雷（`api-shoulei-ssl.xunlei.com`）使用 60KB Range CID；PikPak 模式（或已登录 PikPak 时的光鸭模式）调用官方 `/oracle/subtitle` 使用视频 GCID；伪射手（`api.assrt.net`）发送关键词与自备 API Token；SubHD（`subhd.me` / `subhdtw.com` / `subhd.one`）发送搜索词并在内置 WebView 中由你亲自完成验证或下载。ZIP / 7Z / RAR 字幕压缩包均在本机解压与转码。
 - **AI 字幕翻译（自带 Key）**：仅在你填写接口并开启翻译时，待翻译字幕文本会发送至你配置的 OpenAI 兼容接口（如 DeepSeek、硅基流动、OpenAI 或本地 Ollama），并携带你填写的 API Key。
 - **媒体整理、媒体库与片头片尾**：可能将片名、年份、TMDB/IMDb 编号发送至 TMDB、Bangumi、IntroDB 或 TheIntroDB 获取匹配信息与时间点，海报由 TMDB 图片服务提供。内置默认 TMDB Key 可随时替换，但客户端内默认值可被提取，并非你的登录密码。
 - **资源库、社区、光影阁、臻影与 Emby**：仅在你主动打开对应模块时访问相应站点或你填写的服务器地址。臻影、观影（hgeme）与 SubHD 验证等页面在 Android WebView 中运行，登录 Cookie 由 WebView 或对应独立存储管理，数据保留时长受站点策略和系统设置控制。

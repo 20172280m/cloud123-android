@@ -2,6 +2,7 @@ package com.cloud123.app.data.pikpak
 
 import com.cloud123.app.auth.PikPakAuthRepository
 import com.cloud123.app.core.ApiException
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.FileCategory
 import com.cloud123.app.core.PikPakConfig
 import com.cloud123.app.core.fileCategoryOf
@@ -31,6 +32,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonElement
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -446,14 +448,26 @@ class PikPakFileBackend(
 
     /** 查询 PikPak 官方云端字幕库（/oracle/subtitle，按视频 GCID 精确匹配）。 */
     suspend fun cloudSubtitles(fileId: String, knownGcid: String = ""): List<OnlineSubtitleCandidate> {
-        val cleanKnown = knownGcid.trim()
+        val validKnown = normalizeGcid(knownGcid)
         val cleanFileId = fileId.trim()
-        if (cleanKnown.isEmpty() && cleanFileId.isEmpty()) return emptyList()
+        if (validKnown == null && cleanFileId.isEmpty()) return emptyList()
         return try {
             val cli = auth.client()
-            val gcid = cleanKnown.ifBlank { cli.getFile(cleanFileId).hash.trim() }
-            if (gcid.isEmpty()) return emptyList()
+            val gcid = validKnown ?: normalizeGcid(cli.getFile(cleanFileId).hash) ?: return emptyList()
             PikPakMappers.toOnlineSubtitleCandidates(cli.getCloudSubtitles(gcid = gcid))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Throwable) {
+            PikPakMappers.rethrowAsAppError(error)
+        }
+    }
+
+    /** 按已知 40 位十六进制 GCID 查询 PikPak 官方云端字幕（供光鸭等跨盘复用，绝不回查 PikPak getFile）。 */
+    suspend fun cloudSubtitlesByGcid(gcid: String): List<OnlineSubtitleCandidate> {
+        val validGcid = normalizeGcid(gcid) ?: return emptyList()
+        return try {
+            val cli = auth.client()
+            PikPakMappers.toOnlineSubtitleCandidates(cli.getCloudSubtitles(gcid = validGcid))
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Throwable) {
@@ -529,12 +543,36 @@ class PikPakFileBackend(
         }
     }
 
-    private companion object {
-        const val PAGE_SIZE = 500
-        const val MAX_STATS_DIRS = 200
-        const val MAX_LIST_PAGES = 200
-        const val MAX_PAGE_TOKENS = 1024
-        const val MAX_DOWNLOAD_CACHE = 256
-        const val DOWNLOAD_CACHE_TTL_MS = 5 * 60_000L
+    companion object {
+        private val GCID_HEX_REGEX = Regex("^[0-9a-fA-F]{40}$")
+        private const val PAGE_SIZE = 500
+        private const val MAX_STATS_DIRS = 200
+        private const val MAX_LIST_PAGES = 200
+        private const val MAX_PAGE_TOKENS = 1024
+        private const val MAX_DOWNLOAD_CACHE = 256
+        private const val DOWNLOAD_CACHE_TTL_MS = 5 * 60_000L
+
+        /** 校验并规范化 40 位十六进制 GCID；空串或 MD5 等非 GCID 哈希返回 null。 */
+        fun normalizeGcid(raw: String): String? {
+            val clean = raw.trim()
+            return if (GCID_HEX_REGEX.matches(clean)) clean.uppercase(Locale.ROOT) else null
+        }
+
+        /**
+         * 判断当前播放视频是否可查询 PikPak 官方云端字幕（/oracle/subtitle）：
+         * - PikPak：始终可用（缺失 GCID 时可回查 PikPak getFile）；
+         * - 光鸭：仅在本机已登录 PikPak 且具备 40 位 GCID 或可回查详情的文件 ID 时可用；
+         * - 123 / 115 / 百度：接口无 GCID，不启用。
+         */
+        fun canQueryCloudSubtitles(
+            provider: CloudProvider,
+            pikpakLoggedIn: Boolean,
+            etag: String,
+            fileId: String = "",
+        ): Boolean = when (provider) {
+            CloudProvider.PIKPAK -> true
+            CloudProvider.GUANGYA -> pikpakLoggedIn && (normalizeGcid(etag) != null || (fileId.isNotBlank() && fileId != "0"))
+            CloudProvider.CLOUD123, CloudProvider.PAN115, CloudProvider.BAIDU -> false
+        }
     }
 }

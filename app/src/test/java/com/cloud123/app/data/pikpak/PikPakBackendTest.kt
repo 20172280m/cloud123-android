@@ -382,4 +382,33 @@ class PikPakBackendTest {
         assertEquals("English", mapped[3].title)
         assertEquals("英文", mapped[3].language)
     }
+
+    @Test
+    fun normalizeGcidAndCloudSubtitleEligibilityOnlyExtendToGuangya() {
+        val validLower = "0123456789abcdef0123456789abcdef01234567"
+        val validUpper = validLower.uppercase()
+        val md5 = "d41d8cd98f00b204e9800998ecf8427e"
+        val nonHex40 = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+
+        assertEquals(validUpper, PikPakFileBackend.normalizeGcid("  $validLower  "))
+        assertEquals(null, PikPakFileBackend.normalizeGcid(""))
+        assertEquals(null, PikPakFileBackend.normalizeGcid(md5))
+        assertEquals(null, PikPakFileBackend.normalizeGcid(nonHex40))
+
+        // PikPak always enabled
+        assertTrue(PikPakFileBackend.canQueryCloudSubtitles(CloudProvider.PIKPAK, pikpakLoggedIn = false, etag = ""))
+        assertTrue(PikPakFileBackend.canQueryCloudSubtitles(CloudProvider.PIKPAK, pikpakLoggedIn = true, etag = validLower))
+
+        // Guangya enabled only when PikPak is logged in and GCID or detail fileId is available
+        assertTrue(PikPakFileBackend.canQueryCloudSubtitles(CloudProvider.GUANGYA, pikpakLoggedIn = true, etag = validLower))
+        assertTrue(PikPakFileBackend.canQueryCloudSubtitles(CloudProvider.GUANGYA, pikpakLoggedIn = true, etag = "", fileId = "gy-1"))
+        assertFalse(PikPakFileBackend.canQueryCloudSubtitles(CloudProvider.GUANGYA, pikpakLoggedIn = true, etag = "", fileId = ""))
+        assertFalse(PikPakFileBackend.canQueryCloudSubtitles(CloudProvider.GUANGYA, pikpakLoggedIn = true, etag = md5, fileId = "0"))
+        assertFalse(PikPakFileBackend.canQueryCloudSubtitles(CloudProvider.GUANGYA, pikpakLoggedIn = false, etag = validLower, fileId = "gy-1"))
+
+        // Other providers remain disabled even when PikPak is logged in and etag happens to be 40 hex chars
+        for (other in listOf(CloudProvider.CLOUD123, CloudProvider.PAN115, CloudProvider.BAIDU)) {
+            assertFalse(PikPakFileBackend.canQueryCloudSubtitles(other, pikpakLoggedIn = true, etag = validLower, fileId = "f1"))
+        }
+    }
 }

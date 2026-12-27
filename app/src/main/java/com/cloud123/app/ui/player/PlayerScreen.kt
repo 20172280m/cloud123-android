@@ -35,6 +35,7 @@ import android.util.TypedValue
 import android.view.WindowManager
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -362,8 +363,15 @@ private fun PlayerRuntime(
     val onlineConfigRevision = OnlineSubtitlePrefs.revision
     val onlineSubtitleConfig = remember(onlineConfigRevision) { OnlineSubtitlePrefs.load() }
     val aiFileKey = remember(fileIdentity) { fileIdentity.etag.ifBlank { fileIdentity.fileId } }
-    val isPikPakProvider = remember(fileIdentity) {
-        AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK
+    val pikpakAuthState by AppGraph.pikpakAuth.state.collectAsStateWithLifecycle()
+    val isPikPakLoggedIn = pikpakAuthState is com.cloud123.app.auth.AuthState.LoggedIn
+    val pikpakSubtitleAvailable = remember(fileIdentity, isPikPakLoggedIn) {
+        com.cloud123.app.data.pikpak.PikPakFileBackend.canQueryCloudSubtitles(
+            provider = runCatching { AppGraph.provider.current }.getOrDefault(com.cloud123.app.core.CloudProvider.CLOUD123),
+            pikpakLoggedIn = isPikPakLoggedIn,
+            etag = fileIdentity.etag,
+            fileId = fileIdentity.fileId,
+        )
     }
     var onlineSearchState by remember(fileIdentity) {
         mutableStateOf(
@@ -373,17 +381,17 @@ private fun PlayerRuntime(
                 subhdEnabled = onlineSubtitleConfig.subhdEnabled,
                 assrtEnabled = onlineSubtitleConfig.assrtEnabled,
                 assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
-                pikpakAvailable = isPikPakProvider,
+                pikpakAvailable = pikpakSubtitleAvailable,
             ),
         )
     }
-    LaunchedEffect(onlineConfigRevision, fileIdentity) {
+    LaunchedEffect(onlineConfigRevision, fileIdentity, pikpakSubtitleAvailable) {
         onlineSearchState = onlineSearchState.copy(
             thunderEnabled = onlineSubtitleConfig.thunderEnabled,
             subhdEnabled = onlineSubtitleConfig.subhdEnabled,
             assrtEnabled = onlineSubtitleConfig.assrtEnabled,
             assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
-            pikpakAvailable = isPikPakProvider,
+            pikpakAvailable = pikpakSubtitleAvailable,
         )
     }
     LaunchedEffect(fileIdentity, aiFileKey) {
@@ -2089,7 +2097,7 @@ private fun PlayerRuntime(
                 onOnlineSubtitleSearch = { rawQuery ->
                     fs.onlineSearchJob?.cancel()
                     val q = rawQuery.trim()
-                    if (q.isEmpty() && !isPikPakProvider) {
+                    if (q.isEmpty() && !pikpakSubtitleAvailable) {
                         onlineSearchState = onlineSearchState.copy(error = "请输入搜索关键词", searching = false)
                         return@PlayerMenuOverlay
                     }
@@ -2105,7 +2113,7 @@ private fun PlayerRuntime(
                         subhdEnabled = onlineSubtitleConfig.subhdEnabled,
                         assrtEnabled = onlineSubtitleConfig.assrtEnabled,
                         assrtConfigured = onlineSubtitleConfig.isAssrtConfigured,
-                        pikpakAvailable = isPikPakProvider,
+                        pikpakAvailable = pikpakSubtitleAvailable,
                     )
                     fs.onlineSearchJob = scope.launch {
                         try {
@@ -2122,8 +2130,28 @@ private fun PlayerRuntime(
                                 config = onlineSubtitleConfig,
                                 videoUrl = currentVideoUrl,
                                 fileSize = file.size,
-                                pikpakFetcher = if (isPikPakProvider) {
-                                    { AppGraph.pikpakFiles.cloudSubtitles(file.id, file.etag) }
+                                pikpakFetcher = if (pikpakSubtitleAvailable) {
+                                    {
+                                        if (providerNow == com.cloud123.app.core.CloudProvider.PIKPAK) {
+                                            AppGraph.pikpakFiles.cloudSubtitles(file.id, file.etag)
+                                        } else {
+                                            val gcid = com.cloud123.app.data.pikpak.PikPakFileBackend.normalizeGcid(file.etag)
+                                                ?: com.cloud123.app.data.pikpak.PikPakFileBackend.normalizeGcid(
+                                                    try {
+                                                        AppGraph.guangyaFiles.info(file.id)?.etag.orEmpty()
+                                                    } catch (cancel: CancellationException) {
+                                                        throw cancel
+                                                    } catch (err: Exception) {
+                                                        throw com.cloud123.app.core.ApiException("获取光鸭视频 GCID 失败：${err.message ?: "网络异常"}")
+                                                    },
+                                                )
+                                            if (gcid != null) {
+                                                AppGraph.pikpakFiles.cloudSubtitlesByGcid(gcid)
+                                            } else {
+                                                emptyList()
+                                            }
+                                        }
+                                    }
                                 } else {
                                     null
                                 },

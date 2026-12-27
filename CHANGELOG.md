@@ -1,5 +1,15 @@
 # 更新日志（Changelog）
 
+## v1.2.37 (2026-12-27)
+
+将 PikPak 官方云端字幕（`/oracle/subtitle`）适配扩展至 **光鸭云盘**（本机已登录 PikPak 时可用），123 / 115 / 百度保持不启用，并同步更新隐私说明。
+
+### 光鸭复用 PikPak 官方云端字幕
+
+- **跨盘 GCID 校验与查询**：在 `PikPakFileBackend` 新增 `normalizeGcid`（严格校验并规范化 40 位十六进制 GCID）、`canQueryCloudSubtitles`（仅对 PikPak 及已登录 PikPak 的光鸭开放，123 / 115 / 百度一律关闭）及 `cloudSubtitlesByGcid`（专供光鸭等跨盘按 GCID 直查 `/oracle/subtitle`，绝不拿光鸭 `file.id` 回查 PikPak `getFile()`）。
+- **播放器实时联动与兜底**：`PlayerScreen` 实时观察 `AppGraph.pikpakAuth.state`；光鸭视频优先使用 `file.etag` 中的 40 位 GCID，缺失或为 MD5 时在搜索时懒加载 `guangyaFiles.info(file.id)` 读取详情 GCID。光鸭或 PikPak 异常均收敛为非阻塞警告条，不影响迅雷 / SubHD / 伪射手结果及光鸭播放；空关键词同样可直接拉取云端字幕。
+- **验证与文档**：补充 `PikPakBackendTest` 单测（131 套件 / 851 项 Android 单测全通过，0 失败 / 0 错误 / 0 跳过）；`PlayerRuntime` 方法参数峰值维持 52（全包峰值 79），无 ART `VerifyError` 回退；同步更新 `privacy_policy_zh.txt` 与 `PRIVACY.md` 说明。
+
 ## v1.2.36 (2026-12-27)
 
 修复点击视频进入播放页时触发 **ART `VerifyError` 启动闪退** 的根因（已在 Android 36 模拟器登录 PikPak 实测播放通过），并同步更新设置内「隐私说明」与「第三方许可」。
