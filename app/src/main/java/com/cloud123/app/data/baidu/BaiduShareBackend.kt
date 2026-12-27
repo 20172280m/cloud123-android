@@ -25,6 +25,7 @@ class BaiduShareBackend(
         val resp = http.getJson(
             url = BaiduConfig.API_SHARE_RECORD,
             query = mapOf(
+                "channel" to "chunlei",
                 "page" to page.toString(),
                 "limit" to safeLimit.toString(),
                 "order" to "ctime",
@@ -56,12 +57,13 @@ class BaiduShareBackend(
         http.postForm(
             url = BaiduConfig.API_SHARE_CANCEL,
             query = buildMap {
+                put("channel", "chunlei")
                 put("web", "1")
                 put("app_id", BaiduConfig.APP_ID)
                 put("clienttype", "0")
                 if (bdstoken.isNotBlank()) put("bdstoken", bdstoken)
             },
-            form = listOf("filelist" to BaiduFileBackend.formatIdListJson(listOf(cleanId))),
+            form = buildCancelForm(cleanId),
         )
     }
 
@@ -164,6 +166,9 @@ class BaiduShareBackend(
 
     internal companion object {
         private const val PWD_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+
+        internal fun buildCancelForm(cleanId: String): List<Pair<String, String>> =
+            listOf("shareid_list" to BaiduFileBackend.formatIdListJson(listOf(cleanId)))
 
         internal fun normalizeSharePassword(password: String): String {
             val clean = password.trim().filter(Char::isLetterOrDigit)

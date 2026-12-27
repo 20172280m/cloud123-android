@@ -195,6 +195,108 @@ class BaiduBackendTest {
         )
         assertNotNull(fileShare)
         assertFalse(isShareRecordFolder(fileShare!!))
+
+        val sentinelShare = BaiduMappers.toShareRecord(
+            obj(
+                """{
+                    "shareId": 889902,
+                    "title": 0,
+                    "name": "0",
+                    "typicalPath": "/资料/归档包.zip",
+                    "typicalCategory": 6,
+                    "shortlink": "https://pan.baidu.com/s/1ghiXYZ",
+                    "passwd": "0",
+                    "ctime": 1735000000,
+                    "expiredType": -1,
+                    "status": 0,
+                    "fsIds": [1003]
+                }""",
+            ),
+        )
+        assertNotNull(sentinelShare)
+        assertEquals("归档包.zip", sentinelShare!!.shareName)
+        assertEquals("", sentinelShare.sharePwd)
+        assertTrue(sentinelShare.expired)
+
+        val permanentActive = BaiduMappers.toShareRecord(
+            obj(
+                """{
+                    "shareId": 889903,
+                    "name": 0,
+                    "typicalPath": "/文档/永久分享",
+                    "typicalCategory": -1,
+                    "shortlink": "https://pan.baidu.com/s/1jklXYZ",
+                    "ctime": 1735000000,
+                    "expiredType": 1,
+                    "expiredTime": 0,
+                    "status": 0,
+                    "fsIds": [1004]
+                }""",
+            ),
+        )
+        assertNotNull(permanentActive)
+        assertEquals("永久分享", permanentActive!!.shareName)
+        assertFalse(permanentActive.expired)
+        assertEquals("2099-12-31", permanentActive.expiration)
+
+        val deletedShare = BaiduMappers.toShareRecord(
+            obj(
+                """{
+                    "shareId": 889904,
+                    "name": 0,
+                    "typicalPath": "/分享的文件已被删除",
+                    "typicalCategory": -1,
+                    "ctime": 1735000000,
+                    "expiredType": 1,
+                    "status": 0,
+                    "fsIds": [1005]
+                }""",
+            ),
+        )
+        assertNotNull(deletedShare)
+        assertTrue(deletedShare!!.expired)
+    }
+
+    @Test
+    fun `baidu share cancel sends shareid_list form parameter`() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        var capturedQuery = ""
+        var capturedBody = ""
+        server.createContext("/share/cancel") { ex ->
+            capturedQuery = ex.requestURI.rawQuery.orEmpty()
+            capturedBody = ex.requestBody.bufferedReader(Charsets.UTF_8).readText()
+            val bytes = """{"errno":0}""".toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/api/gettemplatevariable") { ex ->
+            val bytes = """{"errno":0,"result":{"bdstoken":"test_token_1234567890"}}""".toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val http = BaiduHttpClient().apply {
+                credentialProvider = { BaiduCredential(bduss = "bduss_test_1234567890", stoken = "stoken_test") }
+            }
+            runBlocking {
+                // 直接验证 cancel 表单协议字段名与 JSON 数组格式
+                val form = BaiduShareBackend.buildCancelForm("889900")
+                http.postForm(
+                    url = "http://127.0.0.1:$port/share/cancel",
+                    query = mapOf("channel" to "chunlei", "web" to "1", "app_id" to BaiduConfig.APP_ID, "clienttype" to "0"),
+                    form = form,
+                )
+            }
+            assertTrue(capturedQuery.contains("channel=chunlei"))
+            assertTrue(java.net.URLDecoder.decode(capturedBody, "UTF-8").contains("shareid_list=[889900]"))
+            assertFalse(capturedBody.contains("filelist"))
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

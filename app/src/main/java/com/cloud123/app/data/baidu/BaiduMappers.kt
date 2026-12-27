@@ -190,20 +190,47 @@ object BaiduMappers {
             .ifBlank { directString(obj, "shorturl").orEmpty() }
             .let { if (it.isNotBlank()) BaiduConfig.normalizeShareKey(it) else shareId }
         val typicalPath = directString(obj, "typicalPath", "typical_path").orEmpty()
-        val shareName = directString(obj, "name", "title")
-            ?.takeIf { it.isNotBlank() }
-            ?: typicalPath.takeIf { it.isNotBlank() }?.let(::fileNameOf)
-            ?: "未命名分享"
-        val pwd = directString(obj, "passwd", "pwd").orEmpty()
+        // 百度 share/record 常把未设置的 title/name/passwd 返回为 "0"（整数或字符串），需过滤哨兵值后回退到 typicalPath。
+        val explicitName = directString(obj, "name", "title")
+            ?.takeIf { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+        val pathName = typicalPath
+            .takeIf { it.isNotBlank() && it != "/" && it != "0" }
+            ?.let(::fileNameOf)
+            ?.takeIf { it.isNotBlank() && it != "根目录" }
+        val shareName = pathName ?: explicitName ?: "未命名分享"
+        val pwd = directString(obj, "passwd", "pwd")
+            ?.takeIf { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+            .orEmpty()
         val fsIds = (obj["fsIds"] as? JsonArray ?: obj["fsids"] as? JsonArray).orEmpty()
             .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotBlank) }
         val ctime = toMillis(directLong(obj, "ctime"))
+        val lastExpireTime = toMillis(directLong(obj, "lastExpireTime", "last_expire_time"))
+        val rawExpiredTime = directLong(obj, "expiredTime", "expired_time") ?: 0L
+        val expiredTimeMs = when {
+            lastExpireTime > 0L -> lastExpireTime
+            rawExpiredTime >= 1_000_000_000L -> toMillis(rawExpiredTime)
+            else -> 0L
+        }
         val expiredType = directInt(obj, "expiredType", "expired_type") ?: 0
         val status = directInt(obj, "status") ?: 0
-        val expired = status != 0 || (expiredType > 0 && ctime > 0L && System.currentTimeMillis() > ctime + expiredType * 86_400_000L)
+        val nowMs = System.currentTimeMillis()
+        val deletedOrExpiredName = shareName == "分享的文件已被删除" || shareName == "分享已过期"
+        val expired = when {
+            status != 0 -> true
+            expiredType == -1 -> true
+            deletedOrExpiredName -> true
+            expiredTimeMs > 0L -> nowMs > expiredTimeMs
+            rawExpiredTime in 1L until 1_000_000_000L && ctime > 0L -> nowMs > ctime + rawExpiredTime * 1000L
+            // 百度 share/record 中 expiredType == 1 且 status == 0 表示永久有效；> 1 表示有效天数。
+            expiredType == 1 -> false
+            expiredType > 1 && ctime > 0L -> nowMs > ctime + expiredType * 86_400_000L
+            else -> false
+        }
         val expiration = when {
             expired -> "已失效"
-            expiredType <= 0 -> "2099-12-31"
+            expiredTimeMs > 0L -> formatDate(expiredTimeMs)
+            rawExpiredTime in 1L until 1_000_000_000L && ctime > 0L -> formatDate(ctime + rawExpiredTime * 1000L)
+            expiredType <= 1 -> "2099-12-31"
             ctime > 0L -> formatDate(ctime + expiredType * 86_400_000L)
             else -> "${expiredType}天有效"
         }

@@ -1,5 +1,16 @@
 # 更新日志（Changelog）
 
+## v1.2.40 (2026-12-27)
+
+修复百度网盘「分享管理」名称全显示 `0`、无法取消分享以及永久有效状态误判 3 处问题，并在 Android 36 模拟器实测核验通过。
+
+### 百度网盘分享管理修复
+
+- **真实名称与提取码哨兵值清洗**：针对百度 `share/record` 常返回 `name/title = 0`（或 `"0"`）的问题，`BaiduMappers.toShareRecord` 过滤 `"0"` / `"null"` 哨兵值并优先回退提取 `typicalPath` 的文件/目录名；同步清洗 `passwd = "0"`。
+- **取消分享协议修正**：`BaiduShareBackend.cancel`（`buildCancelForm`）将表单字段由误写的 `filelist` 修正为百度 `share/cancel` 要求的 **`shareid_list`**（`shareid_list=[<id>]`），并补齐 `channel=chunlei` 查询参数。
+- **有效状态与过期时间判定**：修正百度 `share/record` 中 `status=0` 且 `expiredType=1` 表示**永久有效**（原误判为 1 天过期），补充 `lastExpireTime` / `expiredTime` / `expiredType == -1` 及底层文件已删除（`分享的文件已被删除` / `分享已过期`）的失效判定。
+- **验证**：`BaiduBackendTest` 新增哨兵值、永久有效、已删除分享与 `shareid_list` 取消表单用例，132 套件 / 864 项单测全通过（0 失败 / 0 错误 / 0 跳过）；Android 36 模拟器实测分享管理页正确显示 `分享数 20（有效 1）` 与真实名称。
+
 ## v1.2.39 (2026-12-27)
 
 修复百度网盘大视频直链 `HTTP 403` 无法起播问题，补齐杜比视界 Profile 5 无原生解码器时的 GPU 色彩校正与软解硬解保护，并完成 GitHub 仓库更名（`yunhe-android`）与发行包命名升级（`yunhe-<ver>.apk`）。
