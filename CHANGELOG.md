@@ -1,5 +1,27 @@
 # 更新日志（Changelog）
 
+## v1.2.39 (2026-12-27)
+
+修复百度网盘大视频直链 `HTTP 403` 无法起播问题，补齐杜比视界 Profile 5 无原生解码器时的 GPU 色彩校正与软解硬解保护，并完成 GitHub 仓库更名（`yunhe-android`）与发行包命名升级（`yunhe-<ver>.apk`）。
+
+### 百度网盘视频播放修复
+
+- **直链与多路回退重构**：`BaiduConfig` 将 `DOWNLOAD_USER_AGENT` 升级为完整 `NetdiskUA` 并新增 `PAN_USER_AGENT` / `DLINK_REFERER` / `API_WEB_FILEMETAS`；`BaiduFileBackend.directDownloadUrls` 调整为 `/api/filemetas` `dlink` → `xpan/multimedia` `dlink` → 去重 `locatedownload` 备用节点 → `PCS_DOWNLOAD` 兜底，并对查询路径空格统一编码为 `%20`。
+- **首路直连与自动切换**：`MediaSourceRepository.buildPlaybackAttempts` 针对百度 `d.pcs.baidu.com` 直链优先尝试 `pan.baidu.com` UA，随后依次回退 `NetdiskUA`、浏览器 UA、去重 CDN 节点及 HLS `M3U8_AUTO_1080/720/480`（跳过 `SimpleCache` 且不带 `customCacheKey`）；`PlayerScreen` 在就绪（`STATE_READY`）时自动清除「当前线路不可用 / 原画线路不可用」提示，诊断日志记录 HTTP 状态码并脱敏 Cookie 与签名。
+- **验证**：Android 36 模拟器实测 `23.29 GB` 与 `4.34 MB` 百度视频均首路起播成功（约 2.1–2.4 秒），全程零 `HTTP 403` 与重试提示。
+
+### 杜比视界 Profile 5 播放修复
+
+- **软解保护与容器缺失推断**：新增 `DolbyVisionSupport`——在软解模式下仍保留硬件 `video/dolby-vision` 解码器（当不存在任何软解 DV 解码器时）避免误退化偏色；除标准 `dvhe/dvh1/dav1/dva1.05` 外，补充 `inferProfile` 针对缺失 `dvcC`/`codecs`（例如改扩展名为 `.mp4` 的 `video/x-matroska` 文件）且文件名带 DV 标记、非 PQ/HLG 时自动识别为 Profile 5。
+- **IPTPQc2 → BT.709 GPU 色彩校正**：新增 `DolbyVisionProfile5Effect`（基于 Media3 `BaseGlShaderProgram`），仅在 Profile 5 且无原生 DV 解码器时动态挂载（支持硬件 DV 的真机保持 `SurfaceView` 直通），反解误按 YCbCr 展开的像素并经 `libplacebo` `pl_ipt_ipt2lms` → ST 2084 PQ EOTF → `pl_ipt_lms2rgb(BT.2020)` → BT.709 亮度保留 Reinhard 色调映射 → sRGB 输出，消除经典偏绿/偏紫。
+- **极简控制提示条**：仅在 Profile 5 且无原生 DV 解码器时随控制栏显示/隐藏 `杜比 P5 色彩校正已开 · 关闭 · 切转码`（软解时另显示 `切硬解`），播放中可实时切换对比；模拟器实测 `4KHQ_DV_DTS&DDP&AAC.mp4` A/B 开关色彩恢复自然且零 GL 报错。
+
+### 品牌、仓库与发行包迁移
+
+- **仓库与包名**：GitHub 仓库已更名为 `20172280m/yunhe-android`（4 个加速镜像对旧 `cloud123-android` URL 的 301 重定向均已实测返回 `200` `update.json`）；CI 工作流发行包更名为 `yunhe-<ver>.apk`，Release 标题改为 `云合 v<ver>`，并同步更新 `README.md`、`PRIVACY.md`、`privacy_policy_zh.txt`、`UpdateRepository.kt`、`SettingsScreen.kt` 与 `UpdateRepositoryTest.kt`。
+- **兼容承诺**：应用包名保持 `com.cloud123.app` 与统一签名不变，可直接覆盖升级保留数据；Emby 回退 `deviceId` 与上游开源署名保持不变。
+- **单测**：132 套件 / 863 项 Android 单元测试全通过（0 失败 / 0 错误 / 0 跳过）。
+
 ## v1.2.38 (2026-12-27)
 
 放大竖屏播放页 UI 尺寸并改善触控体验，全面升级资源库磁力搜索（修复真实翻页、接入可见网页人机验证引导与多关键词并发批量搜索、新增黑马磁力及统一排序/时间/大小筛选）。

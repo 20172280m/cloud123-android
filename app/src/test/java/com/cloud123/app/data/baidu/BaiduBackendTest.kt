@@ -214,14 +214,24 @@ class BaiduBackendTest {
 
         val backend = BaiduFileBackend(BaiduHttpClient())
         val videoFile = PanFile(
-            id = "/视频/demo.mkv", name = "demo.mkv", isFolder = false, size = 100, downloadSize = 100,
+            id = "/视频/My Demo 01.mkv", name = "My Demo 01.mkv", isFolder = false, size = 100, downloadSize = 100,
             modifiedAt = 0, createdAt = 0, isSystem = false, parentId = "/视频", etag = "", s3KeyFlag = "1",
             downloadUrl = "", thumbnail = "", directLink = 0, liveSize = 0, liveLink = "",
         )
         val docFile = videoFile.copy(id = "/文档/a.pdf", name = "a.pdf")
-        assertEquals(3, backend.videoStreamingFallbackUrls(videoFile).size)
-        assertTrue(backend.videoStreamingFallbackUrls(videoFile).first().contains("M3U8_AUTO_1080"))
+        val streamingUrls = backend.videoStreamingFallbackUrls(videoFile)
+        assertEquals(3, streamingUrls.size)
+        assertTrue(streamingUrls.first().contains("M3U8_AUTO_1080"))
+        assertTrue(streamingUrls.first().contains("My%20Demo%2001.mkv"))
+        assertFalse(streamingUrls.first().contains("My+Demo+01.mkv"))
         assertTrue(backend.videoStreamingFallbackUrls(docFile).isEmpty())
+
+        val http = BaiduHttpClient().apply {
+            credentialProvider = { BaiduCredential(bduss = "bduss_test_1234567890", stoken = "stoken_test") }
+        }
+        assertEquals(BaiduConfig.DOWNLOAD_USER_AGENT, http.downloadHeaders()["User-Agent"])
+        assertEquals(BaiduConfig.USER_AGENT, http.downloadHeaders(forStreaming = true)["User-Agent"])
+        assertEquals(BaiduConfig.PAN_USER_AGENT, http.downloadHeaders(userAgentOverride = BaiduConfig.PAN_USER_AGENT)["User-Agent"])
     }
 
     @Test

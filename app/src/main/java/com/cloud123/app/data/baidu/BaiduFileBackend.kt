@@ -448,21 +448,26 @@ class BaiduFileBackend(
         }
         val candidates = linkedSetOf<String>()
 
-        // 1) 首选 PCS locatedownload（支持多节点与高速直链）
+        // 1) 首选网页 /api/filemetas?dlink=1（服务端直签 8 小时 dlink，无需客户端 netdisksign）
         try {
+            val targetJson = buildJsonArray { add(path) }.toString()
             val resp = http.getJson(
-                url = BaiduConfig.API_PCS_FILE,
+                url = BaiduConfig.API_WEB_FILEMETAS,
                 query = mapOf(
-                    "method" to "locatedownload",
+                    "target" to targetJson,
+                    "dlink" to "1",
+                    "text" to "1",
+                    "web" to "1",
                     "app_id" to BaiduConfig.APP_ID,
-                    "path" to path,
-                    "ver" to "4.0",
-                    "dtype" to "1",
                 ),
-                userAgent = BaiduConfig.DOWNLOAD_USER_AGENT,
-                checkErrno = false,
+                referer = BaiduConfig.DLINK_REFERER,
+                checkErrno = true,
             )
-            extractLocateDownloadUrls(resp).forEach { candidates += it }
+            BaiduMappers.extractJsonObjects(resp["info"]).firstOrNull()?.let { obj ->
+                BaiduMappers.directString(obj, "dlink")
+                    ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                    ?.let { candidates += it }
+            }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (expired: AuthExpiredException) {
@@ -470,7 +475,7 @@ class BaiduFileBackend(
         } catch (_: Exception) {
         }
 
-        // 2) 备用：filemetas dlink
+        // 2) 备用：xpan filemetas dlink
         val fsId = file.s3KeyFlag.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
             ?: try {
                 info(path)?.s3KeyFlag?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
@@ -494,12 +499,52 @@ class BaiduFileBackend(
             }
         }
 
+        // 3) 备用：PCS locatedownload（按 host+path 去重并限制最多 2 个不同节点，避免重复节点连续重建播放器）
+        try {
+            val resp = http.getJson(
+                url = BaiduConfig.API_PCS_FILE,
+                query = mapOf(
+                    "method" to "locatedownload",
+                    "app_id" to BaiduConfig.APP_ID,
+                    "path" to path,
+                    "ver" to "4.0",
+                    "dtype" to "1",
+                ),
+                userAgent = BaiduConfig.DOWNLOAD_USER_AGENT,
+                checkErrno = false,
+            )
+            val locateErrno = (resp["errno"] as? JsonPrimitive)?.intOrNull
+                ?: (resp["error_code"] as? JsonPrimitive)?.intOrNull
+            if (locateErrno == -6) {
+                http.clearCachedBdsToken()
+                throw AuthExpiredException("百度网盘登录已失效，请重新登录")
+            }
+            val seenHosts = HashSet<String>()
+            for (url in extractLocateDownloadUrls(resp)) {
+                val hostKey = runCatching {
+                    val u = java.net.URI(url)
+                    "${u.host?.lowercase()}${u.path}"
+                }.getOrDefault(url)
+                if (seenHosts.add(hostKey)) {
+                    candidates += url
+                    if (seenHosts.size >= 2) break
+                }
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (expired: AuthExpiredException) {
+            throw expired
+        } catch (_: Exception) {
+        }
+
         // 仅在真实解析到直链时写入缓存，避免将单独的兜底端点缓存 2 分钟掩盖后续恢复。
         val hasResolvedUrl = candidates.isNotEmpty()
 
-        // 3) 兜底：PCS 标准下载端点
-        val encodedPath = URLEncoder.encode(path, "UTF-8")
-        candidates += "${BaiduConfig.API_PCS_DOWNLOAD}?method=download&app_id=${BaiduConfig.APP_ID}&path=$encodedPath"
+        // 4) 兜底：PCS 标准下载端点
+        if (!hasResolvedUrl) {
+            val encodedPath = encodeQueryPath(path)
+            candidates += "${BaiduConfig.API_PCS_DOWNLOAD}?method=download&app_id=${BaiduConfig.APP_ID}&path=$encodedPath"
+        }
 
         val ordered = candidates.toList()
         if (ordered.isEmpty()) throw ApiException("未获取到百度网盘可用下载链接")
@@ -515,7 +560,7 @@ class BaiduFileBackend(
         if (file.isFolder || fileCategoryOf(file.name) != FileCategory.VIDEO) return emptyList()
         val path = BaiduMappers.normalizeDirPath(file.id)
         if (path == "/") return emptyList()
-        val encodedPath = URLEncoder.encode(path, "UTF-8")
+        val encodedPath = encodeQueryPath(path)
         return listOf("M3U8_AUTO_1080", "M3U8_AUTO_720", "M3U8_AUTO_480").map { type ->
             "${BaiduConfig.API_STREAMING}?path=$encodedPath&app_id=${BaiduConfig.APP_ID}&type=$type&clienttype=0"
         }
@@ -611,6 +656,9 @@ class BaiduFileBackend(
         private const val MAX_STATS_DIRS = 500
         private const val MAX_STATS_PAGES = 200
         private const val MAX_STATS_ENTRIES = 20_000L
+
+        internal fun encodeQueryPath(path: String): String =
+            URLEncoder.encode(path, "UTF-8").replace("+", "%20")
 
         internal fun checkInfoErrors(resp: JsonObject, actionLabel: String) {
             val infoArr = resp["info"] as? JsonArray ?: return

@@ -77,10 +77,18 @@ class BaiduHttpClient {
     }
 
     /** 下载、播放与 Range 探测必须携带与百度接口一致的 Cookie / UA / Referer。 */
-    fun downloadHeaders(forStreaming: Boolean = false): Map<String, String> = buildMap {
+    fun downloadHeaders(
+        forStreaming: Boolean = false,
+        userAgentOverride: String? = null,
+    ): Map<String, String> = buildMap {
         credentialProvider()?.takeIf { it.isValid }?.let { put("Cookie", it.toCookieHeader()) }
-        put("User-Agent", if (forStreaming) BaiduConfig.USER_AGENT else BaiduConfig.DOWNLOAD_USER_AGENT)
-        put("Referer", BaiduConfig.REFERER)
+        val ua = when {
+            !userAgentOverride.isNullOrBlank() -> userAgentOverride
+            forStreaming -> BaiduConfig.USER_AGENT
+            else -> BaiduConfig.DOWNLOAD_USER_AGENT
+        }
+        put("User-Agent", ua)
+        put("Referer", if (forStreaming) BaiduConfig.REFERER else BaiduConfig.DLINK_REFERER)
     }
 
     fun isBaiduUrl(url: String): Boolean {
@@ -363,7 +371,7 @@ class BaiduHttpClient {
     private fun appendQuery(url: String, query: Map<String, String>): String {
         if (query.isEmpty()) return url
         val encoded = query.entries.joinToString("&") { (k, v) ->
-            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+            "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8").replace("+", "%20")}"
         }
         val sep = if (url.contains('?')) '&' else '?'
         return "$url$sep$encoded"

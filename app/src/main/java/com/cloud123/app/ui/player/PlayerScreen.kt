@@ -202,6 +202,16 @@ private class PlayerFileState(
     initialDisableSubtitle: Boolean,
 ) {
     var activePikPakUri by mutableStateOf<String?>(null)
+    var candidateIndex by mutableIntStateOf(0)
+    var activeCandidateUrl by mutableStateOf<String?>(null)
+    var activeBaiduUaOverride by mutableStateOf<String?>(null)
+    var dvProfile by mutableStateOf(DolbyVisionProfile.NONE)
+    var dvHasDecoder by mutableStateOf(true)
+    var dvCorrectionEnabled by mutableStateOf(true)
+    var dvColorSpace by mutableIntStateOf(C.COLOR_SPACE_BT2020)
+    var dvColorRange by mutableIntStateOf(C.COLOR_RANGE_FULL)
+    var dvDecodedKey by mutableStateOf("")
+    var dvShaderAppliedKey by mutableStateOf("")
     var resumeText by mutableStateOf<String>("")
     var autoNextCountdown by mutableIntStateOf(0)
     var autoNextCancelled by mutableStateOf<Boolean>(false)
@@ -449,6 +459,16 @@ private fun PlayerRuntime(
     // ===== 取源 =====
     LaunchedEffect(fileIdentity, fs.resolveAttempt) {
         ui.reset()
+        fs.candidateIndex = 0
+        fs.activeCandidateUrl = null
+        fs.activeBaiduUaOverride = null
+        fs.dvProfile = DolbyVisionProfile.NONE
+        fs.dvHasDecoder = true
+        fs.dvCorrectionEnabled = true
+        fs.dvColorSpace = C.COLOR_SPACE_BT2020
+        fs.dvColorRange = C.COLOR_RANGE_FULL
+        fs.dvDecodedKey = ""
+        fs.dvShaderAppliedKey = ""
         ss.rippleZone = 0
         ss.rippleText = ""
         runCatching { MediaSourceRepository.resolve(file, parentId) }
@@ -486,11 +506,16 @@ private fun PlayerRuntime(
     }
 
     // ===== 播放内核 =====
-    LaunchedEffect(fileIdentity, source, fs.onlineCacheLoaded, playerView, subtitleView, hwdec, ffmpegAudioPrefer, stereoDownmix, audioBoost) {
+    LaunchedEffect(fileIdentity, source, fs.candidateIndex, fs.activeCandidateUrl, fs.activeBaiduUaOverride, fs.onlineCacheLoaded, playerView, subtitleView, hwdec, ffmpegAudioPrefer, stereoDownmix, audioBoost) {
         val src = source ?: return@LaunchedEffect
         if (!fs.onlineCacheLoaded) return@LaunchedEffect
         if (!audioOnly && (playerView == null || subtitleView == null)) return@LaunchedEffect
         ui.loading = true
+        val providerNow = AppGraph.provider.current
+        val attempts = MediaSourceRepository.buildPlaybackAttempts(src.allUrls(), providerNow)
+        val attemptIndex = fs.candidateIndex.coerceIn(0, (attempts.size - 1).coerceAtLeast(0))
+        val activeAttempt = attempts.getOrNull(attemptIndex) ?: com.cloud123.app.data.PlaybackAttempt(src.url)
+        val isHlsAttempt = MediaSourceRepository.isHlsUrl(activeAttempt.url)
         val reloadPos = fs.pendingReloadPositionMs?.also { fs.pendingReloadPositionMs = null }
         val startMs = reloadPos ?: progress.startMs
         val extSubtitles = src.subtitles + fs.localSubtitles + fs.onlineSubtitles
@@ -511,7 +536,45 @@ private fun PlayerRuntime(
                 subtitles = extSubtitles,
                 subtitleClock = subtitleClock,
                 speedMeter = speedMeter,
-                fallbackUrl = src.url,
+                fallbackUrl = activeAttempt.url,
+                isHlsStream = isHlsAttempt,
+                baiduUserAgentOverride = activeAttempt.baiduUserAgentOverride,
+                onPlaybackError = { error, currentPosMs ->
+                    if (providerNow == com.cloud123.app.core.CloudProvider.BAIDU) {
+                        recordBaiduPlaybackDiagnostic(context, activeAttempt, error, attemptIndex, attempts.size)
+                    }
+                    val canAdvance = MediaSourceRepository.isRetryablePlaybackErrorCode(error.errorCode) &&
+                        attemptIndex + 1 < attempts.size
+                    if (canAdvance) {
+                        val next = attempts[attemptIndex + 1]
+                        if (currentPosMs > 0L) fs.pendingReloadPositionMs = currentPosMs
+                        ui.error = ""
+                        ui.loading = true
+                        ui.buffering = false
+                        ss.noticeText = if (MediaSourceRepository.isHlsUrl(next.url) && !isHlsAttempt) {
+                            "原画线路不可用，正在切换云端流畅流…"
+                        } else {
+                            "当前线路不可用，正在切换备用播放源 (${attemptIndex + 2}/${attempts.size})…"
+                        }
+                        fs.candidateIndex = attemptIndex + 1
+                        fs.activeCandidateUrl = next.url
+                        fs.activeBaiduUaOverride = next.baiduUserAgentOverride
+                        true
+                    } else {
+                        false
+                    }
+                },
+                onReady = {
+                    if (ss.noticeText.startsWith("当前线路不可用") || ss.noticeText.startsWith("原画线路不可用")) {
+                        ss.noticeText = ""
+                    }
+                },
+                onVideoFormatDetected = { profile, hasDv, colorSpace, colorRange ->
+                    fs.dvProfile = profile
+                    fs.dvHasDecoder = hasDv
+                    if (colorSpace > 0) fs.dvColorSpace = colorSpace
+                    if (colorRange > 0) fs.dvColorRange = colorRange
+                },
                 onEnded = {
                     player?.let { saveProgress(it) }
                     fs.autoNextCancelled = ss.sleepEndAfterEpisode
@@ -561,14 +624,16 @@ private fun PlayerRuntime(
         try {
             assHandler = built.assHandler
             fs.activePikPakUri = sessionUri
+            fs.dvShaderAppliedKey = ""
             player = engine
             val defaultSubId = if (!fs.disableSubtitleForFile) fs.onlineSubtitles.lastOrNull()?.id else null
             val item = buildMediaItem(
                 src,
                 extSubtitles,
                 defaultSubtitleId = defaultSubId,
-                overrideVideoUri = sessionUri,
-            ).buildUpon().setCustomCacheKey(playbackCacheKey(file)).build()
+                overrideVideoUri = sessionUri ?: activeAttempt.url,
+                cacheKey = playbackCacheKey(file),
+            )
             if (defaultSubId != null) {
                 engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                     .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -598,6 +663,42 @@ private fun PlayerRuntime(
             runCatching { built.pikpakSession?.close() }
             runCatching { built.assHandler?.release() }
             if (assHandler === built.assHandler) assHandler = null
+        }
+    }
+
+    // 杜比视界 Profile 5 无原生 DV 解码器时动态挂载 IPTPQc2 → BT.709 GPU 色彩校正；有硬解时保持直通。
+    LaunchedEffect(player, fs.dvProfile, fs.dvHasDecoder, fs.dvCorrectionEnabled, fs.dvColorSpace, fs.dvColorRange) {
+        val engine = player ?: return@LaunchedEffect
+        val applyShader = DolbyVisionSupport.shouldApplyProfile5Shader(
+            profile = fs.dvProfile,
+            hasDvDecoder = fs.dvHasDecoder,
+            correctionEnabled = fs.dvCorrectionEnabled,
+        )
+        val key = if (applyShader) "${fs.dvColorSpace}:${fs.dvColorRange}" else "off"
+        if (fs.dvShaderAppliedKey == key) return@LaunchedEffect
+        val prevKey = fs.dvShaderAppliedKey
+        fs.dvShaderAppliedKey = key
+        // 当播放器首次从未挂特效切换至挂载特效时，记录日志并立即切换。
+        runCatching {
+            val effects = if (applyShader) {
+                listOf<androidx.media3.common.Effect>(
+                    DolbyVisionProfile5Effect(
+                        colorSpace = fs.dvColorSpace,
+                        colorRange = fs.dvColorRange,
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+            engine.setVideoEffects(effects)
+            if (fs.dvProfile != DolbyVisionProfile.NONE || prevKey.isNotEmpty()) {
+                android.util.Log.i(
+                    "DolbyVision",
+                    "applyShader=$applyShader key=$key prev=$prevKey profile=${fs.dvProfile} hasDv=${fs.dvHasDecoder}",
+                )
+            }
+        }.onFailure { err ->
+            android.util.Log.w("DolbyVision", "setVideoEffects failed: ${err.message}")
         }
     }
 
@@ -650,7 +751,9 @@ private fun PlayerRuntime(
     // PikPak 走自身多连接分块缓存，不再额外向 SimpleCache 预取以免重复消耗流量。
     LaunchedEffect(player, episodes, episodeIndex, playMode) {
         val engine = player ?: return@LaunchedEffect
-        if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK) return@LaunchedEffect
+        if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK ||
+            AppGraph.provider.current == com.cloud123.app.core.CloudProvider.BAIDU
+        ) return@LaunchedEffect
         val percent = PlayerSettings.preloadNextPercent
         if (percent <= 0 || PlayerSettings.cacheLevel == PlayerCacheLevel.DISABLED) return@LaunchedEffect
         val nextIndex = if (playMode == PlayMode.SHUFFLE) null else nextPlaybackIndex(playMode, episodeIndex, episodes.size)
@@ -1092,10 +1195,9 @@ private fun PlayerRuntime(
                 src,
                 src.subtitles + updatedLocals + fs.onlineSubtitles,
                 defaultSubtitleId = subId,
-                overrideVideoUri = fs.activePikPakUri,
-            ).buildUpon()
-                .setCustomCacheKey(playbackCacheKey(file))
-                .build()
+                overrideVideoUri = fs.activePikPakUri ?: fs.activeCandidateUrl,
+                cacheKey = playbackCacheKey(file),
+            )
             engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -1691,6 +1793,48 @@ private fun PlayerRuntime(
                     .background(MediaScrim)
                     .padding(horizontal = Space.md, vertical = Space.sm),
             )
+        } else if (!ss.isInPipMode &&
+            controlsVisible &&
+            fs.dvProfile == DolbyVisionProfile.PROFILE_5 &&
+            !fs.dvHasDecoder &&
+            !ui.loading &&
+            ui.error.isEmpty()
+        ) {
+            val hlsFallback = remember(source, fs.activeCandidateUrl) {
+                val urls = source?.allUrls().orEmpty()
+                val cur = fs.activeCandidateUrl.orEmpty()
+                if (MediaSourceRepository.isHlsUrl(cur)) {
+                    null
+                } else {
+                    val attempts = MediaSourceRepository.buildPlaybackAttempts(urls, AppGraph.provider.current)
+                    val idx = attempts.indexOfFirst { MediaSourceRepository.isHlsUrl(it.url) }
+                    if (idx >= 0) idx to attempts[idx] else null
+                }
+            }
+            DolbyVisionProfile5Pill(
+                correctionEnabled = fs.dvCorrectionEnabled,
+                showSwitchHwdec = !hwdec,
+                showSwitchHls = hlsFallback != null,
+                onToggleCorrection = { fs.dvCorrectionEnabled = !fs.dvCorrectionEnabled },
+                onSwitchHwdec = {
+                    fs.pendingReloadPositionMs = player?.currentPosition?.coerceAtLeast(0L)
+                    hwdec = true
+                    PlayerSettings.hwdec = true
+                },
+                onSwitchHls = {
+                    val target = hlsFallback ?: return@DolbyVisionProfile5Pill
+                    fs.pendingReloadPositionMs = player?.currentPosition?.coerceAtLeast(0L)
+                    ui.error = ""
+                    ui.loading = true
+                    fs.candidateIndex = target.first
+                    fs.activeCandidateUrl = target.second.url
+                    fs.activeBaiduUaOverride = target.second.baiduUserAgentOverride
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = if (isPortraitPlayer && controlsVisible) 156.dp else 72.dp),
+            )
         }
 
         // 片头片尾跳过按钮
@@ -2241,11 +2385,9 @@ private fun PlayerRuntime(
                                             src,
                                             src.subtitles + fs.localSubtitles + updatedOnline,
                                             defaultSubtitleId = savedPan.id,
-                                            overrideVideoUri = fs.activePikPakUri,
+                                            overrideVideoUri = fs.activePikPakUri ?: fs.activeCandidateUrl,
+                                            cacheKey = playbackCacheKey(file),
                                         )
-                                            .buildUpon()
-                                            .setCustomCacheKey(playbackCacheKey(file))
-                                            .build()
                                         engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                                             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -2315,11 +2457,9 @@ private fun PlayerRuntime(
                                     src,
                                     src.subtitles + fs.localSubtitles + updatedOnline,
                                     defaultSubtitleId = savedPan.id,
-                                    overrideVideoUri = fs.activePikPakUri,
+                                    overrideVideoUri = fs.activePikPakUri ?: fs.activeCandidateUrl,
+                                    cacheKey = playbackCacheKey(file),
                                 )
-                                    .buildUpon()
-                                    .setCustomCacheKey(playbackCacheKey(file))
-                                    .build()
                                 engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                                     .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -2664,11 +2804,9 @@ private fun PlayerRuntime(
                                             src,
                                             src.subtitles + fs.localSubtitles + updatedOnline,
                                             defaultSubtitleId = savedPan.id,
-                                            overrideVideoUri = fs.activePikPakUri,
+                                            overrideVideoUri = fs.activePikPakUri ?: fs.activeCandidateUrl,
+                                            cacheKey = playbackCacheKey(file),
                                         )
-                                            .buildUpon()
-                                            .setCustomCacheKey(playbackCacheKey(file))
-                                            .build()
                                         engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                                             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -2726,6 +2864,11 @@ private fun buildPlayer(
     subtitleClock: SubtitleClock,
     speedMeter: RealtimeSpeedMeter,
     fallbackUrl: String = "",
+    isHlsStream: Boolean = false,
+    baiduUserAgentOverride: String? = null,
+    onPlaybackError: ((PlaybackException, Long) -> Boolean)? = null,
+    onReady: () -> Unit = {},
+    onVideoFormatDetected: (DolbyVisionProfile, Boolean, Int, Int) -> Unit = { _, _, _, _ -> },
     onEnded: () -> Unit,
     onVideoSize: (Int, Int) -> Unit,
     onTracksChanged: (Tracks) -> Unit,
@@ -2761,7 +2904,14 @@ private fun buildPlayer(
             isNetwork: Boolean,
         ) = Unit
     }
-    val fallbackDataSourceFactory = com.cloud123.app.data.PlaybackCache.factory(context, cacheLevel, transferListener)
+    val fallbackDataSourceFactory = com.cloud123.app.data.PlaybackCache.factory(
+        context = context,
+        level = cacheLevel,
+        transferListener = transferListener,
+        forceBypassCache = isHlsStream,
+        baiduHls = isHlsStream,
+        baiduUserAgentOverride = baiduUserAgentOverride,
+    )
     val pikpakSession = if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK) {
         try {
             com.cloud123.app.data.pikpak.PikPakPlaybackSessionHandle.create(
@@ -2889,9 +3039,11 @@ private fun buildPlayer(
         )
         if (!hwdec) {
             setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-                androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(
-                    mimeType, requiresSecureDecoder, requiresTunnelingDecoder,
-                ).filter { !it.hardwareAccelerated }
+                DolbyVisionSupport.filterDecodersForSoftwareMode(
+                    mimeType,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder,
+                )
             }
         }
     }
@@ -2952,6 +3104,7 @@ private fun buildPlayer(
                     ui.loading = false
                     ui.paused = !engine.isPlaying
                     if (engine.duration > 0) ui.durationMs = engine.duration
+                    onReady()
                 }
                 Player.STATE_ENDED -> {
                     ui.completed = true
@@ -2967,6 +3120,9 @@ private fun buildPlayer(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (onPlaybackError?.invoke(error, engine.currentPosition.coerceAtLeast(0L)) == true) {
+                return
+            }
             ui.loading = false
             ui.buffering = false
             ui.error = friendlyPlaybackError(error)
@@ -3034,13 +3190,56 @@ private fun buildPlayer(
                 format.colorInfo?.colorTransfer ?: Format.NO_VALUE,
             )
             if (hdr.isNotEmpty()) ui.hdrFormats = hdr
+        val dvProfile = DolbyVisionSupport.inferProfile(
+                mimeType = format.sampleMimeType,
+                codecs = format.codecs,
+                fileName = file.name,
+                colorTransfer = format.colorInfo?.colorTransfer ?: Format.NO_VALUE,
+                colorSpace = format.colorInfo?.colorSpace ?: Format.NO_VALUE,
+                colorRange = format.colorInfo?.colorRange ?: Format.NO_VALUE,
+            )
+            val hasDv = if (dvProfile != DolbyVisionProfile.NONE) DolbyVisionSupport.hasDolbyVisionDecoder() else true
+            val colorSpace = format.colorInfo?.colorSpace ?: Format.NO_VALUE
+            val colorRange = format.colorInfo?.colorRange ?: Format.NO_VALUE
+            val initHead = format.initializationData.firstOrNull()?.take(24)
+                ?.joinToString("") { "%02x".format(it) }.orEmpty()
+            android.util.Log.i(
+                "DolbyVision",
+                "format container=${format.containerMimeType} mime=${format.sampleMimeType} codecs=${format.codecs} profile=$dvProfile hasDv=$hasDv cs=$colorSpace cr=$colorRange ct=${format.colorInfo?.colorTransfer} initCount=${format.initializationData.size} initHead=$initHead",
+            )
+            onVideoFormatDetected(dvProfile, hasDv, colorSpace, colorRange)
         }
     })
     val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     val frameRateEstimator = FrameRateEstimator()
     val lastPostedFpsMilli = java.util.concurrent.atomic.AtomicInteger(0)
     val hasFormatFps = java.util.concurrent.atomic.AtomicBoolean(false)
+    val dvMetaLogged = java.util.concurrent.atomic.AtomicBoolean(false)
     engine.setVideoFrameMetadataListener { presentationTimeUs, _, format, mediaFormat ->
+        if (!dvMetaLogged.getAndSet(true)) {
+            val std = mediaFormat?.takeIf { it.containsKey(android.media.MediaFormat.KEY_COLOR_STANDARD) }
+                ?.let { runCatching { it.getInteger(android.media.MediaFormat.KEY_COLOR_STANDARD) }.getOrDefault(-1) } ?: -1
+            val rng = mediaFormat?.takeIf { it.containsKey(android.media.MediaFormat.KEY_COLOR_RANGE) }
+                ?.let { runCatching { it.getInteger(android.media.MediaFormat.KEY_COLOR_RANGE) }.getOrDefault(-1) } ?: -1
+            val trc = mediaFormat?.takeIf { it.containsKey(android.media.MediaFormat.KEY_COLOR_TRANSFER) }
+                ?.let { runCatching { it.getInteger(android.media.MediaFormat.KEY_COLOR_TRANSFER) }.getOrDefault(-1) } ?: -1
+            val dvP = DolbyVisionSupport.inferProfile(
+                mimeType = format.sampleMimeType,
+                codecs = format.codecs,
+                fileName = file.name,
+                colorTransfer = if (trc > 0) trc else (format.colorInfo?.colorTransfer ?: Format.NO_VALUE),
+                colorSpace = if (std > 0) std else (format.colorInfo?.colorSpace ?: Format.NO_VALUE),
+                colorRange = if (rng > 0) rng else (format.colorInfo?.colorRange ?: Format.NO_VALUE),
+            )
+            android.util.Log.i(
+                "DolbyVision",
+                "frameMeta hasMf=${mediaFormat != null} mime=${format.sampleMimeType} codecs=${format.codecs} profile=$dvP std=$std rng=$rng trc=$trc",
+            )
+            if (dvP == DolbyVisionProfile.PROFILE_5 && (std > 0 || rng > 0)) {
+                val hasDv = DolbyVisionSupport.hasDolbyVisionDecoder()
+                mainHandler.post { onVideoFormatDetected(dvP, hasDv, std, rng) }
+            }
+        }
         val mediaFormatFps = mediaFormat?.let { mf ->
             if (mf.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) {
                 runCatching { mf.getFloat(android.media.MediaFormat.KEY_FRAME_RATE) }
@@ -3088,6 +3287,54 @@ private fun buildPlayer(
     }
 }
 
+@Composable
+private fun DolbyVisionProfile5Pill(
+    correctionEnabled: Boolean,
+    showSwitchHwdec: Boolean,
+    showSwitchHls: Boolean,
+    onToggleCorrection: () -> Unit,
+    onSwitchHwdec: () -> Unit,
+    onSwitchHls: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(MediaScrim)
+            .padding(horizontal = Space.md, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = if (correctionEnabled) "杜比 P5 色彩校正已开" else "杜比 P5 未校正",
+            color = MediaText,
+            fontSize = FontSize.caption,
+        )
+        Text(
+            text = if (correctionEnabled) "关闭" else "开启",
+            color = MiuixTheme.colorScheme.primary,
+            fontSize = FontSize.caption,
+            modifier = Modifier.clickable(onClick = onToggleCorrection),
+        )
+        if (showSwitchHwdec) {
+            Text(
+                text = "切硬解",
+                color = MiuixTheme.colorScheme.primary,
+                fontSize = FontSize.caption,
+                modifier = Modifier.clickable(onClick = onSwitchHwdec),
+            )
+        }
+        if (showSwitchHls) {
+            Text(
+                text = "切转码",
+                color = MiuixTheme.colorScheme.primary,
+                fontSize = FontSize.caption,
+                modifier = Modifier.clickable(onClick = onSwitchHls),
+            )
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 private fun recordPikPakPlaybackDiagnostic(context: Context, stage: String, error: Throwable) {
     runCatching {
@@ -3100,6 +3347,43 @@ private fun recordPikPakPlaybackDiagnostic(context: Context, stage: String, erro
     }
 }
 
+@OptIn(UnstableApi::class)
+private fun recordBaiduPlaybackDiagnostic(
+    context: Context,
+    attempt: com.cloud123.app.data.PlaybackAttempt,
+    error: PlaybackException,
+    attemptIndex: Int,
+    totalAttempts: Int,
+) {
+    runCatching {
+        val parsed = runCatching { Uri.parse(attempt.url) }.getOrNull()
+        val safeTarget = if (parsed != null) "${parsed.scheme}://${parsed.host}${parsed.encodedPath}" else "unknown"
+        val httpErr = findHttpError(error)
+        val httpCode = httpErr?.responseCode?.toString() ?: "-"
+        val bodySnippet = httpErr?.responseBody?.let { bytes ->
+            runCatching { String(bytes, Charsets.UTF_8).replace(Regex("\\s+"), " ").trim().take(180) }.getOrDefault("")
+        }.orEmpty()
+        val uaMode = when {
+            MediaSourceRepository.isHlsUrl(attempt.url) -> "browser-hls"
+            !attempt.baiduUserAgentOverride.isNullOrBlank() -> attempt.baiduUserAgentOverride
+            else -> "netdisk-p2sp"
+        }
+        val text = buildString {
+            append("${java.util.Date()} [${attemptIndex + 1}/$totalAttempts]\n")
+            append("target=$safeTarget\n")
+            append("uaMode=$uaMode\n")
+            append("errorCode=${error.errorCodeName} (${error.errorCode})\n")
+            append("httpStatus=$httpCode\n")
+            if (bodySnippet.isNotEmpty()) append("body=$bodySnippet\n")
+            append("cause=${error.cause?.javaClass?.simpleName}: ${error.cause?.message.orEmpty().take(240)}\n\n")
+        }
+        listOfNotNull(context.filesDir, context.getExternalFilesDir(null)).forEach { dir ->
+            runCatching { java.io.File(dir, "baidu_play_error.txt").appendText(text) }
+        }
+        android.util.Log.w("BaiduPlayback", "attempt=${attemptIndex + 1}/$totalAttempts target=$safeTarget ua=$uaMode code=${error.errorCodeName} http=$httpCode body=$bodySnippet")
+    }
+}
+
 private fun playbackCacheKey(file: PanFile): String =
     "${com.cloud123.app.core.AccountStorage.namespace}|${file.etag.ifEmpty { file.id }}"
 
@@ -3108,6 +3392,7 @@ private fun buildMediaItem(
     subtitles: List<PanFile>,
     defaultSubtitleId: String? = null,
     overrideVideoUri: String? = null,
+    cacheKey: String? = null,
 ): MediaItem {
     val subtitlesConfig = subtitles.mapNotNull { subtitle ->
         val mime = subtitleMimeOf(subtitle.name) ?: return@mapNotNull null
@@ -3124,13 +3409,14 @@ private fun buildMediaItem(
         }.getOrNull()
     }
     val finalUri = overrideVideoUri ?: source.url
+    val isHls = MediaSourceRepository.isHlsUrl(finalUri)
     return MediaItem.Builder()
         .setUri(finalUri)
         .apply {
-            if (finalUri.contains("/api/streaming", ignoreCase = true) ||
-                finalUri.substringBefore('?').substringBefore('#').endsWith(".m3u8", ignoreCase = true)
-            ) {
+            if (isHls) {
                 setMimeType(MimeTypes.APPLICATION_M3U8)
+            } else if (!cacheKey.isNullOrBlank()) {
+                setCustomCacheKey(cacheKey)
             }
         }
         .setSubtitleConfigurations(subtitlesConfig)
@@ -3547,8 +3833,28 @@ private fun adjustMarks(record: PlaybackRecord, introDelta: Int, outroDelta: Int
 
 // ===== 小工具 =====
 
+@OptIn(UnstableApi::class)
+private fun findHttpError(error: Throwable?): androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException? {
+    var cursor = error
+    repeat(6) {
+        if (cursor == null) return null
+        if (cursor is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+            return cursor
+        }
+        cursor = cursor.cause
+    }
+    return null
+}
+
+@OptIn(UnstableApi::class)
+private fun extractHttpStatusCode(error: Throwable?): Int? = findHttpError(error)?.responseCode
+
 private fun friendlyPlaybackError(error: PlaybackException): String {
+    val httpCode = extractHttpStatusCode(error)
     return when {
+        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && httpCode != null ->
+            if (httpCode == 403) "播放失败（HTTP 403）：网盘拒绝访问，请重试或检查登录状态"
+            else "播放失败（HTTP $httpCode）：视频地址已失效或暂不可用，请重试"
         error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "播放失败：视频地址已失效，请返回重试"
         error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "播放失败：解码器无法播放该视频，可切换软解后重试"

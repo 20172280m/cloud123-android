@@ -4,8 +4,11 @@ package com.cloud123.app.core
 object BaiduConfig {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    const val DOWNLOAD_USER_AGENT = "netdisk;P2SP;3.0.10.22"
+    const val DOWNLOAD_USER_AGENT =
+        "netdisk;P2SP;3.0.0.8;netdisk;11.12.3;ANG-AN00;android-android;10.0;JSbridge4.4.0;jointBridge;1.1.0;"
+    const val PAN_USER_AGENT = "pan.baidu.com"
     const val REFERER = "https://pan.baidu.com/disk/main"
+    const val DLINK_REFERER = "https://pan.baidu.com/"
     const val ORIGIN = "https://pan.baidu.com"
     const val APP_ID = "250528"
 
@@ -28,6 +31,7 @@ object BaiduConfig {
     const val API_CREATE = "https://pan.baidu.com/api/create"
     const val API_FILEMANAGER = "https://pan.baidu.com/api/filemanager"
     const val API_FILEMETAS = "https://pan.baidu.com/rest/2.0/xpan/multimedia"
+    const val API_WEB_FILEMETAS = "https://pan.baidu.com/api/filemetas"
 
     // 回收站
     const val API_RECYCLE_LIST = "https://pan.baidu.com/api/recycle/list"

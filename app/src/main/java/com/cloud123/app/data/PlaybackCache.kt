@@ -64,17 +64,30 @@ object PlaybackCache {
         }
         return current
     }
-    fun upstream(): OkHttpDataSource.Factory {
+    fun upstream(
+        baiduHls: Boolean = false,
+        baiduUserAgentOverride: String? = null,
+    ): OkHttpDataSource.Factory {
         val provider = AppGraph.provider.current
         if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
-            // 百度 /api/streaming（HLS M3U8）需浏览器 UA，普通 PCS 下载需客户端 UA；按每个请求 URL 动态切换。
+            // 百度 /api/streaming（HLS M3U8 与其 .ts 分片）需统一使用浏览器 UA；普通 PCS/dlink 直链按候选策略选择 UA。
             val dynamicClient = AppGraph.http.newBuilder()
                 .addInterceptor { chain ->
                     val req = chain.request()
-                    val forStreaming = req.url.encodedPath.contains("/api/streaming", ignoreCase = true)
-                    val dynamicHeaders = AppGraph.baiduHttp.downloadHeaders(forStreaming = forStreaming)
+                    val urlStr = req.url.toString()
+                    val isBaiduHost = AppGraph.baiduHttp.isBaiduUrl(urlStr)
+                    val forStreaming = baiduHls ||
+                        req.url.encodedPath.contains("/api/streaming", ignoreCase = true) ||
+                        req.url.encodedPath.endsWith(".m3u8", ignoreCase = true)
+                    val dynamicHeaders = AppGraph.baiduHttp.downloadHeaders(
+                        forStreaming = forStreaming,
+                        userAgentOverride = if (forStreaming) null else baiduUserAgentOverride,
+                    )
                     val builder = req.newBuilder()
-                    dynamicHeaders.forEach { (k, v) -> builder.header(k, v) }
+                    dynamicHeaders.forEach { (k, v) ->
+                        if (k.equals("Cookie", ignoreCase = true) && !isBaiduHost) return@forEach
+                        builder.header(k, v)
+                    }
                     builder.header("Accept", "*/*")
                     chain.proceed(builder.build())
                 }
@@ -116,12 +129,18 @@ object PlaybackCache {
         context: Context,
         level: PlayerCacheLevel,
         transferListener: TransferListener? = null,
+        forceBypassCache: Boolean = false,
+        baiduHls: Boolean = false,
+        baiduUserAgentOverride: String? = null,
     ): DataSource.Factory {
-        val upstreamFactory = upstream()
+        val upstreamFactory = upstream(
+            baiduHls = baiduHls,
+            baiduUserAgentOverride = baiduUserAgentOverride,
+        )
         if (transferListener != null) {
             upstreamFactory.setTransferListener(transferListener)
         }
-        val base: DataSource.Factory = if (level == PlayerCacheLevel.DISABLED) {
+        val base: DataSource.Factory = if (level == PlayerCacheLevel.DISABLED || forceBypassCache) {
             upstreamFactory
         } else {
             cacheFactory(context, level, upstreamFactory)

@@ -599,7 +599,7 @@ internal fun SettingsContent(
                             context.startActivity(
                                 android.content.Intent(
                                     android.content.Intent.ACTION_VIEW,
-                                    android.net.Uri.parse("https://github.com/20172280m/cloud123-android"),
+                                    android.net.Uri.parse("https://github.com/20172280m/yunhe-android"),
                                 ),
                             )
                         }

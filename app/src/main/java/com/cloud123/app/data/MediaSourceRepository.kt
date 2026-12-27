@@ -14,12 +14,21 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.Locale
 
-/** 播放用媒体源：原画直链 + 同目录字幕候选 + 同目录剧集。 */
+/** 播放用媒体源：原画直链 + 备用候选直链/转码流 + 同目录字幕候选 + 同目录剧集。 */
 data class MediaSource(
     val url: String,
     val subtitles: List<PanFile>,
     val episodes: List<PanFile>,
     val episodeIndex: Int,
+    val fallbackUrls: List<String> = emptyList(),
+) {
+    fun allUrls(): List<String> = (listOf(url) + fallbackUrls).filter { it.isNotBlank() }.distinct()
+}
+
+/** 单次播放尝试：地址与可选百度 UA 覆盖策略。 */
+data class PlaybackAttempt(
+    val url: String,
+    val baiduUserAgentOverride: String? = null,
 )
 
 /** 视频播放源通过现有列表直链或 v2 download_info 获取（默认安卓口径，备份开关开时走网页 detail profile）；字幕与剧集来自同目录文件列表。 */
@@ -27,30 +36,121 @@ object MediaSourceRepository {
 
     suspend fun resolve(source: PanFile, parentId: String): MediaSource {
         val siblings = listAllEntries(parentId.ifEmpty { source.parentId })
-        var url = ""
+        val urls = linkedSetOf<String>()
         val listed = siblings.firstOrNull { it.id == source.id }
-        if (url.isEmpty() && listed != null && isDirectMediaUrl(listed.downloadUrl)) {
-            url = listed.downloadUrl
+        if (listed != null && isDirectMediaUrl(listed.downloadUrl)) {
+            urls += listed.downloadUrl
         }
-        if (url.isEmpty() && isDirectMediaUrl(source.downloadUrl)) {
-            url = source.downloadUrl
+        if (isDirectMediaUrl(source.downloadUrl)) {
+            urls += source.downloadUrl
         }
-        if (url.isEmpty()) {
-            // 历史项没有临时签名和 s3KeyFlag。优先使用新列表元数据，缺字段时按 ID 刷新。
+        val provider = AppGraph.provider.current
+        if (urls.isEmpty() || provider == com.cloud123.app.core.CloudProvider.BAIDU) {
+            // 历史项没有临时签名和 s3KeyFlag；百度还需拉取多节点与云端转码流兜底，不能只取首条直链。
             val current = listed
-                ?: AppGraph.files.info(source.id)?.takeIf { it.id == source.id && !it.trashed && !it.isFolder }
+                ?: try {
+                    AppGraph.files.info(source.id)?.takeIf { it.id == source.id && !it.trashed && !it.isFolder }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    if (urls.isEmpty()) throw error else null
+                }
                 ?: source.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
-                ?: throw ApiException("找不到原文件，请检查文件是否已删除")
-            url = current.downloadUrl.takeIf(::isDirectMediaUrl) ?: downloadInfo(current)
+                ?: if (urls.isNotEmpty()) source else throw ApiException("找不到原文件，请检查文件是否已删除")
+            current.downloadUrl.takeIf(::isDirectMediaUrl)?.let(urls::add)
+            if (urls.isEmpty() || provider == com.cloud123.app.core.CloudProvider.BAIDU) {
+                try {
+                    urls += downloadCandidates(current)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    if (urls.isEmpty() && provider != com.cloud123.app.core.CloudProvider.BAIDU) throw error
+                }
+            }
+            if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
+                urls += AppGraph.baiduFiles.videoStreamingFallbackUrls(current)
+            }
         }
+        if (urls.isEmpty()) throw ApiException("找不到原文件，请检查文件是否已删除")
+        val ordered = urls.toList()
         val episodes = collectEpisodes(siblings)
         return MediaSource(
-            url = url,
+            url = ordered.first(),
             subtitles = discoverSubtitles(source, siblings),
             episodes = episodes,
             episodeIndex = episodes.indexOfFirst { it.id == source.id },
+            fallbackUrls = ordered.drop(1),
         )
     }
+
+    /** 判定播放地址是否为 HLS（`.m3u8` 或百度 `/api/streaming`）。 */
+    fun isHlsUrl(url: String): Boolean =
+        url.contains("/api/streaming", ignoreCase = true) ||
+            url.substringBefore('?').substringBefore('#').endsWith(".m3u8", ignoreCase = true)
+
+    /** 构造按可靠性排序的播放重试序列；百度 dlink 优先浏览器 UA → NetdiskUA → pan.baidu.com，限制直链重试数避免反复重建播放器，最后切云端 M3U8 转码流。 */
+    internal fun buildPlaybackAttempts(
+        urls: List<String>,
+        provider: com.cloud123.app.core.CloudProvider,
+    ): List<PlaybackAttempt> {
+        val clean = urls.map(String::trim).filter(String::isNotBlank).distinct()
+        if (clean.isEmpty()) return emptyList()
+        if (provider != com.cloud123.app.core.CloudProvider.BAIDU) {
+            return clean.map { PlaybackAttempt(it) }
+        }
+        val direct = clean.filterNot(::isHlsUrl)
+        val hls = clean.filter(::isHlsUrl)
+        val result = linkedSetOf<PlaybackAttempt>()
+
+        // 对 d.pcs.baidu.com 的 dlink 优先用 pan.baidu.com UA（真机实测 23GB 视频直连通过，避免 31326），再试 NetdiskUA 与浏览器 UA
+        val dlinks = direct.filter { it.contains("d.pcs.baidu.com", ignoreCase = true) }
+        val otherDirect = direct.filterNot { it.contains("d.pcs.baidu.com", ignoreCase = true) }
+
+        dlinks.firstOrNull()?.let { dlink ->
+            result += PlaybackAttempt(dlink, baiduUserAgentOverride = com.cloud123.app.core.BaiduConfig.PAN_USER_AGENT)
+            result += PlaybackAttempt(dlink, baiduUserAgentOverride = null)
+            result += PlaybackAttempt(dlink, baiduUserAgentOverride = com.cloud123.app.core.BaiduConfig.USER_AGENT)
+        }
+        // 其他 CDN 节点按 host+path 去重且最多取 2 个，避免 9 次重复失败拖慢并压垮播放器
+        val seenOther = HashSet<String>()
+        for (url in otherDirect) {
+            val hostPath = runCatching {
+                val u = java.net.URI(url)
+                "${u.host?.lowercase()}${u.path}"
+            }.getOrDefault(url)
+            if (seenOther.add(hostPath)) {
+                result += PlaybackAttempt(url, baiduUserAgentOverride = null)
+                if (seenOther.size >= 2) break
+            }
+        }
+        if (dlinks.isEmpty()) {
+            otherDirect.firstOrNull()?.let { first ->
+                result += PlaybackAttempt(first, baiduUserAgentOverride = com.cloud123.app.core.BaiduConfig.PAN_USER_AGENT)
+                result += PlaybackAttempt(first, baiduUserAgentOverride = com.cloud123.app.core.BaiduConfig.USER_AGENT)
+            }
+        }
+        hls.forEach { result += PlaybackAttempt(it, baiduUserAgentOverride = null) }
+        return result.toList()
+    }
+
+    /** 网络 / HTTP / 清单或容器解析异常允许自动切换下一条播放候选。 */
+    internal fun isRetryablePlaybackErrorCode(errorCode: Int): Boolean =
+        errorCode in RETRYABLE_PLAYBACK_ERROR_CODES
+
+    private val RETRYABLE_PLAYBACK_ERROR_CODES = setOf(
+        2000, // ERROR_CODE_IO_UNSPECIFIED
+        2001, // ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        2002, // ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+        2003, // ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
+        2004, // ERROR_CODE_IO_BAD_HTTP_STATUS
+        2005, // ERROR_CODE_IO_FILE_NOT_FOUND
+        2007, // ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED
+        2008, // ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+        3001, // ERROR_CODE_PARSING_CONTAINER_MALFORMED
+        3002, // ERROR_CODE_PARSING_MANIFEST_MALFORMED
+        3003, // ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+        3004, // ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+    )
 
     /** 按 fileId 获取原片直链。 */
     suspend fun downloadInfo(file: PanFile): String = downloadCandidates(file).first()

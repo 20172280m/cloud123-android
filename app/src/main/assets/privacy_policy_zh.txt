@@ -27,7 +27,7 @@
 • AI 字幕翻译（自带 Key）：仅在你填写接口并开启翻译时，待翻译字幕文本会发送至你配置的 OpenAI 兼容接口（如 DeepSeek、硅基流动、OpenAI 或本地 Ollama），并携带你填写的 API Key。
 • 媒体整理、媒体库与片头片尾：可能将片名、年份、TMDB/IMDb 编号发送至 TMDB、Bangumi、IntroDB 或 TheIntroDB 获取匹配信息与时间点，海报由 TMDB 图片服务提供。内置默认 TMDB Key 可随时替换，但客户端内默认值可被提取，并非你的登录密码。
 • 资源库、社区、光影阁、臻影与 Emby：仅在你主动打开对应模块时访问相应站点或你填写的服务器地址。臻影、观影（hgeme）与 SubHD 验证等页面在 Android WebView 中运行，登录 Cookie 由 WebView 或对应独立存储管理，数据保留时长受站点策略和系统设置控制。
-• 检查更新：点击检查更新时会并行请求 GitHub（20172280m/cloud123-android）及加速镜像（edgeone.gh-proxy.com、gh-proxy.com、hk.gh-proxy.com、gh.dpik.top）获取 update.json 与 APK，并校验 SHA-256。
+• 检查更新：点击检查更新时会并行请求 GitHub（20172280m/yunhe-android）及加速镜像（edgeone.gh-proxy.com、gh-proxy.com、hk.gh-proxy.com、gh.dpik.top）获取 update.json 与 APK，并校验 SHA-256。
 
 四、本机诊断日志与数据清除
 

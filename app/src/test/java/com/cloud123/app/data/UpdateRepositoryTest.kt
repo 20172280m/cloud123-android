@@ -38,7 +38,7 @@ class UpdateRepositoryTest {
               "versionCode": 103017,
               "versionName": "1.1.17",
               "tag": "v1.1.17",
-              "asset": "123cloud-1.1.17.apk",
+              "asset": "yunhe-1.1.17.apk",
               "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
               "size": 123456,
               "changelog": ["修复更新检查", "优化下载"]
@@ -48,11 +48,11 @@ class UpdateRepositoryTest {
         assertEquals(103017L, update.versionCode)
         assertEquals("1.1.17", update.versionName)
         assertEquals("v1.1.17", update.tag)
-        assertEquals("123cloud-1.1.17.apk", update.asset)
+        assertEquals("yunhe-1.1.17.apk", update.asset)
         assertEquals(123456L, update.sizeBytes)
         assertEquals(listOf("修复更新检查", "优化下载"), update.changelog)
         assertEquals(
-            "https://github.com/20172280m/cloud123-android/releases/download/v1.1.17/123cloud-1.1.17.apk",
+            "https://github.com/20172280m/yunhe-android/releases/download/v1.1.17/yunhe-1.1.17.apk",
             UpdateRepository.releaseAssetUrl(update),
         )
     }
@@ -63,7 +63,7 @@ class UpdateRepositoryTest {
             versionName = "1.1.17",
             versionCode = 103017,
             tag = "v1.1.17",
-            asset = "123cloud-1.1.17.apk",
+            asset = "yunhe-1.1.17.apk",
             sha256 = "",
             sizeBytes = 0,
             changelog = emptyList(),

@@ -481,7 +481,7 @@ class UpdateRepository(
 
     companion object {
         const val OWNER = "20172280m"
-        const val REPOSITORY = "cloud123-android"
+        const val REPOSITORY = "yunhe-android"
         const val MANIFEST_URL = "https://github.com/$OWNER/$REPOSITORY/releases/latest/download/update.json"
         const val RELEASE_URL_PREFIX = "https://github.com/$OWNER/$REPOSITORY/releases/download/"
 
