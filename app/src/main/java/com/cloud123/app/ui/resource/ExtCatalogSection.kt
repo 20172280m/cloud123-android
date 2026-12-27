@@ -1,6 +1,7 @@
 package com.cloud123.app.ui.resource
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -152,6 +153,8 @@ internal fun ExtCatalogSection(
     baseUrl: String,
     bottomClearance: Dp,
     reloadSignal: Int,
+    externalSearchQuery: String = "",
+    onConsumeExternalSearch: () -> Unit = {},
     headerContent: @Composable () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDetail: (ExtCatalogItem) -> Unit,
@@ -186,6 +189,18 @@ internal fun ExtCatalogSection(
     val historyItems = remember(sourceRev) { ExtCatalogStore.loadHistory() }
     val favoriteItems = remember(sourceRev) { ExtCatalogStore.loadFavorites() }
     val favoriteKeys = remember(favoriteItems) { favoriteItems.map { it.storageKey }.toSet() }
+
+    LaunchedEffect(externalSearchQuery) {
+        val clean = externalSearchQuery.trim()
+        if (clean.isNotEmpty()) {
+            queryInput = clean
+            submittedQuery = clean
+            browseMode = ExtBrowseMode.SEARCH
+            searchOpen = true
+            page = 1
+            onConsumeExternalSearch()
+        }
+    }
 
     val effectiveFetchTab = when (browseMode) {
         ExtBrowseMode.SEARCH -> ExtCatalogTab.SEARCH
@@ -715,6 +730,7 @@ internal fun ExtCatalogSection(
                             onSelectFilter = { followFilter = it },
                             onManage = { browseMode = ExtBrowseMode.FAVORITES },
                             onOpenDetail = onOpenDetail,
+                            onToggleFavorite = ::toggleFavorite,
                         )
                     }
 
@@ -936,10 +952,14 @@ private fun ExtQuickEntryCard(
     onClick: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
+    val cardFill = if (isDark) Color(0xFF1F1F24) else Color.White
+    val outline = colors.onSurface.copy(alpha = if (isDark) 0.08f else 0.09f)
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(Radius.sm))
-            .background(accent.surfaceSoft)
+            .background(cardFill)
+            .border(0.6.dp, outline, RoundedCornerShape(Radius.sm))
             .clickable(onClick = onClick)
             .padding(vertical = 11.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -986,6 +1006,7 @@ private fun ExtFilterPill(
     }
 }
 
+/** 3 列 x 2 行分页竖版海报网格（对齐官方移动端近期更新视觉）。 */
 @Composable
 private fun ExtLatestPosterSection(
     items: List<ExtCatalogItem>,
@@ -997,21 +1018,10 @@ private fun ExtLatestPosterSection(
     onOpenDetail: (ExtCatalogItem) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
-    val rowState = rememberLazyListState()
-    val dotCount = remember(items.size) { items.size.coerceIn(1, 4) }
-    val activeDot by remember(items.size, dotCount) {
-        derivedStateOf {
-            if (items.size <= 1 || dotCount <= 1) 0
-            else {
-                val maxIdx = (items.size - 1).coerceAtLeast(1)
-                ((rowState.firstVisibleItemIndex.toFloat() / maxIdx) * (dotCount - 1))
-                    .roundToInt()
-                    .coerceIn(0, dotCount - 1)
-            }
-        }
-    }
+    val pages = remember(items) { items.chunked(6) }
+    val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1021,7 +1031,7 @@ private fun ExtLatestPosterSection(
             Text(
                 text = "近期更新",
                 color = colors.onSurface,
-                fontSize = 16.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
@@ -1063,26 +1073,42 @@ private fun ExtLatestPosterSection(
             }
         }
 
-        LazyRow(
-            state = rowState,
-            contentPadding = PaddingValues(horizontal = Space.md),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(items, key = { "latest_${it.storageKey}" }) { item ->
-                ExtPosterCard(
-                    item = item,
-                    accent = accent,
-                    onClick = { onOpenDetail(item) },
-                )
+        if (pages.isNotEmpty()) {
+            HorizontalPager(
+                state = pagerState,
+                contentPadding = PaddingValues(horizontal = Space.md),
+                pageSpacing = 12.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) { pageIdx ->
+                val pageItems = pages[pageIdx]
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    pageItems.chunked(3).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            rowItems.forEach { item ->
+                                ExtPosterCard(
+                                    item = item,
+                                    accent = accent,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onOpenDetail(item) },
+                                )
+                            }
+                            repeat((3 - rowItems.size).coerceAtLeast(0)) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // 居中胶囊分页指示点
-        if (dotCount > 1) {
+        if (pages.size > 1) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 2.dp),
+                    .padding(top = 1.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1094,14 +1120,15 @@ private fun ExtLatestPosterSection(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    repeat(dotCount) { i ->
+                    repeat(pages.size.coerceAtMost(5)) { i ->
+                        val active = i == pagerState.currentPage.coerceAtMost(4)
                         Box(
                             modifier = Modifier
-                                .width(if (i == activeDot) 14.dp else 5.dp)
+                                .width(if (active) 14.dp else 5.dp)
                                 .height(5.dp)
                                 .clip(RoundedCornerShape(Radius.pill))
                                 .background(
-                                    if (i == activeDot) accent.pink else colors.onSurfaceVariantSummary.copy(alpha = 0.35f),
+                                    if (active) accent.pink else colors.onSurfaceVariantSummary.copy(alpha = 0.35f),
                                 ),
                         )
                     }
@@ -1115,24 +1142,25 @@ private fun ExtLatestPosterSection(
 private fun ExtPosterCard(
     item: ExtCatalogItem,
     accent: ExtAccentPalette,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
+    val isDark = colors.background.luminance() < 0.5f
+    val resourceGreen = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
     val headers = remember(item.referer, item.coverUrl) {
         ExtCatalogService.imageHeadersFor(item.referer, item.coverUrl)
     }
     Column(
-        modifier = Modifier
-            .width(104.dp)
-            .clickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier.clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.70f)
-                .clip(RoundedCornerShape(Radius.xs))
+                .aspectRatio(0.69f)
+                .clip(RoundedCornerShape(8.dp))
                 .background(accent.surfaceSoft),
         ) {
             if (item.coverUrl.isNotBlank()) {
@@ -1162,7 +1190,7 @@ private fun ExtPosterCard(
                         .align(Alignment.BottomEnd)
                         .padding(4.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color.Black.copy(alpha = 0.68f))
+                        .background(Color.Black.copy(alpha = 0.65f))
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 ) {
                     Text(
@@ -1174,6 +1202,7 @@ private fun ExtPosterCard(
                 }
             }
         }
+        Spacer(Modifier.height(1.dp))
         Text(
             text = item.title,
             color = colors.onSurface,
@@ -1182,13 +1211,44 @@ private fun ExtPosterCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = item.code.ifBlank { item.date.ifBlank { item.badge } },
-            color = if (item.code.isNotBlank()) accent.pink else colors.onSurfaceVariantSummary,
-            fontSize = 10.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (item.code.isNotBlank()) {
+                Text(
+                    text = item.code,
+                    color = accent.pink,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+            when {
+                item.hasSub -> Text(
+                    text = "字幕",
+                    color = accent.amber,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                item.badge.isNotBlank() -> Text(
+                    text = if (item.badge.equals("HD", true) || item.badge.equals("4K", true)) "有资源" else item.badge,
+                    color = resourceGreen,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (item.date.isNotBlank()) {
+            Text(
+                text = item.date,
+                color = colors.onSurfaceVariantSummary.copy(alpha = 0.85f),
+                fontSize = 10.sp,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1200,9 +1260,10 @@ private fun ExtFollowSection(
     onSelectFilter: (ExtFollowFilter) -> Unit,
     onManage: () -> Unit,
     onOpenDetail: (ExtCatalogItem) -> Unit,
+    onToggleFavorite: (ExtCatalogItem) -> Unit = {},
 ) {
     val colors = MiuixTheme.colorScheme
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1212,7 +1273,7 @@ private fun ExtFollowSection(
             Text(
                 text = "我的关注",
                 color = colors.onSurface,
-                fontSize = 16.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
@@ -1272,15 +1333,18 @@ private fun ExtFollowSection(
                 )
             }
         } else {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = Space.md),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Column(
+                modifier = Modifier.padding(horizontal = Space.md),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                items(items.take(12), key = { "fav_${it.storageKey}" }) { item ->
-                    ExtPosterCard(
+                items.take(3).forEach { item ->
+                    ExtDualPreviewCard(
                         item = item,
+                        isFavorite = true,
                         accent = accent,
+                        rankNumber = null,
                         onClick = { onOpenDetail(item) },
+                        onToggleFavorite = { onToggleFavorite(item) },
                     )
                 }
             }
@@ -1289,9 +1353,9 @@ private fun ExtFollowSection(
 }
 
 /**
- * 双联预览卡片：
- * - 上部：左竖版封面（32% 宽） + 右横向预览图轮播（68% 宽），右侧左下角最多 5 颗圆点指示器，轻点切换帧；
- * - 下部：标题（最多 2 行）+ 星级评分人数（有评分时展示）+ 彩色三段元数据（编号 / 日期 / 字幕或徽标）。
+ * 无边框通透双联预览卡片（对齐官方移动端视觉）：
+ * - 图区：左竖版封面（34% 宽） + 右横向预览图轮播（66% 宽），左下角最多 5 颗白点指示器，轻点切换帧；
+ * - 下部直接排在页面底色上（去掉多余套盒），呈现标题、五星评分人数与彩色三段元数据。
  */
 @Composable
 private fun ExtDualPreviewCard(
@@ -1316,22 +1380,22 @@ private fun ExtDualPreviewCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(accent.cardBg, RoundedCornerShape(Radius.sm))
             .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        // 双联媒体区：左竖封面 + 右横预览轮播
+        // 双联媒体区：左竖封面 + 右横预览轮播（直接浮在底色上）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(148.dp)
-                .clip(RoundedCornerShape(topStart = Radius.sm, topEnd = Radius.sm)),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                .height(152.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             // 左竖版封面
             Box(
                 modifier = Modifier
-                    .weight(0.33f)
+                    .weight(0.34f)
                     .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
                     .background(accent.surfaceSoft),
             ) {
                 if (item.coverUrl.isNotBlank()) {
@@ -1383,8 +1447,9 @@ private fun ExtDualPreviewCard(
             // 右横向预览图轮播
             Box(
                 modifier = Modifier
-                    .weight(0.67f)
+                    .weight(0.66f)
                     .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
                     .background(accent.surfaceSoft),
             ) {
                 if (rightPreviews.isNotEmpty()) {
@@ -1427,7 +1492,7 @@ private fun ExtDualPreviewCard(
                         .padding(6.dp)
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.48f))
+                        .background(Color.Black.copy(alpha = 0.45f))
                         .clickable(onClick = onToggleFavorite),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1455,7 +1520,7 @@ private fun ExtDualPreviewCard(
                                     .size(if (i == activeDot) 6.dp else 5.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (i == activeDot) Color.White else Color.White.copy(alpha = 0.45f),
+                                        if (i == activeDot) Color.White else Color.White.copy(alpha = 0.48f),
                                     ),
                             )
                         }
@@ -1464,19 +1529,17 @@ private fun ExtDualPreviewCard(
             }
         }
 
-        // 下半部 3 行信息块
+        // 下半部 3 行信息直接排在底色上，通透留白
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.5.dp),
         ) {
             Text(
                 text = item.title,
                 color = colors.onSurface,
-                fontSize = 14.sp,
+                fontSize = 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                lineHeight = 19.sp,
+                lineHeight = 20.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1492,14 +1555,14 @@ private fun ExtDualPreviewCard(
                             imageVector = MiuixSymbols.starFill,
                             contentDescription = null,
                             tint = if (idx < filledStars) accent.amber else accent.starDim,
-                            modifier = Modifier.size(12.dp),
+                            modifier = Modifier.size(12.5.dp),
                         )
                     }
                     Spacer(Modifier.width(4.dp))
                     Text(
                         text = String.format(Locale.US, "%.1f", item.rating),
                         color = accent.amber,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     if (item.ratingCount > 0) {
@@ -1507,13 +1570,12 @@ private fun ExtDualPreviewCard(
                         Text(
                             text = "${item.ratingCount}人",
                             color = colors.onSurfaceVariantSummary,
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                         )
                     }
                 }
             }
 
-            // 三段彩色元数据：编号 / 日期 / 字幕（或 badge）
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),

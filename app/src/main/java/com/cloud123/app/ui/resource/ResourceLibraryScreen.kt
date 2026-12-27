@@ -188,6 +188,7 @@ fun ResourceLibraryScreen(
     var detailLumen by remember { mutableStateOf<LumenItem?>(null) }
     var detailExtCatalog by remember { mutableStateOf<ExtCatalogItem?>(null) }
     var extCatalogReloadSignal by remember { mutableIntStateOf(0) }
+    var extCatalogPendingSearch by remember { mutableStateOf("") }
     var openHgemeWebSignal by remember { mutableIntStateOf(0) }
     var verifyTarget by remember { mutableStateOf<Pair<ResourceSource, String>?>(null) }
 
@@ -603,6 +604,8 @@ fun ResourceLibraryScreen(
                                 baseUrl = extCatalogBaseUrl,
                                 bottomClearance = bottomClearance,
                                 reloadSignal = extCatalogReloadSignal,
+                                externalSearchQuery = extCatalogPendingSearch,
+                                onConsumeExternalSearch = { extCatalogPendingSearch = "" },
                                 headerContent = switcherBar,
                                 onOpenSettings = { showSourceSettings = true },
                                 onOpenDetail = { detailExtCatalog = it },
@@ -697,6 +700,11 @@ fun ResourceLibraryScreen(
                 reloadSignal = extCatalogReloadSignal,
                 onClose = { detailExtCatalog = null },
                 onPickItem = { pendingSaveItem = it },
+                onOpenRelated = { rel -> detailExtCatalog = rel },
+                onSearchKeyword = { kw ->
+                    detailExtCatalog = null
+                    extCatalogPendingSearch = kw
+                },
                 onVerifySite = { url ->
                     verifyTarget = ResourceSource(
                         id = "ext_catalog",

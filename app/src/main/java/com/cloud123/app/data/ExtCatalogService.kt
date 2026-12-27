@@ -91,6 +91,20 @@ data class ExtCatalogMagnet(
     val hasSub: Boolean = false,
 )
 
+data class ExtCatalogActor(
+    val name: String,
+    val avatarUrl: String = "",
+    val profileUrl: String = "",
+)
+
+data class ExtCatalogComment(
+    val author: String,
+    val content: String,
+    val rating: Float = 0f,
+    val date: String = "",
+    val likes: Int = 0,
+)
+
 data class ExtCatalogDetail(
     val item: ExtCatalogItem,
     val metaPairs: List<Pair<String, String>> = emptyList(),
@@ -98,6 +112,11 @@ data class ExtCatalogDetail(
     val galleryUrls: List<String> = emptyList(),
     val description: String = "",
     val magnets: List<ExtCatalogMagnet> = emptyList(),
+    val rating: Float = 0f,
+    val ratingCount: Int = 0,
+    val actors: List<ExtCatalogActor> = emptyList(),
+    val relatedItems: List<ExtCatalogItem> = emptyList(),
+    val comments: List<ExtCatalogComment> = emptyList(),
 )
 
 /**
@@ -366,6 +385,77 @@ object ExtCatalogService {
             .take(400)
 
         val magnets = parseMagnets(doc, html, rawTitle)
+
+        // 解析详情页评分与人数（未命中时回退列表条目）
+        val detailScoreText = doc.select(".score, .rating, .rate").joinToString(" ") { it.text() }
+        val detailRatingAttr = doc.selectFirst("[data-rating]")?.attr("data-rating")?.trim().orEmpty()
+        val detailRating = (detailRatingAttr.toFloatOrNull()
+            ?: RATING_REGEX.find(detailScoreText)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            ?: fallbackItem.rating)
+            .let { if (it in 0.1f..10f) it else fallbackItem.rating }
+        val detailCountText = doc.select(".rating-count, .score-count, .votes, .score, .rating")
+            .joinToString(" ") { it.text() } + " " + metaPairs.joinToString(" ") { "${it.first} ${it.second}" }
+        val detailCountAttr = doc.selectFirst("[data-rating-count]")?.attr("data-rating-count")?.trim().orEmpty()
+        val detailRatingCount = (detailCountAttr.toIntOrNull()
+            ?: RATING_COUNT_REGEX.find(detailCountText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: fallbackItem.ratingCount)
+            .coerceAtLeast(0)
+
+        // 解析演职/主创卡片（去重）
+        val actors = mutableListOf<ExtCatalogActor>()
+        val seenActors = HashSet<String>()
+        doc.select(".actor-list .actor, .actor-list a, .performers .item, .cast-list .item, .actors a, a[href*='/actors/']")
+            .forEach { el ->
+                val link = if (el.tagName() == "a") el else el.selectFirst("a[href]")
+                val name = el.selectFirst(".name, .actor-name")?.text()?.trim().orEmpty()
+                    .ifBlank { el.attr("title").trim() }
+                    .ifBlank { el.text().replace(Regex("\\s+"), " ").trim() }
+                if (name.isEmpty() || name.length > 28 || !seenActors.add(name)) return@forEach
+                val avatar = el.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
+                val profile = link?.let { resolveUrl(it.attr("href").trim(), pageUrl) }.orEmpty()
+                actors += ExtCatalogActor(name = name, avatarUrl = avatar, profileUrl = profile)
+            }
+
+        // 解析相关推荐条目
+        val relatedItems = mutableListOf<ExtCatalogItem>()
+        val seenRelated = HashSet<String>()
+        seenRelated += pageUrl
+        doc.select(".related-movies .item, .recommendations .item, .similar .item, [data-section=related] .item, [data-section=related] .poster-item")
+            .forEach { card ->
+                val rel = extractCardItem(card, pageUrl) ?: return@forEach
+                val key = rel.detailUrl.ifBlank { rel.title }
+                if (seenRelated.add(key)) relatedItems += rel
+            }
+
+        // 解析评论区
+        val comments = mutableListOf<ExtCatalogComment>()
+        doc.select(".comments .comment, .reviews .review, .review-item, [data-section=comments] .item")
+            .forEach { el ->
+                val content = el.selectFirst(".content, .comment-body, .review-text, p")
+                    ?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                if (content.length < 2) return@forEach
+                val author = el.selectFirst(".author, .username, .user, strong")
+                    ?.text()?.trim().orEmpty().ifBlank { "匿名用户" }.take(24)
+                val cRating = el.attr("data-rating").toFloatOrNull()
+                    ?: el.selectFirst(".score, .rating")?.text()?.let {
+                        RATING_REGEX.find(it)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                    } ?: 0f
+                val cDate = el.selectFirst(".date, time, .time")?.text()?.let {
+                    DATE_REGEX.find(it)?.groupValues?.getOrNull(1)
+                } ?: DATE_REGEX.find(el.text())?.groupValues?.getOrNull(1).orEmpty()
+                val likes = el.attr("data-likes").toIntOrNull()
+                    ?: el.selectFirst(".likes, .like-count")?.text()?.let {
+                        Regex("(\\d+)").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    } ?: 0
+                comments += ExtCatalogComment(
+                    author = author,
+                    content = content.take(300),
+                    rating = if (cRating in 0.1f..10f) cRating else 0f,
+                    date = cDate,
+                    likes = likes.coerceAtLeast(0),
+                )
+            }
+
         val mergedItem = fallbackItem.copy(
             code = code,
             title = rawTitle,
@@ -373,6 +463,8 @@ object ExtCatalogService {
             sampleUrls = gallery.drop(1),
             detailUrl = pageUrl,
             referer = pageUrl,
+            rating = detailRating,
+            ratingCount = detailRatingCount,
         )
         return ExtCatalogDetail(
             item = mergedItem,
@@ -381,6 +473,11 @@ object ExtCatalogService {
             galleryUrls = gallery.toList().take(24),
             description = description,
             magnets = magnets,
+            rating = detailRating,
+            ratingCount = detailRatingCount,
+            actors = actors.take(16),
+            relatedItems = relatedItems.take(16),
+            comments = comments.take(30),
         )
     }
 

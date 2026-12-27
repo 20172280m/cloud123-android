@@ -176,7 +176,27 @@ class ExtCatalogServiceTest {
                 <h1>DEMO-001 开源短片合集</h1>
                 <div class="panel-block"><strong>发行日期</strong><span class="value">2026-12-20</span></div>
                 <div class="panel-block"><strong>时长</strong><span class="value">120 分钟</span></div>
+                <div class="panel-block"><strong>评分</strong><span class="value">9.0（共 2893 人评分）</span></div>
                 <div class="tags"><a href="/tags/doc">纪录片</a><a href="/tags/4k">4K</a></div>
+                <div class="actor-list">
+                  <div class="actor"><a href="/actors/a1"><img src="/img/a1.jpg" /><span class="name">张三</span></a></div>
+                  <div class="actor"><a href="/actors/a2"><span class="name">李四</span></a></div>
+                </div>
+                <div class="related-movies">
+                  <div class="item">
+                    <a href="https://catalog.example.test/v/rel-001">
+                      <img src="/img/rel1.jpg" alt="REL-001 同系列作品" />
+                      <div class="video-title">REL-001 同系列作品</div>
+                    </a>
+                  </div>
+                </div>
+                <div class="comments">
+                  <div class="comment" data-rating="9.0" data-likes="146">
+                    <span class="author">user***1</span>
+                    <p class="content">画质清晰，音效很好。</p>
+                    <span class="date">2026-12-21</span>
+                  </div>
+                </div>
                 <div class="preview-images">
                   <a href="https://catalog.example.test/img/full1.jpg"><img src="https://catalog.example.test/img/thumb1.jpg" /></a>
                 </div>
@@ -212,6 +232,15 @@ class ExtCatalogServiceTest {
         assertTrue(detail.magnets[0].hasSub)
         assertEquals("4.2 GB", detail.magnets[0].sizeText)
         assertEquals("2026-12-21", detail.magnets[0].dateText)
+        assertEquals(9.0f, detail.rating, 0.01f)
+        assertEquals(2893, detail.ratingCount)
+        assertEquals(2, detail.actors.size)
+        assertEquals("张三", detail.actors[0].name)
+        assertEquals(1, detail.relatedItems.size)
+        assertEquals("REL-001", detail.relatedItems[0].code)
+        assertEquals(1, detail.comments.size)
+        assertEquals("user***1", detail.comments[0].author)
+        assertEquals(146, detail.comments[0].likes)
     }
 
     @Test
