@@ -1,5 +1,19 @@
 # 更新日志（Changelog）
 
+## v1.2.36 (2026-12-27)
+
+修复点击视频进入播放页时触发 **ART `VerifyError` 启动闪退** 的根因（已在 Android 36 模拟器登录 PikPak 实测播放通过），并同步更新设置内「隐私说明」与「第三方许可」。
+
+### 播放器闪退修复
+
+- **根因**：`PlayerScreenKt.PlayerRuntime` 的 `BoxWithConstraints` 闭包捕获了 **122 个参数**（`$$ExternalSyntheticLambda116.<init>` 119 个参数），触发 Android ART 字节码校验器拒绝加载（`java.lang.VerifyError: Verifier rejected class com.cloud123.app.ui.player.PlayerScreenKt`），导致点击视频即闪退（不仅影响 PikPak）。
+- **修复**：引入 `@Stable` 的 `PlayerSessionState`（42 项会话级状态）与 `PlayerFileState`（34 项文件级状态），将 76 个局部 `remember` 状态分组收拢，保留原有 `remember` 与 `remember(fileIdentity)` 生命周期语义；`PlayerRuntime` 闭包参数峰值由 **122 降至 52**（全包峰值降至 79）。
+- **验证**：131 套件 / 850 项 Android 单测全通过（0 失败 / 0 错误 / 0 跳过）；同签名 Release 包覆盖安装至 Android 36 模拟器实测 PikPak 视频正常起播（5.70MB/s），无 `VerifyError`、`crash.txt` 与 `pikpak_play_error.txt`。
+
+### 文档与合规披露更新
+
+- 同步更新 `隐私说明`（`privacy_policy_zh.txt` / `PRIVACY.md`）与 `第三方许可`（`third_party_notices_zh.txt` / `THIRD_PARTY_NOTICES.md`）至云合当前状态：补齐五大网盘、加密与非加密本机存储边界、60KB Range CID 跨网盘秒传、SubHD / 迅雷 / 伪射手 / PikPak 云端字幕、BYOK AI 翻译、TMDB / Bangumi / IntroDB / TheIntroDB、Emby / 资源库 / 镜像检查更新、`crash.txt` 与 `pikpak_play_error.txt` 诊断日志说明，以及 `pikpak-kotlin`、`ktor`、`commons-compress`、`xz`、`junrar`、`nextlib-media3ext`/FFmpeg 等组件许可信息。
+
 ## v1.2.35 (2026-12-27)
 
 全面修复 **PikPak、百度网盘与跨网盘共享层** 的 P0/P1 稳定性与安全缺陷，并加固 PikPak 多连接并发播放异常隔离与直链自动回退（131 套件 / 850 项 Android 单测全通过）。
