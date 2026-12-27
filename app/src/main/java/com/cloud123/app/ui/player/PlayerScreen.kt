@@ -1649,6 +1649,7 @@ private fun PlayerRuntime(
             )
         }
 
+        val isPortraitPlayer = rememberIsPortraitPlayer()
         // 手势 HUD：长按加速、亮度与音量均固定在顶部居中胶囊，避免与中央控制按钮重叠。
         if (!ss.isInPipMode && hud.kind.isNotEmpty()) {
             if (hud.kind == "speed" || hud.kind == "volume" || hud.kind == "brightness") {
@@ -1657,7 +1658,7 @@ private fun PlayerRuntime(
                     Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 20.dp),
+                        .padding(top = if (isPortraitPlayer && controlsVisible) 156.dp else 20.dp),
                 )
             } else {
                 HudCard(hud, Modifier.align(Alignment.Center))
@@ -1685,7 +1686,7 @@ private fun PlayerRuntime(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 72.dp)
+                    .padding(top = if (isPortraitPlayer && controlsVisible) 156.dp else 72.dp)
                     .clip(RoundedCornerShape(Radius.pill))
                     .background(MediaScrim)
                     .padding(horizontal = Space.md, vertical = Space.sm),
@@ -1695,7 +1696,18 @@ private fun PlayerRuntime(
         // 片头片尾跳过按钮
         val skip = skipButtonLabel(record, ui)
         if (!ss.isInPipMode && skip.isNotEmpty() && ui.controlsEnabled && !locked) {
-            Box(Modifier.fillMaxSize().padding(end = Space.lg, bottom = 120.dp), contentAlignment = Alignment.BottomEnd) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (isPortraitPlayer) {
+                            Modifier.navigationBarsPadding().padding(start = 16.dp, bottom = 166.dp)
+                        } else {
+                            Modifier.padding(end = Space.lg, bottom = 120.dp)
+                        },
+                    ),
+                contentAlignment = if (isPortraitPlayer) Alignment.BottomStart else Alignment.BottomEnd,
+            ) {
                 TextButton(
                     text = skip,
                     onClick = {
@@ -1774,12 +1786,22 @@ private fun PlayerRuntime(
             }
 
             if (controlsVisible && ui.error.isEmpty() && !ui.completed) {
-                // 左中锁定按钮
-                Box(
-                    modifier = Modifier.fillMaxSize().padding(start = Space.xl),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    PlayerActionButton(MiuixSymbols.unlock, "锁定") { toggleLock() }
+                if (isPortraitPlayer) {
+                    PlayerPortraitSideRail(
+                        locked = false,
+                        onToggleLock = { toggleLock() },
+                        onRotate = { toggleFullscreen() },
+                        onScaleMenu = { openMenu(PlayerMenu.SCALE) },
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                    )
+                } else {
+                    // 横屏左中锁定按钮
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(start = Space.xl),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        PlayerActionButton(MiuixSymbols.unlock, "锁定") { toggleLock() }
+                    }
                 }
                 PlayerControlBar(
                     ui = ui,
@@ -1811,11 +1833,21 @@ private fun PlayerRuntime(
         } else if (!ss.isInPipMode) {
             // 锁定态：仅在唤醒时显示解锁按钮，2.5s 后自动隐藏为纯净全屏。
             if (controlsVisible) {
-                Box(
-                    modifier = Modifier.fillMaxSize().padding(start = Space.xl),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    PlayerActionButton(MiuixSymbols.lock, "解锁") { toggleLock() }
+                if (isPortraitPlayer) {
+                    PlayerPortraitSideRail(
+                        locked = true,
+                        onToggleLock = { toggleLock() },
+                        onRotate = { toggleFullscreen() },
+                        onScaleMenu = { openMenu(PlayerMenu.SCALE) },
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(start = Space.xl),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        PlayerActionButton(MiuixSymbols.lock, "解锁") { toggleLock() }
+                    }
                 }
             }
         }

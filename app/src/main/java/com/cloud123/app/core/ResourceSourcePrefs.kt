@@ -7,6 +7,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.util.Locale
+
+data class SiteVerificationData(
+    val cookie: String,
+    val userAgent: String,
+    val updatedAt: Long = 0L,
+)
 
 enum class ResourceSiteParser(val id: String, val label: String) {
     BTSOW_HTML("btsow_html", "BtSow HTML"),
@@ -15,6 +23,7 @@ enum class ResourceSiteParser(val id: String, val label: String) {
     NYAA_RSS("nyaa_rss", "Nyaa RSS"),
     CILIMAO_HTML("cilimao_html", "磁力猫 HTML"),
     ZHONGZISOU_HTML("zhongzisou_html", "种子搜 HTML"),
+    HEIMACILI_HTML("heimacili_html", "黑马磁力 HTML"),
     GENERIC_RSS("generic_rss", "通用 RSS"),
     GENERIC_HTML("generic_html", "通用 HTML");
 
@@ -51,6 +60,7 @@ object ResourceSourcePrefs {
     private const val KEY_HGEME_URL = "hgeme_base_url"
     private const val KEY_LAST_SAVE_PROVIDER = "last_save_provider"
     private const val KEY_LAST_SAVE_FOLDERS = "last_save_folders_json"
+    private const val KEY_SITE_VERIFICATION = "site_verification_json"
 
     const val DEFAULT_MIKAN_URL = "https://mikanime.tv"
     const val DEFAULT_HGEME_URL = "https://www.xn--ykq321c.com/"
@@ -79,6 +89,7 @@ object ResourceSourcePrefs {
         ResourceSource("nyaa", "Nyaa", "https://nyaa.si", ResourceSiteParser.NYAA_RSS),
         ResourceSource("cilimao", "磁力猫", "https://clmclm.com", ResourceSiteParser.CILIMAO_HTML),
         ResourceSource("zhongzisou", "种子搜", "https://www.zhongziso.com", ResourceSiteParser.ZHONGZISOU_HTML),
+        ResourceSource("heimacili", "黑马磁力", "https://heimacili.org", ResourceSiteParser.HEIMACILI_HTML),
     )
 
     private lateinit var prefs: SharedPreferences
@@ -213,6 +224,71 @@ object ResourceSourcePrefs {
             JSONObject().put("id", cleanId).put("name", cleanName),
         )
         prefs.edit().putString(KEY_LAST_SAVE_FOLDERS, root.toString()).apply()
+    }
+
+    /** 提取站点域名作为人工验证会话 Cookie/UA 缓存键。 */
+    fun verificationHostOf(urlOrHost: String): String {
+        val clean = urlOrHost.trim()
+        if (clean.isEmpty()) return ""
+        val host = if (clean.contains("://")) {
+            runCatching { URI(clean).host.orEmpty() }.getOrDefault("")
+        } else {
+            clean.substringBefore('/').substringBefore('?').substringBefore(':')
+        }
+        return host.trim().trimEnd('.').lowercase(Locale.ROOT)
+    }
+
+    fun loadSiteVerification(urlOrHost: String): SiteVerificationData? {
+        if (!::prefs.isInitialized) return null
+        val host = verificationHostOf(urlOrHost)
+        if (host.isEmpty()) return null
+        val raw = prefs.getString(KEY_SITE_VERIFICATION, "").orEmpty()
+        if (raw.isBlank()) return null
+        return runCatching {
+            val obj = JSONObject(raw).optJSONObject(host) ?: return@runCatching null
+            val cookie = obj.optString("cookie").trim()
+            val ua = obj.optString("userAgent").trim()
+            if (cookie.isEmpty() && ua.isEmpty()) null
+            else SiteVerificationData(cookie = cookie, userAgent = ua, updatedAt = obj.optLong("updatedAt", 0L))
+        }.getOrNull()
+    }
+
+    fun hasSiteVerification(urlOrHost: String): Boolean =
+        loadSiteVerification(urlOrHost)?.cookie?.isNotBlank() == true
+
+    fun saveSiteVerification(urlOrHost: String, cookie: String, userAgent: String) {
+        if (!::prefs.isInitialized) return
+        val host = verificationHostOf(urlOrHost)
+        if (host.isEmpty()) return
+        val cleanCookie = cookie.trim()
+        val cleanUa = userAgent.trim()
+        if (cleanCookie.isEmpty()) return
+        val root = runCatching {
+            val raw = prefs.getString(KEY_SITE_VERIFICATION, "").orEmpty()
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        }.getOrDefault(JSONObject())
+        root.put(
+            host,
+            JSONObject()
+                .put("cookie", cleanCookie)
+                .put("userAgent", cleanUa)
+                .put("updatedAt", System.currentTimeMillis()),
+        )
+        prefs.edit().putString(KEY_SITE_VERIFICATION, root.toString()).apply()
+        revision += 1
+    }
+
+    fun clearSiteVerification(urlOrHost: String) {
+        if (!::prefs.isInitialized) return
+        val host = verificationHostOf(urlOrHost)
+        if (host.isEmpty()) return
+        val raw = prefs.getString(KEY_SITE_VERIFICATION, "").orEmpty()
+        if (raw.isBlank()) return
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (!root.has(host)) return
+        root.remove(host)
+        prefs.edit().putString(KEY_SITE_VERIFICATION, root.toString()).apply()
+        revision += 1
     }
 
     fun resetBuiltIns() {

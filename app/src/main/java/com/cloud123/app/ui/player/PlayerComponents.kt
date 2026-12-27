@@ -117,8 +117,17 @@ fun AudioArtwork(fileName: String) {
 
 private val HudPillFill = Color(0xA61C1D22)
 private val HudPillBorder = Color.White.copy(alpha = 0.14f)
+private val PortraitIconHalo = Color.Black.copy(alpha = 0.28f)
 
-/** 顶部控制区：控制栏置顶（关闭 / 投屏 / 画面比例 / 旋转 + 标题 + 画中画 / 片头片尾 / 设置 / 播放信息），其下右侧紧凑展示网速、时间与电量。 */
+internal fun isPortraitPlayerLayout(widthDp: Int, heightDp: Int): Boolean = heightDp >= widthDp
+
+@Composable
+internal fun rememberIsPortraitPlayer(): Boolean {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    return isPortraitPlayerLayout(config.screenWidthDp, config.screenHeightDp)
+}
+
+/** 顶部控制区：竖屏参考光鸭极简布局（大触控返回 / 投屏 / 画中画 / 更多 + 两行大标题 + 轻量状态），横屏保持原有胶囊布局。 */
 @Composable
 fun PlayerTopBar(
     title: String,
@@ -152,6 +161,126 @@ fun PlayerTopBar(
             blurRadius = 3f,
         ),
     )
+    val isPortrait = rememberIsPortraitPlayer()
+    if (isPortrait) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(MediaScrim.copy(alpha = 0.80f), Color.Transparent)))
+                .statusBarsPadding()
+                .padding(top = 8.dp, bottom = 14.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PortraitBareIconButton(
+                    icon = MiuixSymbols.back,
+                    label = "返回",
+                    size = 52.dp,
+                    iconSize = 29.dp,
+                    onClick = onClose,
+                )
+                Spacer(Modifier.weight(1f))
+                if (showActions) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        PortraitBareIconButton(
+                            icon = MiuixSymbols.castScreen,
+                            label = if (castActive) "投屏中" else "投屏",
+                            tint = if (castActive) Color(0xFF4C9BFF) else MediaText,
+                            size = 52.dp,
+                            iconSize = 27.dp,
+                            onClick = onCast,
+                        )
+                        PortraitBareIconButton(
+                            icon = MiuixSymbols.pictureInPicture,
+                            label = "画中画",
+                            size = 52.dp,
+                            iconSize = 27.dp,
+                            onClick = onPip,
+                        )
+                        PortraitBareIconButton(
+                            icon = MiuixSymbols.more,
+                            label = "播放设置",
+                            size = 52.dp,
+                            iconSize = 29.dp,
+                            onClick = { onOpenMenu(PlayerMenu.SETTINGS) },
+                        )
+                    }
+                }
+            }
+            if (effectiveTitle.isNotBlank()) {
+                Text(
+                    text = effectiveTitle,
+                    color = MediaText,
+                    fontSize = 20.5.sp,
+                    lineHeight = 27.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (onToggle != null) Modifier.clickable { onToggle() } else Modifier)
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
+                )
+            }
+            if (hasStatus) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (bandwidth > 0) {
+                        Text(
+                            text = formatSpeed(bandwidth),
+                            color = MediaText.copy(alpha = 0.78f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            style = statusStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    if (clockText.isNotEmpty()) {
+                        Text(
+                            text = clockText,
+                            color = MediaText.copy(alpha = 0.78f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            style = statusStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    if (batteryPercent >= 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            PlayerBatteryGlyph(percent = batteryPercent, charging = batteryCharging)
+                            Text(
+                                text = "$batteryPercent%",
+                                color = MediaText.copy(alpha = 0.78f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = statusStyle,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -413,6 +542,105 @@ private fun PlayerBatteryGlyph(percent: Int, charging: Boolean) {
     }
 }
 
+@Composable
+private fun PortraitBareIconButton(
+    icon: ImageVector,
+    label: String,
+    tint: Color = MediaText,
+    size: androidx.compose.ui.unit.Dp = 52.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 28.dp,
+    withHalo: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .then(if (withHalo) Modifier.background(PortraitIconHalo) else Modifier)
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            null,
+            Modifier.size(iconSize),
+            tint = if (enabled) tint else tint.copy(alpha = 0.36f),
+        )
+    }
+}
+
+@Composable
+private fun PortraitBottomTextButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(54.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = MediaText,
+            fontSize = 17.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/** 竖屏右下角垂直操作列：单手拇指区（锁定 / 旋转屏幕 / 画面比例），大图标 + 52dp 触控热区避免误触。 */
+@Composable
+internal fun PlayerPortraitSideRail(
+    locked: Boolean,
+    onToggleLock: () -> Unit,
+    onRotate: () -> Unit,
+    onScaleMenu: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(end = 10.dp, bottom = 160.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        PortraitBareIconButton(
+            icon = if (locked) MiuixSymbols.lock else MiuixSymbols.unlock,
+            label = if (locked) "解锁" else "锁定",
+            size = 52.dp,
+            iconSize = 29.dp,
+            withHalo = true,
+            onClick = onToggleLock,
+        )
+        if (!locked) {
+            PortraitBareIconButton(
+                icon = MiuixSymbols.rotateScreen,
+                label = "旋转屏幕",
+                size = 52.dp,
+                iconSize = 28.dp,
+                withHalo = true,
+                onClick = onRotate,
+            )
+            PortraitBareIconButton(
+                icon = MiuixSymbols.aspectRatioCircle,
+                label = "画面比例",
+                size = 52.dp,
+                iconSize = 28.dp,
+                withHalo = true,
+                onClick = onScaleMenu,
+            )
+        }
+    }
+}
+
 /** 左侧锁定 / 解锁圆形悬浮按钮。 */
 @Composable
 fun PlayerActionButton(icon: ImageVector, label: String, onClick: () -> Unit) {
@@ -537,6 +765,130 @@ fun PlayerControlBar(
 ) {
     val hasMultipleEpisodes = episodes.size > 1
     val nextEnabled = episodeIndex >= 0 && episodeIndex + 1 < episodes.size
+    val isPortrait = rememberIsPortraitPlayer()
+    if (isPortrait) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.88f))))
+                .navigationBarsPadding()
+                .padding(top = 12.dp, bottom = 18.dp),
+        ) {
+            if (mediaTitle.isNotBlank()) {
+                Text(
+                    text = mediaTitle,
+                    color = MediaText.copy(alpha = 0.90f),
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = formatClock(ui.positionMs),
+                    color = MediaText,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    text = " / ",
+                    color = MediaTextSecondary.copy(alpha = 0.60f),
+                    fontSize = 14.5.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Text(
+                    text = tailText,
+                    color = MediaTextSecondary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            VideoProgressBar(
+                positionMs = ui.positionMs,
+                durationMs = ui.durationMs,
+                bufferedMs = ui.bufferedMs,
+                marks = marks,
+                onScrubStart = onScrubStart,
+                onScrubEnd = onScrubEnd,
+                onSeekTap = onSeekTap,
+                onLongPress = onLongPressProgress,
+                touchHeight = 46.dp,
+                trackHeightDp = 5.5.dp,
+                restingThumbRadius = 9.5.dp,
+                draggingThumbRadius = 12.5.dp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PortraitBareIconButton(
+                    icon = if (ui.playing) MiuixSymbols.pause else MiuixSymbols.play,
+                    label = if (ui.playing) "暂停" else "播放",
+                    size = 52.dp,
+                    iconSize = 32.dp,
+                    onClick = onTogglePlay,
+                )
+                if (hasMultipleEpisodes) {
+                    PortraitBareIconButton(
+                        icon = MiuixSymbols.nextEpisode,
+                        label = "下一集",
+                        size = 50.dp,
+                        iconSize = 28.dp,
+                        enabled = nextEnabled,
+                        onClick = { onStepEpisode(1) },
+                    )
+                }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showTrackButtons) {
+                        PortraitBottomTextButton(
+                            text = "音轨",
+                            onClick = { onOpenMenu(PlayerMenu.AUDIO) },
+                        )
+                    }
+                    PortraitBottomTextButton(
+                        text = if (speed == 1f) "倍速" else "${formatSpeedValue(speed)}x",
+                        onClick = { onOpenMenu(PlayerMenu.SPEED) },
+                    )
+                    if (showTrackButtons) {
+                        PortraitBottomTextButton(
+                            text = "字幕",
+                            onClick = { onOpenMenu(PlayerMenu.SUBTITLE) },
+                        )
+                    }
+                }
+                if (hasMultipleEpisodes) {
+                    PortraitBareIconButton(
+                        icon = MiuixSymbols.playlist,
+                        label = "选集",
+                        size = 50.dp,
+                        iconSize = 28.dp,
+                        onClick = { onOpenMenu(PlayerMenu.EPISODES) },
+                    )
+                }
+            }
+        }
+        return
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -790,6 +1142,10 @@ private fun VideoProgressBar(
     onScrubEnd: (Long) -> Unit,
     onSeekTap: (Long) -> Unit,
     onLongPress: () -> Unit,
+    touchHeight: androidx.compose.ui.unit.Dp = 28.dp,
+    trackHeightDp: androidx.compose.ui.unit.Dp = 4.dp,
+    restingThumbRadius: androidx.compose.ui.unit.Dp = 5.5.dp,
+    draggingThumbRadius: androidx.compose.ui.unit.Dp = 7.dp,
     modifier: Modifier = Modifier,
 ) {
     var dragging by remember { mutableStateOf(false) }
@@ -798,8 +1154,8 @@ private fun VideoProgressBar(
     val played = if (dragging) dragValue else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
     val buffered = (bufferedMs.toFloat() / duration).coerceIn(0f, 1f)
     val density = LocalDensity.current
-    val thumbRadius = with(density) { (if (dragging) 7.dp else 5.5.dp).toPx() }
-    val trackHeight = with(density) { 4.dp.toPx() }
+    val thumbRadius = with(density) { (if (dragging) draggingThumbRadius else restingThumbRadius).toPx() }
+    val trackHeight = with(density) { trackHeightDp.toPx() }
     val playedColor = MediaText
     val thumbOutlineColor = MediaText
     val trackColor = MediaTrack
@@ -815,7 +1171,7 @@ private fun VideoProgressBar(
 
     Box(
         modifier = modifier
-            .height(28.dp)
+            .height(touchHeight)
             .clearAndSetSemantics {
                 contentDescription = "播放进度"
                 if (durationMs > 0) {
@@ -862,7 +1218,7 @@ private fun VideoProgressBar(
                 )
             },
     ) {
-        Canvas(Modifier.fillMaxWidth().height(28.dp).align(Alignment.Center)) {
+        Canvas(Modifier.fillMaxWidth().height(touchHeight).align(Alignment.Center)) {
             val inset = thumbRadius.coerceAtMost(size.width / 2f)
             val trackWidth = (size.width - inset * 2f).coerceAtLeast(0f)
             val centerY = size.height / 2f

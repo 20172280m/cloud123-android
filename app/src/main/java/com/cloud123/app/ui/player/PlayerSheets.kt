@@ -1272,17 +1272,27 @@ private fun ScaleCornerOverlay(
     onClose: () -> Unit,
 ) {
     FloatingCardBackdrop(onDismiss = onClose) {
-        val compact = maxWidth < 520.dp
-        val startPad = if (compact) Space.md else 90.dp
-        val topPad = if (compact) 104.dp else 68.dp
+        val portrait = maxHeight >= maxWidth
+        val startPad = if (portrait) Space.md else 90.dp
+        val topPad = 68.dp
         FloatingPopoverCard(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .statusBarsPadding()
-                .padding(start = startPad, top = topPad)
-                .width(216.dp)
-                .wrapContentHeight()
-                .heightIn(max = (maxHeight - topPad - 20.dp).coerceAtLeast(220.dp)),
+            modifier = if (portrait) {
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 68.dp, bottom = 160.dp)
+                    .width(216.dp)
+                    .wrapContentHeight()
+                    .heightIn(max = (maxHeight - 210.dp).coerceAtLeast(220.dp))
+            } else {
+                Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = startPad, top = topPad)
+                    .width(216.dp)
+                    .wrapContentHeight()
+                    .heightIn(max = (maxHeight - topPad - 20.dp).coerceAtLeast(220.dp))
+            },
         ) { accentColor ->
             Column(
                 modifier = Modifier
