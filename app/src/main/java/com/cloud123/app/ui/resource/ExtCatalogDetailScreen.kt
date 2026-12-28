@@ -74,7 +74,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.Coil
 import coil.compose.AsyncImage
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
@@ -89,6 +88,8 @@ import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.ExtCatalogMagnet
 import com.cloud123.app.data.ExtCatalogService
 import com.cloud123.app.data.ExtCatalogStore
+import com.cloud123.app.data.ExtImageDecoder
+import com.cloud123.app.data.ExtImageLoader
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
@@ -131,7 +132,7 @@ private fun peekCachedBackdropColor(
 ): Color? {
     if (url.isBlank()) return null
     detailTintCache.get(url)?.let { return it }
-    val memCache = Coil.imageLoader(context).memoryCache ?: return null
+    val memCache = ExtImageLoader.get(context).memoryCache ?: return null
     val bmp = memCache[MemoryCache.Key(url)]?.bitmap
         ?: memCache.keys.firstOrNull { it.key == url }?.let { memCache[it]?.bitmap }
         ?: return null
@@ -170,13 +171,26 @@ internal fun buildDetailImageRequest(
     url: String,
     headers: Map<String, String>,
     placeholderKey: String = url,
-): ImageRequest = ImageRequest.Builder(context)
-    .data(url)
-    .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-    .memoryCacheKey(url)
-    .placeholderMemoryCacheKey(placeholderKey.ifBlank { null })
-    .crossfade(false)
-    .build()
+    applyMirror: Boolean = true,
+): ImageRequest {
+    val effectiveUrl = if (applyMirror) {
+        ExtImageDecoder.rewriteWithMirrorPrefix(url, ResourceSourcePrefs.loadExtImageMirrorPrefix())
+    } else {
+        url
+    }
+    return ImageRequest.Builder(context)
+        .data(effectiveUrl)
+        .apply {
+            headers.forEach { (k, v) -> addHeader(k, v) }
+            if (effectiveUrl != url) {
+                addHeader(ExtImageDecoder.HEADER_FALLBACK_URL, url)
+            }
+        }
+        .memoryCacheKey(effectiveUrl)
+        .placeholderMemoryCacheKey(placeholderKey.ifBlank { null })
+        .crossfade(false)
+        .build()
+}
 
 /** 从封面图采样平均色并压暗为适合白字的沉浸底色（无额外依赖）。 */
 private suspend fun extractBackdropColor(
@@ -186,7 +200,7 @@ private suspend fun extractBackdropColor(
 ): Color = withContext(Dispatchers.IO) {
     if (url.isBlank()) return@withContext DEFAULT_DETAIL_TINT
     detailTintCache.get(url)?.let { return@withContext it }
-    val memCache = Coil.imageLoader(context).memoryCache
+    val memCache = ExtImageLoader.get(context).memoryCache
     val cachedBmp = memCache?.get(MemoryCache.Key(url))?.bitmap
         ?: memCache?.keys?.firstOrNull { it.key == url }?.let { memCache[it]?.bitmap }
     if (cachedBmp != null) {
@@ -210,7 +224,7 @@ private suspend fun extractBackdropColor(
         .memoryCachePolicy(CachePolicy.DISABLED)
         .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
         .build()
-    val res = runCatching { Coil.imageLoader(context).execute(req) }.getOrNull()
+    val res = runCatching { ExtImageLoader.get(context).execute(req) }.getOrNull()
     val bmp = (res as? SuccessResult)?.drawable?.let { (it as? BitmapDrawable)?.bitmap }
         ?: return@withContext DEFAULT_DETAIL_TINT
     sampleAverageTint(bmp).also { detailTintCache.put(url, it) }
@@ -521,6 +535,7 @@ internal fun ExtCatalogDetailScreen(
                             model = remember(coverUrl, coverHeaders) {
                                 buildDetailImageRequest(context, coverUrl, coverHeaders)
                             },
+                            imageLoader = remember(context) { ExtImageLoader.get(context) },
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -666,6 +681,7 @@ internal fun ExtCatalogDetailScreen(
                                     model = remember(coverUrl, coverHeaders) {
                                         buildDetailImageRequest(context, coverUrl, coverHeaders)
                                     },
+                                    imageLoader = remember(context) { ExtImageLoader.get(context) },
                                     contentDescription = currentItem.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
@@ -927,6 +943,7 @@ internal fun ExtCatalogDetailScreen(
                                         model = remember(url, headers) {
                                             buildDetailImageRequest(context, url, headers)
                                         },
+                                        imageLoader = remember(context) { ExtImageLoader.get(context) },
                                         contentDescription = "剧照 ${idx + 1}",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -1367,6 +1384,7 @@ internal fun ExtCatalogDetailScreen(
                         model = remember(url, headers) {
                             buildDetailImageRequest(context, url, headers)
                         },
+                        imageLoader = remember(context) { ExtImageLoader.get(context) },
                         contentDescription = "剧照 ${i + 1}",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
@@ -1492,6 +1510,7 @@ private fun ExtActorCard(
                     model = remember(activeUrl, headers) {
                         buildDetailImageRequest(context, activeUrl, headers)
                     },
+                    imageLoader = remember(context) { ExtImageLoader.get(context) },
                     contentDescription = actor.name,
                     contentScale = ContentScale.Crop,
                     onError = {
@@ -1606,6 +1625,7 @@ private fun ExtRelatedPosterCard(
             model = remember(item.coverUrl, headers) {
                 buildDetailImageRequest(context, item.coverUrl, headers)
             },
+            imageLoader = remember(context) { ExtImageLoader.get(context) },
             contentDescription = item.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier

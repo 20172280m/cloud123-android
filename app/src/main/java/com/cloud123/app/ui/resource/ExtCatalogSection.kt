@@ -1,5 +1,15 @@
 package com.cloud123.app.ui.resource
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,12 +74,17 @@ import coil.request.ImageRequest
 import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.ExtCatalogPeriod
+import com.cloud123.app.data.ExtCatalogSectionLink
 import com.cloud123.app.data.ExtCatalogService
 import com.cloud123.app.data.ExtCatalogSort
 import com.cloud123.app.data.ExtCatalogStore
 import com.cloud123.app.data.ExtCatalogTab
+import com.cloud123.app.data.ExtImageDecoder
+import com.cloud123.app.data.ExtImageLoader
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceVerificationRequiredException
+import com.cloud123.app.ui.components.AnchoredActionMenu
+import com.cloud123.app.ui.components.AnchoredActionMenuItem
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
@@ -146,6 +161,18 @@ private val PRIMARY_TABS = listOf(
 private val DEFAULT_LATEST_FILTERS = listOf("全部", "高清", "中字", "4K", "热门")
 private val BUILTIN_CATEGORY_FILTERS = setOf("高清", "中字", "4K", "热门")
 
+private enum class ExtListFilter(val label: String, val filterKey: String) {
+    ALL("全部", "全部"),
+    DOWNLOAD("可下载", "可下载"),
+    SUB("含字幕", "中字"),
+}
+
+private enum class ExtListSort(val label: String) {
+    NEWEST("最新发布"),
+    MAGNET("磁力更新"),
+    RATING("评分优先"),
+}
+
 /**
  * 扩展片库首页（默认关闭，用户自填域名启用），采用五层信息结构（去广告、适配浅/深色主题）：
  * 1. 紧凑顶栏：左侧站点名 + 右侧搜索/刷新/网页验证图标；
@@ -182,6 +209,9 @@ internal fun ExtCatalogSection(
     var latestFilter by remember { mutableStateOf("全部") }
     var followFilter by remember { mutableStateOf(ExtFollowFilter.ALL) }
     var browseCategory by remember { mutableStateOf("全部") }
+    var listFilter by remember { mutableStateOf(ExtListFilter.ALL) }
+    var listSort by remember { mutableStateOf(ExtListSort.NEWEST) }
+    var listSortMenuOpen by remember { mutableStateOf(false) }
     var queryInput by remember { mutableStateOf("") }
     var submittedQuery by remember { mutableStateOf("") }
     var page by remember { mutableIntStateOf(1) }
@@ -189,6 +219,8 @@ internal fun ExtCatalogSection(
     var items by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
     var latestItems by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
     var filterLinks by remember(baseUrl) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var sectionLinks by remember(baseUrl) { mutableStateOf<List<ExtCatalogSectionLink>>(emptyList()) }
+    var sortLinks by remember(baseUrl) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var latestRemoteResult by remember(baseUrl) { mutableStateOf<Pair<String, List<ExtCatalogItem>>?>(null) }
     var latestFilterLoading by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
@@ -231,10 +263,30 @@ internal fun ExtCatalogSection(
         ExtBrowseMode.MAGNET -> ExtCatalogSort.MAGNET
         else -> sort
     }
-    val categoryFilterUrl = if (browseMode == ExtBrowseMode.CATEGORY && browseCategory != "全部") {
-        filterLinks[browseCategory]
+    val sectionUrlMap = remember(sectionLinks) { sectionLinks.associate { it.label to it.url } }
+    val isTwoTierListMode = browseMode == ExtBrowseMode.ALL || browseMode == ExtBrowseMode.CATEGORY || browseMode == ExtBrowseMode.MAGNET
+    val selectedSectionUrl = if (isTwoTierListMode && browseCategory != "全部") {
+        sectionUrlMap[browseCategory]
     } else {
         null
+    }
+    val selectedFilterUrl = if (isTwoTierListMode && listFilter != ExtListFilter.ALL) {
+        filterLinks[listFilter.filterKey]
+    } else {
+        null
+    }
+    val selectedSortUrl = if (isTwoTierListMode) {
+        sortLinks[listSort.label]
+    } else {
+        null
+    }
+    val categoryFilterUrl = when {
+        browseMode == ExtBrowseMode.CATEGORY && browseCategory != "全部" ->
+            selectedSectionUrl ?: filterLinks[browseCategory]
+        isTwoTierListMode && !selectedSectionUrl.isNullOrBlank() -> selectedSectionUrl
+        isTwoTierListMode && !selectedFilterUrl.isNullOrBlank() -> selectedFilterUrl
+        isTwoTierListMode && !selectedSortUrl.isNullOrBlank() && listSort != ExtListSort.NEWEST -> selectedSortUrl
+        else -> null
     }
     val isLocalBuiltinCategory = browseMode == ExtBrowseMode.CATEGORY &&
         browseCategory in BUILTIN_CATEGORY_FILTERS &&
@@ -244,12 +296,18 @@ internal fun ExtCatalogSection(
             categoryFilterUrl.isNullOrBlank() && !isLocalBuiltinCategory -> browseCategory
         else -> ""
     }
+    val effectiveSortForRequest = when {
+        browseMode == ExtBrowseMode.MAGNET || (isTwoTierListMode && listSort == ExtListSort.MAGNET) -> ExtCatalogSort.MAGNET
+        isTwoTierListMode && listSort == ExtListSort.RATING -> ExtCatalogSort.HOT
+        isTwoTierListMode && listSort == ExtListSort.NEWEST -> sort.takeIf { it != ExtCatalogSort.DEFAULT } ?: ExtCatalogSort.NEWEST
+        else -> sort
+    }
 
     LaunchedEffect(
         baseUrl,
         configured,
         effectiveFetchTab,
-        effectiveSort,
+        effectiveSortForRequest,
         period,
         effectiveCategory,
         categoryFilterUrl,
@@ -292,7 +350,7 @@ internal fun ExtCatalogSection(
                     baseUrl = baseUrl,
                     siteName = siteName,
                     tab = targetTab,
-                    sort = effectiveSort,
+                    sort = effectiveSortForRequest,
                     period = period,
                     query = submittedQuery,
                     page = page,
@@ -303,6 +361,8 @@ internal fun ExtCatalogSection(
             if (targetTab == ExtCatalogTab.DISCOVER && browseMode == ExtBrowseMode.TAB && page == 1) {
                 latestItems = res.latestItems.ifEmpty { res.items.take(8) }
                 if (res.filterLinks.isNotEmpty()) filterLinks = res.filterLinks
+                if (res.sectionLinks.isNotEmpty()) sectionLinks = res.sectionLinks
+                if (res.sortLinks.isNotEmpty()) sortLinks = res.sortLinks
             }
             hasNext = res.hasNext
         } catch (cancel: CancellationException) {
@@ -321,10 +381,10 @@ internal fun ExtCatalogSection(
         }
     }
 
-    // 站点提供了真实分栏筛选链接时（如中字/高清/4K），切换「近期更新」分栏自动拉取对应结果
-    LaunchedEffect(baseUrl, latestFilter, filterLinks, reloadSignal, localReload) {
+    // 站点提供了真实分区链接（有码/无码/欧美/动漫/FC2 等）或筛选链接时，切换首页「近期更新」胶囊自动拉取真实列表
+    LaunchedEffect(baseUrl, latestFilter, sectionUrlMap, filterLinks, reloadSignal, localReload) {
         val requestedFilter = latestFilter
-        val targetUrl = filterLinks[requestedFilter]
+        val targetUrl = sectionUrlMap[requestedFilter] ?: filterLinks[requestedFilter]
         if (!configured || requestedFilter == "全部" || targetUrl.isNullOrBlank()) {
             latestRemoteResult = null
             latestFilterLoading = false
@@ -338,7 +398,7 @@ internal fun ExtCatalogSection(
                 referer = baseUrl,
                 page = 1,
             )
-            latestRemoteResult = requestedFilter to res.items
+            latestRemoteResult = requestedFilter to res.latestItems.ifEmpty { res.items }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
@@ -365,6 +425,9 @@ internal fun ExtCatalogSection(
         activeTab = ExtCatalogTab.RECOMMEND
         sort = ExtCatalogSort.DEFAULT
         browseCategory = "全部"
+        listFilter = ExtListFilter.ALL
+        listSort = ExtListSort.NEWEST
+        listSortMenuOpen = false
         searchOpen = false
         page = 1
     }
@@ -374,12 +437,16 @@ internal fun ExtCatalogSection(
         onShowToast(if (added) "已加入我的关注" else "已取消关注")
     }
 
-    val latestFilterOptions = remember(latestItems, filterLinks) {
-        val dynamic = latestItems.map { it.category.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (dynamic.size >= 2) {
-            (listOf("全部") + dynamic.take(6)).distinct()
+    val latestFilterOptions = remember(latestItems, sectionLinks) {
+        if (sectionLinks.isNotEmpty()) {
+            (listOf("全部") + sectionLinks.map { it.label }).distinct()
         } else {
-            DEFAULT_LATEST_FILTERS
+            val dynamic = latestItems.map { it.category.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (dynamic.size >= 2) {
+                (listOf("全部") + dynamic.take(6)).distinct()
+            } else {
+                DEFAULT_LATEST_FILTERS
+            }
         }
     }
     val shownLatestItems = remember(latestItems, items, latestFilter, latestRemoteResult) {
@@ -390,12 +457,21 @@ internal fun ExtCatalogSection(
             remote ?: ExtCatalogService.filterLatestItems(latestItems, items, latestFilter)
         }
     }
-    val displayedListItems = remember(items, isLocalBuiltinCategory, browseCategory) {
-        if (isLocalBuiltinCategory) {
-            ExtCatalogService.filterLatestItems(emptyList(), items, browseCategory)
-        } else {
-            items
+    val displayedListItems = remember(items, isTwoTierListMode, isLocalBuiltinCategory, browseCategory, listFilter, listSort, categoryFilterUrl, selectedFilterUrl, selectedSortUrl) {
+        var list = when {
+            isLocalBuiltinCategory -> ExtCatalogService.filterLatestItems(emptyList(), items, browseCategory)
+            isTwoTierListMode && listFilter != ExtListFilter.ALL && categoryFilterUrl != selectedFilterUrl ->
+                items.filter { ExtCatalogService.matchesItemFilter(it, listFilter.filterKey) }
+            else -> items
         }
+        if (isTwoTierListMode && selectedSortUrl.isNullOrBlank()) {
+            list = when (listSort) {
+                ExtListSort.NEWEST -> list.sortedByDescending { it.date }
+                ExtListSort.MAGNET -> list.sortedWith(compareByDescending<ExtCatalogItem> { it.hasMagnet }.thenByDescending { it.date })
+                ExtListSort.RATING -> list.sortedByDescending { it.rating * 100f + it.ratingCount.coerceAtMost(999) / 10f }
+            }
+        }
+        list
     }
 
     val shownFollowItems = remember(favoriteItems, followFilter) {
@@ -626,6 +702,16 @@ internal fun ExtCatalogSection(
             ) {
                 PRIMARY_TABS.forEach { t ->
                     val selected = activeTab == t
+                    val tabColor by animateColorAsState(
+                        targetValue = if (selected) accent.pink else colors.onSurfaceVariantSummary,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "extPrimaryTabColor",
+                    )
+                    val indicatorWidth by animateDpAsState(
+                        targetValue = if (selected) 20.dp else 0.dp,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "extPrimaryTabWidth",
+                    )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -639,17 +725,17 @@ internal fun ExtCatalogSection(
                     ) {
                         Text(
                             text = t.label,
-                            color = if (selected) accent.pink else colors.onSurfaceVariantSummary,
+                            color = tabColor,
                             fontSize = 15.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         )
                         Spacer(Modifier.height(4.dp))
                         Box(
                             modifier = Modifier
-                                .width(20.dp)
+                                .width(indicatorWidth)
                                 .height(3.dp)
                                 .clip(RoundedCornerShape(Radius.pill))
-                                .background(if (selected) accent.pink else Color.Transparent),
+                                .background(accent.pink),
                         )
                     }
                 }
@@ -798,6 +884,9 @@ internal fun ExtCatalogSection(
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     browseMode = ExtBrowseMode.ALL
+                                    browseCategory = "全部"
+                                    listFilter = ExtListFilter.ALL
+                                    listSort = ExtListSort.NEWEST
                                     sort = ExtCatalogSort.DEFAULT
                                     page = 1
                                 },
@@ -810,6 +899,8 @@ internal fun ExtCatalogSection(
                                 onClick = {
                                     browseMode = ExtBrowseMode.CATEGORY
                                     browseCategory = "全部"
+                                    listFilter = ExtListFilter.ALL
+                                    listSort = ExtListSort.NEWEST
                                     page = 1
                                 },
                             )
@@ -820,6 +911,9 @@ internal fun ExtCatalogSection(
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     browseMode = ExtBrowseMode.MAGNET
+                                    browseCategory = "全部"
+                                    listFilter = ExtListFilter.DOWNLOAD
+                                    listSort = ExtListSort.MAGNET
                                     page = 1
                                 },
                             )
@@ -855,6 +949,13 @@ internal fun ExtCatalogSection(
                                 },
                                 onSeeAll = {
                                     browseMode = ExtBrowseMode.ALL
+                                    browseCategory = if (latestFilter in sectionUrlMap) latestFilter else "全部"
+                                    listFilter = when (latestFilter) {
+                                        "中字" -> ExtListFilter.SUB
+                                        "高清" -> ExtListFilter.DOWNLOAD
+                                        else -> ExtListFilter.ALL
+                                    }
+                                    listSort = if (latestFilter == "热门") ExtListSort.RATING else ExtListSort.NEWEST
                                     sort = ExtCatalogSort.NEWEST
                                     page = 1
                                 },
@@ -948,68 +1049,195 @@ internal fun ExtCatalogSection(
             // 排行榜 / 全部 / 分类 / 磁力 / 搜索 列表视图
             else -> {
                 Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    // 筛选条
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = Space.md, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        when {
-                            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RANKING -> {
-                                ExtCatalogPeriod.entries.forEach { p ->
-                                    ExtFilterPill(
-                                        text = p.label,
-                                        selected = period == p,
-                                        accent = accent,
-                                        onClick = {
-                                            if (period != p) {
-                                                period = p
-                                                page = 1
-                                            }
-                                        },
-                                    )
+                    when {
+                        // 对齐官方 LatestAvInfoScreen：两层筛选（第 1 层分区 Tab + 第 2 层筛选胶囊 & 固定右侧排序下拉）
+                        isTwoTierListMode -> {
+                            val tabOptions = if (sectionLinks.isNotEmpty()) {
+                                listOf("全部") + sectionLinks.map { it.label }
+                            } else if (browseMode == ExtBrowseMode.CATEGORY) {
+                                categoryOptions
+                            } else {
+                                emptyList()
+                            }
+                            if (tabOptions.size > 1) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = Space.md, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    tabOptions.forEach { sec ->
+                                        val selected = browseCategory == sec
+                                        val secColor by animateColorAsState(
+                                            targetValue = if (selected) accent.pink else colors.onSurfaceVariantSummary,
+                                            animationSpec = tween(durationMillis = 180),
+                                            label = "extSectionTabColor",
+                                        )
+                                        val secIndicatorWidth by animateDpAsState(
+                                            targetValue = if (selected) 18.dp else 0.dp,
+                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                            label = "extSectionTabWidth",
+                                        )
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    if (browseCategory != sec) {
+                                                        browseCategory = sec
+                                                        page = 1
+                                                    }
+                                                }
+                                                .padding(vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                text = sec,
+                                                color = secColor,
+                                                fontSize = 14.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                            )
+                                            Spacer(Modifier.height(3.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(secIndicatorWidth)
+                                                    .height(2.5.dp)
+                                                    .clip(RoundedCornerShape(Radius.pill))
+                                                    .background(accent.pink),
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            browseMode == ExtBrowseMode.CATEGORY -> {
-                                categoryOptions.forEach { cat ->
-                                    ExtFilterPill(
-                                        text = cat,
-                                        selected = browseCategory == cat,
-                                        accent = accent,
-                                        onClick = {
-                                            if (browseCategory != cat) {
-                                                browseCategory = cat
-                                                page = 1
-                                            }
-                                        },
-                                    )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = Space.md, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ExtListFilter.entries.forEach { f ->
+                                        ExtFilterPill(
+                                            text = f.label,
+                                            selected = listFilter == f,
+                                            accent = accent,
+                                            onClick = {
+                                                if (listFilter != f) {
+                                                    listFilter = f
+                                                    if (browseMode == ExtBrowseMode.MAGNET && f != ExtListFilter.DOWNLOAD) {
+                                                        browseMode = ExtBrowseMode.ALL
+                                                    }
+                                                    page = 1
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                                Box {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(Radius.pill))
+                                            .background(accent.pinkSoft)
+                                            .clickable { listSortMenuOpen = true }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = listSort.label,
+                                            color = accent.pink,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                        Icon(
+                                            imageVector = MiuixSymbols.chevronDown,
+                                            contentDescription = "选择排序方式",
+                                            tint = accent.pink,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                    AnchoredActionMenu(
+                                        expanded = listSortMenuOpen,
+                                        onDismissRequest = { listSortMenuOpen = false },
+                                        title = "排序方式",
+                                        width = 192.dp,
+                                    ) {
+                                        ExtListSort.entries.forEach { mode ->
+                                            AnchoredActionMenuItem(
+                                                text = mode.label,
+                                                icon = MiuixSymbols.sort1,
+                                                selected = listSort == mode,
+                                                onClick = {
+                                                    listSort = mode
+                                                    listSortMenuOpen = false
+                                                    page = 1
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            else -> {
-                                ExtCatalogSort.entries.forEach { s ->
-                                    ExtFilterPill(
-                                        text = s.label,
-                                        selected = effectiveSort == s,
-                                        accent = accent,
-                                        onClick = {
-                                            if (browseMode == ExtBrowseMode.MAGNET) {
-                                                browseMode = ExtBrowseMode.ALL
-                                            }
-                                            if (sort != s) {
-                                                sort = s
-                                                page = 1
-                                            }
-                                        },
-                                    )
+                        }
+
+                        // 排行榜 / 搜索
+                        else -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = Space.md, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RANKING) {
+                                    ExtCatalogPeriod.entries.forEach { p ->
+                                        ExtFilterPill(
+                                            text = p.label,
+                                            selected = period == p,
+                                            accent = accent,
+                                            onClick = {
+                                                if (period != p) {
+                                                    period = p
+                                                    page = 1
+                                                }
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    ExtCatalogSort.entries.forEach { s ->
+                                        ExtFilterPill(
+                                            text = s.label,
+                                            selected = effectiveSort == s,
+                                            accent = accent,
+                                            onClick = {
+                                                if (sort != s) {
+                                                    sort = s
+                                                    page = 1
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
                     if (displayedListItems.isEmpty()) {
+                        val activeFilterLabel = when {
+                            isLocalBuiltinCategory -> browseCategory
+                            isTwoTierListMode && listFilter != ExtListFilter.ALL -> listFilter.label
+                            else -> ""
+                        }
                         Box(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             contentAlignment = Alignment.Center,
@@ -1021,32 +1249,33 @@ internal fun ExtCatalogSection(
                                 Text(
                                     text = if (browseMode == ExtBrowseMode.SEARCH && submittedQuery.isBlank()) {
                                         "输入关键词或编号后点击搜索"
-                                    } else if (isLocalBuiltinCategory) {
-                                        "当前页暂无「$browseCategory」条目"
+                                    } else if (activeFilterLabel.isNotEmpty()) {
+                                        "当前页暂无「$activeFilterLabel」条目"
                                     } else {
                                         "当前筛选下暂无条目"
                                     },
                                     color = colors.onSurfaceVariantSummary,
                                     fontSize = 13.sp,
                                 )
-                                if (isLocalBuiltinCategory) {
+                                if (activeFilterLabel.isNotEmpty()) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         ExtFilterPill(
-                                            text = "查看全部",
+                                            text = "重置筛选",
                                             selected = false,
                                             accent = accent,
                                             onClick = {
-                                                browseCategory = "全部"
+                                                if (isLocalBuiltinCategory) browseCategory = "全部"
+                                                listFilter = ExtListFilter.ALL
                                                 page = 1
                                             },
                                         )
                                         ExtFilterPill(
-                                            text = "搜「$browseCategory」",
+                                            text = "搜「$activeFilterLabel」",
                                             selected = true,
                                             accent = accent,
                                             onClick = {
-                                                queryInput = browseCategory
-                                                submittedQuery = browseCategory
+                                                queryInput = activeFilterLabel
+                                                submittedQuery = activeFilterLabel
                                                 browseMode = ExtBrowseMode.SEARCH
                                                 searchOpen = true
                                                 page = 1
@@ -1171,16 +1400,26 @@ private fun ExtFilterPill(
     onClick: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    val pillBg by animateColorAsState(
+        targetValue = if (selected) accent.pinkSoft else accent.surfaceSoft,
+        animationSpec = tween(durationMillis = 180),
+        label = "extPillBg",
+    )
+    val pillText by animateColorAsState(
+        targetValue = if (selected) accent.pink else colors.onSurfaceVariantSummary,
+        animationSpec = tween(durationMillis = 180),
+        label = "extPillText",
+    )
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(Radius.pill))
-            .background(if (selected) accent.pinkSoft else accent.surfaceSoft)
+            .background(pillBg)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 5.dp),
     ) {
         Text(
             text = text,
-            color = if (selected) accent.pink else colors.onSurfaceVariantSummary,
+            color = pillText,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
@@ -1211,7 +1450,10 @@ private fun ExtLatestPosterSection(
         if (pagerState.currentPage != 0) pagerState.scrollToPage(0)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    Column(
+        modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1277,80 +1519,86 @@ private fun ExtLatestPosterSection(
             }
         }
 
-        if (pages.isNotEmpty()) {
-            HorizontalPager(
-                state = pagerState,
-                contentPadding = PaddingValues(horizontal = Space.md),
-                pageSpacing = 12.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) { pageIdx ->
-                val pageItems = pages[pageIdx]
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    pageItems.chunked(3).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        ) {
-                            rowItems.forEach { item ->
-                                ExtPosterCard(
-                                    item = item,
-                                    accent = accent,
-                                    modifier = Modifier.weight(1f),
-                                    highlightFilter = activeFilter,
-                                    translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
-                                        ExtTitleTranslator.displayTitle(item.title, showTranslated)
-                                    },
-                                    onClick = { onOpenDetail(item) },
-                                )
-                            }
-                            repeat((3 - rowItems.size).coerceAtLeast(0)) {
-                                Spacer(Modifier.weight(1f))
+        AnimatedContent(
+            targetState = Triple(activeFilter, isLoading, pages.isNotEmpty()),
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(110)) },
+            label = "extLatestSectionContent",
+        ) { (_, loadingNow, hasPages) ->
+            if (hasPages) {
+                HorizontalPager(
+                    state = pagerState,
+                    contentPadding = PaddingValues(horizontal = Space.md),
+                    pageSpacing = 12.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { pageIdx ->
+                    val pageItems = pages.getOrNull(pageIdx).orEmpty()
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        pageItems.chunked(3).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                rowItems.forEach { item ->
+                                    ExtPosterCard(
+                                        item = item,
+                                        accent = accent,
+                                        modifier = Modifier.weight(1f),
+                                        highlightFilter = activeFilter,
+                                        translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
+                                            ExtTitleTranslator.displayTitle(item.title, showTranslated)
+                                        },
+                                        onClick = { onOpenDetail(item) },
+                                    )
+                                }
+                                repeat((3 - rowItems.size).coerceAtLeast(0)) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 }
-            }
-        } else if (isLoading && activeFilter != "全部") {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Space.md)
-                    .height(104.dp)
-                    .clip(RoundedCornerShape(Radius.sm))
-                    .background(accent.surfaceSoft),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
-            }
-        } else if (activeFilter != "全部") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Space.md)
-                    .clip(RoundedCornerShape(Radius.sm))
-                    .background(accent.surfaceSoft)
-                    .padding(horizontal = Space.md, vertical = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "当前页暂无「$activeFilter」条目",
-                    color = colors.onSurfaceVariantSummary,
-                    fontSize = 12.5.sp,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExtFilterPill(
-                        text = "查看全部",
-                        selected = false,
-                        accent = accent,
-                        onClick = onClearFilter,
+            } else if (loadingNow && activeFilter != "全部") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.md)
+                        .height(104.dp)
+                        .clip(RoundedCornerShape(Radius.sm))
+                        .background(accent.surfaceSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
+                }
+            } else if (activeFilter != "全部") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.md)
+                        .clip(RoundedCornerShape(Radius.sm))
+                        .background(accent.surfaceSoft)
+                        .padding(horizontal = Space.md, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "当前页暂无「$activeFilter」条目",
+                        color = colors.onSurfaceVariantSummary,
+                        fontSize = 12.5.sp,
                     )
-                    ExtFilterPill(
-                        text = "搜「$activeFilter」",
-                        selected = true,
-                        accent = accent,
-                        onClick = onSearchFilter,
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExtFilterPill(
+                            text = "查看全部",
+                            selected = false,
+                            accent = accent,
+                            onClick = onClearFilter,
+                        )
+                        ExtFilterPill(
+                            text = "搜「$activeFilter」",
+                            selected = true,
+                            accent = accent,
+                            onClick = onSearchFilter,
+                        )
+                    }
                 }
             }
         }
@@ -1373,14 +1621,22 @@ private fun ExtLatestPosterSection(
                 ) {
                     repeat(pages.size.coerceAtMost(5)) { i ->
                         val active = i == pagerState.currentPage.coerceAtMost(4)
+                        val dotWidth by animateDpAsState(
+                            targetValue = if (active) 14.dp else 5.dp,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "extLatestDotWidth",
+                        )
+                        val dotColor by animateColorAsState(
+                            targetValue = if (active) accent.pink else colors.onSurfaceVariantSummary.copy(alpha = 0.35f),
+                            animationSpec = tween(durationMillis = 180),
+                            label = "extLatestDotColor",
+                        )
                         Box(
                             modifier = Modifier
-                                .width(if (active) 14.dp else 5.dp)
+                                .width(dotWidth)
                                 .height(5.dp)
                                 .clip(RoundedCornerShape(Radius.pill))
-                                .background(
-                                    if (active) accent.pink else colors.onSurfaceVariantSummary.copy(alpha = 0.35f),
-                                ),
+                                .background(dotColor),
                         )
                     }
                 }
@@ -1402,9 +1658,17 @@ internal fun ExtPosterCard(
     val colors = MiuixTheme.colorScheme
     val isDark = colors.background.luminance() < 0.5f
     val resourceGreen = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
-    val headers = remember(item.referer, item.coverUrl) {
-        ExtCatalogService.imageHeadersFor(item.referer, item.coverUrl)
+    val sourceRev = ResourceSourcePrefs.revision
+    val mirrorPrefix = remember(sourceRev) { ResourceSourcePrefs.loadExtImageMirrorPrefix() }
+    val mirroredCover = remember(item.coverUrl, mirrorPrefix) {
+        ExtImageDecoder.rewriteWithMirrorPrefix(item.coverUrl, mirrorPrefix)
     }
+    var fallbackOrigin by remember(item.coverUrl, mirrorPrefix) { mutableStateOf(false) }
+    val activeCoverUrl = if (fallbackOrigin) item.coverUrl else mirroredCover
+    val headers = remember(item.referer, activeCoverUrl, sourceRev) {
+        ExtCatalogService.imageHeadersFor(item.referer, activeCoverUrl)
+    }
+    val extImageLoader = remember(context) { ExtImageLoader.get(context) }
     Column(
         modifier = modifier.clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1416,17 +1680,29 @@ internal fun ExtPosterCard(
                 .clip(RoundedCornerShape(8.dp))
                 .background(accent.surfaceSoft),
         ) {
-            if (item.coverUrl.isNotBlank()) {
+            if (activeCoverUrl.isNotBlank()) {
                 AsyncImage(
-                    model = remember(item.coverUrl, headers) {
+                    model = remember(activeCoverUrl, headers, item.coverUrl) {
                         ImageRequest.Builder(context)
-                            .data(item.coverUrl)
-                            .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+                            .data(activeCoverUrl)
+                            .apply {
+                                headers.forEach { (k, v) -> addHeader(k, v) }
+                                if (activeCoverUrl != item.coverUrl) {
+                                    addHeader(ExtImageDecoder.HEADER_FALLBACK_URL, item.coverUrl)
+                                }
+                            }
+                            .memoryCacheKey(activeCoverUrl)
                             .crossfade(true)
                             .build()
                     },
+                    imageLoader = extImageLoader,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
+                    onError = {
+                        if (!fallbackOrigin && mirroredCover != item.coverUrl) {
+                            fallbackOrigin = true
+                        }
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -1539,7 +1815,10 @@ private fun ExtFollowSection(
     onToggleFavorite: (ExtCatalogItem) -> Unit = {},
 ) {
     val colors = MiuixTheme.colorScheme
-    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    Column(
+        modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1679,13 +1958,32 @@ private fun BoxScope.ExtStillBanner(item: ExtCatalogItem, onClick: () -> Unit) {
         val url = previews.getOrNull(index) ?: return@HorizontalPager
         val cover = url == item.coverUrl
         val referer = if (cover || url in listed) item.referer else item.detailUrl
+        val sourceRev = ResourceSourcePrefs.revision
+        val mirrorPrefix = remember(sourceRev) { ResourceSourcePrefs.loadExtImageMirrorPrefix() }
+        val mirroredUrl = remember(url, mirrorPrefix) { ExtImageDecoder.rewriteWithMirrorPrefix(url, mirrorPrefix) }
+        var fallbackOrigin by remember(url, mirrorPrefix) { mutableStateOf(false) }
+        val activeUrl = if (fallbackOrigin) url else mirroredUrl
+        val extImageLoader = remember(context) { ExtImageLoader.get(context) }
         AsyncImage(
-            model = remember(url, referer) {
-                buildDetailImageRequest(context, url, ExtCatalogService.imageHeadersFor(referer, url))
+            model = remember(activeUrl, referer, sourceRev) {
+                buildDetailImageRequest(
+                    context = context,
+                    url = activeUrl,
+                    headers = ExtCatalogService.imageHeadersFor(referer, activeUrl),
+                    placeholderKey = url,
+                    applyMirror = false,
+                )
             },
+            imageLoader = extImageLoader,
             contentDescription = if (cover) "横版封面" else "剧照 ${index + 1} / ${previews.size}",
             contentScale = ContentScale.Crop,
-            onError = { failed = failed + url },
+            onError = {
+                if (!fallbackOrigin && mirroredUrl != url) {
+                    fallbackOrigin = true
+                } else {
+                    failed = failed + url
+                }
+            },
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -1730,9 +2028,17 @@ internal fun ExtDualPreviewCard(
 ) {
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
-    val coverHeaders = remember(item.referer, item.coverUrl) {
-        ExtCatalogService.imageHeadersFor(item.referer, item.coverUrl)
+    val sourceRev = ResourceSourcePrefs.revision
+    val mirrorPrefix = remember(sourceRev) { ResourceSourcePrefs.loadExtImageMirrorPrefix() }
+    val mirroredCover = remember(item.coverUrl, mirrorPrefix) {
+        ExtImageDecoder.rewriteWithMirrorPrefix(item.coverUrl, mirrorPrefix)
     }
+    var fallbackOrigin by remember(item.coverUrl, mirrorPrefix) { mutableStateOf(false) }
+    val activeCoverUrl = if (fallbackOrigin) item.coverUrl else mirroredCover
+    val coverHeaders = remember(item.referer, activeCoverUrl, sourceRev) {
+        ExtCatalogService.imageHeadersFor(item.referer, activeCoverUrl)
+    }
+    val extImageLoader = remember(context) { ExtImageLoader.get(context) }
 
     Column(
         modifier = modifier
@@ -1755,17 +2061,29 @@ internal fun ExtDualPreviewCard(
                     .clip(RoundedCornerShape(10.dp))
                     .background(accent.surfaceSoft),
             ) {
-                if (item.coverUrl.isNotBlank()) {
+                if (activeCoverUrl.isNotBlank()) {
                     AsyncImage(
-                        model = remember(item.coverUrl, coverHeaders) {
+                        model = remember(activeCoverUrl, coverHeaders, item.coverUrl) {
                             ImageRequest.Builder(context)
-                                .data(item.coverUrl)
-                                .apply { coverHeaders.forEach { (k, v) -> addHeader(k, v) } }
+                                .data(activeCoverUrl)
+                                .apply {
+                                    coverHeaders.forEach { (k, v) -> addHeader(k, v) }
+                                    if (activeCoverUrl != item.coverUrl) {
+                                        addHeader(ExtImageDecoder.HEADER_FALLBACK_URL, item.coverUrl)
+                                    }
+                                }
+                                .memoryCacheKey(activeCoverUrl)
                                 .crossfade(true)
                                 .build()
                         },
+                        imageLoader = extImageLoader,
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
+                        onError = {
+                            if (!fallbackOrigin && mirroredCover != item.coverUrl) {
+                                fallbackOrigin = true
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {

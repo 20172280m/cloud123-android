@@ -442,4 +442,54 @@ class ExtCatalogServiceTest {
         assertEquals("https://catalog.example.test/?t=c&page=2", ExtCatalogService.withPageParam("https://catalog.example.test/?t=c", 2))
         assertEquals("https://catalog.example.test/?t=c&page=3", ExtCatalogService.withPageParam("https://catalog.example.test/?t=c&page=1", 3))
     }
+
+    @Test
+    fun parsesDynamicSectionLinksAndSortLinksWithoutHardcodingDomains() {
+        val html = """
+            <nav class="navbar">
+              <div class="navbar-start">
+                <a href="/movies">电影</a>
+                <a href="/sec-a">分区甲</a>
+                <a href="/sec-b">分区乙</a>
+                <a href="/sec-c">分区丙</a>
+                <a href="/rankings">排行榜</a>
+                <a href="/login">登录</a>
+                <a href="/v/ignore-1">短片详情</a>
+                <a href="/movies/detail-1">详情页</a>
+                <a href="https://other.example.test/sec-x">外站分区</a>
+              </div>
+            </nav>
+            <div class="filter-bar">
+              <a href="/?t=d">可下载</a>
+              <a href="/?t=c">含字幕</a>
+            </div>
+            <div class="sort-bar">
+              <a href="/?sort=new">最新发布</a>
+              <a href="/?sort=magnet">磁力更新</a>
+            </div>
+            <div class="movie-list">
+              <div class="item">
+                <a href="/v/m1">
+                  <img src="/m1.jpg" alt="DL-101 航拍山川" />
+                  <span class="tag">含磁力</span>
+                  <div class="video-title">DL-101 航拍山川</div>
+                </a>
+              </div>
+            </div>
+        """.trimIndent()
+        val page = ExtCatalogService.parseListHtml(html, "https://catalog.example.test/", 1)
+        assertEquals(
+            listOf("电影", "分区甲", "分区乙", "分区丙"),
+            page.sectionLinks.map { it.label },
+        )
+        assertEquals("https://catalog.example.test/movies", page.sectionLinks.first().url)
+        assertEquals("https://catalog.example.test/?t=d", page.filterLinks["可下载"])
+        assertEquals("https://catalog.example.test/?t=c", page.filterLinks["中字"])
+        assertEquals("https://catalog.example.test/?sort=magnet", page.sortLinks["磁力更新"])
+        val item = page.items.single()
+        assertTrue(item.hasMagnet)
+        assertTrue(ExtCatalogService.matchesItemFilter(item, "可下载"))
+        val roundTrip = ExtCatalogItemCodec.decodeList(ExtCatalogItemCodec.encodeList(listOf(item)))
+        assertTrue(roundTrip.single().hasMagnet)
+    }
 }

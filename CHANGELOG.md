@@ -1,5 +1,20 @@
 # 更新日志（Changelog）
 
+## v1.2.51 (2026-12-28)
+
+重构扩展片库首页分区与列表二级筛选以贴近原生体验，补齐柔和交互动效，并新增默认关闭的自定义图片图床前缀、单字节混淆图片解码与原图自动回退机制（公开仓库零硬编码站点域名或私有常量）。
+
+### 扩展片库分区筛选与动效优化
+
+- **首页动态分区与列表二级筛选**：`ExtCatalogService` 新增 `ExtCatalogSectionLink`、`sectionLinks`、`sortLinks`、`hasMagnet` 与 `extractSectionLinks`（保留顶级分区如 `/movies` 并排除 `/movies/<id>` 详情链接）及 `extractSortLinks`，首页「近期更新」改用站点真实解析的分区胶囊（无分区时优雅回退）；列表页「全部 / 分类 / 磁力」升级为二级筛选（一层横向分区下划线 Tab + 二层左侧 `全部 / 可下载 / 含字幕` 胶囊 + 右侧固定 `AnchoredActionMenu` 排序下拉 `最新发布 / 磁力更新 / 评分优先`）；「全部 >」继承当前分区，「磁力」快捷入口预设 `可下载 + 磁力更新`。
+- **柔和切换动画**：`ExtCatalogSection` 补齐 `animateColorAsState` 胶囊/Tab 变色、`animateDpAsState(spring)` 指示条滑动、`animateContentSize` 容器高度过渡、`AnimatedContent` 切换与弹性轮播圆点。
+
+### 可选图床前缀与单字节混淆解码
+
+- **零硬编码设置项（默认关闭）**：`ResourceSourcePrefs` 与 `ResourceLibraryScreen` 在「站源设置 → 扩展片库」新增 `自动解码单字节混淆图片` 开关，并在「扩展片库设置」弹窗新增可选 `图片图床前缀（可选，失败自动回退原图）` 输入框；副标题在填写前缀后标注 `· 自定义图床`。
+- **独立图片加载器与透明回退**：新增 `ExtImageDecoder` 与专用 `ExtImageLoader`（独立磁盘缓存 `ext_img_cache`，共享底层连接池，不影响其它网盘图片），发往远端前自动剥离内部头 `X-Ext-Xor-Decode` / `X-Ext-Fallback-Url`，仅对魔数校验通过的 JPEG/PNG/GIF/WEBP 输出解码结果；镜像请求异常、`4xx/5xx` 或返回非图片内容时透明回退原图地址。列表页、双联预览卡、剧照轮播、演员主页与详情页均已接入。
+- **验证**：新增 `ExtImageDecoderTest` 并扩展 `ExtCatalogServiceTest`；`8` 个测试套件 / `35` 项用例全通过（0 失败 / 0 错误 / 0 跳过）；`lintVitalRelease` 与 Release 打包通过（`63,738,001` 字节）；合规扫描通过；Android 模拟器实测通过动态分区与二级筛选/排序下拉、设置开关与弹窗、单字节 XOR 混淆镜像解码（列表绿图）及镜像 `404` 透明回退原图（列表与详情页紫图）。
+
 ## v1.2.50 (2026-12-28)
 
 修复扩展片库「高清 / 中字 / 4K」分栏点击无效的问题，补齐卡片多标签解析与站内真实筛选链接提取，并消除静默回退逻辑。

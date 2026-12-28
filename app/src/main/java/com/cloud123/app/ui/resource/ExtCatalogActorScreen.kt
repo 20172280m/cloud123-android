@@ -53,6 +53,7 @@ import com.cloud123.app.data.ExtCatalogActorPage
 import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.ExtCatalogService
 import com.cloud123.app.data.ExtCatalogStore
+import com.cloud123.app.data.ExtImageLoader
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceVerificationRequiredException
 import com.cloud123.app.ui.theme.MiuixSymbols
@@ -719,6 +720,7 @@ private fun ActorCircleAvatar(
                 model = remember(activeUrl, headers) {
                     buildDetailImageRequest(context, activeUrl, headers)
                 },
+                imageLoader = remember(context) { ExtImageLoader.get(context) },
                 contentDescription = actor.name,
                 contentScale = ContentScale.Crop,
                 onError = {

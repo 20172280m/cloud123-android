@@ -2208,6 +2208,8 @@ internal fun ResourceSourcesScreen(
 
             PreferenceGroup("扩展片库（默认关闭）") {
                 val extAutoTranslate = remember(revision) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
+                val extImageXorDecode = remember(revision) { ResourceSourcePrefs.isExtImageXorDecodeEnabled() }
+                val extImageMirrorPrefix = remember(revision) { ResourceSourcePrefs.loadExtImageMirrorPrefix() }
                 SwitchPreference(
                     title = "启用扩展片库板块",
                     summary = "开启后在资源库顶部显示自填站源板块，不内置任何站点域名",
@@ -2229,6 +2231,20 @@ internal fun ResourceSourcesScreen(
                     onCheckedChange = {
                         ResourceSourcePrefs.saveExtTitleAutoTranslate(it)
                         sourceToast = if (it) "已开启自动翻译外文标题" else "已关闭自动翻译外文标题"
+                    },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = Space.md),
+                    thickness = Control.hairline,
+                    color = MiuixTheme.colorScheme.dividerLine,
+                )
+                SwitchPreference(
+                    title = "自动解码单字节混淆图片",
+                    summary = "仅作用于扩展片库：返回非标准图片字节时按首字节 XOR 尝试解码",
+                    checked = extImageXorDecode,
+                    onCheckedChange = {
+                        ResourceSourcePrefs.saveExtImageXorDecodeEnabled(it)
+                        sourceToast = if (it) "已开启单字节混淆图片解码" else "已关闭单字节混淆图片解码"
                     },
                 )
                 HorizontalDivider(
@@ -2258,7 +2274,12 @@ internal fun ResourceSourcesScreen(
                         )
                     }
                     Text(
-                        text = if (extCatalogBaseUrl.isBlank()) "$extCatalogName · 未填写站点域名" else "$extCatalogName · $extCatalogBaseUrl",
+                        text = buildString {
+                            append(extCatalogName)
+                            append(" · ")
+                            append(if (extCatalogBaseUrl.isBlank()) "未填写站点域名" else extCatalogBaseUrl)
+                            if (extImageMirrorPrefix.isNotBlank()) append(" · 自定义图床")
+                        },
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -2563,10 +2584,16 @@ internal fun ResourceSourcesScreen(
     if (showExtCatalogDialog) {
         var label by remember { mutableStateOf(extCatalogName) }
         var url by remember { mutableStateOf(extCatalogBaseUrl) }
+        var mirrorPrefix by remember { mutableStateOf(ResourceSourcePrefs.loadExtImageMirrorPrefix()) }
         val trimmedUrl = url.trim()
-        val validOrEmpty = trimmedUrl.isEmpty() ||
+        val trimmedMirror = mirrorPrefix.trim()
+        val validUrlOrEmpty = trimmedUrl.isEmpty() ||
             trimmedUrl.startsWith("http://", ignoreCase = true) ||
             trimmedUrl.startsWith("https://", ignoreCase = true)
+        val validMirrorOrEmpty = trimmedMirror.isEmpty() ||
+            trimmedMirror.startsWith("http://", ignoreCase = true) ||
+            trimmedMirror.startsWith("https://", ignoreCase = true)
+        val validOrEmpty = validUrlOrEmpty && validMirrorOrEmpty
         OverlayDialog(
             show = true,
             title = "扩展片库设置",
@@ -2595,6 +2622,17 @@ internal fun ResourceSourcesScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("图片图床前缀（可选，失败自动回退原图）", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
+                    TextField(
+                        value = mirrorPrefix,
+                        onValueChange = { mirrorPrefix = it },
+                        label = "https://your-img-mirror.example/prefix",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 if (extCatalogBaseUrl.isNotBlank() && ResourceSourcePrefs.hasSiteVerification(extCatalogBaseUrl)) {
                     Text(
                         text = "清除已保存的网页验证 Cookie",
@@ -2616,6 +2654,7 @@ internal fun ResourceSourcesScreen(
                         onClick = {
                             ResourceSourcePrefs.saveExtCatalogName(label)
                             ResourceSourcePrefs.saveExtCatalogBaseUrl(trimmedUrl)
+                            ResourceSourcePrefs.saveExtImageMirrorPrefix(trimmedMirror)
                             showExtCatalogDialog = false
                             sourceToast = "已保存扩展片库设置"
                         },

@@ -66,6 +66,8 @@ object ResourceSourcePrefs {
     private const val KEY_EXT_CATALOG_ENABLED = "ext_catalog_enabled"
     private const val KEY_EXT_CATALOG_NAME = "ext_catalog_name"
     private const val KEY_EXT_CATALOG_URL = "ext_catalog_base_url"
+    private const val KEY_EXT_IMAGE_MIRROR_PREFIX = "ext_catalog_image_mirror_prefix"
+    private const val KEY_EXT_IMAGE_XOR_DECODE = "ext_catalog_image_xor_decode"
     private const val KEY_EXT_CATALOG_HISTORY = "ext_catalog_history_json"
     private const val KEY_EXT_CATALOG_FAVORITES = "ext_catalog_favorites_json"
     private const val KEY_EXT_CATALOG_FOLLOWED_ACTORS = "ext_catalog_followed_actors_json"
@@ -215,6 +217,25 @@ object ResourceSourcePrefs {
     fun saveExtCatalogBaseUrl(url: String) {
         if (!::prefs.isInitialized) return
         prefs.edit().putString(KEY_EXT_CATALOG_URL, url.trim().trimEnd('/')).apply()
+        revision += 1
+    }
+
+    fun loadExtImageMirrorPrefix(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_IMAGE_MIRROR_PREFIX, "").orEmpty().trim().trimEnd('/')
+
+    fun saveExtImageMirrorPrefix(prefix: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_EXT_IMAGE_MIRROR_PREFIX, prefix.trim().trimEnd('/')).apply()
+        revision += 1
+    }
+
+    fun isExtImageXorDecodeEnabled(): Boolean =
+        ::prefs.isInitialized && prefs.getBoolean(KEY_EXT_IMAGE_XOR_DECODE, false)
+
+    fun saveExtImageXorDecodeEnabled(enabled: Boolean) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putBoolean(KEY_EXT_IMAGE_XOR_DECODE, enabled).apply()
         revision += 1
     }
 
