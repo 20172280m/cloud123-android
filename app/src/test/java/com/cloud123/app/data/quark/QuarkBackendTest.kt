@@ -1,5 +1,6 @@
 package com.cloud123.app.data.quark
 
+import com.cloud123.app.auth.AuthState
 import com.cloud123.app.auth.QuarkAuthRepository
 import com.cloud123.app.auth.QuarkSessionPersistence
 import com.cloud123.app.auth.QuarkStoredSession
@@ -192,7 +193,7 @@ class QuarkBackendTest {
         assertEquals(6597069766656L, profile.spaceTotal)
 
         val share = QuarkMappers.toShareRecord(
-            obj("""{"share_id":"s1","pwd_id":"pw1","title":"资源包","passcode":"8888","share_url":"https://pan.quark.cn/s/pw1","created_at":1700000000000,"expired_type":1,"status":1,"click_pv":12,"save_pv":3,"file_num":2}"""),
+            obj("""{"share_id":"s1","pwd_id":"pw1","title":"资源包","passcode":"8888","share_url":"https://pan.quark.cn/s/pw1","created_at":1700000000000,"expired_type":1,"status":1,"click_pv":12,"save_pv":3,"download_pv":5,"file_num":2}"""),
         )
         assertNotNull(share)
         assertEquals("s1", share!!.shareId)
@@ -200,8 +201,17 @@ class QuarkBackendTest {
         assertEquals("8888", share.sharePwd)
         assertFalse(share.expired)
         assertEquals(12, share.previewCount)
+        assertEquals(5, share.downloadCount)
         assertEquals(3, share.saveCount)
         assertEquals(true, share.isFolder)
+
+        val shareNegativeClick = QuarkMappers.toShareRecord(
+            obj("""{"share_id":"s2","pwd_id":"pw2","title":"单文件","click_pv":-1,"visit_user_count":7,"save_pv":2,"download_pv":1,"expired_type":1,"status":1,"file_num":1,"first_file":{"dir":false,"file_type":1}}"""),
+        )!!
+        assertEquals(7, shareNegativeClick.previewCount)
+        assertEquals(1, shareNegativeClick.downloadCount)
+        assertEquals(2, shareNegativeClick.saveCount)
+        assertEquals(false, shareNegativeClick.isFolder)
 
         val (slFile, fidToken) = QuarkMappers.toSharedLinkFile(
             obj("""{"fid":"sf1","file_name":"ep1.mkv","file_type":1,"dir":false,"size":4096,"share_fid_token":"tok_abc"}"""),
@@ -382,6 +392,78 @@ class QuarkBackendTest {
             member = obj("""{"status":200,"code":0,"data":{"member_type":"NORMAL"}}"""),
         )
         assertEquals("", anonProfile.rawUid)
+
+        // 真实夸克 /account/info 常仅返回 nickname/avatarUri，UID 在 __uid Cookie 中
+        val credWithUid = QuarkCredential.fromCookieString("__pus=secret_p1; __puus=u1; __uid=987654321")!!
+        assertEquals("987654321", credWithUid.cookieValue("__uid"))
+        assertEquals("987654321", credWithUid.stableFallbackUid())
+        val cookieUidProfile = QuarkMappers.toUserProfile(
+            account = obj("""{"success":true,"data":{"nickname":"小明","avatarUri":"https://img/u.png","config":{"id":"plan-99"}}}"""),
+            member = obj("""{"status":200,"code":0,"data":{"member_type":"NORMAL","total_capacity":10737418240}}"""),
+            cookieUid = credWithUid.cookieValue("__uid"),
+            fallbackUid = credWithUid.stableFallbackUid(),
+        )
+        assertEquals("987654321", cookieUidProfile.rawUid)
+        assertEquals("小明", cookieUidProfile.nickname)
+
+        // 若 JSON 与 Cookie 均无 __uid，但服务端已返回已登录资料/容量，则生成稳定哈希标识（隔离多号且不泄露令牌原文）
+        val credA = QuarkCredential.fromCookieString("__pus=token_alpha; __puus=u_a")!!
+        val credB = QuarkCredential.fromCookieString("__pus=token_beta; __puus=u_b")!!
+        assertTrue(credA.stableFallbackUid().startsWith("qk_"))
+        assertFalse(credA.stableFallbackUid().contains("token_alpha"))
+        assertTrue(credA.stableFallbackUid() != credB.stableFallbackUid())
+        val digestProfile = QuarkMappers.toUserProfile(
+            account = obj("""{"success":true,"data":{"nickname":"小红","config":{"id":"cfg-1"}}}"""),
+            member = obj("""{"status":200,"code":0,"data":{"member_type":"VIP","total_capacity":21474836480}}"""),
+            cookieUid = credA.cookieValue("__uid"),
+            fallbackUid = credA.stableFallbackUid(),
+        )
+        assertEquals(credA.stableFallbackUid(), digestProfile.rawUid)
+        assertEquals(1, digestProfile.vipLevel)
+
+        // 未登录空 data={} 且容量为 0 时绝不生成伪 UID
+        val guestProfile = QuarkMappers.toUserProfile(
+            account = obj("""{"success":true,"data":{},"code":"OK"}"""),
+            member = obj("""{"status":200,"code":0,"data":{"member_type":"NORMAL"}}"""),
+            cookieUid = "",
+            fallbackUid = credA.stableFallbackUid(),
+        )
+        assertEquals("", guestProfile.rawUid)
+    }
+
+    @Test
+    fun cookieRefreshKeepsSessionTokenValidAndPreventsBlankGate() = runBlocking {
+        val store = object : QuarkSessionPersistence {
+            var saved = QuarkStoredSession(
+                credential = QuarkCredential.fromCookieString("__pus=p1; __puus=u1; ctoken=old_c")!!,
+                loginUuid = "uuid-quark-1",
+                cachedUserId = "98765",
+                cachedName = "测试",
+            )
+            override suspend fun load(): QuarkStoredSession = saved
+            override suspend fun save(stored: QuarkStoredSession) { saved = stored }
+            override suspend fun clear() { saved = QuarkStoredSession() }
+        }
+        val http = QuarkHttpClient()
+        val auth = QuarkAuthRepository(store, http)
+        auth.restore()
+        val initialToken = auth.currentTokenOrNull()!!
+
+        // 模拟服务端 Set-Cookie 滚动续期 __puus 与 ctoken
+        val refreshed = QuarkCredential.fromCookieString("__pus=p1; __puus=u2; ctoken=new_c")!!
+        http.onCookiesRefreshed?.invoke(initialToken, refreshed)
+
+        // 请求侧拿到新 Cookie，但会话令牌校验依然通过，不会触发白屏卡死
+        assertEquals(refreshed.toCookieHeader(), http.currentCookieHeader())
+        assertEquals(refreshed.toCookieHeader(), auth.requireToken())
+        auth.ensureCurrent(initialToken)
+        auth.ensureCurrent(refreshed.toCookieHeader())
+
+        // 旧 Cookie 的 401 不会误踢已续期的新会话；新 Cookie 或会话令牌均可正常退出失效
+        http.onSessionExpired?.invoke(initialToken)
+        assertTrue(auth.state.value is AuthState.LoggedIn)
+        auth.invalidate(initialToken)
+        assertTrue(auth.state.value is AuthState.LoggedOut)
     }
 
     @Test

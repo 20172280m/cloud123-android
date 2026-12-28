@@ -1,5 +1,16 @@
 # 更新日志（Changelog）
 
+## v1.2.45 (2026-12-28)
+
+修复夸克网盘扫码登录后「未能获取夸克账号 UID」报错及 Cookie 滚动续期导致的空白页卡死问题，并完善夸克分享记录字段映射。
+
+### 夸克网盘真实账号实测修复
+
+- **UID 解析与 Cookie 兜底**：`QuarkConfig` 新增 `cookieValue` 与 `stableFallbackUid`（优先读取真实 `__uid` Cookie；缺失时对 `__kps / __pus / __puus` 做 SHA-256 摘要加 `qk_` 前缀，确保多号隔离且不把令牌原文写入本地分区键）；`QuarkMappers.toUserProfile` 补充顶层 `id`、`__uid` Cookie 及已登录态哈希兜底（避免误命中嵌套 `config.id`），并支持从 `member` 回填昵称；`QuarkUserBackend` 与 `QuarkAuthRepository` 同步接入新规则，不再截取原始令牌前缀作为 `cachedUserId`。
+- **Cookie 续期防白屏卡死**：`QuarkAuthRepository` 新增 `activeSessionToken` 记录登录/恢复瞬间的稳定会话标识；服务端通过 `Set-Cookie` 滚动续期 `__puus / ctoken` 时立即更新请求凭据与持久化，但保持 `activeSessionToken` 不变，避免 `AccountDataGate.checkSession()` 误判会话变更及 `invalidate` 失配停留在空白页；旧 Cookie 的 `401` 也不会误踢已续期的新会话。
+- **分享记录字段映射修正**：`QuarkMappers.toShareRecord` 改为正确读取 `download_pv`、跳过 `click_pv=-1` 回退 `visit_user_count`，并改由 `first_file.dir` 精确判定文件夹图标。
+- **验证**：135 套件 / 890 项 Android 单测全通过（0 失败 / 0 错误 / 0 跳过）；Android 36 模拟器完成真实夸克账号扫码登录直连（文件列表、昵称/SVIP/容量、`100+` 分享管理及 `32.49GB` 原盘硬解起播与跳转 `38:39`）。
+
 ## v1.2.44 (2026-12-28)
 
 补齐扩展片库详情页演员头像规则推导与回退链路，并为磁力保存弹窗的预览截图放大窗口增加左右滑动轮播切换。

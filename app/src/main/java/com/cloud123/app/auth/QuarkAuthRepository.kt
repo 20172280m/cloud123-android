@@ -49,6 +49,8 @@ class QuarkAuthRepository(
 
     private val lock = Mutex()
     @Volatile private var current: QuarkStoredSession = QuarkStoredSession()
+    /** 登录/恢复瞬间绑定的稳定会话令牌，避免 Set-Cookie 滚动续期（__puus / ctoken）导致 AccountDataGate 误判会话变更而白屏。 */
+    @Volatile private var activeSessionToken: String = ""
     @Volatile private var storageWarning: String? = null
 
     init {
@@ -58,13 +60,19 @@ class QuarkAuthRepository(
                 if (!current.hasLogin() || current.credential.toCookieHeader() != expectedCookie) return@withLock
                 val next = current.copy(credential = refreshed)
                 current = next
-                runCatching { store.save(next) }
+                try {
+                    store.save(next)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // 持久化偶发失败不回滚已刷新内存凭据。
+                }
             }
         }
         http.onSessionExpired = { failedCookie ->
-            val token = currentTokenOrNull()
-            if (token != null && failedCookie.isNotBlank() && token == failedCookie) {
-                invalidate(token)
+            val liveCookie = current.takeIf { it.hasLogin() }?.credential?.toCookieHeader()
+            if (liveCookie != null && failedCookie.isNotBlank() && liveCookie == failedCookie) {
+                invalidate(liveCookie)
             }
         }
     }
@@ -86,6 +94,7 @@ class QuarkAuthRepository(
         }
         lock.withLock {
             current = loaded
+            activeSessionToken = if (loaded.hasLogin()) loaded.credential.toCookieHeader() else ""
             _state.value = if (loaded.hasLogin()) AuthState.LoggedIn(loaded.toSession()) else AuthState.LoggedOut
         }
     }
@@ -97,22 +106,29 @@ class QuarkAuthRepository(
     fun cachedName(): String = current.cachedName
 
     override fun currentTokenOrNull(): String? =
-        current.takeIf { it.hasLogin() }?.credential?.toCookieHeader()
+        current.takeIf { it.hasLogin() }?.let { activeSessionToken.ifBlank { it.credential.toCookieHeader() } }
 
     override fun requireToken(): String =
-        currentTokenOrNull() ?: throw AuthExpiredException("请先登录夸克网盘")
+        current.takeIf { it.hasLogin() }?.credential?.toCookieHeader()
+            ?: throw AuthExpiredException("请先登录夸克网盘")
 
     override fun loginUuid(): String = current.loginUuid
 
     override fun ensureCurrent(expectedToken: String) {
-        val actual = currentTokenOrNull() ?: throw AuthExpiredException("请先登录夸克网盘")
-        if (actual != expectedToken) throw AuthExpiredException("夸克网盘登录会话已变更")
+        val liveCookie = current.takeIf { it.hasLogin() }?.credential?.toCookieHeader()
+            ?: throw AuthExpiredException("请先登录夸克网盘")
+        if (expectedToken != activeSessionToken && expectedToken != liveCookie) {
+            throw AuthExpiredException("夸克网盘登录会话已变更")
+        }
     }
 
     override suspend fun invalidate(expectedToken: String) {
         lock.withLock {
-            if (currentTokenOrNull() != expectedToken) return@withLock
+            if (!current.hasLogin()) return@withLock
+            val liveCookie = current.credential.toCookieHeader()
+            if (expectedToken != activeSessionToken && expectedToken != liveCookie) return@withLock
             current = QuarkStoredSession()
+            activeSessionToken = ""
             store.clear()
             _state.value = AuthState.LoggedOut
         }
@@ -125,6 +141,7 @@ class QuarkAuthRepository(
     override suspend fun logout() {
         lock.withLock {
             current = QuarkStoredSession()
+            activeSessionToken = ""
             store.clear()
             _state.value = AuthState.LoggedOut
         }
@@ -219,12 +236,16 @@ class QuarkAuthRepository(
         }
         val infoObj = runCatching { json.parseToJsonElement(raw.body) as? JsonObject }.getOrNull()
         val data = infoObj?.get("data") as? JsonObject
-        val uid = JsonDeep.findString(data ?: infoObj ?: JsonObject(emptyMap()), listOf("uid", "user_id", "kps")).orEmpty()
+        val targetObj = data ?: infoObj ?: JsonObject(emptyMap())
+        val uid = JsonDeep.findString(targetObj, listOf("uid", "user_id", "userId", "suid"))
+            ?.takeIf { it.isNotBlank() }
+            ?: (targetObj["id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+            ?: mergedCred.stableFallbackUid()
         val nickname = JsonDeep.findString(data ?: infoObj ?: JsonObject(emptyMap()), listOf("nickname", "name")).orEmpty()
         val stored = QuarkStoredSession(
             credential = mergedCred,
             loginUuid = UUID.randomUUID().toString(),
-            cachedUserId = uid.ifBlank { mergedCred.pus.take(12) },
+            cachedUserId = uid,
             cachedName = nickname.ifBlank { "夸克用户" },
         )
         saveAndActivate(stored)
@@ -249,7 +270,9 @@ class QuarkAuthRepository(
         val success = (resp["success"] as? JsonPrimitive)?.contentOrNull?.equals("true", true) == true
         val data = resp["data"] as? JsonObject
         val nickname = JsonDeep.findString(data ?: resp, listOf("nickname", "name")).orEmpty()
-        val uid = JsonDeep.findString(data ?: resp, listOf("uid", "user_id", "kps")).orEmpty()
+        val targetObj = data ?: resp
+        val uid = JsonDeep.findString(targetObj, listOf("uid", "user_id", "userId", "suid")).orEmpty()
+            .ifBlank { (targetObj["id"] as? JsonPrimitive)?.contentOrNull?.trim().takeUnless { it.isNullOrEmpty() || it.equals("null", true) }.orEmpty() }
         if (!success && nickname.isBlank() && uid.isBlank()) {
             // 兜底用 member 接口二次校验（部分账号仅带 __puus）
             val member = try {
@@ -268,7 +291,10 @@ class QuarkAuthRepository(
                 throw ApiException(err.message?.takeIf { it.isNotBlank() } ?: "夸克 Cookie 校验失败，请重新登录或复制完整 Cookie")
             }
             val mData = member["data"] as? JsonObject ?: member
-            val mUid = JsonDeep.findString(mData, listOf("uid", "user_id")).orEmpty().ifBlank { parsed.puus.take(12) }
+            val mUid = JsonDeep.findString(mData, listOf("uid", "user_id", "userId", "suid"))
+                ?.takeIf { it.isNotBlank() }
+                ?: (mData["id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) }
+                ?: parsed.stableFallbackUid()
             val stored = QuarkStoredSession(
                 credential = parsed,
                 loginUuid = UUID.randomUUID().toString(),
@@ -282,7 +308,7 @@ class QuarkAuthRepository(
         val stored = QuarkStoredSession(
             credential = parsed,
             loginUuid = UUID.randomUUID().toString(),
-            cachedUserId = uid.ifBlank { parsed.pus.ifBlank { parsed.puus }.take(12) },
+            cachedUserId = uid.ifBlank { parsed.stableFallbackUid() },
             cachedName = nickname.ifBlank { "夸克用户" },
         )
         beforeCommit()
@@ -294,6 +320,7 @@ class QuarkAuthRepository(
         lock.withLock {
             store.save(stored)
             current = stored
+            activeSessionToken = stored.credential.toCookieHeader()
             _state.value = AuthState.LoggedIn(stored.toSession())
         }
     }

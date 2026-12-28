@@ -43,7 +43,13 @@ class QuarkUserBackend(
                 "_ch" to "home",
             ),
         )
-        val profile = QuarkMappers.toUserProfile(account, member)
+        val cred = http.credentialProvider()
+        val profile = QuarkMappers.toUserProfile(
+            account = account,
+            member = member,
+            cookieUid = cred?.cookieValue("__uid").orEmpty(),
+            fallbackUid = cred?.stableFallbackUid().orEmpty(),
+        )
         if (profile.rawUid.isBlank()) {
             throw accountFailure ?: ApiException("未能获取夸克账号 UID，请重试或重新登录")
         }

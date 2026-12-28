@@ -1,5 +1,7 @@
 package com.cloud123.app.core
 
+import java.security.MessageDigest
+
 /** 夸克网盘网页/PC Cookie 协议接口配置与凭据模型。 */
 object QuarkConfig {
     const val USER_AGENT =
@@ -102,6 +104,25 @@ data class QuarkCredential(
         if (pus.isNotBlank()) merged["__pus"] = pus
         if (puus.isNotBlank()) merged["__puus"] = puus
         return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    /** 读取指定 Cookie 字段值（如 `__uid`、`__kps`），缺失时返回空串。 */
+    fun cookieValue(name: String): String {
+        if (name.isBlank()) return ""
+        return parseCookiePairs(toCookieHeader())[name].orEmpty().trim()
+    }
+
+    /**
+     * 当服务端 JSON 未显式返回 `uid` / `user_id` 时生成稳定且按账号隔离的标识：
+     * - 优先返回真实 `__uid` Cookie；
+     * - 否则对 `__kps` / `__pus` / `__puus` 做 SHA-256 摘要并加 `qk_` 前缀，避免把会话令牌明文写入本地分区键。
+     */
+    fun stableFallbackUid(): String {
+        cookieValue("__uid").takeIf { it.isNotEmpty() }?.let { return it }
+        val seed = cookieValue("__kps").ifBlank { pus }.ifBlank { puus }.trim()
+        if (seed.isEmpty()) return ""
+        val digest = MessageDigest.getInstance("SHA-256").digest("quark-uid:$seed".toByteArray(Charsets.UTF_8))
+        return "qk_" + digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
     /** 合并服务端响应的 Set-Cookie，更新刷新后的 `__puus` 等字段；识别 `Max-Age<=0` 或空值清除指令。 */

@@ -109,15 +109,32 @@ object QuarkMappers {
         )
     }
 
-    fun toUserProfile(account: JsonObject?, member: JsonObject?): UserProfile {
+    fun toUserProfile(
+        account: JsonObject?,
+        member: JsonObject?,
+        cookieUid: String = "",
+        fallbackUid: String = "",
+    ): UserProfile {
         val accData = (account?.get("data") as? JsonObject) ?: account
         val memData = (member?.get("data") as? JsonObject) ?: member
-        val uidRaw = accData?.let { JsonDeep.findString(it, listOf("uid", "user_id")) }
-            ?: memData?.let { JsonDeep.findString(it, listOf("uid", "user_id")) }
+        val accSuccess = (account?.get("success") as? JsonPrimitive)?.contentOrNull?.equals("true", true) == true
+        val nicknameRaw = accData?.let { JsonDeep.findString(it, listOf("nickname", "name")) }
+            ?: memData?.let { JsonDeep.findString(it, listOf("nickname", "name")) }
             ?: ""
-        val nickname = accData?.let { JsonDeep.findString(it, listOf("nickname", "name")) }
-            ?.ifBlank { "夸克用户" } ?: "夸克用户"
+        val nickname = nicknameRaw.ifBlank { "夸克用户" }
         val avatar = accData?.let { JsonDeep.findString(it, listOf("avatarUri", "avatar_url", "avatar")) }.orEmpty()
+        val total = memData?.let { long(it, "total_capacity") ?: JsonDeep.findLong(it, listOf("total_capacity")) } ?: 0L
+        val used = memData?.let { long(it, "use_capacity") ?: JsonDeep.findLong(it, listOf("use_capacity")) } ?: 0L
+        val explicitUid = accData?.let { JsonDeep.findString(it, listOf("uid", "user_id", "userId", "suid")) ?: str(it, "id") }
+            ?: memData?.let { JsonDeep.findString(it, listOf("uid", "user_id", "userId", "suid")) ?: str(it, "id") }
+            ?: cookieUid.trim().takeIf { it.isNotEmpty() }
+            ?: ""
+        val hasVerifiedIdentity =
+            (accData != null && accData.isNotEmpty() && (accSuccess || nicknameRaw.isNotBlank() || avatar.isNotBlank())) ||
+                (memData != null && total > 0L)
+        val uidRaw = explicitUid.ifBlank {
+            if (hasVerifiedIdentity) fallbackUid.trim() else ""
+        }
         val memberType = memData?.let { JsonDeep.findString(it, listOf("member_type")) }.orEmpty().uppercase(Locale.ROOT)
         val vipLevel = when {
             "SUPER_VIP" in memberType || "SVIP" in memberType -> 2
@@ -129,8 +146,6 @@ object QuarkMappers {
             1 -> "VIP"
             else -> "普通用户"
         }
-        val total = memData?.let { long(it, "total_capacity") ?: JsonDeep.findLong(it, listOf("total_capacity")) } ?: 0L
-        val used = memData?.let { long(it, "use_capacity") ?: JsonDeep.findLong(it, listOf("use_capacity")) } ?: 0L
         return UserProfile(
             uid = uidRaw.toLongOrNull() ?: 0L,
             nickname = nickname,
@@ -157,18 +172,25 @@ object QuarkMappers {
         val status = (obj["status"] as? JsonPrimitive)?.intOrNull ?: 1
         val now = System.currentTimeMillis()
         val expired = status != 1 || (expiredType != 1 && expiredMs in 1..now)
-        val views = (long(obj, "click_pv", "view_count") ?: 0L).coerceAtLeast(0L).toInt()
+        val clickPv = long(obj, "click_pv")?.takeIf { it >= 0L }
+        val viewCount = long(obj, "view_count")?.takeIf { it >= 0L }
+        val visitUsers = long(obj, "visit_user_count")?.takeIf { it >= 0L }
+        val views = (clickPv ?: viewCount ?: visitUsers ?: 0L).coerceAtLeast(0L).toInt()
         val saves = (long(obj, "save_pv", "save_count") ?: 0L).coerceAtLeast(0L).toInt()
+        val downloads = (long(obj, "download_pv", "download_count") ?: 0L).coerceAtLeast(0L).toInt()
         val expirationLabel = when {
             expired -> "已失效"
             expiredType == 1 -> "2099-12-31"
             expiredMs > 0L -> formatDate(expiredMs)
             else -> ""
         }
-        val firstFileType = long(obj, "first_file_type")
+        val firstFile = obj["first_file"] as? JsonObject
+        val firstFileDir = firstFile?.let { bool(it, "dir") }
+        val firstFileType = long(obj, "first_file_type") ?: firstFile?.let { long(it, "file_type") }
         val fileNum = (long(obj, "file_num") ?: 0L).toInt().coerceAtLeast(1)
         val isFolder = when {
             fileNum > 1 -> true
+            firstFileDir != null -> firstFileDir
             firstFileType == 0L -> true
             firstFileType != null && firstFileType > 0L -> false
             else -> null
@@ -183,7 +205,7 @@ object QuarkMappers {
             expiration = expirationLabel,
             expired = expired,
             previewCount = views,
-            downloadCount = 0,
+            downloadCount = downloads,
             saveCount = saves,
             fileIds = emptyList(),
             customUrlBase = rawUrl,
