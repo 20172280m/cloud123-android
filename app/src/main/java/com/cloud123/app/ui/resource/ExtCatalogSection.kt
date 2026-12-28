@@ -81,6 +81,7 @@ import com.cloud123.app.data.ExtCatalogStore
 import com.cloud123.app.data.ExtCatalogTab
 import com.cloud123.app.data.ExtImageDecoder
 import com.cloud123.app.data.ExtImageLoader
+import com.cloud123.app.data.ExtSourcePluginEngine
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceVerificationRequiredException
 import com.cloud123.app.ui.components.AnchoredActionMenu
@@ -196,10 +197,14 @@ internal fun ExtCatalogSection(
     onShowToast: (String) -> Unit,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
-    val configured = remember(baseUrl) { ExtCatalogService.isConfigured(baseUrl) }
+    val sourceRev = ResourceSourcePrefs.revision
+    val activePlugin = remember(sourceRev) { ExtSourcePluginEngine.activeOrNull() }
+    val effectiveBaseUrl = activePlugin?.baseUrl?.takeIf { it.isNotBlank() } ?: baseUrl
+    val configured = remember(effectiveBaseUrl, activePlugin) {
+        activePlugin != null || ExtCatalogService.isConfigured(effectiveBaseUrl)
+    }
     val colors = MiuixTheme.colorScheme
     val accent = rememberExtAccentPalette()
-    val sourceRev = ResourceSourcePrefs.revision
 
     var activeTab by remember { mutableStateOf(ExtCatalogTab.RECOMMEND) }
     var browseMode by remember { mutableStateOf(ExtBrowseMode.TAB) }
@@ -209,6 +214,7 @@ internal fun ExtCatalogSection(
     var latestFilter by remember { mutableStateOf("全部") }
     var followFilter by remember { mutableStateOf(ExtFollowFilter.ALL) }
     var browseCategory by remember { mutableStateOf("全部") }
+    var rankingSection by remember(effectiveBaseUrl, activePlugin?.id) { mutableStateOf("") }
     var listFilter by remember { mutableStateOf(ExtListFilter.ALL) }
     var listSort by remember { mutableStateOf(ExtListSort.NEWEST) }
     var listSortMenuOpen by remember { mutableStateOf(false) }
@@ -292,9 +298,25 @@ internal fun ExtCatalogSection(
         browseCategory in BUILTIN_CATEGORY_FILTERS &&
         categoryFilterUrl.isNullOrBlank()
     val effectiveCategory = when {
+        activePlugin != null && browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RANKING ->
+            rankingSection
+        activePlugin != null && isTwoTierListMode && browseCategory != "全部" ->
+            sectionUrlMap[browseCategory]?.let { url ->
+                if (ExtSourcePluginEngine.isPluginSectionUrl(url)) ExtSourcePluginEngine.extractSectionValue(url) else browseCategory
+            } ?: browseCategory
         browseMode == ExtBrowseMode.CATEGORY && browseCategory != "全部" &&
             categoryFilterUrl.isNullOrBlank() && !isLocalBuiltinCategory -> browseCategory
         else -> ""
+    }
+    val activePluginFilterKey = if (activePlugin != null && isTwoTierListMode) listFilter.filterKey else ""
+    val activePluginSortKey = if (activePlugin != null && isTwoTierListMode) {
+        when (listSort) {
+            ExtListSort.NEWEST -> "new"
+            ExtListSort.MAGNET -> "magnet"
+            ExtListSort.RATING -> "hot"
+        }
+    } else {
+        ""
     }
     val effectiveSortForRequest = when {
         browseMode == ExtBrowseMode.MAGNET || (isTwoTierListMode && listSort == ExtListSort.MAGNET) -> ExtCatalogSort.MAGNET
@@ -304,12 +326,16 @@ internal fun ExtCatalogSection(
     }
 
     LaunchedEffect(
-        baseUrl,
+        effectiveBaseUrl,
+        activePlugin?.id,
+        activePlugin?.rawJson,
         configured,
         effectiveFetchTab,
         effectiveSortForRequest,
         period,
         effectiveCategory,
+        activePluginFilterKey,
+        activePluginSortKey,
         categoryFilterUrl,
         isLocalBuiltinCategory,
         submittedQuery,
@@ -322,7 +348,7 @@ internal fun ExtCatalogSection(
             loading = false
             return@LaunchedEffect
         }
-        if (isLocalBuiltinCategory && items.isNotEmpty()) {
+        if (activePlugin == null && isLocalBuiltinCategory && items.isNotEmpty()) {
             loading = false
             return@LaunchedEffect
         }
@@ -338,26 +364,31 @@ internal fun ExtCatalogSection(
         errorText = ""
         verifyUrl = ""
         try {
-            val res = if (!categoryFilterUrl.isNullOrBlank()) {
+            val res = if (activePlugin == null && !categoryFilterUrl.isNullOrBlank()) {
                 ExtCatalogService.fetchListByUrl(
                     url = categoryFilterUrl,
                     siteName = siteName,
-                    referer = baseUrl,
+                    referer = effectiveBaseUrl,
                     page = page,
                 )
             } else {
                 ExtCatalogService.fetchList(
-                    baseUrl = baseUrl,
-                    siteName = siteName,
+                    baseUrl = effectiveBaseUrl,
+                    siteName = activePlugin?.name ?: siteName,
                     tab = targetTab,
                     sort = effectiveSortForRequest,
                     period = period,
                     query = submittedQuery,
                     page = page,
                     category = effectiveCategory,
+                    filterKey = activePluginFilterKey,
+                    sortKey = activePluginSortKey,
                 )
             }
             items = res.items
+            if (activePlugin != null && res.sectionLinks.isNotEmpty()) {
+                sectionLinks = res.sectionLinks
+            }
             if (targetTab == ExtCatalogTab.DISCOVER && browseMode == ExtBrowseMode.TAB && page == 1) {
                 latestItems = res.latestItems.ifEmpty { res.items.take(8) }
                 if (res.filterLinks.isNotEmpty()) filterLinks = res.filterLinks
@@ -1201,8 +1232,9 @@ internal fun ExtCatalogSection(
                             ) {
                                 if (browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RANKING) {
                                     ExtCatalogPeriod.entries.forEach { p ->
+                                        val label = activePlugin?.let { ExtSourcePluginEngine.resolvePeriodLabel(it, p) } ?: p.label
                                         ExtFilterPill(
-                                            text = p.label,
+                                            text = label,
                                             selected = period == p,
                                             accent = accent,
                                             onClick = {
@@ -1212,6 +1244,30 @@ internal fun ExtCatalogSection(
                                                 }
                                             },
                                         )
+                                    }
+                                    if (activePlugin != null && sectionLinks.size > 1) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(horizontal = 2.dp)
+                                                .size(width = 1.dp, height = 14.dp)
+                                                .background(colors.dividerLine),
+                                        )
+                                        sectionLinks.forEach { sec ->
+                                            val secValue = ExtSourcePluginEngine.extractSectionValue(sec.url)
+                                            val selected = rankingSection == secValue ||
+                                                (rankingSection.isBlank() && sec == sectionLinks.first())
+                                            ExtFilterPill(
+                                                text = sec.label,
+                                                selected = selected,
+                                                accent = accent,
+                                                onClick = {
+                                                    if (rankingSection != secValue) {
+                                                        rankingSection = secValue
+                                                        page = 1
+                                                    }
+                                                },
+                                            )
+                                        }
                                     }
                                 } else {
                                     ExtCatalogSort.entries.forEach { s ->

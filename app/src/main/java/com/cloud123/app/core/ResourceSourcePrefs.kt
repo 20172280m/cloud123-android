@@ -68,6 +68,9 @@ object ResourceSourcePrefs {
     private const val KEY_EXT_CATALOG_URL = "ext_catalog_base_url"
     private const val KEY_EXT_IMAGE_MIRROR_PREFIX = "ext_catalog_image_mirror_prefix"
     private const val KEY_EXT_IMAGE_XOR_DECODE = "ext_catalog_image_xor_decode"
+    private const val KEY_EXT_PLUGIN_JSON = "ext_catalog_plugin_json"
+    private const val KEY_EXT_PLUGIN_URL = "ext_catalog_plugin_url"
+    private const val KEY_EXT_PLUGIN_ENABLED = "ext_catalog_plugin_enabled"
     private const val KEY_EXT_CATALOG_HISTORY = "ext_catalog_history_json"
     private const val KEY_EXT_CATALOG_FAVORITES = "ext_catalog_favorites_json"
     private const val KEY_EXT_CATALOG_FOLLOWED_ACTORS = "ext_catalog_followed_actors_json"
@@ -237,6 +240,63 @@ object ResourceSourcePrefs {
         if (!::prefs.isInitialized) return
         prefs.edit().putBoolean(KEY_EXT_IMAGE_XOR_DECODE, enabled).apply()
         revision += 1
+    }
+
+    @Volatile
+    private var cachedPluginRaw: String? = null
+
+    @Volatile
+    private var cachedPluginParsed: com.cloud123.app.data.ExtSourcePlugin? = null
+
+    fun loadExtPluginJson(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_PLUGIN_JSON, "").orEmpty()
+
+    fun saveExtPluginJson(json: String) {
+        if (!::prefs.isInitialized) return
+        cachedPluginRaw = null
+        cachedPluginParsed = null
+        prefs.edit().putString(KEY_EXT_PLUGIN_JSON, json.trim()).apply()
+        revision += 1
+    }
+
+    fun loadExtPluginUrl(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_PLUGIN_URL, "").orEmpty().trim()
+
+    fun saveExtPluginUrl(url: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_EXT_PLUGIN_URL, url.trim()).apply()
+        revision += 1
+    }
+
+    fun isExtPluginEnabled(): Boolean =
+        ::prefs.isInitialized && prefs.getBoolean(KEY_EXT_PLUGIN_ENABLED, false) && loadExtPluginJson().isNotBlank()
+
+    fun saveExtPluginEnabled(enabled: Boolean) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putBoolean(KEY_EXT_PLUGIN_ENABLED, enabled).apply()
+        revision += 1
+    }
+
+    fun clearExtPlugin() {
+        if (!::prefs.isInitialized) return
+        cachedPluginRaw = null
+        cachedPluginParsed = null
+        prefs.edit()
+            .remove(KEY_EXT_PLUGIN_JSON)
+            .remove(KEY_EXT_PLUGIN_URL)
+            .putBoolean(KEY_EXT_PLUGIN_ENABLED, false)
+            .apply()
+        revision += 1
+    }
+
+    internal fun cachedExtPlugin(raw: String): com.cloud123.app.data.ExtSourcePlugin? {
+        if (cachedPluginRaw == raw) return cachedPluginParsed
+        val parsed = runCatching { com.cloud123.app.data.ExtSourcePluginEngine.parse(raw) }.getOrNull()
+        cachedPluginRaw = raw
+        cachedPluginParsed = parsed
+        return parsed
     }
 
     fun loadExtCatalogHistoryJson(): String =

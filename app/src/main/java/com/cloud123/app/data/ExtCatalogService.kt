@@ -297,13 +297,21 @@ object ExtCatalogService {
 
     fun imageHeadersFor(referer: String, targetUrl: String = ""): Map<String, String> {
         val creds = loadCredentials(targetUrl.ifBlank { referer })
+        val plugin = ExtSourcePluginEngine.activeOrNull()
         return buildMap {
             if (referer.startsWith("http://", true) || referer.startsWith("https://", true)) {
                 put("Referer", referer)
             }
             put("User-Agent", creds.userAgent.ifBlank { BROWSER_UA })
             if (creds.cookie.isNotBlank()) put("Cookie", creds.cookie)
-            if (ResourceSourcePrefs.isExtImageXorDecodeEnabled()) {
+            if (plugin != null) {
+                plugin.headers.forEach { (k, v) ->
+                    if (!k.equals("Accept", true) && !k.equals("Host", true) && !k.equals("Content-Length", true)) {
+                        put(k, v)
+                    }
+                }
+            }
+            if (ResourceSourcePrefs.isExtImageXorDecodeEnabled() || plugin?.image?.xorDecode == true) {
                 put(ExtImageDecoder.HEADER_XOR_DECODE, "1")
             }
         }
@@ -319,7 +327,24 @@ object ExtCatalogService {
         page: Int = 1,
         category: String = "",
         client: OkHttpClient = AppGraph.http,
+        filterKey: String = "",
+        sortKey: String = "",
     ): ExtCatalogPage = withContext(Dispatchers.IO) {
+        val plugin = ExtSourcePluginEngine.activeOrNull()
+        if (plugin != null) {
+            return@withContext ExtSourcePluginEngine.fetchList(
+                plugin = plugin,
+                tab = tab,
+                sort = sort,
+                period = period,
+                query = query,
+                page = page,
+                sectionValue = category,
+                filterKey = filterKey,
+                sortKey = sortKey,
+                client = client,
+            )
+        }
         val url = buildListUrl(baseUrl, tab, sort, period, query, page, category)
         val html = fetchHtml(siteName, url, baseUrl, client)
         parseListHtml(html, url, page.coerceAtLeast(1))
@@ -333,6 +358,19 @@ object ExtCatalogService {
         client: OkHttpClient = AppGraph.http,
     ): ExtCatalogPage = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
+        val plugin = ExtSourcePluginEngine.activeOrNull()
+        if (plugin != null && ExtSourcePluginEngine.isPluginSectionUrl(url)) {
+            return@withContext ExtSourcePluginEngine.fetchList(
+                plugin = plugin,
+                tab = ExtCatalogTab.DISCOVER,
+                sort = ExtCatalogSort.DEFAULT,
+                period = ExtCatalogPeriod.WEEK,
+                query = "",
+                page = safePage,
+                sectionValue = ExtSourcePluginEngine.extractSectionValue(url),
+                client = client,
+            )
+        }
         val target = withPageParam(url, safePage)
         require(isConfigured(target)) { "筛选链接无效" }
         val html = fetchHtml(siteName, target, referer, client)
@@ -419,8 +457,13 @@ object ExtCatalogService {
         return lock.withLock {
             cachedStills(item) ?: stillsSlots.withPermit {
                 withContext(Dispatchers.IO) {
-                    val html = fetchHtml("扩展片库", url, item.referer, client)
-                    val (_, stills) = extractGallery(Jsoup.parse(html, url), url, item.coverUrl)
+                    val plugin = ExtSourcePluginEngine.activeOrNull()
+                    val stills = if (plugin != null) {
+                        ExtSourcePluginEngine.fetchStills(plugin, item, client)
+                    } else {
+                        val html = fetchHtml("扩展片库", url, item.referer, client)
+                        extractGallery(Jsoup.parse(html, url), url, item.coverUrl).second
+                    }
                     ensureActive()
                     cacheStills(url, stills)
                     stills
@@ -435,6 +478,11 @@ object ExtCatalogService {
         siteName: String,
         client: OkHttpClient = AppGraph.http,
     ): ExtCatalogDetail = withContext(Dispatchers.IO) {
+        val plugin = ExtSourcePluginEngine.activeOrNull()
+        if (plugin != null) {
+            return@withContext ExtSourcePluginEngine.fetchDetail(plugin, item, client)
+                .also { if (item.detailUrl.isNotBlank()) cacheStills(item.detailUrl, it.item.stillUrls) }
+        }
         val target = item.detailUrl.trim()
         require(isConfigured(target)) { "该条目缺少有效的详情页地址" }
         val html = fetchHtml(siteName, target, baseUrl, client)
@@ -489,6 +537,10 @@ object ExtCatalogService {
         client: OkHttpClient = AppGraph.http,
     ): ExtCatalogActorPage = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
+        val plugin = ExtSourcePluginEngine.activeOrNull()
+        if (plugin != null) {
+            return@withContext ExtSourcePluginEngine.fetchActorPage(plugin, actor, safePage, client)
+        }
         val target = buildActorUrl(actor, baseUrl, safePage, pageUrlOverride)
         val html = fetchHtml(siteName, target, baseUrl, client)
         parseActorPageHtml(html, actor, target, safePage)
@@ -528,6 +580,10 @@ object ExtCatalogService {
         client: OkHttpClient = AppGraph.http,
     ): ExtCatalogCollectionPage = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
+        val plugin = ExtSourcePluginEngine.activeOrNull()
+        if (plugin != null) {
+            return@withContext ExtSourcePluginEngine.fetchCollectionPage(plugin, collection, safePage, client)
+        }
         val target = buildCollectionUrl(collection, baseUrl, safePage, pageUrlOverride)
         val html = fetchHtml(siteName, target, baseUrl, client)
         parseCollectionPageHtml(html, collection, target, safePage)
