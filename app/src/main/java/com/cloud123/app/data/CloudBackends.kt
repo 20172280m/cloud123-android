@@ -116,6 +116,7 @@ class RoutingFileBackend(
     private val pan115: CloudFileBackend,
     private val baidu: CloudFileBackend,
     private val pikpak: CloudFileBackend,
+    private val quark: CloudFileBackend,
 ) : CloudFileBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
@@ -123,6 +124,7 @@ class RoutingFileBackend(
         CloudProvider.PAN115 -> pan115
         CloudProvider.BAIDU -> baidu
         CloudProvider.PIKPAK -> pikpak
+        CloudProvider.QUARK -> quark
     }
     override suspend fun livePhotoLink(fileId: String) = active().livePhotoLink(fileId)
     override suspend fun list(parentId: String, page: Int, sortKey: SortKey, ascending: Boolean, filter: FileTypeFilter?, keyword: String) =
@@ -154,6 +156,7 @@ class RoutingUserBackend(
     private val pan115: CloudUserBackend,
     private val baidu: CloudUserBackend,
     private val pikpak: CloudUserBackend,
+    private val quark: CloudUserBackend,
 ) : CloudUserBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
@@ -161,6 +164,7 @@ class RoutingUserBackend(
         CloudProvider.PAN115 -> pan115
         CloudProvider.BAIDU -> baidu
         CloudProvider.PIKPAK -> pikpak
+        CloudProvider.QUARK -> quark
     }
     override suspend fun logout() = active().logout()
     override suspend fun profile() = active().profile()
@@ -184,6 +188,7 @@ class RoutingShareBackend(
     private val pan115: CloudShareBackend,
     private val baidu: CloudShareBackend,
     private val pikpak: CloudShareBackend,
+    private val quark: CloudShareBackend,
 ) : CloudShareBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
@@ -191,6 +196,7 @@ class RoutingShareBackend(
         CloudProvider.PAN115 -> pan115
         CloudProvider.BAIDU -> baidu
         CloudProvider.PIKPAK -> pikpak
+        CloudProvider.QUARK -> quark
     }
     override suspend fun list(cursor: String, keyword: String, limit: Int) = active().list(cursor, keyword, limit)
     override suspend fun enrichStats(record: ShareRecord) = active().enrichStats(record)
@@ -218,6 +224,7 @@ class RoutingSharedLinkBackend(
     private val pan115: CloudSharedLinkBackend,
     private val baidu: CloudSharedLinkBackend,
     private val pikpak: CloudSharedLinkBackend,
+    private val quark: CloudSharedLinkBackend,
 ) : CloudSharedLinkBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
@@ -225,6 +232,7 @@ class RoutingSharedLinkBackend(
         CloudProvider.PAN115 -> pan115
         CloudProvider.BAIDU -> baidu
         CloudProvider.PIKPAK -> pikpak
+        CloudProvider.QUARK -> quark
     }
     override fun isSavePending(shareKey: String, account: String) = active().isSavePending(shareKey, account)
     override fun clearSavePending(shareKey: String, account: String) = active().clearSavePending(shareKey, account)
@@ -247,6 +255,7 @@ class RoutingOfflineBackend(
     private val pan115: CloudOfflineBackend,
     private val baidu: CloudOfflineBackend,
     private val pikpak: CloudOfflineBackend,
+    private val quark: CloudOfflineBackend,
 ) : CloudOfflineBackend {
     private fun active() = when (providerStore.current) {
         CloudProvider.CLOUD123 -> cloud123
@@ -254,6 +263,7 @@ class RoutingOfflineBackend(
         CloudProvider.PAN115 -> pan115
         CloudProvider.BAIDU -> baidu
         CloudProvider.PIKPAK -> pikpak
+        CloudProvider.QUARK -> quark
     }
     override suspend fun listAll() = active().listAll()
     override suspend fun resolve(url: String) = active().resolve(url)

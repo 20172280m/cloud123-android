@@ -572,7 +572,7 @@ class PikPakFileBackend(
         ): Boolean = when (provider) {
             CloudProvider.PIKPAK -> true
             CloudProvider.GUANGYA -> pikpakLoggedIn && (normalizeGcid(etag) != null || (fileId.isNotBlank() && fileId != "0"))
-            CloudProvider.CLOUD123, CloudProvider.PAN115, CloudProvider.BAIDU -> false
+            CloudProvider.CLOUD123, CloudProvider.PAN115, CloudProvider.BAIDU, CloudProvider.QUARK -> false
         }
     }
 }

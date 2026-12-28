@@ -553,7 +553,7 @@ private fun MainScreen(
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
                 "homeNavSettings" -> homeNavReturn
-                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings", "providerBaiduSettings", "providerPikPakSettings" -> "settings"
+                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings", "providerBaiduSettings", "providerPikPakSettings", "providerQuarkSettings" -> "settings"
                 "playbackSettings" -> playbackReturn
                 "organizeSettings" -> {
                     mediaLibraryRefresh++
@@ -757,6 +757,25 @@ private fun MainScreen(
                     onSafeBoxEntryChanged = {},
                     onLogoutActive = onLogout,
                 )
+                "providerQuarkSettings" -> ProviderSettingsScreen(
+                    provider = com.cloud123.app.core.CloudProvider.QUARK,
+                    onClose = { overlay = "settings" },
+                    onOpenAccount = {
+                        tokenManagerProviderId = com.cloud123.app.core.CloudProvider.QUARK.id
+                        tokenManagerReturn = "providerQuarkSettings"
+                        overlay = "tokenManager"
+                    },
+                    onOpenTokenManager = {
+                        tokenManagerProviderId = com.cloud123.app.core.CloudProvider.QUARK.id
+                        tokenManagerReturn = "providerQuarkSettings"
+                        overlay = "tokenManager"
+                    },
+                    onOpenDevices = {},
+                    onOpenMount = {},
+                    onOpenZy = {},
+                    onSafeBoxEntryChanged = {},
+                    onLogoutActive = onLogout,
+                )
                 "tokenManager" -> TokenManagementScreen(
                     initialProvider = tokenManagerProviderId.takeIf { it.isNotBlank() }?.let { com.cloud123.app.core.CloudProvider.fromId(it) },
                     onBeforeProviderSwitch = { target, inspectingProvider ->
@@ -809,6 +828,7 @@ private fun MainScreen(
                             com.cloud123.app.core.CloudProvider.PAN115 -> "providerPan115Settings"
                             com.cloud123.app.core.CloudProvider.BAIDU -> "providerBaiduSettings"
                             com.cloud123.app.core.CloudProvider.PIKPAK -> "providerPikPakSettings"
+                            com.cloud123.app.core.CloudProvider.QUARK -> "providerQuarkSettings"
                             com.cloud123.app.core.CloudProvider.CLOUD123 -> "provider123Settings"
                         }
                     },

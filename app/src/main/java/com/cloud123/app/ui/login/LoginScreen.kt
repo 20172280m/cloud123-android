@@ -1,7 +1,16 @@
 package com.cloud123.app.ui.login
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -74,6 +83,7 @@ import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.Pan115QrApp
 import com.cloud123.app.core.Pan115QrGroup
 import com.cloud123.app.core.QrCodeEncoder
+import com.cloud123.app.ui.components.CompactProviderTabBar
 import com.cloud123.app.ui.components.ProviderBrandIcon
 import com.cloud123.app.ui.components.PublicDisclosureDialog
 import com.cloud123.app.ui.components.PublicDisclosureDocument
@@ -126,7 +136,7 @@ fun LoginScreen() {
         }
     }
 
-    LaunchedEffect(activeProvider, vm.guangyaMode, vm.pan115Mode, vm.baiduMode, vm.pikpakMode) {
+    LaunchedEffect(activeProvider, vm.guangyaMode, vm.pan115Mode, vm.baiduMode, vm.quarkMode, vm.pikpakMode) {
         if (activeProvider == CloudProvider.GUANGYA && vm.guangyaMode == GuangyaLoginMode.QR) {
             if (vm.qrSession == null || vm.qrExpired) {
                 vm.startGuangyaQr()
@@ -148,6 +158,13 @@ fun LoginScreen() {
         } else {
             vm.stopBaiduQr()
         }
+        if (activeProvider == CloudProvider.QUARK && vm.quarkMode == QuarkLoginMode.QR) {
+            if (vm.quarkQrSession == null || vm.quarkQrExpired) {
+                vm.startQuarkQr()
+            }
+        } else {
+            vm.stopQuarkQr()
+        }
         if (activeProvider == CloudProvider.PIKPAK && vm.pikpakMode == PikPakLoginMode.DEVICE) {
             if (vm.pikpakDeviceAuth == null || vm.pikpakDeviceExpired) {
                 vm.startPikPakDeviceAuth()
@@ -162,6 +179,7 @@ fun LoginScreen() {
             vm.stopGuangyaQr()
             vm.stopPan115Qr()
             vm.stopBaiduQr()
+            vm.stopQuarkQr()
             vm.stopPikPakDeviceAuth()
         }
     }
@@ -363,11 +381,10 @@ internal fun LoginContent(
                 color = colors.onSurfaceVariantSummary,
             )
             Spacer(Modifier.height(Space.md))
-            TabRowWithContour(
-                tabs = CloudProvider.entries.map { it.shortLabel },
-                selectedTabIndex = provider.ordinal,
-                maxWidth = 392.dp,
-                onTabSelected = { index -> onSelectProvider(CloudProvider.entries[index]) },
+            CompactProviderTabBar(
+                selectedProvider = provider,
+                onSelectProvider = onSelectProvider,
+                modifier = Modifier.widthIn(max = 392.dp),
             )
             Spacer(Modifier.height(if (compact) Space.md else Space.xl))
 
@@ -429,9 +446,13 @@ internal fun LoginContent(
                 CloudProvider.PIKPAK -> {
                     PikPakLoginCard(vm = guangyaVm, compact = compact)
                 }
+
+                CloudProvider.QUARK -> {
+                    QuarkLoginCard(vm = guangyaVm, compact = compact)
+                }
             }
 
-            if (provider != CloudProvider.PAN115 && provider != CloudProvider.BAIDU) {
+            if (provider != CloudProvider.PAN115 && provider != CloudProvider.BAIDU && provider != CloudProvider.QUARK) {
                 Spacer(Modifier.height(Space.sm))
                 TextButton(
                     text = if (savedTokenCount > 0) {
@@ -1045,6 +1066,258 @@ private fun BaiduLoginCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun QuarkLoginCard(
+    vm: LoginViewModel?,
+    compact: Boolean,
+) {
+    if (vm == null) return
+    val colors = MiuixTheme.colorScheme
+    val keyboard = LocalSoftwareKeyboardController.current
+    Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(Space.md)) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(if (compact) Space.sm else Space.md),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            TabRowWithContour(
+                tabs = QuarkLoginMode.entries.map { it.label },
+                selectedTabIndex = vm.quarkMode.ordinal,
+                onTabSelected = { idx -> vm.selectQuarkMode(QuarkLoginMode.entries[idx]) },
+            )
+
+            when (vm.quarkMode) {
+                QuarkLoginMode.QR -> {
+                    val scanUrl = vm.quarkQrSession?.scanUrl.orEmpty()
+                    val matrix = remember(scanUrl) {
+                        if (scanUrl.isBlank()) null
+                        else runCatching { QrCodeEncoder.encode(scanUrl) }.getOrNull()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(if (compact) 156.dp else 184.dp)
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(Color.White)
+                            .clickable(enabled = !vm.quarkQrLoading) { vm.startQuarkQr() }
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            vm.quarkQrLoading -> CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = colors.primary),
+                            )
+                            matrix != null -> {
+                                QrMatrixCanvas(
+                                    matrix = matrix,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                if (vm.quarkQrExpired) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.88f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "点击刷新",
+                                            fontSize = FontSize.sub,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                }
+                            }
+                            else -> Text(
+                                text = "点击重试",
+                                fontSize = FontSize.sub,
+                                color = colors.primary,
+                            )
+                        }
+                    }
+                    Text(
+                        text = vm.quarkQrStatusText,
+                        fontSize = FontSize.caption,
+                        color = colors.onSurfaceVariantSummary,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (vm.quarkQrError.isNotEmpty()) {
+                        ErrorBanner(vm.quarkQrError)
+                    }
+                    TextButton(
+                        text = "刷新二维码",
+                        onClick = { vm.startQuarkQr() },
+                        colors = ButtonDefaults.textButtonColors(
+                            color = colors.secondaryContainer,
+                            textColor = colors.primary,
+                        ),
+                        insideMargin = PaddingValues(horizontal = Space.md, vertical = Space.xxs),
+                        minHeight = 34.dp,
+                    )
+                }
+
+                QuarkLoginMode.WEB -> {
+                    Text(
+                        text = "在内置浏览器中打开夸克网盘网页版，完成登录后点击顶部「读取凭证」即可自动提取 Cookie 并登录。",
+                        fontSize = FontSize.caption,
+                        lineHeight = 17.sp,
+                        color = colors.onSurfaceVariantSummary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (vm.quarkCookieError.isNotEmpty()) {
+                        ErrorBanner(vm.quarkCookieError)
+                    }
+                    TextButton(
+                        text = "打开夸克网页登录",
+                        modifier = Modifier.fillMaxWidth().height(Control.loginControlHeight),
+                        onClick = { vm.openQuarkWebLogin() },
+                        colors = ButtonDefaults.textButtonColors(
+                            color = colors.primary,
+                            textColor = colors.onPrimary,
+                        ),
+                    )
+                }
+
+                QuarkLoginMode.COOKIE -> {
+                    Text(
+                        text = "粘贴从浏览器获取的夸克网盘 Cookie（需包含 __pus 或 __puus）。",
+                        fontSize = FontSize.caption,
+                        lineHeight = 17.sp,
+                        color = colors.onSurfaceVariantSummary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextField(
+                        value = vm.quarkCookieText,
+                        onValueChange = { vm.updateQuarkCookieText(it) },
+                        label = "__pus=...; __puus=...",
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = TextFieldDefaults.textFieldColors(labelColor = colors.onSurfaceVariantSummary),
+                        minLines = 3,
+                        maxLines = 5,
+                        singleLine = false,
+                    )
+                    if (vm.quarkCookieError.isNotEmpty()) {
+                        ErrorBanner(vm.quarkCookieError)
+                    }
+                    TextButton(
+                        text = if (vm.quarkCookieBusy) "校验并登录中…" else "验证 Cookie 并登录",
+                        modifier = Modifier.fillMaxWidth().height(Control.loginControlHeight),
+                        onClick = {
+                            keyboard?.hide()
+                            vm.submitQuarkCookie()
+                        },
+                        enabled = !vm.quarkCookieBusy && vm.quarkCookieText.isNotBlank(),
+                        colors = ButtonDefaults.textButtonColors(
+                            color = colors.primary,
+                            textColor = colors.onPrimary,
+                            disabledColor = lerp(colors.background, colors.primary, 0.14f),
+                            disabledTextColor = colors.onSurfaceVariantSummary,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    if (vm.quarkWebDialogOpen) {
+        QuarkWebLoginDialog(
+            busy = vm.quarkCookieBusy,
+            errorText = vm.quarkCookieError,
+            onDismiss = { vm.closeQuarkWebLogin() },
+            onCapturedCookie = { cookie -> vm.submitQuarkCookie(cookie) },
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun QuarkWebLoginDialog(
+    busy: Boolean,
+    errorText: String,
+    onDismiss: () -> Unit,
+    onCapturedCookie: (String) -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    var hint by remember { mutableStateOf("请登录夸克网盘，完成后点「读取凭证」") }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .safeDrawingPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.sm, vertical = Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                TextButton(
+                    text = "关闭",
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = colors.onSurface),
+                    minWidth = 0.dp,
+                )
+                Text(
+                    text = "夸克网页登录",
+                    fontSize = FontSize.sub,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+                TextButton(
+                    text = if (busy) "校验中…" else "读取凭证",
+                    enabled = !busy,
+                    onClick = {
+                        val cm = CookieManager.getInstance()
+                        cm.flush()
+                        val merged = listOf(
+                            cm.getCookie("https://pan.quark.cn/").orEmpty(),
+                            cm.getCookie("https://drive-pc.quark.cn/").orEmpty(),
+                        ).filter { it.isNotBlank() }.joinToString("; ")
+                        if (merged.contains("__pus=", ignoreCase = true) || merged.contains("__puus=", ignoreCase = true)) {
+                            onCapturedCookie(merged)
+                        } else {
+                            hint = "暂未检测到 __pus 或 __puus，请先完成登录"
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    minWidth = 0.dp,
+                )
+            }
+            Text(
+                text = errorText.ifBlank { hint },
+                fontSize = FontSize.caption,
+                color = if (errorText.isNotBlank()) colors.error else colors.onSurfaceVariantSummary,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = 4.dp),
+            )
+            AndroidView(
+                modifier = Modifier.fillMaxSize().weight(1f),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        settings.userAgentString = com.cloud123.app.core.QuarkConfig.USER_AGENT
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = WebChromeClient()
+                        webViewClient = WebViewClient()
+                        loadUrl(com.cloud123.app.core.QuarkConfig.WEB_HOME)
+                    }
+                },
+                onRelease = { webView ->
+                    webView.stopLoading()
+                    webView.destroy()
+                },
+            )
         }
     }
 }

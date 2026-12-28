@@ -94,10 +94,31 @@ object PlaybackCache {
                 .build()
             return OkHttpDataSource.Factory(dynamicClient)
         }
+        if (provider == com.cloud123.app.core.CloudProvider.QUARK) {
+            // 夸克直链及 HLS .m3u8/.ts 分片均校验 Cookie + Referer + Origin，仅向夸克域名发送 Cookie。
+            val dynamicClient = AppGraph.http.newBuilder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val urlStr = req.url.toString()
+                    val isQuarkHost = AppGraph.quarkHttp.isQuarkUrl(urlStr)
+                    val forStreaming = baiduHls || req.url.encodedPath.endsWith(".m3u8", ignoreCase = true)
+                    val dynamicHeaders = AppGraph.quarkHttp.downloadHeaders(forStreaming = forStreaming)
+                    val builder = req.newBuilder()
+                    dynamicHeaders.forEach { (k, v) ->
+                        if (k.equals("Cookie", ignoreCase = true) && !isQuarkHost) return@forEach
+                        builder.header(k, v)
+                    }
+                    builder.header("Accept", "*/*")
+                    chain.proceed(builder.build())
+                }
+                .build()
+            return OkHttpDataSource.Factory(dynamicClient)
+        }
         val headers = when (provider) {
             com.cloud123.app.core.CloudProvider.PAN115 ->
                 AppGraph.pan115Http.downloadHeaders().toMutableMap().apply { put("Accept", "*/*") }
-            com.cloud123.app.core.CloudProvider.BAIDU -> emptyMap()
+            com.cloud123.app.core.CloudProvider.BAIDU,
+            com.cloud123.app.core.CloudProvider.QUARK -> emptyMap()
             com.cloud123.app.core.CloudProvider.GUANGYA ->
                 DeviceIdentity.headers().toMutableMap().apply {
                     put("Referer", com.cloud123.app.core.GuangyaConfig.SHARE_REFERER)

@@ -385,6 +385,13 @@ fun ProviderSettingsScreen(
                         startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
                     )
                 }
+                if (provider == CloudProvider.QUARK && loggedIn) {
+                    BasicComponent(
+                        title = "夸克网盘说明",
+                        summary = "采用网页/PC Cookie 协议（__pus / __puus），支持扫码、内置网页与 Cookie 导入登录、目录管理、在线播放（大文件自动回退 HLS）、下载、分享与转存；暂不支持磁力离线与上传",
+                        startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
+                    )
+                }
                 if (provider == CloudProvider.PIKPAK && loggedIn) {
                     BasicComponent(
                         title = "PikPak 说明",
@@ -398,6 +405,7 @@ fun ProviderSettingsScreen(
                     summary = when (provider) {
                         CloudProvider.PAN115 -> "查看 Cookie 凭证、校验有效性、导出备份或导入多账号"
                         CloudProvider.BAIDU -> "查看 BDUSS / STOKEN Cookie 凭证、校验有效性、导出备份或导入多账号"
+                        CloudProvider.QUARK -> "查看 __pus / __puus Cookie 凭证、校验有效性、导出备份或导入多账号"
                         CloudProvider.GUANGYA -> "查看访问令牌、校验有效性、手动续期或导入多账号凭证"
                         CloudProvider.PIKPAK -> "查看 OAuth 令牌、校验有效性、手动续期或导入多账号凭证"
                         CloudProvider.CLOUD123 -> "查看访问令牌、校验有效性、导出备份或导入多账号凭证"
@@ -549,15 +557,43 @@ fun ProviderSettingsScreen(
                     )
                 }
             } else {
-                PreferenceGroup("光鸭云盘协议说明") {
+                val (protocolTitle, supportSummary, limitSummary) = when (provider) {
+                    CloudProvider.GUANGYA -> Triple(
+                        "光鸭云盘协议说明",
+                        "扫码/短信登录、目录浏览与分类、GCID/CID 秒传、OSS 分片上传、磁力/HTTP/.torrent 离线、分享转存与秒传包导入导出",
+                        "不提供保险箱、设备管理与第三方挂载；回收站仅支持「还原」与「清空回收站」，不支持单条彻底删除",
+                    )
+                    CloudProvider.PAN115 -> Triple(
+                        "115网盘协议说明",
+                        "扫码/Cookie 登录、目录浏览与搜索、回收站、增删改查、在线播放、下载、磁力离线选目录、分享转存、老乡聊天与在线 ED2K 计算",
+                        "暂不支持文件上传、保险箱、设备管理与第三方挂载",
+                    )
+                    CloudProvider.BAIDU -> Triple(
+                        "百度网盘协议说明",
+                        "扫码/短信/网页/Cookie 登录（BDUSS + STOKEN）、目录浏览与搜索、回收站、增删改查、在线播放（支持 HLS 转码流）、下载、我的分享与他人分享转存",
+                        "暂不支持磁力离线下载、文件上传、保险箱、设备管理与第三方挂载",
+                    )
+                    CloudProvider.PIKPAK -> Triple(
+                        "PikPak 协议说明",
+                        "密码/设备授权/Token 登录、目录浏览与搜索、回收站、增删改查、在线播放、下载、GCID 秒传上传、磁力离线与云端秒离预览、分享转存",
+                        "不提供保险箱、设备管理与第三方挂载",
+                    )
+                    CloudProvider.QUARK -> Triple(
+                        "夸克网盘协议说明",
+                        "扫码/内置网页/Cookie 导入登录（__pus / __puus）、目录浏览与搜索、回收站、增删改查、下载、在线播放（大文件自动回退 HLS 转码流）、我的分享与 pan.quark.cn/s/... 分享转存",
+                        "公开网页/PC 协议暂不支持磁力离线下载与文件上传；不提供保险箱、设备管理与第三方挂载",
+                    )
+                    CloudProvider.CLOUD123 -> Triple("", "", "")
+                }
+                PreferenceGroup(protocolTitle) {
                     BasicComponent(
                         title = "支持能力",
-                        summary = "扫码/短信登录、目录浏览与分类、GCID/CID 秒传、OSS 分片上传、磁力/HTTP/.torrent 离线、分享转存与秒传包导入导出",
+                        summary = supportSummary,
                         startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
                     )
                     BasicComponent(
                         title = "平台限制",
-                        summary = "不提供保险箱、设备管理与第三方挂载；回收站仅支持「还原」与「清空回收站」，不支持单条彻底删除",
+                        summary = limitSummary,
                         startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
                     )
                 }

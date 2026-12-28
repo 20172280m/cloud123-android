@@ -752,7 +752,8 @@ private fun PlayerRuntime(
     LaunchedEffect(player, episodes, episodeIndex, playMode) {
         val engine = player ?: return@LaunchedEffect
         if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK ||
-            AppGraph.provider.current == com.cloud123.app.core.CloudProvider.BAIDU
+            AppGraph.provider.current == com.cloud123.app.core.CloudProvider.BAIDU ||
+            AppGraph.provider.current == com.cloud123.app.core.CloudProvider.QUARK
         ) return@LaunchedEffect
         val percent = PlayerSettings.preloadNextPercent
         if (percent <= 0 || PlayerSettings.cacheLevel == PlayerCacheLevel.DISABLED) return@LaunchedEffect
@@ -2294,12 +2295,18 @@ private fun PlayerRuntime(
                     fs.onlineSearchJob = scope.launch {
                         try {
                             val currentVideoUrl = source?.url.orEmpty()
-                            val videoHeaders = if (providerNow == com.cloud123.app.core.CloudProvider.BAIDU && currentVideoUrl.isNotBlank()) {
-                                AppGraph.baiduHttp.downloadHeaders(
-                                    forStreaming = currentVideoUrl.contains("/api/streaming", ignoreCase = true),
-                                )
-                            } else {
-                                emptyMap()
+                            val videoHeaders = when {
+                                providerNow == com.cloud123.app.core.CloudProvider.BAIDU && currentVideoUrl.isNotBlank() ->
+                                    AppGraph.baiduHttp.downloadHeaders(
+                                        forStreaming = currentVideoUrl.contains("/api/streaming", ignoreCase = true),
+                                    )
+                                providerNow == com.cloud123.app.core.CloudProvider.QUARK &&
+                                    currentVideoUrl.isNotBlank() &&
+                                    AppGraph.quarkHttp.isQuarkUrl(currentVideoUrl) ->
+                                    AppGraph.quarkHttp.downloadHeaders(
+                                        forStreaming = currentVideoUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true),
+                                    )
+                                else -> emptyMap()
                             }
                             val result = OnlineSubtitleService.searchAll(
                                 query = q,

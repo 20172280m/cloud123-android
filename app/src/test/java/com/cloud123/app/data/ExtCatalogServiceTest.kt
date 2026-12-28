@@ -244,6 +244,48 @@ class ExtCatalogServiceTest {
     }
 
     @Test
+    fun ignoresNavLinksWhenExtractingActorsAndTagsAndFiltersPromoMeta() {
+        val fallback = ExtCatalogItem(
+            id = "2",
+            code = "DEMO-469",
+            title = "Fallback",
+            coverUrl = "https://catalog.example.test/img/cover2.jpg",
+            detailUrl = "https://catalog.example.test/v/demo-469",
+        )
+        val html = """
+            <html>
+              <body>
+                <nav class="navbar">
+                  <a href="/tags/uncensored">無碼</a>
+                  <a href="/tags/western">歐美</a>
+                  <a href="/tags/fc2">FC2</a>
+                  <a href="/tags/anime">動漫</a>
+                  <a href="/actors/censored">有碼</a>
+                  <a href="/actors/uncensored">無碼</a>
+                  <a href="/actors/western">歐美</a>
+                </nav>
+                <div class="movie-panel-info">
+                  <div class="panel-block"><strong>番號:</strong><span class="value">DEMO-469</span></div>
+                  <div class="panel-block"><strong>編號:</strong><span class="value">DEMO-469</span></div>
+                  <div class="panel-block"><strong>日期:</strong><span class="value">2026-04-13</span></div>
+                  <div class="panel-block"><strong>評分:</strong><span class="value">4.42分，由797人評價</span></div>
+                  <div class="panel-block"><strong>類別:</strong><span class="value"><a href="/tags/t1">紀錄</a>, <a href="/tags/t2">航拍</a></span></div>
+                  <div class="panel-block"><strong>演員:</strong><span class="value"><a href="/actors/act1">林夏 ♀</a>, <a href="/actors/act2">周明 ♂</a></span></div>
+                  <div class="panel-block"><strong>名稱:</strong><span class="value">免費? 離線? 線上觀看? 無廣告? 審查?</span></div>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+        val detail = ExtCatalogService.parseDetailHtml(html, fallback, fallback.detailUrl)
+        assertEquals(listOf("林夏", "周明"), detail.actors.map { it.name })
+        assertEquals(listOf("紀錄", "航拍"), detail.tags)
+        assertEquals(4.42f, detail.rating, 0.01f)
+        assertEquals(797, detail.ratingCount)
+        assertEquals(1, detail.metaPairs.count { it.first.contains("番號") || it.first.contains("編號") })
+        assertFalse(detail.metaPairs.any { it.first == "名稱" })
+    }
+
+    @Test
     fun detectsAntiBotChallengeFromLocalServer() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { ex ->

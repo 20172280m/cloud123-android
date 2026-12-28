@@ -114,6 +114,15 @@ object MediaMetaRepository {
                 forStreaming = url.contains("/api/streaming", ignoreCase = true),
             )
         }
+        if (com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.QUARK ||
+            com.cloud123.app.AppGraph.quarkHttp.isQuarkUrl(url)
+        ) {
+            val isQuarkHost = com.cloud123.app.AppGraph.quarkHttp.isQuarkUrl(url)
+            val headers = com.cloud123.app.AppGraph.quarkHttp.downloadHeaders(
+                forStreaming = url.substringBefore('?').endsWith(".m3u8", ignoreCase = true),
+            )
+            return if (isQuarkHost) headers else headers.filterKeys { !it.equals("Cookie", ignoreCase = true) }
+        }
         if (com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK ||
             com.cloud123.app.core.PikPakConfig.isPikPakUrl(url)
         ) {

@@ -133,11 +133,27 @@ object ExtCatalogService {
 
     private val CODE_REGEX = Regex("\\b([A-Za-z]{2,6}-\\d{2,6})\\b")
     private val DATE_REGEX = Regex("(\\d{4}[-/]\\d{2}[-/]\\d{2})")
-    private val RATING_REGEX = Regex("(?:^|\\s)(\\d(?:\\.\\d)?)\\s*(?:分|/\\s*10)?(?:\\s|$)")
-    private val RATING_COUNT_REGEX = Regex("(\\d{1,7})\\s*(?:人|评|votes?|ratings?)", RegexOption.IGNORE_CASE)
+    private val RATING_REGEX = Regex("(?:^|[\\s：:])(\\d(?:\\.\\d{1,2})?)\\s*(?:分|/\\s*10)?(?:[\\s，,。；;]|$)")
+    private val RATING_COUNT_REGEX = Regex("(\\d{1,7})\\s*(?:人|votes?|ratings?|评(?:价|论)?|評(?:價|論)?)(?!分)", RegexOption.IGNORE_CASE)
     private val SIZE_REGEX = Regex("(\\d+(?:\\.\\d+)?\\s*(?:TiB|GiB|MiB|KiB|TB|GB|MB|KB|B))", RegexOption.IGNORE_CASE)
     private val MAGNET_REGEX = Regex("magnet:\\?[^\"'\\s<>]+", RegexOption.IGNORE_CASE)
     private val SUB_REGEX = Regex("字幕|中字|chs|sub(?:title)?|-c\\b", RegexOption.IGNORE_CASE)
+    private val PROMO_SPAM_REGEX = Regex("(?:免費|免费|無廣告|无广告|線上觀看|在线观看|離線|离线).*[?？]|(?:無廣告|无广告).*(?:審查|审查)", RegexOption.IGNORE_CASE)
+    private val ACTOR_LABEL_REGEX = Regex("^(?:演員|演员|主演|演職|演职|actors?|cast)$", RegexOption.IGNORE_CASE)
+    private val TAG_LABEL_REGEX = Regex("^(?:類別|类别|類型|类型|標籤|标签|分類|分类|genres?|tags?|category)$", RegexOption.IGNORE_CASE)
+    private val CHROME_TAGS = setOf("nav", "header", "footer", "aside")
+    private val CHROME_CLASSES = setOf("navbar", "navbar-menu", "navbar-dropdown", "navbar-brand", "menu", "tabs", "breadcrumb", "dropdown", "modal", "announcement", "banner", "ad", "sidebar", "footer", "header")
+    private val NON_ACTOR_LABELS = setOf(
+        "有碼", "有码", "無碼", "无码", "歐美", "欧美", "fc2", "動漫", "动漫",
+        "全部", "熱門", "热门", "最新", "排行", "排行榜", "榜單", "榜单", "字幕", "高清",
+        "免費", "免费", "線上", "线上", "登入", "登录", "註冊", "注册", "中字",
+        "無修正", "无修正", "步兵", "騎兵", "骑兵", "類別", "类别", "更多", "首頁", "首页",
+        "演員", "演员", "分類", "分类", "標籤", "标签",
+    )
+    private val NON_ACTOR_PATH_SEGMENTS = setOf(
+        "", "censored", "uncensored", "western", "fc2", "anime",
+        "list", "top", "hot", "rankings", "new", "all", "tags", "genre", "categories",
+    )
 
     fun isConfigured(baseUrl: String): Boolean {
         val clean = baseUrl.trim()
@@ -331,33 +347,58 @@ object ExtCatalogService {
 
         val metaPairs = mutableListOf<Pair<String, String>>()
         val seenKeys = HashSet<String>()
-        for (block in doc.select(".panel-block, .meta-row, tr")) {
+        val labeledMetaBlocks = mutableListOf<Pair<String, Element>>()
+        val metaContainers = doc.select(".movie-panel-info, .video-meta-panel, .detail-info, .meta-panel")
+            .filterNot { it.isChromeOrNav() }
+        val metaBlocks = if (metaContainers.isNotEmpty()) {
+            metaContainers.flatMap { it.select(".panel-block, .meta-row, tr") }
+        } else {
+            doc.select(".panel-block, .meta-row, tr").filterNot { it.isChromeOrNav() }
+        }
+        for (block in metaBlocks) {
             val label = block.selectFirst("strong, th, .meta-label")?.text()
                 ?.trim()?.trimEnd(':', '：').orEmpty()
-            if (label.isEmpty() || label.length > 16 || !seenKeys.add(label)) continue
+            if (label.isEmpty() || label.length > 16) continue
             val valueEl = block.selectFirst(".value, td, .meta-value")
             val value = valueEl?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
                 .ifBlank {
                     block.text().substringAfter(label).trim().trimStart(':', '：').trim()
                 }
-            if (value.isNotEmpty() && value.length <= 160 && value != label) {
+            if (value.isEmpty() || value.length > 160 || value == label) continue
+            if (isPromoNoise(label, value)) continue
+            labeledMetaBlocks += label to block
+            val canonicalKey = canonicalMetaKey(label)
+            if (seenKeys.add(canonicalKey)) {
                 metaPairs += label to value
             }
         }
-        for (dt in doc.select("dt")) {
+        for (dt in doc.select("dt").filterNot { it.isChromeOrNav() }) {
             val label = dt.text().trim().trimEnd(':', '：')
-            val value = dt.nextElementSibling()?.takeIf { it.tagName() == "dd" }
-                ?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
-            if (label.isNotEmpty() && value.isNotEmpty() && seenKeys.add(label)) {
+            val dd = dt.nextElementSibling()?.takeIf { it.tagName() == "dd" } ?: continue
+            val value = dd.text().replace(Regex("\\s+"), " ").trim()
+            if (label.isEmpty() || value.isEmpty() || isPromoNoise(label, value)) continue
+            labeledMetaBlocks += label to dd
+            val canonicalKey = canonicalMetaKey(label)
+            if (seenKeys.add(canonicalKey)) {
                 metaPairs += label to value
             }
         }
 
-        val tags = doc.select(".tags a, .tag-list a, a[href*='/tags/'], a[href*='/genre/'], .chip")
-            .map { it.text().trim() }
-            .filter { it.length in 1..24 }
-            .distinct()
-            .take(18)
+        // 优先从详情元数据「類別/標籤」行提取真实分类，再兜底扫描正文区域（严禁扫入导航栏）
+        val metaTags = extractMetaTagValues(labeledMetaBlocks)
+        val tags = (
+            metaTags.ifEmpty {
+                doc.select(".tags a, .tag-list a, .chip, a[href*='/tags/'], a[href*='/genre/']")
+                    .filterNot { it.isChromeOrNav() }
+                    .mapNotNull { el ->
+                        val href = el.attr("href").trim().lowercase(Locale.ROOT)
+                        if (href.endsWith("/tags") || href.endsWith("/tags/") || href.endsWith("/genre") || href.endsWith("/genre/")) {
+                            return@mapNotNull null
+                        }
+                        el.text().trim().takeIf { it.length in 1..24 && it.lowercase(Locale.ROOT) !in NON_ACTOR_LABELS }
+                    }
+            }
+            ).distinct().take(18)
 
         val gallery = LinkedHashSet<String>()
         if (fallbackItem.coverUrl.isNotBlank()) gallery += fallbackItem.coverUrl
@@ -386,35 +427,25 @@ object ExtCatalogService {
 
         val magnets = parseMagnets(doc, html, rawTitle)
 
-        // 解析详情页评分与人数（未命中时回退列表条目）
-        val detailScoreText = doc.select(".score, .rating, .rate").joinToString(" ") { it.text() }
+        // 解析详情页评分与人数（未命中时回退列表条目；支持 4.42 分等两位小数）
+        val detailScoreText = doc.select(".score, .rating, .rate").filterNot { it.isChromeOrNav() }.joinToString(" ") { it.text() } +
+            " " + metaPairs.filter { it.first.contains("評分") || it.first.contains("评分") }.joinToString(" ") { it.second }
         val detailRatingAttr = doc.selectFirst("[data-rating]")?.attr("data-rating")?.trim().orEmpty()
         val detailRating = (detailRatingAttr.toFloatOrNull()
             ?: RATING_REGEX.find(detailScoreText)?.groupValues?.getOrNull(1)?.toFloatOrNull()
             ?: fallbackItem.rating)
             .let { if (it in 0.1f..10f) it else fallbackItem.rating }
-        val detailCountText = doc.select(".rating-count, .score-count, .votes, .score, .rating")
-            .joinToString(" ") { it.text() } + " " + metaPairs.joinToString(" ") { "${it.first} ${it.second}" }
+        val ratingMetaText = metaPairs.filter { it.first.contains("評分") || it.first.contains("评分") }.joinToString(" ") { it.second }
+        val detailCountText = doc.select(".rating-count, .score-count, .votes, .score, .rating").filterNot { it.isChromeOrNav() }
+            .joinToString(" ") { it.text() } + " " + ratingMetaText
         val detailCountAttr = doc.selectFirst("[data-rating-count]")?.attr("data-rating-count")?.trim().orEmpty()
         val detailRatingCount = (detailCountAttr.toIntOrNull()
             ?: RATING_COUNT_REGEX.find(detailCountText)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: fallbackItem.ratingCount)
             .coerceAtLeast(0)
 
-        // 解析演职/主创卡片（去重）
-        val actors = mutableListOf<ExtCatalogActor>()
-        val seenActors = HashSet<String>()
-        doc.select(".actor-list .actor, .actor-list a, .performers .item, .cast-list .item, .actors a, a[href*='/actors/']")
-            .forEach { el ->
-                val link = if (el.tagName() == "a") el else el.selectFirst("a[href]")
-                val name = el.selectFirst(".name, .actor-name")?.text()?.trim().orEmpty()
-                    .ifBlank { el.attr("title").trim() }
-                    .ifBlank { el.text().replace(Regex("\\s+"), " ").trim() }
-                if (name.isEmpty() || name.length > 28 || !seenActors.add(name)) return@forEach
-                val avatar = el.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
-                val profile = link?.let { resolveUrl(it.attr("href").trim(), pageUrl) }.orEmpty()
-                actors += ExtCatalogActor(name = name, avatarUrl = avatar, profileUrl = profile)
-            }
+        // 解析演职/主创卡片：优先结构化演员区 → 详情元数据「演員/演员/主演」行 → 正文非导航 /actors/ 链接（剔除有碼/無碼/歐美等分类导航词）
+        val actors = extractDetailActors(doc, labeledMetaBlocks, pageUrl)
 
         // 解析相关推荐条目
         val relatedItems = mutableListOf<ExtCatalogItem>()
@@ -547,6 +578,127 @@ object ExtCatalogService {
             }
         }
         return result
+    }
+
+    private fun Element.isChromeOrNav(): Boolean {
+        val chain = sequenceOf(this) + parents().asSequence()
+        return chain.any { node ->
+            val tag = node.tagName().lowercase(Locale.ROOT)
+            if (tag in CHROME_TAGS) return@any true
+            val role = node.attr("role").lowercase(Locale.ROOT)
+            if (role == "navigation" || role == "menu" || role == "menubar") return@any true
+            node.classNames().any { cls -> cls.lowercase(Locale.ROOT) in CHROME_CLASSES }
+        }
+    }
+
+    private fun canonicalMetaKey(label: String): String = when {
+        label.contains("番號") || label.contains("番号") || label.contains("編號") || label.contains("编号") -> "code"
+        label.contains("評分") || label.contains("评分") -> "rating"
+        label.contains("類別") || label.contains("类别") || label.contains("分類") || label.contains("分类") -> "tags"
+        label.contains("演員") || label.contains("演员") || label.contains("主演") -> "actors"
+        label.contains("發行") || label.contains("发行") -> "publisher"
+        label.contains("導演") || label.contains("导演") -> "director"
+        label.contains("時長") || label.contains("时长") -> "duration"
+        label.contains("日期") -> "date"
+        else -> label.lowercase(Locale.ROOT)
+    }
+
+    private fun isPromoNoise(label: String, value: String): Boolean {
+        if (PROMO_SPAM_REGEX.containsMatchIn(value)) return true
+        if ((label == "名稱" || label == "名称") && (value.contains('?') || value.contains('？'))) return true
+        return false
+    }
+
+    private fun cleanActorName(raw: String): String =
+        raw.replace(Regex("[♀♂]+"), "").replace(Regex("\\s+"), " ").trim().trim(',', '，', '、', '/', '|')
+
+    private fun isValidActorCandidate(name: String, href: String): Boolean {
+        if (name.isEmpty() || name.length > 28) return false
+        if (name.lowercase(Locale.ROOT) in NON_ACTOR_LABELS) return false
+        if (href.contains("/actors/", ignoreCase = true)) {
+            val tail = href.substringAfter("/actors/", "").substringBefore('?').substringBefore('/').trim().lowercase(Locale.ROOT)
+            if (tail in NON_ACTOR_PATH_SEGMENTS) return false
+        }
+        return true
+    }
+
+    private fun extractMetaTagValues(labeledMetaBlocks: List<Pair<String, Element>>): List<String> {
+        val result = mutableListOf<String>()
+        labeledMetaBlocks.forEach { (label, block) ->
+            if (!TAG_LABEL_REGEX.matches(label)) return@forEach
+            val valueEl = block.selectFirst(".value, td, .meta-value") ?: block
+            val linkTexts = valueEl.select("a").map { it.text().trim() }.filter { it.length in 1..24 }
+            if (linkTexts.isNotEmpty()) {
+                result += linkTexts
+            } else {
+                val raw = valueEl.text().substringAfter(label).trim().trimStart(':', '：').trim()
+                raw.split(',', '，', '、', '/').map { it.trim() }.filter { it.length in 1..24 }.forEach { result += it }
+            }
+        }
+        return result.distinct()
+    }
+
+    private fun extractDetailActors(
+        doc: org.jsoup.nodes.Document,
+        labeledMetaBlocks: List<Pair<String, Element>>,
+        pageUrl: String,
+    ): List<ExtCatalogActor> {
+        val actors = mutableListOf<ExtCatalogActor>()
+        val seen = HashSet<String>()
+
+        fun addIfValid(rawName: String, avatarUrl: String, rawHref: String) {
+            val name = cleanActorName(rawName)
+            if (!isValidActorCandidate(name, rawHref) || !seen.add(name)) return
+            actors += ExtCatalogActor(
+                name = name,
+                avatarUrl = avatarUrl,
+                profileUrl = if (rawHref.isNotBlank()) resolveUrl(rawHref, pageUrl) else "",
+            )
+        }
+
+        // 策略 1：结构化演员卡片容器（严禁扫入导航栏）
+        doc.select(".actor-list .actor, .actor-list a, .performers .item, .cast-list .item, .actors a")
+            .filterNot { it.isChromeOrNav() }
+            .forEach { el ->
+                val link = if (el.tagName() == "a") el else el.selectFirst("a[href]")
+                val name = el.selectFirst(".name, .actor-name")?.text()?.trim().orEmpty()
+                    .ifBlank { el.attr("title").trim() }
+                    .ifBlank { el.text() }
+                val avatar = el.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
+                val href = link?.attr("href")?.trim().orEmpty()
+                addIfValid(name, avatar, href)
+            }
+
+        // 策略 2：元数据「演員 / 演员 / 主演」行（提取真实姓名与个人链接）
+        if (actors.isEmpty()) {
+            labeledMetaBlocks.forEach { (label, block) ->
+                if (!ACTOR_LABEL_REGEX.matches(label)) return@forEach
+                val valueEl = block.selectFirst(".value, td, .meta-value") ?: block
+                val links = valueEl.select("a")
+                if (links.isNotEmpty()) {
+                    links.forEach { a ->
+                        val avatar = a.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
+                        addIfValid(a.attr("title").ifBlank { a.text() }, avatar, a.attr("href").trim())
+                    }
+                } else {
+                    val rawText = valueEl.text().substringAfter(label).trim().trimStart(':', '：').trim()
+                    rawText.split(',', '，', '、', '/').forEach { part ->
+                        addIfValid(part, "", "")
+                    }
+                }
+            }
+        }
+
+        // 策略 3：仅在未命中上述明确来源时，才扫描正文非导航区的 /actors/<id> 链接，且剔除分类/榜单索引词
+        if (actors.isEmpty()) {
+            doc.select("a[href*='/actors/']")
+                .filterNot { it.isChromeOrNav() }
+                .forEach { a ->
+                    val avatar = a.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
+                    addIfValid(a.attr("title").ifBlank { a.text() }, avatar, a.attr("href").trim())
+                }
+        }
+        return actors
     }
 
     private fun extractCardItem(card: Element, pageUrl: String, forceLatest: Boolean = false): ExtCatalogItem? {

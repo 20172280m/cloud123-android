@@ -302,6 +302,12 @@ internal class ManagedDownloads(context: Context) {
                 com.cloud123.app.core.CloudProvider.BAIDU -> {
                     com.cloud123.app.AppGraph.baiduHttp.downloadHeaders().forEach { (k, v) -> header(k, v) }
                 }
+                com.cloud123.app.core.CloudProvider.QUARK -> {
+                    com.cloud123.app.AppGraph.quarkHttp.downloadHeaders().forEach { (k, v) ->
+                        if (k.equals("Cookie", ignoreCase = true) && !com.cloud123.app.AppGraph.quarkHttp.isQuarkUrl(url)) return@forEach
+                        header(k, v)
+                    }
+                }
                 com.cloud123.app.core.CloudProvider.GUANGYA -> {
                     header("Referer", com.cloud123.app.core.GuangyaConfig.SHARE_REFERER)
                     header("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())

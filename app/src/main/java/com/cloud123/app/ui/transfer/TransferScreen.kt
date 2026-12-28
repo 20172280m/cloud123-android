@@ -100,8 +100,8 @@ fun TransferScreen(
     val repository = AppGraph.downloads
     val context = androidx.compose.ui.platform.LocalContext.current
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
-    val supportsOffline = activeProvider != CloudProvider.BAIDU
-    val supportsUpload = activeProvider != CloudProvider.BAIDU && activeProvider != CloudProvider.PAN115
+    val supportsOffline = activeProvider != CloudProvider.BAIDU && activeProvider != CloudProvider.QUARK
+    val supportsUpload = activeProvider != CloudProvider.BAIDU && activeProvider != CloudProvider.PAN115 && activeProvider != CloudProvider.QUARK
     var tab by remember {
         mutableStateOf(
             when {

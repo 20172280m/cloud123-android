@@ -220,6 +220,10 @@ fun SearchScreen(
                 val base = "https://115.com/s/${ref.shareKey}"
                 if (ref.sharePwd.isNotBlank()) "$base?password=${ref.sharePwd}" else base
             }
+            CloudProvider.QUARK -> {
+                val base = com.cloud123.app.core.QuarkConfig.sharePageUrl(ref.shareKey)
+                if (ref.sharePwd.isNotBlank()) "$base?pwd=${ref.sharePwd}" else base
+            }
             CloudProvider.CLOUD123 -> ShareApi.shareUrl(ref.shareKey, ref.sharePwd)
         }
         val key = Triple(provider, ref.shareKey, ref.sharePwd)

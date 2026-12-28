@@ -104,7 +104,7 @@ fun SaveMagnetSheet(
 
     var targetProvider by remember {
         val saved = ResourceSourcePrefs.loadLastSaveProvider()
-        val fallbackActive = if (activeProvider == CloudProvider.BAIDU) {
+        val fallbackActive = if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.QUARK) {
             when {
                 pikpakLoggedIn -> CloudProvider.PIKPAK
                 cloud123LoggedIn -> CloudProvider.CLOUD123
@@ -176,7 +176,7 @@ fun SaveMagnetSheet(
         CloudProvider.PAN115 -> pan115LoggedIn
         CloudProvider.CLOUD123 -> cloud123LoggedIn
         CloudProvider.PIKPAK -> pikpakLoggedIn
-        CloudProvider.BAIDU -> false
+        CloudProvider.BAIDU, CloudProvider.QUARK -> false
     }
     val (targetDirId, targetDirName) = targetFolderByProvider[targetProvider] ?: ("0" to "根目录")
 
@@ -212,7 +212,7 @@ fun SaveMagnetSheet(
                     CloudProvider.PAN115 -> pan115Namespace
                     CloudProvider.CLOUD123 -> cloud123Namespace
                     CloudProvider.PIKPAK -> pikpakNamespace
-                    CloudProvider.BAIDU -> ""
+                    CloudProvider.BAIDU, CloudProvider.QUARK -> ""
                 }
                 ResourceSourcePrefs.saveLastSaveFolder(targetProvider, ns, cleanId, cleanName)
                 pickingFolder = false
@@ -266,6 +266,9 @@ fun SaveMagnetSheet(
                     CloudProvider.BAIDU -> {
                         error("百度网盘不支持离线下载")
                     }
+                    CloudProvider.QUARK -> {
+                        error("夸克网盘网页协议暂不支持磁力离线下载")
+                    }
                 }
                 ResourceSourcePrefs.saveLastSaveProvider(selectedProvider)
                 val ns = when (selectedProvider) {
@@ -273,7 +276,7 @@ fun SaveMagnetSheet(
                     CloudProvider.PAN115 -> pan115Namespace
                     CloudProvider.CLOUD123 -> cloud123Namespace
                     CloudProvider.PIKPAK -> pikpakNamespace
-                    CloudProvider.BAIDU -> ""
+                    CloudProvider.BAIDU, CloudProvider.QUARK -> ""
                 }
                 ResourceSourcePrefs.saveLastSaveFolder(selectedProvider, ns, dirId, dirName)
                 onSaved(selectedProvider, "已提交至${selectedProvider.displayName}「$dirName」")
@@ -466,7 +469,7 @@ internal fun SaveMagnetSheetDialog(
         CloudProvider.PAN115 -> pan115LoggedIn
         CloudProvider.CLOUD123 -> cloud123LoggedIn
         CloudProvider.PIKPAK -> pikpakLoggedIn
-        CloudProvider.BAIDU -> false
+        CloudProvider.BAIDU, CloudProvider.QUARK -> false
     }
     OverlayDialog(
         show = true,

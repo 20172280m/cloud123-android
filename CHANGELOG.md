@@ -1,5 +1,21 @@
 # 更新日志（Changelog）
 
+## v1.2.43 (2026-12-28)
+
+接入夸克网盘（完成六大网盘并行独立会话聚合），修复专项审查发现的 10 项稳定性与安全性问题，并修复扩展片库详情页演员/分类误抓导航栏等 6 处解析问题。
+
+### 夸克网盘接入
+
+- **独立会话与多方式登录**：新增 `QuarkConfig`、`QuarkHttpClient`、`QuarkSessionStore` 与 `QuarkAuthRepository`（支持夸克 App 扫码登录、内置 `WebView` 网页登录自动读取 Cookie 以及手动粘贴 `__pus / __puus` Cookie 导入）；补齐紫色品牌图标 `ic_brand_quark.xml` 与多账号存储隔离。
+- **核心网盘能力**：新增 `QuarkFileBackend`、`QuarkUserBackend`、`QuarkShareBackend`、`QuarkSharedLinkBackend` 与 `QuarkMappers`，支持浏览、搜索、回收站、增删改查、下载、在线播放（大文件或 `23018` 直链受限自动回退 HLS 转码流）、我的分享管理及 `pan.quark.cn/s/...` 分享链接识别与转存；`QuarkOfflineBackend` 按夸克公开网页协议真实能力如实提示不支持磁力离线。
+- **6 网盘 UI 精修**：新增紧凑型 `CompactProviderTabBar`，修复登录页与登录凭证管理页原有分段栏裁切 `123` 的问题；修正 `ProviderSettingsScreen` 各云盘独立协议说明文案（不再误显示光鸭说明），并优化设置页「已支持」为 `6 个网盘` 展示全名。
+
+### 稳定性修复与扩展片库详情页解析修正
+
+- **夸克 10 项审查修复**：移除固定 `"quark-user"` 兜底避免多账号串号；`onCookiesRefreshed` 校验 `expectedCookie` 防切号竞态覆盖；`MediaMetaRepository` 对非夸克域名剥离 Cookie；`MediaSourceRepository` 大视频补充 HLS 候选且不吞真实报错；`QuarkSharedLinkBackend` 修正非密码错误与错误提取码透传、在 `DONE / FAILED` 时清理 `pendingSaves`、与 `videoStreamingFallbackUrls` 遇 `401 / 31001 / 31002` 均触发 `notifySessionExpired`；`TokenManager` 回填夸克 `cachedUserId / cachedName`；`mergeSetCookies` 识别 `Max-Age<=0` 与空值删 Cookie；`QuarkShareBackend.listAll` 与 `loginWithCookie` 兜底校验均透传取消与真实错误；修正 `CompactProviderTabBar` 的 `ModifierParameter` 警告。
+- **扩展片库详情页修复**：`ExtCatalogService` 全面排除导航栏/页头/菜单容器及分类索引词，优先从 `.actor-list` 与元数据 `演員/類別` 行提取真实演员与相关分类（清理 `♀/♂`）；合并繁简同义元数据键并去重编号/评分行；过滤推广噪声行；`RATING_REGEX` 兼容两位小数，`RATING_COUNT_REGEX` 仅从评分元素与评分行提取人数并排除 `評分` 字样误匹配日期；`ExtCatalogDetailScreen` 多值行不再整串拼下划线跳转搜索。
+- **验证**：135 套件 / 888 项 Android 单测全通过（0 失败 / 0 错误 / 0 跳过）；Android 36 模拟器实测通过顶栏 6 网盘下拉、夸克登录扫码/网页/Cookie、设置页、夸克协议说明、凭证管理及 `WhatsLink` 公网磁力预览（含 1.77GB 真实横滑缩略图与点击放大弹窗）。
+
 ## v1.2.42 (2026-12-27)
 
 全面精修扩展片库移动端视觉与详情页沉浸式体验：首页升级为 `3×2` 分页竖版海报网格与通透无灰盒双联卡片，详情页重做为封面主色渐变背景、燕尾金色评分丝带与可展开评论/全部磁力抽屉。

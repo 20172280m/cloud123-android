@@ -21,6 +21,9 @@ import com.cloud123.app.auth.Pan115QrInit
 import com.cloud123.app.auth.Pan115QrPollOutcome
 import com.cloud123.app.auth.PikPakAuthRepository
 import com.cloud123.app.auth.PikPakDevicePollOutcome
+import com.cloud123.app.auth.QuarkAuthRepository
+import com.cloud123.app.auth.QuarkQrInit
+import com.cloud123.app.auth.QuarkQrPollOutcome
 import com.cloud123.app.core.Pan115QrApp
 import io.github.nihildigit.pikpak.DeviceAuthorization
 import kotlinx.coroutines.CancellationException
@@ -44,6 +47,12 @@ enum class BaiduLoginMode(val label: String) {
     COOKIE("Cookie 导入"),
 }
 
+enum class QuarkLoginMode(val label: String) {
+    QR("扫码登录"),
+    WEB("网页登录"),
+    COOKIE("Cookie 导入"),
+}
+
 enum class PikPakLoginMode(val label: String) {
     PASSWORD("账号密码"),
     DEVICE("浏览器 / 扫码授权"),
@@ -55,6 +64,7 @@ class LoginViewModel(
     private val authPan115: Pan115AuthRepository = AppGraph.pan115Auth,
     private val authBaidu: BaiduAuthRepository = AppGraph.baiduAuth,
     private val authPikPak: PikPakAuthRepository = AppGraph.pikpakAuth,
+    private val authQuark: QuarkAuthRepository = AppGraph.quarkAuth,
 ) : ViewModel() {
     // --- 123 云盘密码登录态 ---
     var busy by mutableStateOf(false)
@@ -351,6 +361,141 @@ class LoginViewModel(
                 is LoginOutcome.NeedVerify -> baiduCookieError = "需要安全验证，请改用扫码登录"
             }
             baiduCookieBusy = false
+        }
+    }
+
+    // --- 夸克网盘扫码 / 内置网页 / Cookie 登录态 ---
+    var quarkMode by mutableStateOf(QuarkLoginMode.QR)
+        private set
+    var quarkQrLoading by mutableStateOf(false)
+        private set
+    var quarkQrSession by mutableStateOf<QuarkQrInit?>(null)
+        private set
+    var quarkQrStatusText by mutableStateOf("正在准备夸克二维码…")
+        private set
+    var quarkQrExpired by mutableStateOf(false)
+        private set
+    var quarkQrError by mutableStateOf("")
+        private set
+    var quarkCookieText by mutableStateOf("")
+    var quarkCookieBusy by mutableStateOf(false)
+        private set
+    var quarkCookieError by mutableStateOf("")
+        private set
+    var quarkWebDialogOpen by mutableStateOf(false)
+        private set
+    private var quarkQrPollJob: Job? = null
+
+    fun updateQuarkCookieText(value: String) {
+        quarkCookieText = value
+        quarkCookieError = ""
+    }
+
+    fun openQuarkWebLogin() {
+        quarkCookieError = ""
+        quarkWebDialogOpen = true
+    }
+
+    fun closeQuarkWebLogin() {
+        quarkWebDialogOpen = false
+    }
+
+    fun selectQuarkMode(mode: QuarkLoginMode) {
+        if (quarkMode == mode) return
+        quarkMode = mode
+        quarkQrError = ""
+        quarkCookieError = ""
+        if (mode == QuarkLoginMode.QR && (quarkQrSession == null || quarkQrExpired)) {
+            startQuarkQr()
+        } else if (mode != QuarkLoginMode.QR) {
+            stopQuarkQr()
+        }
+    }
+
+    fun startQuarkQr() {
+        quarkQrPollJob?.cancel()
+        quarkQrLoading = true
+        quarkQrError = ""
+        quarkQrExpired = false
+        quarkQrStatusText = "正在生成二维码…"
+        quarkQrPollJob = viewModelScope.launch {
+            val init = try {
+                authQuark.startQrLogin()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                quarkQrLoading = false
+                quarkQrError = err.message?.takeIf { it.isNotBlank() } ?: "获取夸克二维码失败"
+                quarkQrStatusText = "二维码加载失败"
+                return@launch
+            }
+            quarkQrSession = init
+            quarkQrLoading = false
+            quarkQrStatusText = "请使用夸克 App 扫码确认登录"
+            val deadline = System.currentTimeMillis() + 5L * 60_000L
+            var consecutiveFailures = 0
+            while (isActive && System.currentTimeMillis() < deadline) {
+                when (val outcome = authQuark.pollQrLogin(init)) {
+                    QuarkQrPollOutcome.Waiting -> {
+                        consecutiveFailures = 0
+                        quarkQrStatusText = "请使用夸克 App 扫码确认登录"
+                    }
+                    QuarkQrPollOutcome.Scanned -> {
+                        consecutiveFailures = 0
+                        quarkQrStatusText = "已扫码，请在手机上点击确认登录"
+                    }
+                    is QuarkQrPollOutcome.LoggedIn -> {
+                        quarkQrStatusText = "登录成功，正在进入夸克网盘…"
+                        return@launch
+                    }
+                    is QuarkQrPollOutcome.Expired -> {
+                        quarkQrExpired = true
+                        quarkQrStatusText = outcome.message
+                        return@launch
+                    }
+                    is QuarkQrPollOutcome.Failure -> {
+                        consecutiveFailures += 1
+                        if (consecutiveFailures >= 3) {
+                            quarkQrError = outcome.message
+                            quarkQrStatusText = "扫码状态异常，点击刷新重试"
+                            return@launch
+                        }
+                        delay(1_500L)
+                        continue
+                    }
+                }
+                delay(1_200L)
+            }
+            quarkQrExpired = true
+            quarkQrStatusText = "二维码已过期，请点击刷新"
+        }
+    }
+
+    fun stopQuarkQr() {
+        quarkQrPollJob?.cancel()
+        quarkQrPollJob = null
+    }
+
+    fun submitQuarkCookie(rawOverride: String? = null) {
+        if (quarkCookieBusy) return
+        val raw = (rawOverride ?: quarkCookieText).trim()
+        if (raw.isEmpty()) {
+            quarkCookieError = "请粘贴包含 __pus 或 __puus 的夸克网盘 Cookie"
+            return
+        }
+        quarkCookieBusy = true
+        quarkCookieError = ""
+        viewModelScope.launch {
+            try {
+                authQuark.loginWithCookie(raw)
+                quarkWebDialogOpen = false
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                quarkCookieError = err.message?.takeIf { it.isNotBlank() } ?: "夸克 Cookie 校验失败"
+            } finally {
+                quarkCookieBusy = false
+            }
         }
     }
 
@@ -653,6 +798,7 @@ class LoginViewModel(
         stopGuangyaQr()
         stopPan115Qr()
         stopBaiduQr()
+        stopQuarkQr()
         stopPikPakDeviceAuth()
         countdownJob?.cancel()
         super.onCleared()

@@ -39,6 +39,11 @@ private fun looksLikeBaiduCookie(raw: String): Boolean {
     return upper.contains("BDUSS=")
 }
 
+private fun looksLikeQuarkCookie(raw: String): Boolean {
+    val lower = raw.lowercase(Locale.ROOT)
+    return lower.contains("__pus=") || lower.contains("__puus=")
+}
+
 /** 脱敏展示敏感令牌，防止完整凭证直接暴露在截屏或旁观者视野中。 */
 fun maskToken(raw: String): String {
     val clean = raw.trim()
@@ -133,7 +138,24 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
         } else {
             ""
         }
-        val access = rawAccess.ifBlank { structuredPan115Cookie }.ifBlank { structuredBaiduCookie }
+        val structuredQuarkCookie = if (rawAccess.isBlank() && structuredPan115Cookie.isBlank() && structuredBaiduCookie.isBlank()) {
+            val pus = str("__pus", "pus")
+            val puus = str("__puus", "puus")
+            if (pus.isNotBlank() || puus.isNotBlank()) {
+                buildString {
+                    if (pus.isNotBlank()) append("__pus=$pus")
+                    if (puus.isNotBlank()) {
+                        if (isNotEmpty()) append("; ")
+                        append("__puus=$puus")
+                    }
+                }
+            } else {
+                ""
+            }
+        } else {
+            ""
+        }
+        val access = rawAccess.ifBlank { structuredPan115Cookie }.ifBlank { structuredBaiduCookie }.ifBlank { structuredQuarkCookie }
         val refresh = str("refresh_token", "refreshToken")
         require(access.isNotBlank() || refresh.isNotBlank()) {
             "JSON 中未找到 access_token / cookie / refresh_token"
@@ -142,10 +164,12 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
             providerRaw.contains("guangya") || providerRaw.contains("光鸭") -> CloudProvider.GUANGYA
             providerRaw.contains("pan115") || providerRaw.contains("115") -> CloudProvider.PAN115
             providerRaw.contains("baidu") || providerRaw.contains("百度") -> CloudProvider.BAIDU
+            providerRaw.contains("quark") || providerRaw.contains("夸克") -> CloudProvider.QUARK
             providerRaw.contains("pikpak") -> CloudProvider.PIKPAK
             providerRaw.contains("123") -> CloudProvider.CLOUD123
             looksLikePan115Cookie(access) -> CloudProvider.PAN115
             looksLikeBaiduCookie(access) -> CloudProvider.BAIDU
+            looksLikeQuarkCookie(access) -> CloudProvider.QUARK
             else -> null
         }
         val explicitExpiresAt = num("expires_at", "expiresAt", "expired_at", "expiredAt")?.let { ts ->
@@ -163,7 +187,7 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
             providerHint = providerHint,
             accessToken = access,
             refreshToken = refresh,
-            expiresAtMillis = if (providerHint == CloudProvider.PAN115 || providerHint == CloudProvider.BAIDU) null else explicitExpiresAt,
+            expiresAtMillis = if (providerHint == CloudProvider.PAN115 || providerHint == CloudProvider.BAIDU || providerHint == CloudProvider.QUARK) null else explicitExpiresAt,
             deviceId = str("device_id", "deviceId", "deviceID"),
             userId = str("user_id", "userId", "uid", "sub"),
             phone = str("phone", "phone_number", "mobile", "account"),
@@ -186,6 +210,13 @@ fun parseTokenImportPayload(rawInput: String): ParsedTokenPayload {
         val normalizedCookie = stripped.replace(Regex("\\s*[\\r\\n]+\\s*"), "; ").trim()
         return ParsedTokenPayload(
             providerHint = CloudProvider.BAIDU,
+            accessToken = normalizedCookie,
+        )
+    }
+    if (looksLikeQuarkCookie(stripped)) {
+        val normalizedCookie = stripped.replace(Regex("\\s*[\\r\\n]+\\s*"), "; ").trim()
+        return ParsedTokenPayload(
+            providerHint = CloudProvider.QUARK,
             accessToken = normalizedCookie,
         )
     }
@@ -212,7 +243,7 @@ fun buildTokenExportJson(
     val obj = buildJsonObject {
         put("provider", provider.id)
         if (label.isNotBlank()) put("label", label)
-        val isCookieProvider = provider == CloudProvider.PAN115 || provider == CloudProvider.BAIDU
+        val isCookieProvider = provider == CloudProvider.PAN115 || provider == CloudProvider.BAIDU || provider == CloudProvider.QUARK
         put("access_token", accessToken)
         if (isCookieProvider && accessToken.isNotBlank()) put("cookie", accessToken)
         if (refreshToken.isNotBlank()) put("refresh_token", refreshToken)
@@ -355,11 +386,13 @@ class TokenManager(
     private val pan115Auth: Pan115AuthRepository,
     private val baiduAuth: BaiduAuthRepository,
     private val pikpakAuth: PikPakAuthRepository,
+    private val quarkAuth: QuarkAuthRepository,
     private val cloud123Users: CloudUserBackend,
     private val guangyaUsers: CloudUserBackend,
     private val pan115Users: CloudUserBackend,
     private val baiduUsers: CloudUserBackend,
     private val pikpakUsers: CloudUserBackend,
+    private val quarkUsers: CloudUserBackend,
     val profileStore: TokenProfileStore,
     private val onResetActiveSessionCache: suspend () -> Unit,
 ) {
@@ -444,6 +477,21 @@ class TokenManager(
                 phone = pikpakAuth.currentAccountLabel(),
             )
         }
+        CloudProvider.QUARK -> {
+            val cred = quarkAuth.currentCredentialOrNull()
+            ProviderTokenSnapshot(
+                provider = provider,
+                loggedIn = cred?.isValid == true,
+                isActiveProvider = providerStore.current == provider,
+                accessToken = cred?.toCookieHeader().orEmpty(),
+                refreshToken = "",
+                expiresAtMillis = 0L,
+                loginUuid = quarkAuth.loginUuid(),
+                deviceId = "",
+                userId = quarkAuth.cachedUserId(),
+                phone = quarkAuth.cachedName(),
+            )
+        }
     }
 
     suspend fun verifyActiveToken(provider: CloudProvider): Result<UserProfile> {
@@ -458,6 +506,7 @@ class TokenManager(
                 CloudProvider.PAN115 -> pan115Users.profile()
                 CloudProvider.BAIDU -> baiduUsers.profile()
                 CloudProvider.PIKPAK -> pikpakUsers.profile()
+                CloudProvider.QUARK -> quarkUsers.profile()
             }
             Result.success(profile)
         } catch (cancel: CancellationException) {
@@ -562,6 +611,11 @@ class TokenManager(
                     label = profileLabel.ifBlank { phone },
                     beforeCommit = beforeCommit,
                 ).map { Unit }
+            }
+            CloudProvider.QUARK -> {
+                runCatching {
+                    quarkAuth.loginWithCookie(accessToken, beforeCommit = beforeCommit)
+                }.map { Unit }
             }
         }
         if (applyingResult.isFailure) {

@@ -25,7 +25,7 @@ interface AuthGateway {
     suspend fun logout()
 }
 
-/** 根据 CloudProviderStore 动态代理到 123云盘 / 光鸭云盘 / 115网盘 / 百度网盘 / PikPak 认证仓库。 */
+/** 根据 CloudProviderStore 动态代理到 123云盘 / 光鸭云盘 / 115网盘 / 百度网盘 / PikPak / 夸克网盘 认证仓库。 */
 class MultiProviderAuthGateway(
     private val providerStore: CloudProviderStore,
     private val cloud123: AuthRepository,
@@ -33,13 +33,19 @@ class MultiProviderAuthGateway(
     private val pan115: Pan115AuthRepository,
     private val baidu: BaiduAuthRepository,
     private val pikpak: PikPakAuthRepository,
+    private val quark: QuarkAuthRepository,
 ) : AuthGateway {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override val state: StateFlow<AuthState> = combine(
         providerStore.state,
-        combine(cloud123.state, guangya.state, pan115.state, baidu.state, pikpak.state) { s123, sGuangya, s115, sBaidu, sPikPak ->
-            arrayOf(s123, sGuangya, s115, sBaidu, sPikPak)
+        combine(
+            combine(cloud123.state, guangya.state, pan115.state, baidu.state, pikpak.state) { s123, sGuangya, s115, sBaidu, sPikPak ->
+                arrayOf(s123, sGuangya, s115, sBaidu, sPikPak)
+            },
+            quark.state,
+        ) { firstFive, sQuark ->
+            firstFive + sQuark
         },
     ) { provider, states ->
         states[provider.ordinal]
@@ -51,6 +57,7 @@ class MultiProviderAuthGateway(
         CloudProvider.PAN115 -> pan115
         CloudProvider.BAIDU -> baidu
         CloudProvider.PIKPAK -> pikpak
+        CloudProvider.QUARK -> quark
     }
 
     override fun takeStorageWarning(): String? = active().takeStorageWarning()
@@ -61,6 +68,7 @@ class MultiProviderAuthGateway(
         pan115.restore()
         baidu.restore()
         pikpak.restore()
+        quark.restore()
     }
 
     override fun currentTokenOrNull(): String? = active().currentTokenOrNull()

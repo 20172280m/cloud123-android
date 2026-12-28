@@ -401,7 +401,7 @@ fun FilesScreen(
 
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115) {
+            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115 || activeProvider == CloudProvider.QUARK) {
                 toast("${activeProvider.displayName}暂未接入上传")
                 return@rememberLauncherForActivityResult
             }
@@ -414,7 +414,7 @@ fun FilesScreen(
     }
     val folderUploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree: Uri? ->
         if (tree != null) {
-            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115) {
+            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115 || activeProvider == CloudProvider.QUARK) {
                 toast("${activeProvider.displayName}暂未接入上传")
                 return@rememberLauncherForActivityResult
             }
@@ -472,7 +472,7 @@ fun FilesScreen(
         }
     }
     fun uploadDirectFolder(root: java.io.File) {
-        if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115) {
+        if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115 || activeProvider == CloudProvider.QUARK) {
             toast("${activeProvider.displayName}暂未接入上传")
             return
         }
@@ -534,7 +534,7 @@ fun FilesScreen(
     }
     val photoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115) {
+            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115 || activeProvider == CloudProvider.QUARK) {
                 toast("${activeProvider.displayName}暂未接入上传")
                 return@rememberLauncherForActivityResult
             }

@@ -15,7 +15,8 @@ enum class CloudProvider(
     GUANGYA("guangya", "光鸭云盘", "光鸭"),
     PAN115("pan115", "115网盘", "115"),
     BAIDU("baidu", "百度网盘", "百度"),
-    PIKPAK("pikpak", "PikPak", "PikPak");
+    PIKPAK("pikpak", "PikPak", "PikPak"),
+    QUARK("quark", "夸克网盘", "夸克");
 
     companion object {
         fun fromId(raw: String?): CloudProvider =
@@ -34,6 +35,9 @@ internal fun validCloudFileId(
     CloudProvider.GUANGYA, CloudProvider.PIKPAK ->
         (rootAllowed && (id == "0" || (provider == CloudProvider.PIKPAK && id.isEmpty()))) ||
             (id.isNotBlank() && id != "*" && id != "." && id != ".." && !id.contains('/') && !id.contains('\\'))
+    CloudProvider.QUARK ->
+        (rootAllowed && id == "0") ||
+            (id.isNotBlank() && id != "0" && id != "*" && id != "." && id != ".." && !id.contains('/') && !id.contains('\\'))
     CloudProvider.BAIDU ->
         (rootAllowed && (id == "0" || id == "/")) ||
             (id.startsWith("/") && id.length > 1 && id.split('/').none { it == ".." } && !id.contains('\\')) ||

@@ -45,8 +45,11 @@ object MediaSourceRepository {
             urls += source.downloadUrl
         }
         val provider = AppGraph.provider.current
-        if (urls.isEmpty() || provider == com.cloud123.app.core.CloudProvider.BAIDU) {
-            // 历史项没有临时签名和 s3KeyFlag；百度还需拉取多节点与云端转码流兜底，不能只取首条直链。
+        val needQuarkHlsCandidate = provider == com.cloud123.app.core.CloudProvider.QUARK &&
+            fileCategoryOf(source.name) == FileCategory.VIDEO &&
+            source.size > 90L * 1024 * 1024
+        if (urls.isEmpty() || provider == com.cloud123.app.core.CloudProvider.BAIDU || needQuarkHlsCandidate) {
+            // 历史项没有临时签名和 s3KeyFlag；百度还需拉取多节点与云端转码流兜底，夸克大视频补充 HLS 转码流兜底。
             val current = listed
                 ?: try {
                     AppGraph.files.info(source.id)?.takeIf { it.id == source.id && !it.trashed && !it.isFolder }
@@ -58,18 +61,36 @@ object MediaSourceRepository {
                 ?: source.takeIf { it.etag.isNotBlank() && it.s3KeyFlag.isNotBlank() }
                 ?: if (urls.isNotEmpty()) source else throw ApiException("找不到原文件，请检查文件是否已删除")
             current.downloadUrl.takeIf(::isDirectMediaUrl)?.let(urls::add)
+            var directError: Exception? = null
             if (urls.isEmpty() || provider == com.cloud123.app.core.CloudProvider.BAIDU) {
                 try {
                     urls += downloadCandidates(current)
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
-                    if (urls.isEmpty() && provider != com.cloud123.app.core.CloudProvider.BAIDU) throw error
+                    directError = error
+                    val allowQuarkHlsFallback = provider == com.cloud123.app.core.CloudProvider.QUARK &&
+                        error !is com.cloud123.app.core.AuthExpiredException &&
+                        fileCategoryOf(current.name) == FileCategory.VIDEO
+                    if (urls.isEmpty() && provider != com.cloud123.app.core.CloudProvider.BAIDU && !allowQuarkHlsFallback) {
+                        throw error
+                    }
                 }
             }
             if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
                 urls += AppGraph.baiduFiles.videoStreamingFallbackUrls(current)
+            } else if (provider == com.cloud123.app.core.CloudProvider.QUARK &&
+                (urls.isEmpty() || (fileCategoryOf(current.name) == FileCategory.VIDEO && current.size > 90L * 1024 * 1024))
+            ) {
+                try {
+                    urls += AppGraph.quarkFiles.videoStreamingFallbackUrls(current)
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    if (urls.isEmpty()) throw if (error is com.cloud123.app.core.AuthExpiredException) error else (error.takeIf { it is ApiException } ?: directError ?: error)
+                }
             }
+            if (urls.isEmpty() && directError != null) throw directError
         }
         if (urls.isEmpty()) throw ApiException("找不到原文件，请检查文件是否已删除")
         val ordered = urls.toList()
@@ -198,6 +219,15 @@ object MediaSourceRepository {
         }
         if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.BAIDU) {
             urls += AppGraph.baiduFiles.videoStreamingFallbackUrls(meta)
+        } else if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.QUARK &&
+            (urls.isEmpty() || (fileCategoryOf(meta.name) == FileCategory.VIDEO && meta.size > 90L * 1024 * 1024))
+        ) {
+            try { urls += AppGraph.quarkFiles.videoStreamingFallbackUrls(meta) }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (error: Exception) {
+                if (error is com.cloud123.app.core.AuthExpiredException) failure = error
+                else failure = failure ?: error
+            }
         }
         if (urls.isEmpty()) throw failure ?: ApiException("找不到原文件，请检查文件是否已删除")
         return urls.toList()
@@ -214,7 +244,8 @@ object MediaSourceRepository {
             com.cloud123.app.core.CloudProvider.GUANGYA,
             com.cloud123.app.core.CloudProvider.PAN115,
             com.cloud123.app.core.CloudProvider.BAIDU,
-            com.cloud123.app.core.CloudProvider.PIKPAK -> AppGraph.files.directDownloadUrls(file)
+            com.cloud123.app.core.CloudProvider.PIKPAK,
+            com.cloud123.app.core.CloudProvider.QUARK -> AppGraph.files.directDownloadUrls(file)
             com.cloud123.app.core.CloudProvider.CLOUD123 -> downloadCandidates123(file)
         }
     }

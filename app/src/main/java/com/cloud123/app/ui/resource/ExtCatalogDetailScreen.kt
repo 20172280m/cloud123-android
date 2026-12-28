@@ -534,9 +534,20 @@ internal fun ExtCatalogDetailScreen(
                             if (currentItem.date.isNotBlank() && metaPairs.none { it.first.contains("日期") }) {
                                 ExtMetaRow(label = "发行日期", value = currentItem.date)
                             }
-                            metaPairs.forEach { (k, v) ->
-                                val isLinkable = k.contains("导演") || k.contains("制作") || k.contains("系列") ||
-                                    k.contains("片商") || k.contains("类别") || k.contains("发行商")
+                            val shownMetaPairs = metaPairs.filterNot { (k, _) ->
+                                currentItem.code.isNotBlank() &&
+                                    (k.contains("番號") || k.contains("番号") || k.contains("編號") || k.contains("编号"))
+                            }
+                            shownMetaPairs.forEach { (k, v) ->
+                                val isMulti = v.contains(',') || v.contains('，') || v.contains('、')
+                                val isLinkable = !isMulti && (
+                                    k.contains("导演") || k.contains("導演") ||
+                                        k.contains("制作") || k.contains("製作") ||
+                                        k.contains("系列") || k.contains("片商") ||
+                                        k.contains("类别") || k.contains("類別") ||
+                                        k.contains("发行") || k.contains("發行") ||
+                                        k.contains("演员") || k.contains("演員")
+                                    )
                                 ExtMetaRow(
                                     label = k,
                                     value = v,
@@ -544,7 +555,7 @@ internal fun ExtCatalogDetailScreen(
                                     onClick = { onSearchKeyword(v) },
                                 )
                             }
-                            if (displayRatingCount > 0) {
+                            if (displayRatingCount > 0 && shownMetaPairs.none { it.first.contains("評分") || it.first.contains("评分") }) {
                                 ExtMetaRow(label = "评分", value = "共 ${displayRatingCount} 人评分")
                             }
                             if (metaPairs.isEmpty() && currentItem.code.isBlank() && detail?.description.orEmpty().isNotBlank()) {

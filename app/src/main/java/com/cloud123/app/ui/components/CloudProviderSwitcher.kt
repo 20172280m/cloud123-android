@@ -2,9 +2,14 @@ package com.cloud123.app.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,10 +25,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloud123.app.AppGraph
 import com.cloud123.app.R
@@ -45,6 +52,7 @@ internal fun providerBrandDrawableRes(provider: CloudProvider): Int = when (prov
     CloudProvider.PAN115 -> R.drawable.ic_brand_pan115
     CloudProvider.BAIDU -> R.drawable.ic_brand_baidu
     CloudProvider.PIKPAK -> R.drawable.ic_brand_pikpak
+    CloudProvider.QUARK -> R.drawable.ic_brand_quark
 }
 
 /** 各网盘统一品牌图标（支持登录页大图标、顶栏胶囊与下拉切换菜单）。 */
@@ -64,8 +72,51 @@ internal fun ProviderBrandIcon(
     )
 }
 
+/** 紧凑型多网盘切换分段栏：确保全部 6 个网盘在窄屏手机上同屏完整显示，不被横向滚动裁切。 */
+@Composable
+internal fun CompactProviderTabBar(
+    selectedProvider: CloudProvider,
+    onSelectProvider: (CloudProvider) -> Unit,
+    modifier: Modifier = Modifier,
+    providers: List<CloudProvider> = CloudProvider.entries,
+) {
+    val colors = MiuixTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.onSurface.copy(alpha = 0.055f))
+            .border(0.5.dp, colors.outline.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        providers.forEach { item ->
+            val selected = item == selectedProvider
+            Box(
+                modifier = Modifier
+                    .weight(if (item == CloudProvider.PIKPAK) 1.24f else 0.95f)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (selected) colors.surface else Color.Transparent)
+                    .clickable(onClick = { if (!selected) onSelectProvider(item) }),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = item.shortLabel,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) colors.onSurface else colors.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
 /**
- * 顶栏网盘切换胶囊，置于首页各主 Tab 顶部工具条，支持在「123 / 光鸭 / 115 / 百度」之间一键切换。
+ * 顶栏网盘切换胶囊，置于首页各主 Tab 顶部工具条，支持在「123 / 光鸭 / 115 / 百度 / PikPak / 夸克」之间一键切换。
  * 各套登录凭据独立保留，切换数据源时不会踢掉其他网盘的账号。
  */
 @Composable
@@ -79,6 +130,7 @@ internal fun TopBarProviderSwitcher(
     val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
     val authBaidu by AppGraph.baiduAuth.state.collectAsStateWithLifecycle()
     val authPikPak by AppGraph.pikpakAuth.state.collectAsStateWithLifecycle()
+    val authQuark by AppGraph.quarkAuth.state.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -133,6 +185,7 @@ internal fun TopBarProviderSwitcher(
                     CloudProvider.PAN115 -> authPan115 is AuthState.LoggedIn
                     CloudProvider.BAIDU -> authBaidu is AuthState.LoggedIn
                     CloudProvider.PIKPAK -> authPikPak is AuthState.LoggedIn
+                    CloudProvider.QUARK -> authQuark is AuthState.LoggedIn
                 }
                 AnchoredActionMenuItem(
                     text = if (signedIn) target.displayName else "${target.displayName}（未登录）",

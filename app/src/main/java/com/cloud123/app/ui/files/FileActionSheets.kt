@@ -1242,7 +1242,8 @@ internal fun ColumnScope.FileCreateContent(
         )
         val activeProvider = com.cloud123.app.AppGraph.provider.current
         val supportsUpload = activeProvider != com.cloud123.app.core.CloudProvider.BAIDU &&
-            activeProvider != com.cloud123.app.core.CloudProvider.PAN115
+            activeProvider != com.cloud123.app.core.CloudProvider.PAN115 &&
+            activeProvider != com.cloud123.app.core.CloudProvider.QUARK
         if (supportsUpload) {
             CreateOptionRow(
                 icon = MiuixSymbols.uploadCloud,
@@ -1270,7 +1271,9 @@ internal fun ColumnScope.FileCreateContent(
                 )
             }
         }
-        if (activeProvider != com.cloud123.app.core.CloudProvider.BAIDU) {
+        if (activeProvider != com.cloud123.app.core.CloudProvider.BAIDU &&
+            activeProvider != com.cloud123.app.core.CloudProvider.QUARK
+        ) {
             CreateOptionRow(
                 icon = MiuixSymbols.download,
                 title = "离线下载",
