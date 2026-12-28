@@ -147,11 +147,13 @@ internal fun resolveInlineSectionIndex(
     hasTags: Boolean,
     hasActors: Boolean,
     hasGallery: Boolean,
+    hasActorItems: Boolean = false,
     hasRelated: Boolean,
 ): Int = 3 +
     (if (hasTags) 1 else 0) +
     (if (hasActors) 1 else 0) +
     (if (hasGallery) 1 else 0) +
+    (if (hasActorItems) 1 else 0) +
     (if (hasRelated) 1 else 0)
 
 /** 为详情页图片选择稳定的 Referer：列表已展示的图片固定沿用初始来源，避免详情返回时重建请求导致闪烁。 */
@@ -434,6 +436,33 @@ internal fun ExtCatalogDetailScreen(
     val displayRating = (detail?.rating ?: 0f).takeIf { it > 0f } ?: currentItem.rating
     val displayRatingCount = (detail?.ratingCount ?: 0).takeIf { it > 0 } ?: currentItem.ratingCount
     val actors = detail?.actors.orEmpty()
+    val inlineActorItems = detail?.actorItems.orEmpty()
+    var fallbackActorItems by remember(item.storageKey, baseUrl) { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
+    LaunchedEffect(detail, actors, inlineActorItems, baseUrl, siteName) {
+        if (detail == null || inlineActorItems.isNotEmpty() || actors.isEmpty()) {
+            fallbackActorItems = emptyList()
+            return@LaunchedEffect
+        }
+        val lead = actors.first()
+        val loaded = try {
+            ExtCatalogService.fetchActorPage(
+                actor = lead,
+                baseUrl = baseUrl,
+                siteName = siteName,
+                page = 1,
+            ).items.filterNot {
+                it.storageKey == currentItem.storageKey ||
+                    (it.id.isNotBlank() && it.id == currentItem.id) ||
+                    (it.code.isNotBlank() && it.code.equals(currentItem.code, ignoreCase = true))
+            }.take(12)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            emptyList()
+        }
+        fallbackActorItems = loaded
+    }
+    val actorItems = inlineActorItems.ifEmpty { fallbackActorItems }
     val relatedItems = detail?.relatedItems.orEmpty()
     val comments = detail?.comments.orEmpty()
     val tags = detail?.tags.orEmpty()
@@ -444,12 +473,14 @@ internal fun ExtCatalogDetailScreen(
         tags.isNotEmpty(),
         actors.isNotEmpty(),
         gallery.isNotEmpty(),
+        actorItems.isNotEmpty(),
         relatedItems.isNotEmpty(),
     ) {
         resolveInlineSectionIndex(
             hasTags = tags.isNotEmpty(),
             hasActors = actors.isNotEmpty(),
             hasGallery = gallery.isNotEmpty(),
+            hasActorItems = actorItems.isNotEmpty(),
             hasRelated = relatedItems.isNotEmpty(),
         )
     }
@@ -1040,7 +1071,32 @@ internal fun ExtCatalogDetailScreen(
                     }
                 }
 
-                // 相关推荐竖版海报行
+                // 她们还出演过竖版海报行（优先用详情内嵌 actorItems，缺失时按首位演员回退拉取）
+                if (actorItems.isNotEmpty()) {
+                    item(key = "actor_items_row") {
+                        Column(
+                            modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "她们还出演过",
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(actorItems, key = { "act_${it.storageKey}" }) { rel ->
+                                    ExtRelatedPosterCard(
+                                        item = rel,
+                                        onClick = { onOpenRelated(rel) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 相关推荐竖版海报行（「你可能喜欢」）
                 if (relatedItems.isNotEmpty()) {
                     item(key = "related_row") {
                         Column(
@@ -1048,13 +1104,13 @@ internal fun ExtCatalogDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "你可能也喜欢",
+                                text = "你可能喜欢",
                                 color = Color.White,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(relatedItems, key = { it.storageKey }) { rel ->
+                                items(relatedItems, key = { "rel_${it.storageKey}" }) { rel ->
                                     ExtRelatedPosterCard(
                                         item = rel,
                                         onClick = { onOpenRelated(rel) },

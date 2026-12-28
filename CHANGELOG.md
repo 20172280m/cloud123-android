@@ -1,5 +1,15 @@
 # 更新日志（Changelog）
 
+## v1.2.53 (2026-12-28)
+
+补齐扩展片库详情页的「她们还出演过」与「你可能喜欢」横滑推荐行，打通 JSON 插件与 HTML 网页双模式解析并支持按首位演员回退拉取。
+
+### 详情页双推荐行补齐
+
+- **「她们还出演过」**：`ExtCatalogDetail` 新增 `actorItems`；`ExtCatalogService` 解析 `.actor-movies / .co-star / .same-actor` 等容器；`ExtSourcePluginEngine` 新增可配置字段 `actorItems`（默认兼容 `actor_movies / actor_items / also_starred / same_actor_movies`）并自动排除当前影片自身；`ExtCatalogDetailScreen` 在「下载链接」下方新增「她们还出演过」横滑海报行，详情响应未内嵌该列表但存在演员时会自动按首位演员拉取一次兜底。
+- **「你可能喜欢」**：`ExtSourcePluginEngine` 补齐 `relatedItems`（默认兼容 `relative_movies / related_movies / related_items / similar_movies / recommendations`）解析并自动排除当前影片自身；`ExtCatalogDetailScreen` 统一标题为「你可能喜欢」，修复 `resolveInlineSectionIndex` 索引计算避免点击定位偏移。
+- **验证**：扩展 `ExtSourcePluginTest` 覆盖双列表解析与当前影片去重；`9` 个测试套件 / `38` 项用例全通过（0 失败 / 0 错误 / 0 跳过）；`lintVitalRelease` 与 Release 打包通过（`63,787,153` 字节）；合规扫描通过；Android 模拟器实测通过详情页同时展示「她们还出演过」（`ACT-101 ~ 103`）与「你可能喜欢」（`LIK-201 ~ 203`）并自动排除当前影片，点击 `ACT-101` 正常跳转至新详情页。
+
 ## v1.2.52 (2026-12-28)
 
 为扩展片库新增通用的声明式数据源插件引擎（`schemaVersion = 1`），支持导入 `json` / `html` 插件覆盖推荐、排行榜、搜索、详情、磁力、评论、演员与专题接口，公开仓库保持零硬编码域名或私有常量。

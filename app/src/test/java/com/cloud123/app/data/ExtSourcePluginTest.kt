@@ -144,7 +144,14 @@ class ExtSourcePluginTest {
                       "tags": [{"name": "科幻"}, {"name": "4K"}],
                       "actors": [{"id": "a-9", "name": "示例演员", "avatar_url": "/avatars/a9.png"}],
                       "maker": {"id": "mk-1", "name": "示例制片"},
-                      "preview_images": [{"large_url": "/stills/r1_1.png"}, {"large_url": "/stills/r1_2.png"}]
+                      "preview_images": [{"large_url": "/stills/r1_1.png"}, {"large_url": "/stills/r1_2.png"}],
+                      "actor_movies": [
+                        {"id": "m-1", "number": "RNK-001", "title": "当前影片应排除"},
+                        {"id": "am-1", "number": "ACT-001", "title": "同演员代表作", "thumb_url": "/covers/am1.png"}
+                      ],
+                      "relative_movies": [
+                        {"id": "rm-1", "number": "SIM-001", "title": "相似推荐作品", "thumb_url": "/covers/rm1.png"}
+                      ]
                     }
                   }
                 }
@@ -246,6 +253,10 @@ class ExtSourcePluginTest {
             assertEquals("测试观众", detail.comments[0].author)
             assertEquals("示例演员", detail.actors[0].name)
             assertEquals(2, detail.item.stillUrls.size)
+            assertEquals(1, detail.actorItems.size)
+            assertEquals("ACT-001", detail.actorItems[0].code)
+            assertEquals(1, detail.relatedItems.size)
+            assertEquals("SIM-001", detail.relatedItems[0].code)
         } finally {
             server.stop(0)
         }

@@ -190,6 +190,7 @@ data class ExtCatalogDetail(
     val rating: Float = 0f,
     val ratingCount: Int = 0,
     val actors: List<ExtCatalogActor> = emptyList(),
+    val actorItems: List<ExtCatalogItem> = emptyList(),
     val relatedItems: List<ExtCatalogItem> = emptyList(),
     val comments: List<ExtCatalogComment> = emptyList(),
 )
@@ -1104,7 +1105,18 @@ object ExtCatalogService {
             preferJpgAvatar = preferJpgAvatar,
         )
 
-        // 解析相关推荐条目
+        // 解析演员其他参演作品（「她们还出演过」）
+        val actorItems = mutableListOf<ExtCatalogItem>()
+        val seenActorItems = HashSet<String>()
+        seenActorItems += pageUrl
+        doc.select(".actor-movies .item, .co-star .item, .same-actor .item, [data-section=actor-movies] .item, [data-section=actor-movies] .poster-item")
+            .forEach { card ->
+                val rel = extractCardItem(card, pageUrl) ?: return@forEach
+                val key = rel.detailUrl.ifBlank { rel.title }
+                if (seenActorItems.add(key)) actorItems += rel
+            }
+
+        // 解析相关推荐条目（「你可能喜欢」）
         val relatedItems = mutableListOf<ExtCatalogItem>()
         val seenRelated = HashSet<String>()
         seenRelated += pageUrl
@@ -1166,6 +1178,7 @@ object ExtCatalogService {
             rating = detailRating,
             ratingCount = detailRatingCount,
             actors = actors.take(16),
+            actorItems = actorItems.take(16),
             relatedItems = relatedItems.take(16),
             comments = comments.take(30),
         )

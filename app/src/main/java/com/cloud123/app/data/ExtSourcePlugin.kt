@@ -147,6 +147,8 @@ data class ExtPluginFields(
     val reviewScore: List<String> = listOf("score", "rating"),
     val reviewDate: List<String> = listOf("created_at", "date"),
     val reviewLikes: List<String> = listOf("likes_count", "likes"),
+    val actorItems: List<String> = listOf("actor_movies", "actor_items", "also_starred", "same_actor_movies"),
+    val relatedItems: List<String> = listOf("relative_movies", "related_movies", "related_items", "similar_movies", "recommendations"),
 )
 
 object ExtSourcePluginEngine {
@@ -743,6 +745,8 @@ object ExtSourcePluginEngine {
             }
         }
         val actors = extractActors(obj, f, plugin, usedBase, imgBase)
+        val actorItems = parseItemListFromObjectOrRoot(obj, root, f.actorItems, f, plugin, usedBase, imgBase, mergedItem.id)
+        val relatedItems = parseItemListFromObjectOrRoot(obj, root, f.relatedItems, f, plugin, usedBase, imgBase, mergedItem.id)
         val description = readString(obj, f.description)
         val embeddedMagnets = parseMagnetsArray(obj.optJSONArray("magnets"), f)
         val gallery = buildList {
@@ -760,6 +764,8 @@ object ExtSourcePluginEngine {
             rating = mergedItem.rating,
             ratingCount = mergedItem.ratingCount,
             actors = actors,
+            actorItems = actorItems,
+            relatedItems = relatedItems,
         )
     }
 
@@ -826,6 +832,34 @@ object ExtSourcePluginEngine {
                         hasSub = hasSub,
                     ),
                 )
+            }
+        }
+    }
+
+    private fun parseItemListFromObjectOrRoot(
+        obj: JSONObject,
+        root: JSONObject,
+        candidates: List<String>,
+        f: ExtPluginFields,
+        plugin: ExtSourcePlugin,
+        usedBase: String,
+        imgBase: String,
+        excludeId: String,
+    ): List<ExtCatalogItem> {
+        val dataObj = root.optJSONObject("data")
+        val arr = candidates.firstNotNullOfOrNull { resolveArray(obj, it) }
+            ?: dataObj?.let { d -> candidates.firstNotNullOfOrNull { resolveArray(d, it) } }
+            ?: candidates.firstNotNullOfOrNull { resolveArray(root, it) }
+            ?: return emptyList()
+        val seen = HashSet<String>()
+        if (excludeId.isNotBlank()) seen += excludeId
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val entry = arr.optJSONObject(i) ?: continue
+                val item = parseItemObject(entry, f, plugin, usedBase, imgBase) ?: continue
+                val key = item.id.ifBlank { item.storageKey }
+                if (seen.add(key)) add(item)
+                if (size >= 16) break
             }
         }
     }
@@ -1231,6 +1265,8 @@ object ExtSourcePluginEngine {
             reviewScore = listOrDefault("reviewScore", d.reviewScore),
             reviewDate = listOrDefault("reviewDate", d.reviewDate),
             reviewLikes = listOrDefault("reviewLikes", d.reviewLikes),
+            actorItems = listOrDefault("actorItems", d.actorItems),
+            relatedItems = listOrDefault("relatedItems", d.relatedItems),
         )
     }
 
