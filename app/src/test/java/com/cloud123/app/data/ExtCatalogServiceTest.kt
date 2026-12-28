@@ -278,11 +278,70 @@ class ExtCatalogServiceTest {
         """.trimIndent()
         val detail = ExtCatalogService.parseDetailHtml(html, fallback, fallback.detailUrl)
         assertEquals(listOf("林夏", "周明"), detail.actors.map { it.name })
+        assertEquals(
+            listOf(
+                "https://catalog.example.test/avatars/ac/act1.jpeg",
+                "https://catalog.example.test/avatars/ac/act2.jpeg",
+            ),
+            detail.actors.map { it.avatarUrl },
+        )
         assertEquals(listOf("紀錄", "航拍"), detail.tags)
         assertEquals(4.42f, detail.rating, 0.01f)
         assertEquals(797, detail.ratingCount)
         assertEquals(1, detail.metaPairs.count { it.first.contains("番號") || it.first.contains("編號") })
         assertFalse(detail.metaPairs.any { it.first == "名稱" })
+    }
+
+    @Test
+    fun derivesActorAvatarAndParsesBackgroundImageAvatar() {
+        val fallback = ExtCatalogItem(
+            id = "3",
+            code = "DEMO-900",
+            title = "测试作品",
+            coverUrl = "https://img.example.test:8443/thumbs/demo900.jpg",
+            detailUrl = "https://catalog.example.test/v/demo-900",
+        )
+        val jpHtml = """
+            <html>
+              <body>
+                <div class="movie-panel-info">
+                  <div class="panel-block"><strong>發行:</strong><span class="value">サンプル</span></div>
+                  <div class="panel-block"><strong>演員:</strong><span class="value"><a href="/actors/AbCdE">星野</a></span></div>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+        val jpDetail = ExtCatalogService.parseDetailHtml(jpHtml, fallback, fallback.detailUrl)
+        assertEquals(1, jpDetail.actors.size)
+        assertEquals("https://img.example.test:8443/avatars/ab/AbCdE.jpg", jpDetail.actors[0].avatarUrl)
+
+        val bgHtml = """
+            <html>
+              <body>
+                <div class="actors">
+                  <a href="/actors/XyZ99">
+                    <span class="avatar" style="background-image: url('/static/custom-avatar.webp')"></span>
+                    <span class="name">陈岚</span>
+                  </a>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+        val bgDetail = ExtCatalogService.parseDetailHtml(bgHtml, fallback, fallback.detailUrl)
+        assertEquals(1, bgDetail.actors.size)
+        assertEquals("https://catalog.example.test/static/custom-avatar.webp", bgDetail.actors[0].avatarUrl)
+
+        assertEquals(
+            "https://img.example.test:8443/avatars/ab/AbCdE.jpeg?v=1",
+            ExtCatalogService.alternateAvatarUrl("https://img.example.test:8443/avatars/ab/AbCdE.jpg?v=1"),
+        )
+        assertEquals(
+            "https://img.example.test/avatars/xy/XyZ12.jpg",
+            ExtCatalogService.alternateAvatarUrl("https://img.example.test/avatars/xy/XyZ12.jpeg"),
+        )
+        assertEquals("", ExtCatalogService.alternateAvatarUrl("https://img.example.test/thumbs/demo900.jpg"))
+        assertEquals("AbCdE", ExtCatalogService.extractActorId("https://catalog.example.test/actors/AbCdE/videos?p=2"))
+        assertEquals("", ExtCatalogService.extractActorId("https://catalog.example.test/actors/censored"))
     }
 
     @Test

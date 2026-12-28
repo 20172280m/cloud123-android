@@ -1,5 +1,15 @@
 # 更新日志（Changelog）
 
+## v1.2.44 (2026-12-28)
+
+补齐扩展片库详情页演员头像规则推导与回退链路，并为磁力保存弹窗的预览截图放大窗口增加左右滑动轮播切换。
+
+### 扩展片库与磁力预览体验优化
+
+- **演员头像推导与回退**：`ExtCatalogService` 新增 `originOf`、`extractActorId`、`deriveAvatarUrl` 与 `alternateAvatarUrl`，当详情页演员行未附带图片时按 `{封面 origin}/avatars/{actorId 前 2 位小写}/{actorId}.{jpg|jpeg}` 自动推导（标题/导演/片商/发行/系列或演员名含日文假名优先 `.jpg`，否则 `.jpeg`，零硬编码域名）；同时支持提取 `span.avatar / .avatar / .actor-avatar` 的 `style="background-image: url(...)"` 与 `data-bg` 等属性。`ExtCatalogDetailScreen` 的 `ExtActorCard` 增加 `onError` 处理，加载失败时先尝试 `.jpg ↔ .jpeg` 互换重试一次，仍失败再回退首字占位。
+- **预览截图放大左右滑动**：`SaveMagnetSheet` 将放大弹窗从单张 `zoomedShotUrl` 升级为基于 `HorizontalPager` 的多图轮播（固定 `260.dp` 高度避免切换跳动，标题显示 `预览截图 X / N`，多图底部附居中圆点指示器，预览列表变更自动重置越界索引）。
+- **验证**：135 套件 / 889 项 Android 单测全通过（0 失败 / 0 错误 / 0 跳过）；Android 36 模拟器实测通过 `WhatsLink` 放大预览 `2 / 5 ↔ 3 / 5` 双向滑动与演员头像直接命中、`.jpg → .jpeg` 互换重试及双 `404` 首字占位回退。
+
 ## v1.2.43 (2026-12-28)
 
 接入夸克网盘（完成六大网盘并行独立会话聚合），修复专项审查发现的 10 项稳定性与安全性问题，并修复扩展片库详情页演员/分类误抓导航栏等 6 处解析问题。

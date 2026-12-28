@@ -19,12 +19,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -463,7 +467,17 @@ internal fun SaveMagnetSheetDialog(
     onToggleWhatsLink: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    var zoomedShotUrl by remember { mutableStateOf<String?>(null) }
+    val previewShots = remember(whatsLinkPreview) {
+        whatsLinkPreview?.screenshots?.take(8).orEmpty()
+    }
+    var zoomedShotIndex by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(previewShots) {
+        if (previewShots.isEmpty()) {
+            zoomedShotIndex = null
+        } else if (zoomedShotIndex != null && zoomedShotIndex !in previewShots.indices) {
+            zoomedShotIndex = null
+        }
+    }
     val targetLoggedIn = when (targetProvider) {
         CloudProvider.GUANGYA -> guangyaLoggedIn
         CloudProvider.PAN115 -> pan115LoggedIn
@@ -598,27 +612,29 @@ internal fun SaveMagnetSheetDialog(
                                     fontSize = 11.sp,
                                 )
                             }
-                            if (whatsLinkPreview.screenshots.isNotEmpty()) {
+                            if (previewShots.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    whatsLinkPreview.screenshots.take(8).forEach { shot ->
+                                    previewShots.forEachIndexed { idx, shot ->
                                         AsyncImage(
-                                            model = ImageRequest.Builder(context)
-                                                .data(shot.url)
-                                                .crossfade(true)
-                                                .build(),
-                                            contentDescription = "磁力预览图",
+                                            model = remember(shot.url) {
+                                                ImageRequest.Builder(context)
+                                                    .data(shot.url)
+                                                    .crossfade(true)
+                                                    .build()
+                                            },
+                                            contentDescription = "磁力预览图 ${idx + 1}",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
                                                 .width(120.dp)
                                                 .aspectRatio(16f / 9f)
                                                 .clip(RoundedCornerShape(Radius.sm))
                                                 .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                                                .clickable { zoomedShotUrl = shot.url },
+                                                .clickable { zoomedShotIndex = idx },
                                         )
                                     }
                                 }
@@ -884,33 +900,72 @@ internal fun SaveMagnetSheetDialog(
         }
     }
 
-    val fullShot = zoomedShotUrl
-    if (fullShot != null) {
-        OverlayDialog(
-            show = true,
-            title = "预览截图",
-            onDismissRequest = { zoomedShotUrl = null },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(fullShot)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = "放大预览截图",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 160.dp, max = 380.dp)
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(Color.Black.copy(alpha = 0.88f)),
-                )
-                TextButton(
-                    text = "关闭",
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.textButtonColors(),
-                    onClick = { zoomedShotUrl = null },
-                )
+    val startShotIdx = zoomedShotIndex
+    if (startShotIdx != null && previewShots.isNotEmpty()) {
+        val safeStart = startShotIdx.coerceIn(0, previewShots.lastIndex)
+        key(safeStart, previewShots) {
+            val pagerState = rememberPagerState(initialPage = safeStart, pageCount = { previewShots.size })
+            val dialogTitle = if (previewShots.size > 1) {
+                "预览截图 ${pagerState.currentPage + 1} / ${previewShots.size}"
+            } else {
+                "预览截图"
+            }
+            OverlayDialog(
+                show = true,
+                title = dialogTitle,
+                onDismissRequest = { zoomedShotIndex = null },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp)
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(Color.Black.copy(alpha = 0.88f)),
+                    ) { page ->
+                        val shot = previewShots[page]
+                        AsyncImage(
+                            model = remember(shot.url) {
+                                ImageRequest.Builder(context)
+                                    .data(shot.url)
+                                    .crossfade(true)
+                                    .build()
+                            },
+                            contentDescription = "放大预览截图 ${page + 1}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    if (previewShots.size > 1) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            previewShots.indices.forEach { idx ->
+                                val active = idx == pagerState.currentPage
+                                Box(
+                                    modifier = Modifier
+                                        .padding(horizontal = 3.dp)
+                                        .height(6.dp)
+                                        .width(if (active) 16.dp else 6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (active) MiuixTheme.colorScheme.primary
+                                            else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.2f),
+                                        ),
+                                )
+                            }
+                        }
+                    }
+                    TextButton(
+                        text = "关闭",
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColors(),
+                        onClick = { zoomedShotIndex = null },
+                    )
+                }
             }
         }
     }

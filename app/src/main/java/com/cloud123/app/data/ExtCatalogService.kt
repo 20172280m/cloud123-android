@@ -141,6 +141,10 @@ object ExtCatalogService {
     private val PROMO_SPAM_REGEX = Regex("(?:免費|免费|無廣告|无广告|線上觀看|在线观看|離線|离线).*[?？]|(?:無廣告|无广告).*(?:審查|审查)", RegexOption.IGNORE_CASE)
     private val ACTOR_LABEL_REGEX = Regex("^(?:演員|演员|主演|演職|演职|actors?|cast)$", RegexOption.IGNORE_CASE)
     private val TAG_LABEL_REGEX = Regex("^(?:類別|类别|類型|类型|標籤|标签|分類|分类|genres?|tags?|category)$", RegexOption.IGNORE_CASE)
+    private val AVATAR_LOCALE_LABEL_REGEX = Regex("導演|导演|片商|製作|制作|發行|发行|廠牌|厂牌|系列|director|maker|studio|publisher|label|series", RegexOption.IGNORE_CASE)
+    private val JAPANESE_CHAR_REGEX = Regex("""[\u3040-\u30FF\u31F0-\u31FF]""")
+    private val CSS_BG_URL_REGEX = Regex("""url\(\s*['"]?([^'")]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
+    private val ACTOR_ID_REGEX = Regex("/actors/([^/?#]+)", RegexOption.IGNORE_CASE)
     private val CHROME_TAGS = setOf("nav", "header", "footer", "aside")
     private val CHROME_CLASSES = setOf("navbar", "navbar-menu", "navbar-dropdown", "navbar-brand", "menu", "tabs", "breadcrumb", "dropdown", "modal", "announcement", "banner", "ad", "sidebar", "footer", "header")
     private val NON_ACTOR_LABELS = setOf(
@@ -445,7 +449,23 @@ object ExtCatalogService {
             .coerceAtLeast(0)
 
         // 解析演职/主创卡片：优先结构化演员区 → 详情元数据「演員/演员/主演」行 → 正文非导航 /actors/ 链接（剔除有碼/無碼/歐美等分类导航词）
-        val actors = extractDetailActors(doc, labeledMetaBlocks, pageUrl)
+        val avatarLocaleHint = buildString {
+            append(rawTitle)
+            metaPairs.forEach { (label, value) ->
+                if (AVATAR_LOCALE_LABEL_REGEX.containsMatchIn(label)) {
+                    append(' ')
+                    append(value)
+                }
+            }
+        }
+        val preferJpgAvatar = JAPANESE_CHAR_REGEX.containsMatchIn(avatarLocaleHint)
+        val actors = extractDetailActors(
+            doc = doc,
+            labeledMetaBlocks = labeledMetaBlocks,
+            pageUrl = pageUrl,
+            coverUrl = gallery.firstOrNull().orEmpty(),
+            preferJpgAvatar = preferJpgAvatar,
+        )
 
         // 解析相关推荐条目
         val relatedItems = mutableListOf<ExtCatalogItem>()
@@ -638,10 +658,49 @@ object ExtCatalogService {
         return result.distinct()
     }
 
+    internal fun originOf(url: String): String {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return ""
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return ""
+        if (scheme != "http" && scheme != "https") return ""
+        val authority = uri.rawAuthority?.takeIf { it.isNotBlank() } ?: return ""
+        return "$scheme://$authority"
+    }
+
+    internal fun extractActorId(profileUrl: String): String {
+        val seg = ACTOR_ID_REGEX.find(profileUrl)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (seg.length < 2 || seg.lowercase(Locale.ROOT) in NON_ACTOR_PATH_SEGMENTS) return ""
+        if (seg.contains("..") || seg.any { it.isWhitespace() }) return ""
+        return seg
+    }
+
+    internal fun deriveAvatarUrl(coverUrl: String, profileUrl: String, preferJpg: Boolean): String {
+        val origin = originOf(coverUrl)
+        val actorId = extractActorId(profileUrl)
+        if (origin.isEmpty() || actorId.isEmpty()) return ""
+        val prefix = actorId.take(2).lowercase(Locale.ROOT)
+        val ext = if (preferJpg) "jpg" else "jpeg"
+        return "$origin/avatars/$prefix/$actorId.$ext"
+    }
+
+    /** 仅对 `/avatars/` 路径的 `.jpg` / `.jpeg` 推导地址生成互换回退 URL。 */
+    fun alternateAvatarUrl(url: String): String {
+        if (!url.contains("/avatars/", ignoreCase = true)) return ""
+        val suffixStart = url.indexOfFirst { it == '?' || it == '#' }.takeIf { it >= 0 } ?: url.length
+        val path = url.substring(0, suffixStart)
+        val suffix = url.substring(suffixStart)
+        return when {
+            path.endsWith(".jpg", ignoreCase = true) -> path.dropLast(4) + ".jpeg" + suffix
+            path.endsWith(".jpeg", ignoreCase = true) -> path.dropLast(5) + ".jpg" + suffix
+            else -> ""
+        }
+    }
+
     private fun extractDetailActors(
         doc: org.jsoup.nodes.Document,
         labeledMetaBlocks: List<Pair<String, Element>>,
         pageUrl: String,
+        coverUrl: String,
+        preferJpgAvatar: Boolean,
     ): List<ExtCatalogActor> {
         val actors = mutableListOf<ExtCatalogActor>()
         val seen = HashSet<String>()
@@ -649,14 +708,19 @@ object ExtCatalogService {
         fun addIfValid(rawName: String, avatarUrl: String, rawHref: String) {
             val name = cleanActorName(rawName)
             if (!isValidActorCandidate(name, rawHref) || !seen.add(name)) return
+            val profileUrl = if (rawHref.isNotBlank()) resolveUrl(rawHref, pageUrl) else ""
+            val resolvedAvatar = avatarUrl.ifBlank {
+                val useJpg = preferJpgAvatar || JAPANESE_CHAR_REGEX.containsMatchIn(name)
+                deriveAvatarUrl(coverUrl, profileUrl, useJpg)
+            }
             actors += ExtCatalogActor(
                 name = name,
-                avatarUrl = avatarUrl,
-                profileUrl = if (rawHref.isNotBlank()) resolveUrl(rawHref, pageUrl) else "",
+                avatarUrl = resolvedAvatar,
+                profileUrl = profileUrl,
             )
         }
 
-        // 策略 1：结构化演员卡片容器（严禁扫入导航栏）
+        // 策略 1：结构化演员卡片容器（兼容 img 与 span.avatar 背景图，严禁扫入导航栏）
         doc.select(".actor-list .actor, .actor-list a, .performers .item, .cast-list .item, .actors a")
             .filterNot { it.isChromeOrNav() }
             .forEach { el ->
@@ -664,12 +728,12 @@ object ExtCatalogService {
                 val name = el.selectFirst(".name, .actor-name")?.text()?.trim().orEmpty()
                     .ifBlank { el.attr("title").trim() }
                     .ifBlank { el.text() }
-                val avatar = el.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
+                val avatar = extractAvatarFromElement(el, pageUrl)
                 val href = link?.attr("href")?.trim().orEmpty()
                 addIfValid(name, avatar, href)
             }
 
-        // 策略 2：元数据「演員 / 演员 / 主演」行（提取真实姓名与个人链接）
+        // 策略 2：元数据「演員 / 演员 / 主演」行（提取真实姓名、个人链接并推导头像地址）
         if (actors.isEmpty()) {
             labeledMetaBlocks.forEach { (label, block) ->
                 if (!ACTOR_LABEL_REGEX.matches(label)) return@forEach
@@ -677,7 +741,7 @@ object ExtCatalogService {
                 val links = valueEl.select("a")
                 if (links.isNotEmpty()) {
                     links.forEach { a ->
-                        val avatar = a.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
+                        val avatar = extractAvatarFromElement(a, pageUrl)
                         addIfValid(a.attr("title").ifBlank { a.text() }, avatar, a.attr("href").trim())
                     }
                 } else {
@@ -694,11 +758,34 @@ object ExtCatalogService {
             doc.select("a[href*='/actors/']")
                 .filterNot { it.isChromeOrNav() }
                 .forEach { a ->
-                    val avatar = a.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
+                    val avatar = extractAvatarFromElement(a, pageUrl)
                     addIfValid(a.attr("title").ifBlank { a.text() }, avatar, a.attr("href").trim())
                 }
         }
         return actors
+    }
+
+    private fun extractAvatarFromElement(el: Element, pageUrl: String): String {
+        el.selectFirst("img")?.let { img ->
+            val src = extractImageUrl(img, pageUrl)
+            if (src.isNotBlank()) return src
+        }
+        el.selectFirst("span.avatar, .avatar, .actor-avatar")?.let { avatarEl ->
+            val bg = extractBgImageUrl(avatarEl, pageUrl)
+            if (bg.isNotBlank()) return bg
+        }
+        return extractBgImageUrl(el, pageUrl)
+    }
+
+    private fun extractBgImageUrl(el: Element, pageUrl: String): String {
+        val style = el.attr("style")
+        val fromStyle = CSS_BG_URL_REGEX.find(style)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val raw = fromStyle.takeIf { it.isNotEmpty() && !it.startsWith("data:", true) }
+            ?: listOf("data-bg", "data-background", "data-background-image")
+                .firstNotNullOfOrNull { attr ->
+                    el.attr(attr).trim().takeIf { it.isNotEmpty() && !it.startsWith("data:", true) }
+                }.orEmpty()
+        return if (raw.isNotEmpty()) resolveUrl(raw, pageUrl) else ""
     }
 
     private fun extractCardItem(card: Element, pageUrl: String, forceLatest: Boolean = false): ExtCatalogItem? {

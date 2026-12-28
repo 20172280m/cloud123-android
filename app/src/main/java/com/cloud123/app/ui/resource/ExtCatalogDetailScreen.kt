@@ -1191,8 +1191,12 @@ private fun ExtActorCard(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val headers = remember(referer, actor.avatarUrl) {
-        ExtCatalogService.imageHeadersFor(referer, actor.avatarUrl)
+    var triedAlternate by remember(actor.avatarUrl) { mutableStateOf(false) }
+    var loadFailed by remember(actor.avatarUrl) { mutableStateOf(false) }
+    val alternateUrl = remember(actor.avatarUrl) { ExtCatalogService.alternateAvatarUrl(actor.avatarUrl) }
+    val activeUrl = if (!triedAlternate) actor.avatarUrl else alternateUrl
+    val headers = remember(referer, activeUrl) {
+        ExtCatalogService.imageHeadersFor(referer, activeUrl)
     }
     Column(
         modifier = Modifier
@@ -1208,17 +1212,24 @@ private fun ExtActorCard(
                 .background(Color(0xFFE5E7EB)),
             contentAlignment = Alignment.Center,
         ) {
-            if (actor.avatarUrl.isNotBlank()) {
+            if (activeUrl.isNotBlank() && !loadFailed) {
                 AsyncImage(
-                    model = remember(actor.avatarUrl, headers) {
+                    model = remember(activeUrl, headers) {
                         ImageRequest.Builder(context)
-                            .data(actor.avatarUrl)
+                            .data(activeUrl)
                             .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
                             .crossfade(true)
                             .build()
                     },
                     contentDescription = actor.name,
                     contentScale = ContentScale.Crop,
+                    onError = {
+                        if (!triedAlternate && alternateUrl.isNotBlank()) {
+                            triedAlternate = true
+                        } else {
+                            loadFailed = true
+                        }
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
