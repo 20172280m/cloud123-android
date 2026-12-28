@@ -56,6 +56,9 @@ data class ExtCatalogItem(
     val hasSub: Boolean = false,
     val category: String = "",
     val isLatest: Boolean = false,
+    val tags: List<String> = emptyList(),
+    val isHd: Boolean = false,
+    val is4k: Boolean = false,
 ) {
     /** 合并封面与预览图，供卡片切换与详情页画廊使用。 */
     val previewImages: List<String>
@@ -94,6 +97,7 @@ data class ExtCatalogPage(
     val hasNext: Boolean,
     val pageUrl: String,
     val latestItems: List<ExtCatalogItem> = emptyList(),
+    val filterLinks: Map<String, String> = emptyMap(),
 )
 
 data class ExtCatalogMagnet(
@@ -200,7 +204,10 @@ object ExtCatalogService {
     private val RATING_COUNT_REGEX = Regex("(\\d{1,7})\\s*(?:人|votes?|ratings?|评(?:价|论)?|評(?:價|論)?)(?!分)", RegexOption.IGNORE_CASE)
     private val SIZE_REGEX = Regex("(\\d+(?:\\.\\d+)?\\s*(?:TiB|GiB|MiB|KiB|TB|GB|MB|KB|B))", RegexOption.IGNORE_CASE)
     private val MAGNET_REGEX = Regex("magnet:\\?[^\"'\\s<>]+", RegexOption.IGNORE_CASE)
-    private val SUB_REGEX = Regex("字幕|中字|chs|sub(?:title)?|-c\\b", RegexOption.IGNORE_CASE)
+    private val SUB_REGEX = Regex("字幕|中字|含中字|中文字幕|繁中|简中|簡中|\\b(?:chs|cht|chi)\\b|sub(?:title)?|-c\\b", RegexOption.IGNORE_CASE)
+    private val HD_REGEX = Regex("\\b(?:hd|fhd|uhd|1080[pi]?|720[pi]?|2160[pi]?|4k|2k|bluray|blu-?ray|bd)\\b|高清|超清|高畫質|高画质|藍光|蓝光", RegexOption.IGNORE_CASE)
+    private val UHD_4K_REGEX = Regex("\\b(?:4k|2160[pi]?|uhd)\\b|超高清", RegexOption.IGNORE_CASE)
+    private val FILTER_LINK_NOISE_PATH = Regex("/(?:v|video|movie|movies|actors?|login|register|signup|signin|logout|account)(?:/|$)", RegexOption.IGNORE_CASE)
     private val PROMO_SPAM_REGEX = Regex("(?:免費|免费|無廣告|无广告|線上觀看|在线观看|離線|离线).*[?？]|(?:無廣告|无广告).*(?:審查|审查)", RegexOption.IGNORE_CASE)
     private val ACTOR_LABEL_REGEX = Regex("^(?:演員|演员|主演|演職|演职|actors?|cast)$", RegexOption.IGNORE_CASE)
     private val TAG_LABEL_REGEX = Regex("^(?:類別|类别|類型|类型|標籤|标签|分類|分类|genres?|tags?|category)$", RegexOption.IGNORE_CASE)
@@ -294,6 +301,72 @@ object ExtCatalogService {
         val url = buildListUrl(baseUrl, tab, sort, period, query, page, category)
         val html = fetchHtml(siteName, url, baseUrl, client)
         parseListHtml(html, url, page.coerceAtLeast(1))
+    }
+
+    suspend fun fetchListByUrl(
+        url: String,
+        siteName: String,
+        referer: String,
+        page: Int = 1,
+        client: OkHttpClient = AppGraph.http,
+    ): ExtCatalogPage = withContext(Dispatchers.IO) {
+        val safePage = page.coerceAtLeast(1)
+        val target = withPageParam(url, safePage)
+        require(isConfigured(target)) { "筛选链接无效" }
+        val html = fetchHtml(siteName, target, referer, client)
+        parseListHtml(html, target, safePage)
+    }
+
+    internal fun withPageParam(url: String, page: Int): String {
+        val clean = url.trim()
+        if (clean.isEmpty()) return ""
+        if (page <= 1) return clean
+        return if (Regex("([?&])page=\\d+").containsMatchIn(clean)) {
+            Regex("([?&])page=\\d+").replace(clean, "$1page=$page")
+        } else {
+            val hashIdx = clean.indexOf('#')
+            val beforeHash = if (hashIdx >= 0) clean.substring(0, hashIdx) else clean
+            val hash = if (hashIdx >= 0) clean.substring(hashIdx) else ""
+            val sep = if (beforeHash.contains('?')) "&" else "?"
+            "$beforeHash${sep}page=$page$hash"
+        }
+    }
+
+    internal fun matchesItemFilter(item: ExtCatalogItem, filter: String): Boolean {
+        val cleanFilter = filter.trim()
+        if (cleanFilter.isEmpty() || cleanFilter == "全部") return true
+        val combined = buildString {
+            append(item.badge).append(' ')
+            append(item.title).append(' ')
+            append(item.category).append(' ')
+            item.tags.forEach { append(it).append(' ') }
+        }
+        return when (cleanFilter) {
+            "高清" -> item.isHd || item.is4k || HD_REGEX.containsMatchIn(combined)
+            "中字" -> item.hasSub || SUB_REGEX.containsMatchIn(combined) || item.badge.contains("字")
+            "4K" -> item.is4k || UHD_4K_REGEX.containsMatchIn(combined)
+            "热门" -> true
+            else -> item.category.equals(cleanFilter, true) ||
+                item.badge.equals(cleanFilter, true) ||
+                item.tags.any { it.equals(cleanFilter, true) }
+        }
+    }
+
+    internal fun filterLatestItems(
+        latestItems: List<ExtCatalogItem>,
+        allItems: List<ExtCatalogItem>,
+        filter: String,
+    ): List<ExtCatalogItem> {
+        val cleanFilter = filter.trim()
+        if (cleanFilter.isEmpty() || cleanFilter == "全部") {
+            return latestItems.ifEmpty { allItems.take(8) }
+        }
+        if (cleanFilter == "热门") {
+            val pool = latestItems.ifEmpty { allItems }
+            return pool.sortedByDescending { it.rating * 100f + it.ratingCount.coerceAtMost(999) / 10f }
+        }
+        val pool = (latestItems + allItems).distinctBy { it.storageKey }
+        return pool.filter { matchesItemFilter(it, cleanFilter) }
     }
 
     // Only keep gallery URLs. Scrolling past a card must never record a detail view.
@@ -673,6 +746,8 @@ object ExtCatalogService {
                     detailUrl = href,
                     referer = pageUrl,
                     hasSub = SUB_REGEX.containsMatchIn(title),
+                    isHd = HD_REGEX.containsMatchIn(title),
+                    is4k = UHD_4K_REGEX.containsMatchIn(title),
                 )
             }
         }
@@ -695,7 +770,46 @@ object ExtCatalogService {
             hasNext = hasNext,
             pageUrl = pageUrl,
             latestItems = latestItems,
+            filterLinks = extractFilterLinks(doc, pageUrl),
         )
+    }
+
+    private fun normalizeFilterLabel(raw: String): String? {
+        val clean = raw.replace(Regex("\\s+"), "").lowercase(Locale.ROOT)
+        return when (clean) {
+            "中字", "含中字", "字幕", "含字幕", "中文字幕", "繁中", "简中", "簡中", "sub", "chs", "cht" -> "中字"
+            "高清", "hd", "fhd", "1080p", "高畫質", "高画质", "藍光", "蓝光", "超清" -> "高清"
+            "4k", "2160p", "uhd", "超高清", "4k超清" -> "4K"
+            "熱門", "热门", "最熱", "最热", "hot" -> "热门"
+            else -> null
+        }
+    }
+
+    private fun extractFilterLinks(doc: org.jsoup.nodes.Document, pageUrl: String): Map<String, String> {
+        val origin = originOf(pageUrl)
+        if (origin.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        val groups = listOf(
+            ".tabs a[href], .sub-menu a[href], .filter-bar a[href], .filters a[href], .sort-bar a[href], .category-bar a[href], .latest-section a[href]",
+            "nav a[href], .tags a[href], .tag-list a[href]",
+        )
+        for (selector in groups) {
+            for (a in doc.select(selector)) {
+                val rawText = a.text().trim()
+                if (rawText.isEmpty() || rawText.length > 8) continue
+                val key = normalizeFilterLabel(rawText) ?: continue
+                if (key in result) continue
+                val rawHref = a.attr("href").trim()
+                if (rawHref.isEmpty() || rawHref.startsWith("#") || rawHref.startsWith("javascript:", true)) continue
+                val resolved = resolveUrl(a.absUrl("href").ifBlank { rawHref }, pageUrl)
+                if (!isConfigured(resolved)) continue
+                if (originOf(resolved) != origin) continue
+                val path = runCatching { URI(resolved).path.orEmpty() }.getOrDefault("")
+                if (FILTER_LINK_NOISE_PATH.containsMatchIn(path)) continue
+                result[key] = resolved
+            }
+        }
+        return result
     }
 
     internal fun parseDetailHtml(
@@ -1189,7 +1303,11 @@ object ExtCatalogService {
         val date = card.selectFirst(".meta, .date, time")?.text()?.let {
             DATE_REGEX.find(it)?.groupValues?.getOrNull(1)
         } ?: DATE_REGEX.find(card.text())?.groupValues?.getOrNull(1).orEmpty()
-        val badge = card.selectFirst(".badge, .tag, .label")?.text()?.trim()?.take(10).orEmpty()
+        val tags = card.select(".badge, .tag, .label, .sub, .tags span, .meta-tags span, .video-tags span")
+            .mapNotNull { it.text().replace(Regex("\\s+"), " ").trim().take(16).takeIf(String::isNotEmpty) }
+            .distinct()
+            .take(8)
+        val badge = tags.firstOrNull()?.take(10).orEmpty()
         val samples = extractSampleUrls(card, coverUrl, pageUrl)
 
         val ratingAttr = card.attr("data-rating").trim()
@@ -1209,9 +1327,14 @@ object ExtCatalogService {
         val category = card.attr("data-category").trim()
             .ifBlank { card.selectFirst(".category")?.text()?.trim().orEmpty() }
             .take(16)
-        val hasSub = card.attr("data-sub").equals("true", true) ||
-            card.select(".badge, .tag, .label, .sub").any { SUB_REGEX.containsMatchIn(it.text()) } ||
-            SUB_REGEX.containsMatchIn(rawTitle)
+        val tagCombined = buildString {
+            append(rawTitle).append(' ')
+            append(category).append(' ')
+            tags.forEach { append(it).append(' ') }
+        }
+        val hasSub = card.attr("data-sub").equals("true", true) || SUB_REGEX.containsMatchIn(tagCombined)
+        val is4k = card.attr("data-4k").equals("true", true) || UHD_4K_REGEX.containsMatchIn(tagCombined)
+        val isHd = card.attr("data-hd").equals("true", true) || is4k || HD_REGEX.containsMatchIn(tagCombined)
 
         return ExtCatalogItem(
             id = detailUrl.hashCode().toString(),
@@ -1228,6 +1351,9 @@ object ExtCatalogService {
             hasSub = hasSub,
             category = category,
             isLatest = forceLatest || card.attr("data-latest").equals("true", true),
+            tags = tags,
+            isHd = isHd,
+            is4k = is4k,
         )
     }
 
@@ -1370,6 +1496,8 @@ internal object ExtCatalogItemCodec {
         items.forEach { item ->
             val samples = JSONArray()
             item.sampleUrls.forEach { samples.put(it) }
+            val tags = JSONArray()
+            item.tags.forEach { tags.put(it) }
             arr.put(
                 JSONObject()
                     .put("id", item.id)
@@ -1385,7 +1513,10 @@ internal object ExtCatalogItemCodec {
                     .put("ratingCount", item.ratingCount)
                     .put("hasSub", item.hasSub)
                     .put("category", item.category)
-                    .put("isLatest", item.isLatest),
+                    .put("isLatest", item.isLatest)
+                    .put("tags", tags)
+                    .put("isHd", item.isHd)
+                    .put("is4k", item.is4k),
             )
         }
         return arr.toString()
@@ -1408,6 +1539,15 @@ internal object ExtCatalogItemCodec {
                         }
                     }
                 }
+                val tagsArr = obj.optJSONArray("tags")
+                val tags = buildList {
+                    if (tagsArr != null) {
+                        for (j in 0 until tagsArr.length()) {
+                            val t = tagsArr.optString(j).trim()
+                            if (t.isNotEmpty()) add(t)
+                        }
+                    }
+                }
                 add(
                     ExtCatalogItem(
                         id = obj.optString("id").ifBlank { title.hashCode().toString() },
@@ -1424,6 +1564,9 @@ internal object ExtCatalogItemCodec {
                         hasSub = obj.optBoolean("hasSub", false),
                         category = obj.optString("category"),
                         isLatest = obj.optBoolean("isLatest", false),
+                        tags = tags,
+                        isHd = obj.optBoolean("isHd", false),
+                        is4k = obj.optBoolean("is4k", false),
                     ),
                 )
             }

@@ -376,4 +376,70 @@ class ExtCatalogServiceTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun parsesMultiTagCardsFilterLinksAndFiltersHonestlyWithoutFallback() {
+        val html = """
+            <div class="tabs">
+              <a href="/?t=c">含中字</a>
+              <a href="/?q=hd">高清</a>
+              <a href="/?q=4k">4K</a>
+              <a href="/v/detail-ignore">高清</a>
+              <a href="https://other.example.test/?t=c">中字</a>
+            </div>
+            <section class="latest-section" data-section="latest">
+              <div class="poster-item">
+                <a href="/v/n1"><img src="/n1.jpg" alt="NEW-001 普通样本" /><span class="tag">新片</span><div class="title">NEW-001 普通样本</div></a>
+              </div>
+            </section>
+            <div class="movie-list">
+              <div class="item">
+                <a href="/v/h1">
+                  <img src="/h1.jpg" alt="HD-001 城市夜景" />
+                  <span class="tag">含磁力</span>
+                  <span class="tag">HD</span>
+                  <span class="tag">中字</span>
+                  <div class="video-title">HD-001 城市夜景</div>
+                </a>
+              </div>
+              <div class="item">
+                <a href="/v/u1">
+                  <img src="/u1.jpg" alt="UHD-001 星云纪录 2160p" />
+                  <span class="tag">含磁力</span>
+                  <div class="video-title">UHD-001 星云纪录 2160p</div>
+                </a>
+              </div>
+            </div>
+        """.trimIndent()
+        val page = ExtCatalogService.parseListHtml(html, "https://catalog.example.test/", 1)
+        assertEquals("https://catalog.example.test/?t=c", page.filterLinks["中字"])
+        assertEquals("https://catalog.example.test/?q=hd", page.filterLinks["高清"])
+        assertEquals("https://catalog.example.test/?q=4k", page.filterLinks["4K"])
+
+        val hdItem = page.items.first { it.code == "HD-001" }
+        assertTrue(hdItem.isHd)
+        assertTrue(hdItem.hasSub)
+        assertFalse(hdItem.is4k)
+        assertEquals(listOf("含磁力", "HD", "中字"), hdItem.tags)
+
+        val uhdItem = page.items.first { it.code == "UHD-001" }
+        assertTrue(uhdItem.is4k)
+        assertTrue(uhdItem.isHd)
+
+        // 即使 latestItems 中无命中，也应从当前页完整 items 中准确筛选，绝不静默回退
+        assertEquals(listOf("HD-001"), ExtCatalogService.filterLatestItems(page.latestItems, page.items, "中字").map { it.code })
+        assertEquals(listOf("HD-001", "UHD-001"), ExtCatalogService.filterLatestItems(page.latestItems, page.items, "高清").map { it.code })
+        assertEquals(listOf("UHD-001"), ExtCatalogService.filterLatestItems(page.latestItems, page.items, "4K").map { it.code })
+        assertTrue(ExtCatalogService.filterLatestItems(page.latestItems, emptyList(), "4K").isEmpty())
+
+        // 序列化往返保留 tags / isHd / is4k
+        val roundTrip = ExtCatalogItemCodec.decodeList(ExtCatalogItemCodec.encodeList(listOf(hdItem, uhdItem)))
+        assertEquals(listOf("含磁力", "HD", "中字"), roundTrip[0].tags)
+        assertTrue(roundTrip[0].isHd)
+        assertTrue(roundTrip[1].is4k)
+
+        // 翻页参数拼接
+        assertEquals("https://catalog.example.test/?t=c&page=2", ExtCatalogService.withPageParam("https://catalog.example.test/?t=c", 2))
+        assertEquals("https://catalog.example.test/?t=c&page=3", ExtCatalogService.withPageParam("https://catalog.example.test/?t=c&page=1", 3))
+    }
 }

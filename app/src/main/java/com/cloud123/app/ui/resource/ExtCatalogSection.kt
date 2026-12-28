@@ -144,6 +144,7 @@ private val PRIMARY_TABS = listOf(
 )
 
 private val DEFAULT_LATEST_FILTERS = listOf("全部", "高清", "中字", "4K", "热门")
+private val BUILTIN_CATEGORY_FILTERS = setOf("高清", "中字", "4K", "热门")
 
 /**
  * 扩展片库首页（默认关闭，用户自填域名启用），采用五层信息结构（去广告、适配浅/深色主题）：
@@ -187,6 +188,9 @@ internal fun ExtCatalogSection(
     var hasNext by remember { mutableStateOf(false) }
     var items by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
     var latestItems by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
+    var filterLinks by remember(baseUrl) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var latestRemoteResult by remember(baseUrl) { mutableStateOf<Pair<String, List<ExtCatalogItem>>?>(null) }
+    var latestFilterLoading by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf("") }
     var verifyUrl by remember { mutableStateOf("") }
@@ -227,8 +231,17 @@ internal fun ExtCatalogSection(
         ExtBrowseMode.MAGNET -> ExtCatalogSort.MAGNET
         else -> sort
     }
+    val categoryFilterUrl = if (browseMode == ExtBrowseMode.CATEGORY && browseCategory != "全部") {
+        filterLinks[browseCategory]
+    } else {
+        null
+    }
+    val isLocalBuiltinCategory = browseMode == ExtBrowseMode.CATEGORY &&
+        browseCategory in BUILTIN_CATEGORY_FILTERS &&
+        categoryFilterUrl.isNullOrBlank()
     val effectiveCategory = when {
-        browseMode == ExtBrowseMode.CATEGORY && browseCategory != "全部" -> browseCategory
+        browseMode == ExtBrowseMode.CATEGORY && browseCategory != "全部" &&
+            categoryFilterUrl.isNullOrBlank() && !isLocalBuiltinCategory -> browseCategory
         else -> ""
     }
 
@@ -239,6 +252,8 @@ internal fun ExtCatalogSection(
         effectiveSort,
         period,
         effectiveCategory,
+        categoryFilterUrl,
+        isLocalBuiltinCategory,
         submittedQuery,
         page,
         reloadSignal,
@@ -246,6 +261,10 @@ internal fun ExtCatalogSection(
     ) {
         val targetTab = effectiveFetchTab
         if (!configured || targetTab == null) {
+            loading = false
+            return@LaunchedEffect
+        }
+        if (isLocalBuiltinCategory && items.isNotEmpty()) {
             loading = false
             return@LaunchedEffect
         }
@@ -261,19 +280,29 @@ internal fun ExtCatalogSection(
         errorText = ""
         verifyUrl = ""
         try {
-            val res = ExtCatalogService.fetchList(
-                baseUrl = baseUrl,
-                siteName = siteName,
-                tab = targetTab,
-                sort = effectiveSort,
-                period = period,
-                query = submittedQuery,
-                page = page,
-                category = effectiveCategory,
-            )
+            val res = if (!categoryFilterUrl.isNullOrBlank()) {
+                ExtCatalogService.fetchListByUrl(
+                    url = categoryFilterUrl,
+                    siteName = siteName,
+                    referer = baseUrl,
+                    page = page,
+                )
+            } else {
+                ExtCatalogService.fetchList(
+                    baseUrl = baseUrl,
+                    siteName = siteName,
+                    tab = targetTab,
+                    sort = effectiveSort,
+                    period = period,
+                    query = submittedQuery,
+                    page = page,
+                    category = effectiveCategory,
+                )
+            }
             items = res.items
             if (targetTab == ExtCatalogTab.DISCOVER && browseMode == ExtBrowseMode.TAB && page == 1) {
                 latestItems = res.latestItems.ifEmpty { res.items.take(8) }
+                if (res.filterLinks.isNotEmpty()) filterLinks = res.filterLinks
             }
             hasNext = res.hasNext
         } catch (cancel: CancellationException) {
@@ -289,6 +318,33 @@ internal fun ExtCatalogSection(
             errorText = err.message ?: "加载失败"
         } finally {
             loading = false
+        }
+    }
+
+    // 站点提供了真实分栏筛选链接时（如中字/高清/4K），切换「近期更新」分栏自动拉取对应结果
+    LaunchedEffect(baseUrl, latestFilter, filterLinks, reloadSignal, localReload) {
+        val requestedFilter = latestFilter
+        val targetUrl = filterLinks[requestedFilter]
+        if (!configured || requestedFilter == "全部" || targetUrl.isNullOrBlank()) {
+            latestRemoteResult = null
+            latestFilterLoading = false
+            return@LaunchedEffect
+        }
+        latestFilterLoading = true
+        try {
+            val res = ExtCatalogService.fetchListByUrl(
+                url = targetUrl,
+                siteName = siteName,
+                referer = baseUrl,
+                page = 1,
+            )
+            latestRemoteResult = requestedFilter to res.items
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            latestRemoteResult = null
+        } finally {
+            latestFilterLoading = false
         }
     }
 
@@ -318,26 +374,28 @@ internal fun ExtCatalogSection(
         onShowToast(if (added) "已加入我的关注" else "已取消关注")
     }
 
-    val latestFilterOptions = remember(latestItems) {
+    val latestFilterOptions = remember(latestItems, filterLinks) {
         val dynamic = latestItems.map { it.category.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (dynamic.size >= 2) listOf("全部") + dynamic.take(6) else DEFAULT_LATEST_FILTERS
+        if (dynamic.size >= 2) {
+            (listOf("全部") + dynamic.take(6)).distinct()
+        } else {
+            DEFAULT_LATEST_FILTERS
+        }
     }
-    val shownLatestItems = remember(latestItems, latestFilter) {
-        val raw = latestItems.ifEmpty { items.take(8) }
-        when (latestFilter) {
-            "全部" -> raw
-            "高清" -> raw.filter {
-                val t = (it.badge + " " + it.title + " " + it.category).lowercase(Locale.ROOT)
-                "hd" in t || "1080" in t || "4k" in t || "高清" in t
-            }
-            "中字" -> raw.filter { it.hasSub || it.badge.contains("字") }
-            "4K" -> raw.filter {
-                val t = (it.badge + " " + it.title + " " + it.category).lowercase(Locale.ROOT)
-                "4k" in t || "2160" in t
-            }
-            "热门" -> raw.sortedByDescending { it.rating * 100f + it.ratingCount.coerceAtMost(999) / 10f }
-            else -> raw.filter { it.category.equals(latestFilter, true) || it.badge.equals(latestFilter, true) }
-        }.ifEmpty { raw }
+    val shownLatestItems = remember(latestItems, items, latestFilter, latestRemoteResult) {
+        if (latestFilter == "全部") {
+            latestItems.ifEmpty { items.take(8) }
+        } else {
+            val remote = latestRemoteResult?.takeIf { it.first == latestFilter }?.second
+            remote ?: ExtCatalogService.filterLatestItems(latestItems, items, latestFilter)
+        }
+    }
+    val displayedListItems = remember(items, isLocalBuiltinCategory, browseCategory) {
+        if (isLocalBuiltinCategory) {
+            ExtCatalogService.filterLatestItems(emptyList(), items, browseCategory)
+        } else {
+            items
+        }
     }
 
     val shownFollowItems = remember(favoriteItems, followFilter) {
@@ -776,16 +834,25 @@ internal fun ExtCatalogSection(
                     }
 
                     // 近期更新（横滑竖版海报 + 分类胶囊 + 分页指示点）
-                    if (shownLatestItems.isNotEmpty()) {
+                    if (latestItems.isNotEmpty() || items.isNotEmpty() || latestFilter != "全部") {
                         item(key = "latest_section") {
                             ExtLatestPosterSection(
                                 items = shownLatestItems,
                                 filters = latestFilterOptions,
                                 activeFilter = latestFilter,
+                                isLoading = latestFilterLoading,
                                 accent = accent,
                                 showTranslated = showTranslated,
                                 titleCacheRev = titleCacheRev,
                                 onSelectFilter = { latestFilter = it },
+                                onClearFilter = { latestFilter = "全部" },
+                                onSearchFilter = {
+                                    queryInput = latestFilter
+                                    submittedQuery = latestFilter
+                                    browseMode = ExtBrowseMode.SEARCH
+                                    searchOpen = true
+                                    page = 1
+                                },
                                 onSeeAll = {
                                     browseMode = ExtBrowseMode.ALL
                                     sort = ExtCatalogSort.NEWEST
@@ -942,20 +1009,52 @@ internal fun ExtCatalogSection(
                         }
                     }
 
-                    if (items.isEmpty()) {
+                    if (displayedListItems.isEmpty()) {
                         Box(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = if (browseMode == ExtBrowseMode.SEARCH && submittedQuery.isBlank()) {
-                                    "输入关键词或编号后点击搜索"
-                                } else {
-                                    "当前筛选下暂无条目"
-                                },
-                                color = colors.onSurfaceVariantSummary,
-                                fontSize = 13.sp,
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = if (browseMode == ExtBrowseMode.SEARCH && submittedQuery.isBlank()) {
+                                        "输入关键词或编号后点击搜索"
+                                    } else if (isLocalBuiltinCategory) {
+                                        "当前页暂无「$browseCategory」条目"
+                                    } else {
+                                        "当前筛选下暂无条目"
+                                    },
+                                    color = colors.onSurfaceVariantSummary,
+                                    fontSize = 13.sp,
+                                )
+                                if (isLocalBuiltinCategory) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        ExtFilterPill(
+                                            text = "查看全部",
+                                            selected = false,
+                                            accent = accent,
+                                            onClick = {
+                                                browseCategory = "全部"
+                                                page = 1
+                                            },
+                                        )
+                                        ExtFilterPill(
+                                            text = "搜「$browseCategory」",
+                                            selected = true,
+                                            accent = accent,
+                                            onClick = {
+                                                queryInput = browseCategory
+                                                submittedQuery = browseCategory
+                                                browseMode = ExtBrowseMode.SEARCH
+                                                searchOpen = true
+                                                page = 1
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     } else {
                         LazyColumn(
@@ -970,10 +1069,10 @@ internal fun ExtCatalogSection(
                         ) {
                             val isRanking = browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RANKING
                             itemsIndexed(
-                                items = items,
+                                items = displayedListItems,
                                 key = { idx, item -> "${browseMode.name}_${activeTab.name}_${idx}_${item.storageKey}" },
                             ) { idx, item ->
-                                val rankNum = if (isRanking) (page - 1) * items.size.coerceAtLeast(1) + idx + 1 else null
+                                val rankNum = if (isRanking) (page - 1) * displayedListItems.size.coerceAtLeast(1) + idx + 1 else null
                                 ExtDualPreviewCard(
                                     item = item,
                                     isFavorite = item.storageKey in favoriteKeys,
@@ -1095,16 +1194,22 @@ private fun ExtLatestPosterSection(
     items: List<ExtCatalogItem>,
     filters: List<String>,
     activeFilter: String,
+    isLoading: Boolean = false,
     accent: ExtAccentPalette,
     showTranslated: Boolean,
     titleCacheRev: Int,
     onSelectFilter: (String) -> Unit,
+    onClearFilter: () -> Unit = {},
+    onSearchFilter: () -> Unit = {},
     onSeeAll: () -> Unit,
     onOpenDetail: (ExtCatalogItem) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
     val pages = remember(items) { items.chunked(6) }
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
+    LaunchedEffect(activeFilter) {
+        if (pagerState.currentPage != 0) pagerState.scrollToPage(0)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(
@@ -1120,6 +1225,20 @@ private fun ExtLatestPosterSection(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    size = 13.dp,
+                    strokeWidth = 1.6.dp,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            } else if (activeFilter != "全部") {
+                Text(
+                    text = "${items.size} 部",
+                    color = accent.pink,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1177,6 +1296,7 @@ private fun ExtLatestPosterSection(
                                     item = item,
                                     accent = accent,
                                     modifier = Modifier.weight(1f),
+                                    highlightFilter = activeFilter,
                                     translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
                                         ExtTitleTranslator.displayTitle(item.title, showTranslated)
                                     },
@@ -1188,6 +1308,49 @@ private fun ExtLatestPosterSection(
                             }
                         }
                     }
+                }
+            }
+        } else if (isLoading && activeFilter != "全部") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md)
+                    .height(104.dp)
+                    .clip(RoundedCornerShape(Radius.sm))
+                    .background(accent.surfaceSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
+            }
+        } else if (activeFilter != "全部") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md)
+                    .clip(RoundedCornerShape(Radius.sm))
+                    .background(accent.surfaceSoft)
+                    .padding(horizontal = Space.md, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "当前页暂无「$activeFilter」条目",
+                    color = colors.onSurfaceVariantSummary,
+                    fontSize = 12.5.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExtFilterPill(
+                        text = "查看全部",
+                        selected = false,
+                        accent = accent,
+                        onClick = onClearFilter,
+                    )
+                    ExtFilterPill(
+                        text = "搜「$activeFilter」",
+                        selected = true,
+                        accent = accent,
+                        onClick = onSearchFilter,
+                    )
                 }
             }
         }
@@ -1231,6 +1394,7 @@ internal fun ExtPosterCard(
     item: ExtCatalogItem,
     accent: ExtAccentPalette,
     modifier: Modifier = Modifier,
+    highlightFilter: String = "",
     translatedTitle: String? = null,
     onClick: () -> Unit,
 ) {
@@ -1314,6 +1478,20 @@ internal fun ExtPosterCard(
                 )
             }
             when {
+                highlightFilter == "4K" && item.is4k -> Text(
+                    text = "4K",
+                    color = accent.pink,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                highlightFilter == "高清" && item.isHd -> Text(
+                    text = if (item.is4k) "4K" else "高清",
+                    color = resourceGreen,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
                 item.hasSub -> Text(
                     text = "字幕",
                     color = accent.amber,
@@ -1321,8 +1499,15 @@ internal fun ExtPosterCard(
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                 )
+                item.is4k -> Text(
+                    text = "4K",
+                    color = resourceGreen,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
                 item.badge.isNotBlank() -> Text(
-                    text = if (item.badge.equals("HD", true) || item.badge.equals("4K", true)) "有资源" else item.badge,
+                    text = if (item.badge.equals("HD", true)) "高清" else item.badge,
                     color = resourceGreen,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Medium,
