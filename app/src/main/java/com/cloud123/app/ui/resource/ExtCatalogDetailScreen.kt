@@ -94,6 +94,8 @@ import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
 import com.cloud123.app.data.ResourceVerificationRequiredException
+import com.cloud123.app.data.WhatsLinkPreview
+import com.cloud123.app.data.WhatsLinkService
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
@@ -115,6 +117,30 @@ private enum class ExtMagnetFilter(val label: String) {
     ALL("全部"),
     HD("高清"),
     SUB("含字幕"),
+}
+
+internal enum class ExtMagnetSort(val label: String) {
+    DEFAULT("默认序"),
+    SIZE("按体积"),
+    DATE("按日期"),
+}
+
+internal fun filterAndSortExtMagnets(
+    magnets: List<ExtCatalogMagnet>,
+    filterHd: Boolean,
+    filterSub: Boolean,
+    sort: ExtMagnetSort,
+): List<ExtCatalogMagnet> {
+    val filtered = magnets.filter { m ->
+        (!filterHd || m.isHd) && (!filterSub || m.hasSub)
+    }
+    return when (sort) {
+        ExtMagnetSort.DEFAULT -> filtered
+        ExtMagnetSort.SIZE -> filtered.sortedByDescending { ResourceSearchService.parseSizeBytes(it.sizeText) }
+        ExtMagnetSort.DATE -> filtered.sortedByDescending {
+            it.dateText.replace("-", "").replace("/", "").filter(Char::isDigit).take(8).toLongOrNull() ?: 0L
+        }
+    }
 }
 
 private enum class ExtSheetTab(val label: String) {
@@ -309,8 +335,10 @@ internal fun ExtCatalogDetailScreen(
     var verifyUrl by remember(item.detailUrl) { mutableStateOf("") }
     var localReload by remember { mutableIntStateOf(0) }
     var filter by remember(item.detailUrl) { mutableStateOf(ExtMagnetFilter.ALL) }
-    var sortBySize by remember(item.detailUrl) { mutableStateOf(false) }
+    var magnetSort by remember(item.detailUrl) { mutableStateOf(ExtMagnetSort.DEFAULT) }
     var zoomedIndex by remember { mutableStateOf<Int?>(null) }
+    var photoBrowserMode by remember { mutableStateOf(ExtPhotoViewMode.GALLERY) }
+    var previewMagnet by remember { mutableStateOf<ExtCatalogMagnet?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     val scrollScope = rememberCoroutineScope()
     var sheetTab by remember(item.detailUrl) { mutableStateOf(ExtSheetTab.COMMENTS) }
@@ -421,17 +449,13 @@ internal fun ExtCatalogDetailScreen(
         (detail?.galleryUrls?.takeIf { it.isNotEmpty() } ?: item.previewImages).distinct()
     }
     val allMagnets = detail?.magnets.orEmpty()
-    val shownMagnets = remember(allMagnets, filter, sortBySize) {
-        val filtered = when (filter) {
-            ExtMagnetFilter.ALL -> allMagnets
-            ExtMagnetFilter.HD -> allMagnets.filter { it.isHd }
-            ExtMagnetFilter.SUB -> allMagnets.filter { it.hasSub }
-        }
-        if (sortBySize) {
-            filtered.sortedByDescending { ResourceSearchService.parseSizeBytes(it.sizeText) }
-        } else {
-            filtered
-        }
+    val shownMagnets = remember(allMagnets, filter, magnetSort) {
+        filterAndSortExtMagnets(
+            magnets = allMagnets,
+            filterHd = filter == ExtMagnetFilter.HD,
+            filterSub = filter == ExtMagnetFilter.SUB,
+            sort = magnetSort,
+        )
     }
     val displayRating = (detail?.rating ?: 0f).takeIf { it > 0f } ?: currentItem.rating
     val displayRatingCount = (detail?.ratingCount ?: 0).takeIf { it > 0 } ?: currentItem.ratingCount
@@ -705,7 +729,12 @@ internal fun ExtCatalogDetailScreen(
                                 .aspectRatio(1.48f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(Color.Black.copy(alpha = 0.25f))
-                                .clickable { if (gallery.isNotEmpty()) zoomedIndex = 0 },
+                                .clickable {
+                                    if (gallery.isNotEmpty()) {
+                                        photoBrowserMode = ExtPhotoViewMode.GALLERY
+                                        zoomedIndex = 0
+                                    }
+                                },
                         ) {
                             if (coverUrl.isNotBlank()) {
                                 AsyncImage(
@@ -943,7 +972,10 @@ internal fun ExtCatalogDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(Radius.xs))
-                                        .clickable { zoomedIndex = 0 }
+                                        .clickable {
+                                            photoBrowserMode = ExtPhotoViewMode.GRID
+                                            zoomedIndex = 0
+                                        }
                                         .padding(horizontal = 4.dp, vertical = 2.dp),
                                 ) {
                                     Text(
@@ -981,7 +1013,10 @@ internal fun ExtCatalogDetailScreen(
                                             .size(width = 216.dp, height = 132.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(Color.Black.copy(alpha = 0.22f))
-                                            .clickable { zoomedIndex = idx },
+                                            .clickable {
+                                                photoBrowserMode = ExtPhotoViewMode.GALLERY
+                                                zoomedIndex = idx
+                                            },
                                     )
                                 }
                             }
@@ -1065,6 +1100,7 @@ internal fun ExtCatalogDetailScreen(
                                 ExtInlineMagnetRow(
                                     magnet = m,
                                     onClick = { pickMagnet(m) },
+                                    onPreview = { previewMagnet = m },
                                 )
                             }
                         }
@@ -1235,8 +1271,10 @@ internal fun ExtCatalogDetailScreen(
                                 ExtMagnetFilter.entries.forEach { f ->
                                     ToolbarPill(f.label, enabled = true, selected = filter == f) { filter = f }
                                 }
-                                ToolbarPill(if (sortBySize) "按体积" else "默认序", enabled = true, selected = sortBySize) {
-                                    sortBySize = !sortBySize
+                                ExtMagnetSort.entries.forEach { s ->
+                                    ToolbarPill(s.label, enabled = true, selected = magnetSort == s) {
+                                        magnetSort = s
+                                    }
                                 }
                             }
                         }
@@ -1308,24 +1346,45 @@ internal fun ExtCatalogDetailScreen(
                                             }
                                         }
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(Radius.pill))
-                                            .background(copyPillBg)
-                                            .clickable {
-                                                clipboard.setText(AnnotatedString(m.magnet))
-                                                onShowToast("已复制")
-                                            }
-                                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                                        contentAlignment = Alignment.Center,
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text(
-                                            text = "复制",
-                                            color = colors.primary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(Radius.pill))
+                                                .background(sheetInk.copy(alpha = 0.08f))
+                                                .clickable { previewMagnet = m }
+                                                .padding(horizontal = 11.dp, vertical = 10.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "预览",
+                                                color = sheetInk,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(Radius.pill))
+                                                .background(copyPillBg)
+                                                .clickable {
+                                                    clipboard.setText(AnnotatedString(m.magnet))
+                                                    onShowToast("已复制")
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "复制",
+                                                color = colors.primary,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1407,53 +1466,171 @@ internal fun ExtCatalogDetailScreen(
         }
     }
 
-    // 剧照全屏轮播弹窗
+    // 剧照全屏网格墙与可缩放浏览器（含底部缩略图条、保存相册、复制与分享）
     val startIdx = zoomedIndex
     if (startIdx != null && gallery.isNotEmpty()) {
-        val safeStart = startIdx.coerceIn(0, gallery.lastIndex)
-        val pagerState = rememberPagerState(initialPage = safeStart, pageCount = { gallery.size })
-        OverlayDialog(
-            show = true,
-            title = "剧照 ${pagerState.currentPage + 1} / ${gallery.size}",
-            onDismissRequest = { zoomedIndex = null },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 200.dp, max = 420.dp)
-                        .clip(RoundedCornerShape(Radius.md))
-                        .background(Color.Black.copy(alpha = 0.90f)),
-                ) { i ->
-                    val url = gallery[i]
-                    val urlReferer = resolveDetailImageReferer(
-                        url = url,
-                        initialReferer = initialReferer,
-                        detailReferer = currentItem.referer,
-                        itemPreviewUrls = itemPreviewSet,
-                    )
-                    val headers = remember(urlReferer, url) {
-                        ExtCatalogService.imageHeadersFor(urlReferer, url)
-                    }
-                    AsyncImage(
-                        model = remember(url, headers) {
-                            buildDetailImageRequest(context, url, headers)
-                        },
-                        imageLoader = remember(context) { ExtImageLoader.get(context) },
-                        contentDescription = "剧照 ${i + 1}",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                TextButton(
-                    text = "关闭",
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.textButtonColors(),
-                    onClick = { zoomedIndex = null },
+        ExtPhotoBrowserOverlay(
+            images = gallery,
+            initialIndex = startIdx,
+            initialMode = photoBrowserMode,
+            refererResolver = { url ->
+                resolveDetailImageReferer(
+                    url = url,
+                    initialReferer = initialReferer,
+                    detailReferer = currentItem.referer,
+                    itemPreviewUrls = itemPreviewSet,
                 )
+            },
+            bottomClearance = bottomClearance,
+            titlePrefix = "剧照",
+            onDismiss = { zoomedIndex = null },
+            onShowToast = onShowToast,
+        )
+    }
+
+    // WhatsLink 磁力内容预览弹窗
+    val activePreviewMagnet = previewMagnet
+    if (activePreviewMagnet != null) {
+        ExtWhatsLinkPreviewDialog(
+            magnet = activePreviewMagnet,
+            bottomClearance = bottomClearance,
+            onDismiss = { previewMagnet = null },
+            onCopyMagnet = {
+                clipboard.setText(AnnotatedString(activePreviewMagnet.magnet))
+                onShowToast("已复制")
+            },
+            onSaveToCloud = {
+                previewMagnet = null
+                pickMagnet(activePreviewMagnet)
+            },
+            onShowToast = onShowToast,
+        )
+    }
+}
+
+@Composable
+private fun ExtWhatsLinkPreviewDialog(
+    magnet: ExtCatalogMagnet,
+    bottomClearance: Dp = 0.dp,
+    onDismiss: () -> Unit,
+    onCopyMagnet: () -> Unit,
+    onSaveToCloud: () -> Unit,
+    onShowToast: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = MiuixTheme.colorScheme
+    var loading by remember(magnet.magnet) { mutableStateOf(true) }
+    var preview by remember(magnet.magnet) { mutableStateOf<WhatsLinkPreview?>(null) }
+    var errorText by remember(magnet.magnet) { mutableStateOf("") }
+    var zoomedShotIdx by remember(magnet.magnet) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(magnet.magnet) {
+        loading = true
+        errorText = ""
+        try {
+            preview = WhatsLinkService.fetchPreview(magnet.magnet)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: Exception) {
+            errorText = err.message ?: "预览失败"
+        } finally {
+            loading = false
+        }
+    }
+
+    OverlayDialog(
+        show = true,
+        title = "磁力内容预览",
+        onDismissRequest = onDismiss,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+            Text(
+                text = magnet.title,
+                color = colors.onSurface,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            when {
+                loading -> Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("正在通过 WhatsLink 解析…", color = colors.onSurfaceVariantSummary, fontSize = 12.5.sp)
+                }
+                errorText.isNotBlank() -> Text(
+                    text = "预览不可用：$errorText",
+                    color = colors.error,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+                preview != null -> {
+                    val p = preview!!
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (p.name.isNotBlank()) {
+                            Text(p.name, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                        }
+                        val meta = buildList {
+                            if (p.sizeBytes > 0L) add(com.cloud123.app.core.formatSize(p.sizeBytes))
+                            if (p.fileCount > 0) add("${p.fileCount} 个文件")
+                            if (p.type.isNotBlank()) add(p.type)
+                        }.joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(meta, color = colors.onSurfaceVariantSummary, fontSize = 12.sp)
+                        }
+                        val shotUrls = p.screenshots.map { it.url }.filter { it.isNotBlank() }
+                        if (shotUrls.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(shotUrls, key = { idx, u -> "${idx}_$u" }) { idx, shotUrl ->
+                                    AsyncImage(
+                                        model = remember(shotUrl) {
+                                            ImageRequest.Builder(context)
+                                                .data(shotUrl)
+                                                .crossfade(true)
+                                                .build()
+                                        },
+                                        imageLoader = remember(context) { ExtImageLoader.get(context) },
+                                        contentDescription = "截图 ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(width = 168.dp, height = 100.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.secondaryContainer)
+                                            .clickable { zoomedShotIdx = idx },
+                                    )
+                                }
+                            }
+                        } else {
+                            Text("该磁力暂无可展示的视频截图", color = colors.onSurfaceVariantSummary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                TextButton("关闭", onClick = onDismiss, colors = ButtonDefaults.textButtonColors(), modifier = Modifier.weight(1f))
+                TextButton("复制", onClick = onCopyMagnet, colors = ButtonDefaults.textButtonColors(), modifier = Modifier.weight(1f))
+                TextButton("转存", onClick = onSaveToCloud, colors = ButtonDefaults.textButtonColorsPrimary(), modifier = Modifier.weight(1f))
             }
         }
+    }
+
+    val shotIdx = zoomedShotIdx
+    val shotUrls = preview?.screenshots?.map { it.url }?.filter { it.isNotBlank() }.orEmpty()
+    if (shotIdx != null && shotUrls.isNotEmpty()) {
+        ExtPhotoBrowserOverlay(
+            images = shotUrls,
+            initialIndex = shotIdx,
+            initialMode = ExtPhotoViewMode.GALLERY,
+            refererResolver = { "" },
+            bottomClearance = bottomClearance,
+            titlePrefix = "预览图",
+            onDismiss = { zoomedShotIdx = null },
+            onShowToast = onShowToast,
+        )
     }
 }
 
@@ -1603,6 +1780,7 @@ private fun ExtActorCard(
 private fun ExtInlineMagnetRow(
     magnet: ExtCatalogMagnet,
     onClick: () -> Unit,
+    onPreview: () -> Unit = {},
 ) {
     Row(
         modifier = Modifier
@@ -1639,6 +1817,17 @@ private fun ExtInlineMagnetRow(
                 maxLines = 1,
             )
         }
+        Text(
+            text = "预览",
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color.White.copy(alpha = 0.16f))
+                .clickable(onClick = onPreview)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
     }
 }
 

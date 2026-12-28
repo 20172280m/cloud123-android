@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cloud123.app.core.ResourceSourcePrefs
+import com.cloud123.app.data.ExtCatalogActor
 import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.ExtCatalogPeriod
 import com.cloud123.app.data.ExtCatalogSectionLink
@@ -81,6 +82,7 @@ import com.cloud123.app.data.ExtCatalogStore
 import com.cloud123.app.data.ExtCatalogTab
 import com.cloud123.app.data.ExtImageDecoder
 import com.cloud123.app.data.ExtImageLoader
+import com.cloud123.app.data.ExtSearchScope
 import com.cloud123.app.data.ExtSourcePluginEngine
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceVerificationRequiredException
@@ -193,6 +195,8 @@ internal fun ExtCatalogSection(
     headerContent: @Composable () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenDetail: (ExtCatalogItem) -> Unit,
+    onOpenActor: (ExtCatalogActor, String) -> Unit = { _, _ -> },
+    onOpenGlobalMagnetSearch: (String) -> Unit = {},
     onVerifySite: (String) -> Unit,
     onShowToast: (String) -> Unit,
 ) {
@@ -220,6 +224,9 @@ internal fun ExtCatalogSection(
     var listSortMenuOpen by remember { mutableStateOf(false) }
     var queryInput by remember { mutableStateOf("") }
     var submittedQuery by remember { mutableStateOf("") }
+    var searchScope by remember { mutableStateOf(ExtSearchScope.MOVIES) }
+    var actorSearchResults by remember { mutableStateOf<List<ExtCatalogActor>>(emptyList()) }
+    var actorSearchLoading by remember { mutableStateOf(false) }
     var page by remember { mutableIntStateOf(1) }
     var hasNext by remember { mutableStateOf(false) }
     var items by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
@@ -235,6 +242,7 @@ internal fun ExtCatalogSection(
     var localReload by remember { mutableIntStateOf(0) }
 
     val historyItems = remember(sourceRev) { ExtCatalogStore.loadHistory() }
+    val searchHistory = remember(sourceRev) { ExtCatalogStore.loadSearchHistory() }
     val favoriteItems = remember(sourceRev) { ExtCatalogStore.loadFavorites() }
     val favoriteKeys = remember(favoriteItems) { favoriteItems.map { it.storageKey }.toSet() }
     val autoTranslatePref = remember(sourceRev) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
@@ -248,9 +256,11 @@ internal fun ExtCatalogSection(
         if (clean.isNotEmpty()) {
             queryInput = clean
             submittedQuery = clean
+            searchScope = ExtSearchScope.MOVIES
             browseMode = ExtBrowseMode.SEARCH
             searchOpen = true
             page = 1
+            ExtCatalogStore.addSearchHistory(clean)
             onConsumeExternalSearch()
         }
     }
@@ -319,7 +329,9 @@ internal fun ExtCatalogSection(
         ""
     }
     val effectiveSortForRequest = when {
-        browseMode == ExtBrowseMode.MAGNET || (isTwoTierListMode && listSort == ExtListSort.MAGNET) -> ExtCatalogSort.MAGNET
+        browseMode == ExtBrowseMode.MAGNET ||
+            (browseMode == ExtBrowseMode.SEARCH && searchScope == ExtSearchScope.MAGNETS) ||
+            (isTwoTierListMode && listSort == ExtListSort.MAGNET) -> ExtCatalogSort.MAGNET
         isTwoTierListMode && listSort == ExtListSort.RATING -> ExtCatalogSort.HOT
         isTwoTierListMode && listSort == ExtListSort.NEWEST -> sort.takeIf { it != ExtCatalogSort.DEFAULT } ?: ExtCatalogSort.NEWEST
         else -> sort
@@ -349,6 +361,10 @@ internal fun ExtCatalogSection(
             return@LaunchedEffect
         }
         if (activePlugin == null && isLocalBuiltinCategory && items.isNotEmpty()) {
+            loading = false
+            return@LaunchedEffect
+        }
+        if (targetTab == ExtCatalogTab.SEARCH && searchScope == ExtSearchScope.ACTORS) {
             loading = false
             return@LaunchedEffect
         }
@@ -439,13 +455,51 @@ internal fun ExtCatalogSection(
         }
     }
 
-    fun submitSearch() {
+    LaunchedEffect(
+        effectiveBaseUrl,
+        activePlugin?.id,
+        configured,
+        browseMode,
+        searchScope,
+        submittedQuery,
+        reloadSignal,
+        localReload,
+    ) {
+        if (!configured || browseMode != ExtBrowseMode.SEARCH || searchScope != ExtSearchScope.ACTORS || submittedQuery.isBlank()) {
+            actorSearchLoading = false
+            return@LaunchedEffect
+        }
+        actorSearchLoading = true
+        try {
+            actorSearchResults = ExtCatalogService.searchActors(
+                baseUrl = effectiveBaseUrl,
+                siteName = activePlugin?.name ?: siteName,
+                query = submittedQuery,
+            )
+            errorText = ""
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (verify: ResourceVerificationRequiredException) {
+            actorSearchResults = emptyList()
+            verifyUrl = verify.verifyUrl
+            errorText = verify.message ?: "该站点需要完成人工验证"
+        } catch (err: Exception) {
+            actorSearchResults = emptyList()
+            errorText = err.message ?: "演员搜索失败"
+        } finally {
+            actorSearchLoading = false
+        }
+    }
+
+    fun submitSearch(overrideQuery: String? = null) {
         keyboard?.hide()
-        val clean = queryInput.trim()
+        val clean = (overrideQuery ?: queryInput).trim()
         if (clean.isEmpty()) {
             onShowToast("请输入搜索关键词或编号")
             return
         }
+        queryInput = clean
+        ExtCatalogStore.addSearchHistory(clean)
         browseMode = ExtBrowseMode.SEARCH
         submittedQuery = clean
         page = 1
@@ -718,6 +772,102 @@ internal fun ExtCatalogSection(
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                }
+            }
+            // 搜索类型分 Tab（影片 | 演员 | 磁力）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ExtSearchScope.entries.forEach { scopeItem ->
+                    ExtFilterPill(
+                        text = scopeItem.label,
+                        selected = searchScope == scopeItem,
+                        accent = accent,
+                        onClick = {
+                            if (searchScope != scopeItem) {
+                                searchScope = scopeItem
+                                page = 1
+                                if (submittedQuery.isNotBlank()) browseMode = ExtBrowseMode.SEARCH
+                            }
+                        },
+                    )
+                }
+                if (searchScope == ExtSearchScope.MAGNETS && submittedQuery.isNotBlank()) {
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "全网磁力 ›",
+                        color = accent.pink,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Radius.xs))
+                            .clickable { onOpenGlobalMagnetSearch(submittedQuery) }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            // 搜索历史记录（未提交或输入为空时展开，一键重搜 / 单条移除 / 清空）
+            if (searchHistory.isNotEmpty() && (browseMode != ExtBrowseMode.SEARCH || submittedQuery.isBlank() || queryInput.isBlank())) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.md, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "搜索历史",
+                        color = colors.onSurfaceVariantSummary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "清空",
+                        color = colors.onSurfaceVariantSummary,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier
+                            .clickable { ExtCatalogStore.clearSearchHistory() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = Space.md, end = Space.md, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    searchHistory.forEach { kw ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(Radius.pill))
+                                .background(accent.surfaceSoft)
+                                .clickable { submitSearch(kw) }
+                                .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = kw,
+                                color = colors.onSurface,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                MiuixSymbols.close1,
+                                contentDescription = "删除 $kw",
+                                tint = colors.onSurfaceVariantSummary,
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .clickable { ExtCatalogStore.removeSearchHistory(kw) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1269,26 +1419,111 @@ internal fun ExtCatalogSection(
                                             )
                                         }
                                     }
-                                } else {
-                                    ExtCatalogSort.entries.forEach { s ->
-                                        ExtFilterPill(
-                                            text = s.label,
-                                            selected = effectiveSort == s,
-                                            accent = accent,
-                                            onClick = {
-                                                if (sort != s) {
-                                                    sort = s
-                                                    page = 1
-                                                }
-                                            },
-                                        )
+                                    } else if (browseMode != ExtBrowseMode.SEARCH || searchScope == ExtSearchScope.MOVIES) {
+                                        ExtCatalogSort.entries.forEach { s ->
+                                            ExtFilterPill(
+                                                text = s.label,
+                                                selected = effectiveSort == s,
+                                                accent = accent,
+                                                onClick = {
+                                                    if (sort != s) {
+                                                        sort = s
+                                                        page = 1
+                                                    }
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (displayedListItems.isEmpty()) {
+                        if (browseMode == ExtBrowseMode.SEARCH && searchScope == ExtSearchScope.ACTORS) {
+                            when {
+                                actorSearchLoading -> Box(
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(size = 22.dp, strokeWidth = 2.dp)
+                                }
+                                actorSearchResults.isEmpty() -> Box(
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (submittedQuery.isBlank()) "输入演员姓名后点击搜索" else "未找到相关演员",
+                                        color = colors.onSurfaceVariantSummary,
+                                        fontSize = 13.sp,
+                                    )
+                                }
+                                else -> {
+                                    val actorCtx = LocalContext.current
+                                    val actorImgLoader = remember(actorCtx) { ExtImageLoader.get(actorCtx) }
+                                    LazyColumn(
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        contentPadding = PaddingValues(
+                                            start = Space.md,
+                                            end = Space.md,
+                                            top = Space.xs,
+                                            bottom = bottomClearance + Space.xl,
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        itemsIndexed(actorSearchResults, key = { idx, a -> "sa_${idx}_${a.storageKey}" }) { _, actor ->
+                                            val headers = remember(effectiveBaseUrl, actor.avatarUrl) {
+                                                ExtCatalogService.imageHeadersFor(effectiveBaseUrl, actor.avatarUrl)
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(accent.surfaceSoft)
+                                                    .clickable { onOpenActor(actor, effectiveBaseUrl) }
+                                                    .padding(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .clip(CircleShape)
+                                                        .background(colors.secondaryContainer),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    if (actor.avatarUrl.isNotBlank()) {
+                                                        AsyncImage(
+                                                            model = remember(actor.avatarUrl, headers) {
+                                                                ImageRequest.Builder(actorCtx)
+                                                                    .data(actor.avatarUrl)
+                                                                    .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+                                                                    .crossfade(true)
+                                                                    .build()
+                                                            },
+                                                            imageLoader = actorImgLoader,
+                                                            contentDescription = actor.name,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                        )
+                                                    } else {
+                                                        Text(actor.name.take(1), color = accent.pink, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(actor.name, color = colors.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text("点击查看演员主页与作品", color = colors.onSurfaceVariantSummary, fontSize = 12.sp)
+                                                }
+                                                Icon(
+                                                    MiuixSymbols.chevronForward,
+                                                    contentDescription = null,
+                                                    tint = colors.onSurfaceVariantSummary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (displayedListItems.isEmpty()) {
                         val activeFilterLabel = when {
                             isLocalBuiltinCategory -> browseCategory
                             isTwoTierListMode && listFilter != ExtListFilter.ALL -> listFilter.label

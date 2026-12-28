@@ -72,6 +72,7 @@ object ResourceSourcePrefs {
     private const val KEY_EXT_PLUGIN_URL = "ext_catalog_plugin_url"
     private const val KEY_EXT_PLUGIN_ENABLED = "ext_catalog_plugin_enabled"
     private const val KEY_EXT_CATALOG_HISTORY = "ext_catalog_history_json"
+    private const val KEY_EXT_SEARCH_HISTORY = "ext_catalog_search_history_json"
     private const val KEY_EXT_CATALOG_FAVORITES = "ext_catalog_favorites_json"
     private const val KEY_EXT_CATALOG_FOLLOWED_ACTORS = "ext_catalog_followed_actors_json"
     private const val KEY_EXT_TITLE_AUTO_TRANSLATE = "ext_title_auto_translate"
@@ -306,6 +307,16 @@ object ResourceSourcePrefs {
     fun saveExtCatalogHistoryJson(json: String) {
         if (!::prefs.isInitialized) return
         prefs.edit().putString(KEY_EXT_CATALOG_HISTORY, json).apply()
+        revision += 1
+    }
+
+    fun loadExtSearchHistoryJson(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_SEARCH_HISTORY, "").orEmpty()
+
+    fun saveExtSearchHistoryJson(json: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_EXT_SEARCH_HISTORY, json).apply()
         revision += 1
     }
 

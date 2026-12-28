@@ -28,6 +28,12 @@ enum class ExtCatalogTab(val id: String, val label: String) {
     SEARCH("search", "搜索"),
 }
 
+enum class ExtSearchScope(val id: String, val label: String) {
+    MOVIES("movies", "影片"),
+    ACTORS("actors", "演员"),
+    MAGNETS("magnets", "磁力"),
+}
+
 enum class ExtCatalogSort(val param: String, val label: String) {
     DEFAULT("", "综合"),
     NEWEST("new", "最新"),
@@ -588,6 +594,81 @@ object ExtCatalogService {
         val target = buildCollectionUrl(collection, baseUrl, safePage, pageUrlOverride)
         val html = fetchHtml(siteName, target, baseUrl, client)
         parseCollectionPageHtml(html, collection, target, safePage)
+    }
+
+    /** 搜索演员：HTML 模式尝试解析演员卡，JSON 插件模式从搜索结果条目关联的详情/演员名称中提取匹配项。 */
+    suspend fun searchActors(
+        baseUrl: String,
+        siteName: String,
+        query: String,
+        client: OkHttpClient = AppGraph.http,
+    ): List<ExtCatalogActor> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return@withContext emptyList()
+        val plugin = ExtSourcePluginEngine.activeOrNull()
+        if (plugin != null) {
+            if (plugin.endpoints.actor != null) {
+                val actorProbe = ExtCatalogActor(name = clean)
+                val actorPage = runCatching {
+                    ExtSourcePluginEngine.fetchActorPage(plugin, actorProbe, 1, client)
+                }.getOrNull()
+                if (actorPage != null && actorPage.items.isNotEmpty()) {
+                    return@withContext listOf(
+                        ExtCatalogActor(
+                            name = clean,
+                            avatarUrl = actorPage.items.firstOrNull()?.coverUrl.orEmpty(),
+                            profileUrl = actorPage.pageUrl,
+                        ),
+                    )
+                }
+            }
+            val listRes = runCatching {
+                ExtSourcePluginEngine.fetchList(
+                    plugin = plugin,
+                    tab = ExtCatalogTab.SEARCH,
+                    sort = ExtCatalogSort.DEFAULT,
+                    period = ExtCatalogPeriod.WEEK,
+                    query = clean,
+                    page = 1,
+                    client = client,
+                )
+            }.getOrNull() ?: return@withContext emptyList()
+            val found = linkedMapOf<String, ExtCatalogActor>()
+            listRes.items.take(4).forEach { itItem ->
+                val detail = runCatching { ExtSourcePluginEngine.fetchDetail(plugin, itItem, client) }.getOrNull()
+                detail?.actors.orEmpty().forEach { actor ->
+                    if (actor.name.contains(clean, ignoreCase = true) || found.size < 8) {
+                        found.putIfAbsent(actor.storageKey, actor)
+                    }
+                }
+            }
+            val exactOrMatches = found.values.filter { it.name.contains(clean, ignoreCase = true) }
+            return@withContext exactOrMatches.ifEmpty { found.values.toList() }.take(20)
+        }
+        val url = buildListUrl(baseUrl, ExtCatalogTab.SEARCH, ExtCatalogSort.DEFAULT, ExtCatalogPeriod.WEEK, clean, 1)
+        val html = fetchHtml(siteName, url, baseUrl, client)
+        extractSearchActorsFromHtml(html, url)
+    }
+
+    internal fun extractSearchActorsFromHtml(html: String, pageUrl: String): List<ExtCatalogActor> {
+        val doc = Jsoup.parse(html, pageUrl)
+        val seen = HashSet<String>()
+        val out = mutableListOf<ExtCatalogActor>()
+        doc.select(".actors .box, .actor-list .item, a[href*='/actors/']").forEach { el ->
+            val anchor = if (el.tagName() == "a") el else el.selectFirst("a[href*='/actors/']") ?: return@forEach
+            val href = resolveUrl(anchor.attr("href").trim(), pageUrl)
+            if (!isConfigured(href) || !ACTOR_ID_REGEX.containsMatchIn(href)) return@forEach
+            val name = el.selectFirst("strong, .name, .actor-name, .title")?.text()?.trim()
+                ?.ifBlank { anchor.text().trim() }.orEmpty()
+                .replace(Regex("\\s+"), " ")
+                .take(32)
+            if (name.isEmpty() || name.lowercase(Locale.ROOT) in NON_ACTOR_LABELS) return@forEach
+            val avatar = el.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
+            if (seen.add(href)) {
+                out += ExtCatalogActor(name = name, avatarUrl = avatar, profileUrl = href)
+            }
+        }
+        return out.take(24)
     }
 
     internal fun parseCollectionPageHtml(
@@ -1824,6 +1905,42 @@ object ExtCatalogStore {
     }
 
     private const val MAX_FOLLOWED_COLLECTIONS = 200
+    private const val MAX_SEARCH_HISTORY = 20
+
+    fun loadSearchHistory(): List<String> {
+        val raw = ResourceSourcePrefs.loadExtSearchHistoryJson()
+        if (raw.isBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val kw = arr.optString(i, "").trim()
+                if (kw.isNotEmpty() && kw !in this) add(kw)
+            }
+        }
+    }
+
+    fun addSearchHistory(query: String) {
+        val clean = query.trim().take(60)
+        if (clean.isEmpty()) return
+        val next = (listOf(clean) + loadSearchHistory().filterNot { it.equals(clean, ignoreCase = true) })
+            .take(MAX_SEARCH_HISTORY)
+        saveSearchHistoryList(next)
+    }
+
+    fun removeSearchHistory(query: String) {
+        val clean = query.trim()
+        saveSearchHistoryList(loadSearchHistory().filterNot { it.equals(clean, ignoreCase = true) })
+    }
+
+    fun clearSearchHistory() {
+        saveSearchHistoryList(emptyList())
+    }
+
+    private fun saveSearchHistoryList(list: List<String>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        ResourceSourcePrefs.saveExtSearchHistoryJson(arr.toString())
+    }
 
     fun loadFollowedCollections(): List<ExtCatalogCollection> {
         val raw = ResourceSourcePrefs.loadExtCatalogFollowedCollectionsJson()

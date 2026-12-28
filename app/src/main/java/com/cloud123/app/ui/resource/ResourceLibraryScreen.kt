@@ -768,6 +768,12 @@ fun ResourceLibraryScreen(
                                 headerContent = switcherBar,
                                 onOpenSettings = { showSourceSettings = true },
                                 onOpenDetail = { extOverlayStack = listOf(ExtOverlayEntry.Detail(it)) },
+                                onOpenActor = { actor, ref -> extOverlayStack = listOf(ExtOverlayEntry.Actor(actor, ref)) },
+                                onOpenGlobalMagnetSearch = { kw ->
+                                    query = kw
+                                    activeSection = ResourceSectionTab.MAGNET
+                                    ResourceSourcePrefs.saveSelectedSectionId(ResourceSectionTab.MAGNET.id)
+                                },
                                 onVerifySite = { url ->
                                     verifyTarget = ResourceSource(
                                         id = "ext_catalog",

@@ -1,5 +1,16 @@
 # 更新日志（Changelog）
 
+## v1.2.54 (2026-12-28)
+
+补齐扩展片库 P0 核心体验三项：剧照网格墙与可缩放/导出大图浏览器、搜索历史与「影片 / 演员 / 磁力」分 Tab 搜索、以及详情页磁力筛选排序与一键 WhatsLink 磁力内容预览联动。
+
+### 剧照浏览器、搜索与磁力预览升级
+
+- **剧照网格墙与大图缩放/导出**：新增 `ExtPhotoBrowserOverlay` 与 `file_paths.xml` 中的 `shared_images/` 临时共享目录；详情页点击「全部 N >」进入 3 列网格墙，点击任意剧照直达全屏大图浏览器，支持双指/双击缩放（`1x` 时不抢 `HorizontalPager` 横滑手势）、底部缩略图条（已避让悬浮底栏）、保存到相册（`Pictures/云合`）、复制图片与系统分享。
+- **搜索历史与分 Tab 搜索**：`ResourceSourcePrefs`、`ExtCatalogStore` 与 `ExtCatalogSection` 新增最多 `20` 条搜索历史持久化（支持一键重搜、单条删除、清空）与 **影片 / 演员 / 磁力** 三个搜索 Tab；演员搜索兼容 HTML 与 JSON 插件模式并直达演员主页，磁力搜索优先按磁力排序并支持一键跳转「全网磁力」。
+- **磁力筛选排序与 WhatsLink 预览联动**：`ExtCatalogDetailScreen` 磁力区升级为 `全部 / 高清 / 含字幕` + `默认序 / 按体积 / 按日期`（纯函数 `filterAndSortExtMagnets`）；每条磁力（含顶部预览卡与展开列表）新增「预览」按钮拉起 `ExtWhatsLinkPreviewDialog`，复用 `WhatsLinkService` 展示文件名、体积、文件数、类型与视频截图（点截图复用 `ExtPhotoBrowserOverlay` 放大），并提供一键复制与转存。
+- **验证**：新增 `ExtP0FeaturesTest`；`10` 个测试套件 / `41` 项用例全通过（0 失败 / 0 错误 / 0 跳过）；`lintVitalRelease` 与 Release 打包通过（`63,836,354` 字节）；合规扫描通过；Android 模拟器实测通过搜索历史、演员/磁力分 Tab、3 列剧照网格墙、修复遮挡后的大图缩略图条、保存图片至 `Pictures/云合`、磁力按体积/按日期排序以及 WhatsLink 预览弹窗。
+
 ## v1.2.53 (2026-12-28)
 
 补齐扩展片库详情页的「她们还出演过」与「你可能喜欢」横滑推荐行，打通 JSON 插件与 HTML 网页双模式解析并支持按首位演员回退拉取。

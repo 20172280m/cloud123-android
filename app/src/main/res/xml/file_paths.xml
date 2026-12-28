@@ -3,4 +3,5 @@
     <!-- Legacy DownloadManager output only. Never expose app-private or device-root paths. -->
     <external-path name="legacy_downloads" path="Download/" />
     <cache-path name="update_apk" path="updates/" />
+    <cache-path name="shared_images" path="shared_images/" />
 </paths>
