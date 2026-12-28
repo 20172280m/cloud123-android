@@ -95,6 +95,52 @@ data class ExtCatalogActor(
     val name: String,
     val avatarUrl: String = "",
     val profileUrl: String = "",
+) {
+    val storageKey: String
+        get() = profileUrl.trim().ifBlank { name.trim() }
+
+    val hasProfileUrl: Boolean
+        get() {
+            val clean = profileUrl.trim()
+            return clean.startsWith("http://", true) || clean.startsWith("https://", true)
+        }
+}
+
+data class ExtCatalogActorPage(
+    val actor: ExtCatalogActor,
+    val aliases: List<String> = emptyList(),
+    val movieCount: Int = 0,
+    val socialLabel: String = "",
+    val socialUrl: String = "",
+    val pageUrl: String = "",
+    val page: Int = 1,
+    val hasNext: Boolean = false,
+    val nextPageUrl: String = "",
+    val items: List<ExtCatalogItem> = emptyList(),
+)
+
+data class ExtCatalogCollection(
+    val kindLabel: String,
+    val name: String,
+    val url: String = "",
+) {
+    val storageKey: String
+        get() = "${kindLabel.trim()}|${url.trim().ifBlank { name.trim() }}"
+
+    val hasUrl: Boolean
+        get() {
+            val clean = url.trim()
+            return clean.startsWith("http://", true) || clean.startsWith("https://", true)
+        }
+}
+
+data class ExtCatalogCollectionPage(
+    val collection: ExtCatalogCollection,
+    val pageUrl: String = "",
+    val page: Int = 1,
+    val hasNext: Boolean = false,
+    val nextPageUrl: String = "",
+    val items: List<ExtCatalogItem> = emptyList(),
 )
 
 data class ExtCatalogComment(
@@ -108,7 +154,9 @@ data class ExtCatalogComment(
 data class ExtCatalogDetail(
     val item: ExtCatalogItem,
     val metaPairs: List<Pair<String, String>> = emptyList(),
+    val metaLinks: Map<String, String> = emptyMap(),
     val tags: List<String> = emptyList(),
+    val tagLinks: Map<String, String> = emptyMap(),
     val galleryUrls: List<String> = emptyList(),
     val description: String = "",
     val magnets: List<ExtCatalogMagnet> = emptyList(),
@@ -145,6 +193,8 @@ object ExtCatalogService {
     private val JAPANESE_CHAR_REGEX = Regex("""[\u3040-\u30FF\u31F0-\u31FF]""")
     private val CSS_BG_URL_REGEX = Regex("""url\(\s*['"]?([^'")]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
     private val ACTOR_ID_REGEX = Regex("/actors/([^/?#]+)", RegexOption.IGNORE_CASE)
+    private val ACTOR_MOVIE_COUNT_REGEX = Regex("(\\d{1,6})\\s*(?:部影片|部作品|部电影|部電影|影片|作品|movies?|videos?|works?)", RegexOption.IGNORE_CASE)
+    private val ACTOR_ALIAS_NOISE_REGEX = Regex("部影片|部作品|部电影|部電影|\\d+\\s*(?:movies?|videos?|works?)|^\\d+$", RegexOption.IGNORE_CASE)
     private val CHROME_TAGS = setOf("nav", "header", "footer", "aside")
     private val CHROME_CLASSES = setOf("navbar", "navbar-menu", "navbar-dropdown", "navbar-brand", "menu", "tabs", "breadcrumb", "dropdown", "modal", "announcement", "banner", "ad", "sidebar", "footer", "header")
     private val NON_ACTOR_LABELS = setOf(
@@ -243,6 +293,265 @@ object ExtCatalogService {
         parseDetailHtml(html, item, target)
     }
 
+    /** 构造演员主页分页请求地址：优先直连 actor.profileUrl，缺少主页地址时回退到按姓名搜索。 */
+    fun buildActorUrl(
+        actor: ExtCatalogActor,
+        baseUrl: String,
+        page: Int = 1,
+        pageUrlOverride: String = "",
+    ): String {
+        val safePage = page.coerceAtLeast(1)
+        val overrideUrl = pageUrlOverride.trim()
+        if (overrideUrl.startsWith("http://", true) || overrideUrl.startsWith("https://", true)) {
+            return overrideUrl
+        }
+        if (actor.hasProfileUrl) {
+            return appendOrReplacePageParam(actor.profileUrl.trim(), safePage)
+        }
+        return buildListUrl(
+            baseUrl = baseUrl,
+            tab = ExtCatalogTab.SEARCH,
+            sort = ExtCatalogSort.DEFAULT,
+            period = ExtCatalogPeriod.WEEK,
+            query = actor.name.trim(),
+            page = safePage,
+        )
+    }
+
+    private fun appendOrReplacePageParam(rawUrl: String, page: Int): String {
+        if (page <= 1) return rawUrl
+        val hashIndex = rawUrl.indexOf('#')
+        val fragment = if (hashIndex >= 0) rawUrl.substring(hashIndex) else ""
+        val withoutFragment = if (hashIndex >= 0) rawUrl.substring(0, hashIndex) else rawUrl
+        val qIndex = withoutFragment.indexOf('?')
+        if (qIndex < 0) return "$withoutFragment?page=$page$fragment"
+        val base = withoutFragment.substring(0, qIndex)
+        val query = withoutFragment.substring(qIndex + 1)
+        val parts = query.split('&').filter { it.isNotBlank() && !it.startsWith("page=", true) }
+        val nextQuery = (parts + "page=$page").joinToString("&")
+        return "$base?$nextQuery$fragment"
+    }
+
+    suspend fun fetchActorPage(
+        actor: ExtCatalogActor,
+        baseUrl: String,
+        siteName: String,
+        page: Int = 1,
+        pageUrlOverride: String = "",
+        client: OkHttpClient = AppGraph.http,
+    ): ExtCatalogActorPage = withContext(Dispatchers.IO) {
+        val safePage = page.coerceAtLeast(1)
+        val target = buildActorUrl(actor, baseUrl, safePage, pageUrlOverride)
+        val html = fetchHtml(siteName, target, baseUrl, client)
+        parseActorPageHtml(html, actor, target, safePage)
+    }
+
+    /** 构造制作商/导演/系列/发行/类别列表页请求地址，优先直连实体 href，缺失时回退姓名搜索。 */
+    fun buildCollectionUrl(
+        collection: ExtCatalogCollection,
+        baseUrl: String,
+        page: Int = 1,
+        pageUrlOverride: String = "",
+    ): String {
+        val safePage = page.coerceAtLeast(1)
+        val overrideUrl = pageUrlOverride.trim()
+        if (overrideUrl.startsWith("http://", true) || overrideUrl.startsWith("https://", true)) {
+            return overrideUrl
+        }
+        if (collection.hasUrl) {
+            return appendOrReplacePageParam(collection.url.trim(), safePage)
+        }
+        return buildListUrl(
+            baseUrl = baseUrl,
+            tab = ExtCatalogTab.SEARCH,
+            sort = ExtCatalogSort.DEFAULT,
+            period = ExtCatalogPeriod.WEEK,
+            query = collection.name.trim(),
+            page = safePage,
+        )
+    }
+
+    suspend fun fetchCollectionPage(
+        collection: ExtCatalogCollection,
+        baseUrl: String,
+        siteName: String,
+        page: Int = 1,
+        pageUrlOverride: String = "",
+        client: OkHttpClient = AppGraph.http,
+    ): ExtCatalogCollectionPage = withContext(Dispatchers.IO) {
+        val safePage = page.coerceAtLeast(1)
+        val target = buildCollectionUrl(collection, baseUrl, safePage, pageUrlOverride)
+        val html = fetchHtml(siteName, target, baseUrl, client)
+        parseCollectionPageHtml(html, collection, target, safePage)
+    }
+
+    internal fun parseCollectionPageHtml(
+        html: String,
+        collection: ExtCatalogCollection,
+        pageUrl: String,
+        page: Int = 1,
+    ): ExtCatalogCollectionPage {
+        val doc = Jsoup.parse(html, pageUrl)
+        val listPage = parseListHtml(html, pageUrl, page)
+        val nextUrl = findNextPageUrl(doc, pageUrl, page)
+        return ExtCatalogCollectionPage(
+            collection = collection,
+            pageUrl = pageUrl,
+            page = page,
+            hasNext = listPage.hasNext || nextUrl.isNotBlank(),
+            nextPageUrl = nextUrl,
+            items = listPage.items,
+        )
+    }
+
+    internal fun parseActorPageHtml(
+        html: String,
+        actor: ExtCatalogActor,
+        pageUrl: String,
+        page: Int = 1,
+    ): ExtCatalogActorPage {
+        val doc = Jsoup.parse(html, pageUrl)
+        val listPage = parseListHtml(html, pageUrl, page)
+        val nextUrl = findNextPageUrl(doc, pageUrl, page)
+
+        // 优先从演员资料头部提取（避免扫描到下方作品卡片）
+        val headerContainers = doc.select(
+            ".actor-section, .actor-info, .profile-header, .actor-header, .hero, .section-meta",
+        ).filterNot { it.isChromeOrNav() }
+        val headerRoot = headerContainers.firstOrNull()
+
+        val parsedAvatar = headerContainers.firstNotNullOfOrNull { el ->
+            extractAvatarFromElement(el, pageUrl).takeIf { it.isNotBlank() }
+        }.orEmpty()
+        val resolvedAvatar = actor.avatarUrl.ifBlank { parsedAvatar }
+
+        val rawName = doc.selectFirst(
+            ".actor-section-name, .actor-name, .profile-name, h1.title, h2.title, h1",
+        )?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+            .let { text -> text.substringBefore(',').substringBefore('，').trim() }
+        val displayName = actor.name.ifBlank { rawName.ifBlank { "未知演员" } }
+
+        val headerMetaText = buildString {
+            headerContainers.forEach { el ->
+                val text = el.text().trim()
+                if (text.length in 1..400) {
+                    append(text)
+                    append('\n')
+                }
+            }
+            if (isEmpty()) {
+                doc.select(".section-meta, .actor-meta, .subtitle").take(3).forEach { el ->
+                    append(el.text().trim())
+                    append('\n')
+                }
+            }
+        }
+
+        val movieCount = ACTOR_MOVIE_COUNT_REGEX.find(headerMetaText)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+
+        val aliases = LinkedHashSet<String>()
+        val nameLower = displayName.lowercase(Locale.ROOT)
+        doc.select(".actor-section-name, .actor-aliases, .section-meta, .actor-meta")
+            .filterNot { it.isChromeOrNav() }
+            .forEach { el ->
+                val text = el.text().trim()
+                if (text.length > 260) return@forEach
+                text.split(',', '，', '/', '、', '\n', '·')
+                    .map { it.trim().trim('"', '“', '”', '(', ')', '（', '）') }
+                    .filter { part ->
+                        part.length in 1..30 &&
+                            part.lowercase(Locale.ROOT) != nameLower &&
+                            !ACTOR_ALIAS_NOISE_REGEX.containsMatchIn(part) &&
+                            part.lowercase(Locale.ROOT) !in NON_ACTOR_LABELS &&
+                            !part.equals("twitter", true) &&
+                            !part.equals("instagram", true) &&
+                            !part.equals("telegram", true) &&
+                            !part.startsWith("http", true)
+                    }
+                    .forEach { aliases += it }
+            }
+
+        // 解析主流社交主页链接（跳过分享意图链接）
+        var socialLabel = ""
+        var socialUrl = ""
+        val socialScope = headerContainers.ifEmpty { listOfNotNull(doc.selectFirst("main, .container, body")) }
+        outer@ for (container in socialScope) {
+            for (a in container.select("a[href]")) {
+                if (a.parents().any { p -> p.hasClass("movie-list") || p.hasClass("video-list") }) continue
+                val href = a.absUrl("href").ifBlank { a.attr("href") }.trim()
+                val label = detectSocialLabel(href)
+                if (label.isNotEmpty()) {
+                    socialLabel = label
+                    socialUrl = href
+                    break@outer
+                }
+            }
+        }
+        // 避免误把作品列表当成 headerRoot 之后漏抓，再兜底扫描顶层非列表区社交链接
+        if (socialUrl.isEmpty() && headerRoot != null) {
+            for (a in doc.select("a[href]")) {
+                if (a.isChromeOrNav()) continue
+                if (a.parents().any { p -> p.hasClass("movie-list") || p.hasClass("video-list") || p.hasClass("item") }) continue
+                val href = a.absUrl("href").ifBlank { a.attr("href") }.trim()
+                val label = detectSocialLabel(href)
+                if (label.isNotEmpty()) {
+                    socialLabel = label
+                    socialUrl = href
+                    break
+                }
+            }
+        }
+
+        return ExtCatalogActorPage(
+            actor = actor.copy(name = displayName, avatarUrl = resolvedAvatar),
+            aliases = aliases.take(12),
+            movieCount = movieCount,
+            socialLabel = socialLabel,
+            socialUrl = socialUrl,
+            pageUrl = pageUrl,
+            page = page,
+            hasNext = listPage.hasNext || nextUrl.isNotBlank(),
+            nextPageUrl = nextUrl,
+            items = listPage.items,
+        )
+    }
+
+    private fun detectSocialLabel(rawUrl: String): String {
+        val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return ""
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return ""
+        if (scheme != "http" && scheme != "https") return ""
+        val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return ""
+        val path = uri.path?.lowercase(Locale.ROOT).orEmpty()
+        if (path.contains("/intent/") || path.contains("/share") || path == "/" || path.isBlank()) return ""
+        return when {
+            host == "twitter.com" || host == "mobile.twitter.com" -> "Twitter"
+            host == "x.com" -> "X"
+            host == "instagram.com" -> "Instagram"
+            host == "t.me" -> "Telegram"
+            else -> ""
+        }
+    }
+
+    private fun findNextPageUrl(doc: org.jsoup.nodes.Document, pageUrl: String, page: Int): String {
+        val nextEl = doc.select("a.pagination-next, a[rel=next], a[href]").firstOrNull { a ->
+            val cls = a.className()
+            val rel = a.attr("rel")
+            val text = a.text().trim()
+            val href = a.attr("href").trim()
+            href.isNotEmpty() && !href.startsWith("#") && !href.startsWith("javascript:", true) && (
+                cls.contains("pagination-next", true) ||
+                    rel.equals("next", true) ||
+                    text.equals("下一页") ||
+                    text.equals("下一頁") ||
+                    text.equals("Next", true) ||
+                    Regex("[?&]page=${page + 1}(?:&|$)").containsMatchIn(href)
+                )
+        } ?: return ""
+        val raw = nextEl.absUrl("href").ifBlank { nextEl.attr("href").trim() }
+        return resolveUrl(raw, pageUrl)
+    }
+
     internal fun parseListHtml(
         html: String,
         pageUrl: String,
@@ -324,6 +633,7 @@ object ExtCatalogService {
             cls.contains("pagination-next", true) ||
                 rel.equals("next", true) ||
                 text.equals("下一页") ||
+                text.equals("下一頁") ||
                 text.equals("Next", true) ||
                 Regex("[?&]page=${page + 1}(?:&|$)").containsMatchIn(href)
         }
@@ -388,18 +698,49 @@ object ExtCatalogService {
             }
         }
 
-        // 优先从详情元数据「類別/標籤」行提取真实分类，再兜底扫描正文区域（严禁扫入导航栏）
+        // 优先从详情元数据「類別/標籤」行提取真实分类与链接，再兜底扫描正文区域（严禁扫入导航栏）
+        val metaLinks = LinkedHashMap<String, String>()
+        val tagLinks = LinkedHashMap<String, String>()
+        labeledMetaBlocks.forEach { (label, block) ->
+            val valueEl = block.selectFirst(".value, td, .meta-value") ?: block
+            val anchors = valueEl.select("a[href]")
+            anchors.forEach { a ->
+                val text = a.text().replace(Regex("\\s+"), " ").trim()
+                val rawHref = a.absUrl("href").ifBlank { a.attr("href").trim() }
+                val resolved = resolveUrl(rawHref, pageUrl)
+                if (text.isNotEmpty() && (resolved.startsWith("http://", true) || resolved.startsWith("https://", true))) {
+                    metaLinks.putIfAbsent("$label|$text", resolved)
+                    if (TAG_LABEL_REGEX.matches(label)) {
+                        tagLinks.putIfAbsent(text, resolved)
+                    }
+                }
+            }
+            if (anchors.size == 1) {
+                val singleVal = valueEl.text().replace(Regex("\\s+"), " ").trim()
+                val onlyHref = resolveUrl(anchors[0].absUrl("href").ifBlank { anchors[0].attr("href").trim() }, pageUrl)
+                if (singleVal.isNotEmpty() && (onlyHref.startsWith("http://", true) || onlyHref.startsWith("https://", true))) {
+                    metaLinks.putIfAbsent("$label|$singleVal", onlyHref)
+                }
+            }
+        }
         val metaTags = extractMetaTagValues(labeledMetaBlocks)
         val tags = (
             metaTags.ifEmpty {
                 doc.select(".tags a, .tag-list a, .chip, a[href*='/tags/'], a[href*='/genre/']")
                     .filterNot { it.isChromeOrNav() }
                     .mapNotNull { el ->
-                        val href = el.attr("href").trim().lowercase(Locale.ROOT)
-                        if (href.endsWith("/tags") || href.endsWith("/tags/") || href.endsWith("/genre") || href.endsWith("/genre/")) {
+                        val rawHref = el.absUrl("href").ifBlank { el.attr("href").trim() }
+                        val hrefLower = rawHref.lowercase(Locale.ROOT)
+                        if (hrefLower.endsWith("/tags") || hrefLower.endsWith("/tags/") || hrefLower.endsWith("/genre") || hrefLower.endsWith("/genre/")) {
                             return@mapNotNull null
                         }
-                        el.text().trim().takeIf { it.length in 1..24 && it.lowercase(Locale.ROOT) !in NON_ACTOR_LABELS }
+                        val labelText = el.text().trim().takeIf { it.length in 1..24 && it.lowercase(Locale.ROOT) !in NON_ACTOR_LABELS }
+                            ?: return@mapNotNull null
+                        val resolved = resolveUrl(rawHref, pageUrl)
+                        if (resolved.startsWith("http://", true) || resolved.startsWith("https://", true)) {
+                            tagLinks.putIfAbsent(labelText, resolved)
+                        }
+                        labelText
                     }
             }
             ).distinct().take(18)
@@ -520,7 +861,9 @@ object ExtCatalogService {
         return ExtCatalogDetail(
             item = mergedItem,
             metaPairs = metaPairs.take(12),
+            metaLinks = metaLinks,
             tags = tags,
+            tagLinks = tagLinks,
             galleryUrls = gallery.toList().take(24),
             description = description,
             magnets = magnets,
@@ -1043,6 +1386,99 @@ object ExtCatalogStore {
             (listOf(item) + current).take(MAX_FAVORITES)
         }
         ResourceSourcePrefs.saveExtCatalogFavoritesJson(ExtCatalogItemCodec.encodeList(next))
+        return !exists
+    }
+
+    private const val MAX_FOLLOWED_ACTORS = 200
+
+    fun loadFollowedActors(): List<ExtCatalogActor> {
+        val raw = ResourceSourcePrefs.loadExtCatalogFollowedActorsJson()
+        if (raw.isBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name").trim()
+                if (name.isEmpty()) continue
+                add(
+                    ExtCatalogActor(
+                        name = name,
+                        avatarUrl = obj.optString("avatarUrl"),
+                        profileUrl = obj.optString("profileUrl"),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun isActorFollowed(actor: ExtCatalogActor): Boolean {
+        val key = actor.storageKey
+        return loadFollowedActors().any { it.storageKey == key }
+    }
+
+    fun toggleFollowActor(actor: ExtCatalogActor): Boolean {
+        val key = actor.storageKey
+        val current = loadFollowedActors()
+        val exists = current.any { it.storageKey == key }
+        val next = if (exists) {
+            current.filterNot { it.storageKey == key }
+        } else {
+            (listOf(actor) + current).take(MAX_FOLLOWED_ACTORS)
+        }
+        val arr = JSONArray()
+        next.forEach { a ->
+            arr.put(
+                JSONObject()
+                    .put("name", a.name)
+                    .put("avatarUrl", a.avatarUrl)
+                    .put("profileUrl", a.profileUrl),
+            )
+        }
+        ResourceSourcePrefs.saveExtCatalogFollowedActorsJson(arr.toString())
+        return !exists
+    }
+
+    private const val MAX_FOLLOWED_COLLECTIONS = 200
+
+    fun loadFollowedCollections(): List<ExtCatalogCollection> {
+        val raw = ResourceSourcePrefs.loadExtCatalogFollowedCollectionsJson()
+        if (raw.isBlank()) return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name").trim()
+                val kind = obj.optString("kindLabel").trim().ifBlank { "分类" }
+                if (name.isEmpty()) continue
+                add(ExtCatalogCollection(kindLabel = kind, name = name, url = obj.optString("url")))
+            }
+        }
+    }
+
+    fun isCollectionFollowed(collection: ExtCatalogCollection): Boolean {
+        val key = collection.storageKey
+        return loadFollowedCollections().any { it.storageKey == key }
+    }
+
+    fun toggleFollowCollection(collection: ExtCatalogCollection): Boolean {
+        val key = collection.storageKey
+        val current = loadFollowedCollections()
+        val exists = current.any { it.storageKey == key }
+        val next = if (exists) {
+            current.filterNot { it.storageKey == key }
+        } else {
+            (listOf(collection) + current).take(MAX_FOLLOWED_COLLECTIONS)
+        }
+        val arr = JSONArray()
+        next.forEach { c ->
+            arr.put(
+                JSONObject()
+                    .put("kindLabel", c.kindLabel)
+                    .put("name", c.name)
+                    .put("url", c.url),
+            )
+        }
+        ResourceSourcePrefs.saveExtCatalogFollowedCollectionsJson(arr.toString())
         return !exists
     }
 }

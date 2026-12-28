@@ -83,6 +83,8 @@ import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.core.SharedLinkInbox
 import com.cloud123.app.data.BatchSiteStatus
 import com.cloud123.app.data.EmbyLibraryManager
+import com.cloud123.app.data.ExtCatalogActor
+import com.cloud123.app.data.ExtCatalogCollection
 import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.HgemeItem
 import com.cloud123.app.data.LumenApi
@@ -161,6 +163,27 @@ private val detailExitTransition =
         animationSpec = tween(durationMillis = DETAIL_EXIT_MS, easing = DetailEasePush),
         targetOffsetX = { fullWidth -> fullWidth },
     )
+
+private sealed interface ExtOverlayEntry {
+    val key: String
+
+    data class Detail(val item: ExtCatalogItem) : ExtOverlayEntry {
+        override val key: String = "d:${item.detailUrl.ifBlank { item.storageKey }}"
+    }
+
+    data class Actor(val actor: ExtCatalogActor, val referer: String) : ExtOverlayEntry {
+        override val key: String = "a:${actor.storageKey}"
+    }
+
+    data class Collection(val collection: ExtCatalogCollection) : ExtOverlayEntry {
+        override val key: String = "c:${collection.storageKey}"
+    }
+}
+
+private data class ExtOverlayFrame(
+    val entry: ExtOverlayEntry,
+    val depth: Int,
+)
 
 private const val RESOURCE_TOAST_MS = 1100L
 
@@ -261,7 +284,7 @@ fun ResourceLibraryScreen(
     var detailBangumi by remember { mutableStateOf<MikanBangumi?>(null) }
     var detailHgeme by remember { mutableStateOf<HgemeItem?>(null) }
     var detailLumen by remember { mutableStateOf<LumenItem?>(null) }
-    var detailExtCatalog by remember { mutableStateOf<ExtCatalogItem?>(null) }
+    var extOverlayStack by remember { mutableStateOf<List<ExtOverlayEntry>>(emptyList()) }
     var extCatalogReloadSignal by remember { mutableIntStateOf(0) }
     var extCatalogPendingSearch by remember { mutableStateOf("") }
     var openHgemeWebSignal by remember { mutableIntStateOf(0) }
@@ -477,12 +500,12 @@ fun ResourceLibraryScreen(
 
     val openDetail = detailBangumi
     val hgemeOverlayActive = activeSection == ResourceSectionTab.HGEME &&
-        !showSourceSettings && openDetail == null && detailHgeme == null && detailLumen == null && detailExtCatalog == null
+        !showSourceSettings && openDetail == null && detailHgeme == null && detailLumen == null && extOverlayStack.isEmpty()
     val switcherBar: @Composable () -> Unit = {}
     val openHgemeDetail = detailHgeme
     val openLumenDetail = detailLumen
-    val openExtDetail = detailExtCatalog
-    val anyDetailOpen = showSourceSettings || openDetail != null || openHgemeDetail != null || openLumenDetail != null || openExtDetail != null
+    val openExtFrame = extOverlayStack.lastOrNull()?.let { ExtOverlayFrame(it, extOverlayStack.size) }
+    val anyDetailOpen = showSourceSettings || openDetail != null || openHgemeDetail != null || openLumenDetail != null || openExtFrame != null
     val transitionDurationMs = if (anyDetailOpen) DETAIL_ENTER_MS else DETAIL_EXIT_MS
     val listOffsetFraction by animateFloatAsState(
         targetValue = if (anyDetailOpen) -0.22f else 0f,
@@ -502,11 +525,11 @@ fun ResourceLibraryScreen(
     var cachedMikanDetail by remember { mutableStateOf<MikanBangumi?>(null) }
     var cachedHgemeDetail by remember { mutableStateOf<HgemeItem?>(null) }
     var cachedLumenDetail by remember { mutableStateOf<LumenItem?>(null) }
-    var cachedExtDetail by remember { mutableStateOf<ExtCatalogItem?>(null) }
+    var cachedExtFrame by remember { mutableStateOf<ExtOverlayFrame?>(null) }
     if (openDetail != null) cachedMikanDetail = openDetail
     if (openHgemeDetail != null) cachedHgemeDetail = openHgemeDetail
     if (openLumenDetail != null) cachedLumenDetail = openLumenDetail
-    if (openExtDetail != null) cachedExtDetail = openExtDetail
+    if (openExtFrame != null) cachedExtFrame = openExtFrame
 
     val overlayBg = MiuixTheme.colorScheme.background
     Box(Modifier.fillMaxSize().background(overlayBg)) {
@@ -740,7 +763,7 @@ fun ResourceLibraryScreen(
                                 onConsumeExternalSearch = { extCatalogPendingSearch = "" },
                                 headerContent = switcherBar,
                                 onOpenSettings = { showSourceSettings = true },
-                                onOpenDetail = { detailExtCatalog = it },
+                                onOpenDetail = { extOverlayStack = listOf(ExtOverlayEntry.Detail(it)) },
                                 onVerifySite = { url ->
                                     verifyTarget = ResourceSource(
                                         id = "ext_catalog",
@@ -836,51 +859,133 @@ fun ResourceLibraryScreen(
             }
         }
         AnimatedVisibility(
-            visible = !showSourceSettings && openDetail == null && openHgemeDetail == null && openLumenDetail == null && openExtDetail != null,
+            visible = !showSourceSettings && openDetail == null && openHgemeDetail == null && openLumenDetail == null && openExtFrame != null,
             enter = detailEnterTransition,
             exit = detailExitTransition,
         ) {
-            cachedExtDetail?.let { initialExt ->
+            cachedExtFrame?.let { currentFrame ->
                 Box(Modifier.detailOverlaySurface(overlayBg)) {
                     AnimatedContent(
-                        targetState = initialExt,
-                        contentKey = { it.detailUrl.ifBlank { it.storageKey } },
+                        targetState = currentFrame,
+                        contentKey = { "${it.depth}:${it.entry.key}" },
                         transitionSpec = {
-                            ContentTransform(
-                                targetContentEnter = slideInHorizontally(
-                                    tween(DETAIL_ENTER_MS, easing = DetailEasePush),
-                                ) { it },
-                                initialContentExit = slideOutHorizontally(
-                                    tween(DETAIL_EXIT_MS, easing = DetailEasePush),
-                                ) { -(it * 0.22f).toInt() },
-                                targetContentZIndex = 1f,
-                            )
+                            val pushing = targetState.depth >= initialState.depth
+                            if (pushing) {
+                                ContentTransform(
+                                    targetContentEnter = slideInHorizontally(
+                                        tween(DETAIL_ENTER_MS, easing = DetailEasePush),
+                                    ) { it },
+                                    initialContentExit = slideOutHorizontally(
+                                        tween(DETAIL_EXIT_MS, easing = DetailEasePush),
+                                    ) { -(it * 0.22f).toInt() },
+                                    targetContentZIndex = 1f,
+                                )
+                            } else {
+                                ContentTransform(
+                                    targetContentEnter = slideInHorizontally(
+                                        tween(DETAIL_EXIT_MS, easing = DetailEasePush),
+                                    ) { -(it * 0.22f).toInt() },
+                                    initialContentExit = slideOutHorizontally(
+                                        tween(DETAIL_EXIT_MS, easing = DetailEasePush),
+                                    ) { it },
+                                    targetContentZIndex = 0f,
+                                )
+                            }
                         },
-                        label = "extDetailSwitch",
-                    ) { extItem ->
-                        ExtCatalogDetailScreen(
-                            siteName = extCatalogName,
-                            baseUrl = extCatalogBaseUrl,
-                            item = extItem,
-                            bottomClearance = bottomClearance,
-                            reloadSignal = extCatalogReloadSignal,
-                            onClose = { detailExtCatalog = null },
-                            onPickItem = { pendingSaveItem = it },
-                            onOpenRelated = { rel -> detailExtCatalog = rel },
-                            onSearchKeyword = { kw ->
-                                detailExtCatalog = null
-                                extCatalogPendingSearch = kw
-                            },
-                            onVerifySite = { url ->
-                                verifyTarget = ResourceSource(
-                                    id = "ext_catalog",
-                                    name = extCatalogName,
-                                    baseUrl = extCatalogBaseUrl,
-                                    parser = ResourceSiteParser.GENERIC_HTML,
-                                ) to url
-                            },
-                            onShowToast = { toast = it },
-                        )
+                        label = "extOverlaySwitch",
+                    ) { frame ->
+                        when (val entry = frame.entry) {
+                            is ExtOverlayEntry.Detail -> ExtCatalogDetailScreen(
+                                siteName = extCatalogName,
+                                baseUrl = extCatalogBaseUrl,
+                                item = entry.item,
+                                bottomClearance = bottomClearance,
+                                reloadSignal = extCatalogReloadSignal,
+                                onClose = {
+                                    extOverlayStack = if (extOverlayStack.size > 1) {
+                                        extOverlayStack.dropLast(1)
+                                    } else {
+                                        emptyList()
+                                    }
+                                },
+                                onPickItem = { pendingSaveItem = it },
+                                onOpenRelated = { rel ->
+                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Detail(rel)
+                                },
+                                onOpenActor = { actor, referer ->
+                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Actor(actor, referer)
+                                },
+                                onOpenCollection = { collection ->
+                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Collection(collection)
+                                },
+                                onSearchKeyword = { kw ->
+                                    extOverlayStack = emptyList()
+                                    extCatalogPendingSearch = kw
+                                },
+                                onVerifySite = { url ->
+                                    verifyTarget = ResourceSource(
+                                        id = "ext_catalog",
+                                        name = extCatalogName,
+                                        baseUrl = extCatalogBaseUrl,
+                                        parser = ResourceSiteParser.GENERIC_HTML,
+                                    ) to url
+                                },
+                                onShowToast = { toast = it },
+                            )
+                            is ExtOverlayEntry.Actor -> ExtCatalogActorScreen(
+                                siteName = extCatalogName,
+                                baseUrl = extCatalogBaseUrl,
+                                actor = entry.actor,
+                                initialReferer = entry.referer,
+                                bottomClearance = bottomClearance,
+                                reloadSignal = extCatalogReloadSignal,
+                                onClose = {
+                                    extOverlayStack = if (extOverlayStack.size > 1) {
+                                        extOverlayStack.dropLast(1)
+                                    } else {
+                                        emptyList()
+                                    }
+                                },
+                                onOpenDetail = { work ->
+                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Detail(work)
+                                },
+                                onVerifySite = { url ->
+                                    verifyTarget = ResourceSource(
+                                        id = "ext_catalog",
+                                        name = extCatalogName,
+                                        baseUrl = extCatalogBaseUrl,
+                                        parser = ResourceSiteParser.GENERIC_HTML,
+                                    ) to url
+                                },
+                                onShowToast = { toast = it },
+                            )
+                            is ExtOverlayEntry.Collection -> ExtCatalogCollectionScreen(
+                                siteName = extCatalogName,
+                                baseUrl = extCatalogBaseUrl,
+                                collection = entry.collection,
+                                bottomClearance = bottomClearance,
+                                reloadSignal = extCatalogReloadSignal,
+                                onClose = {
+                                    extOverlayStack = if (extOverlayStack.size > 1) {
+                                        extOverlayStack.dropLast(1)
+                                    } else {
+                                        emptyList()
+                                    }
+                                },
+                                onOpenDetail = { work ->
+                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Detail(work)
+                                },
+                                onVerifySite = { url ->
+                                    verifyTarget = ResourceSource(
+                                        id = "ext_catalog",
+                                        name = extCatalogName,
+                                        baseUrl = extCatalogBaseUrl,
+                                        parser = ResourceSiteParser.GENERIC_HTML,
+                                    ) to url
+                                },
+                                onShowToast = { toast = it },
+                            )
+                        }
                     }
                 }
             }
@@ -2102,6 +2207,7 @@ internal fun ResourceSourcesScreen(
             }
 
             PreferenceGroup("扩展片库（默认关闭）") {
+                val extAutoTranslate = remember(revision) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
                 SwitchPreference(
                     title = "启用扩展片库板块",
                     summary = "开启后在资源库顶部显示自填站源板块，不内置任何站点域名",
@@ -2109,6 +2215,20 @@ internal fun ResourceSourcesScreen(
                     onCheckedChange = {
                         ResourceSourcePrefs.saveExtCatalogEnabled(it)
                         sourceToast = if (it) "已开启「$extCatalogName」板块" else "已关闭扩展片库板块"
+                    },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = Space.md),
+                    thickness = Control.hairline,
+                    color = MiuixTheme.colorScheme.dividerLine,
+                )
+                SwitchPreference(
+                    title = "自动翻译外文标题",
+                    summary = "优先复用「AI 字幕」配置，未配置时回退免费翻译并本地缓存",
+                    checked = extAutoTranslate,
+                    onCheckedChange = {
+                        ResourceSourcePrefs.saveExtTitleAutoTranslate(it)
+                        sourceToast = if (it) "已开启自动翻译外文标题" else "已关闭自动翻译外文标题"
                     },
                 )
                 HorizontalDivider(

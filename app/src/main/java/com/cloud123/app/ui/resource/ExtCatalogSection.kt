@@ -66,6 +66,7 @@ import com.cloud123.app.data.ExtCatalogService
 import com.cloud123.app.data.ExtCatalogSort
 import com.cloud123.app.data.ExtCatalogStore
 import com.cloud123.app.data.ExtCatalogTab
+import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceVerificationRequiredException
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
@@ -73,6 +74,7 @@ import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -95,7 +97,7 @@ private enum class ExtFollowFilter(val label: String) {
     LATEST("最新"),
 }
 
-private data class ExtAccentPalette(
+internal data class ExtAccentPalette(
     val pink: Color,
     val pinkSoft: Color,
     val amber: Color,
@@ -105,7 +107,7 @@ private data class ExtAccentPalette(
 )
 
 @Composable
-private fun rememberExtAccentPalette(): ExtAccentPalette {
+internal fun rememberExtAccentPalette(): ExtAccentPalette {
     val colors = MiuixTheme.colorScheme
     val isDark = colors.background.luminance() < 0.5f
     return remember(isDark, colors) {
@@ -189,6 +191,11 @@ internal fun ExtCatalogSection(
     val historyItems = remember(sourceRev) { ExtCatalogStore.loadHistory() }
     val favoriteItems = remember(sourceRev) { ExtCatalogStore.loadFavorites() }
     val favoriteKeys = remember(favoriteItems) { favoriteItems.map { it.storageKey }.toSet() }
+    val autoTranslatePref = remember(sourceRev) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
+    var showTranslated by remember(autoTranslatePref) { mutableStateOf(autoTranslatePref) }
+    var translatingTitles by remember { mutableStateOf(false) }
+    var manualTranslateSignal by remember { mutableIntStateOf(0) }
+    val titleCacheRev = ExtTitleTranslator.cacheRevision
 
     LaunchedEffect(externalSearchQuery) {
         val clean = externalSearchQuery.trim()
@@ -342,6 +349,37 @@ internal fun ExtCatalogSection(
         listOf("全部") + (fromData.ifEmpty { listOf("高清", "中字", "4K", "热门") }).take(8)
     }
 
+    val visibleForTranslation = remember(activeTab, browseMode, items, latestItems, favoriteItems, historyItems) {
+        when {
+            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.HISTORY -> historyItems
+            browseMode == ExtBrowseMode.FAVORITES -> favoriteItems
+            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RECOMMEND -> latestItems + favoriteItems.take(3) + items
+            else -> items
+        }.distinctBy { it.title }.map { it.title to it.code }
+    }
+    LaunchedEffect(showTranslated, visibleForTranslation, manualTranslateSignal) {
+        if (!showTranslated || visibleForTranslation.isEmpty()) return@LaunchedEffect
+        val isManual = manualTranslateSignal > 0
+        val needCount = visibleForTranslation.count { (t, c) ->
+            ExtTitleTranslator.getCached(t) == null && ExtTitleTranslator.needsTranslation(t, c)
+        }
+        if (needCount == 0) return@LaunchedEffect
+        translatingTitles = true
+        try {
+            val done = ExtTitleTranslator.translateItems(visibleForTranslation)
+            if (isManual && done.isEmpty()) {
+                onShowToast("翻译失败，请稍后重试或检查 AI 字幕配置")
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: Exception) {
+            if (isManual) onShowToast(err.message ?: "翻译失败")
+        } finally {
+            translatingTitles = false
+            manualTranslateSignal = 0
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         headerContent()
 
@@ -373,6 +411,33 @@ internal fun ExtCatalogSection(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(if (showTranslated) accent.pinkSoft else accent.surfaceSoft)
+                        .clickable {
+                            if (!showTranslated) {
+                                manualTranslateSignal += 1
+                                showTranslated = true
+                            } else {
+                                showTranslated = false
+                            }
+                        }
+                        .padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (translatingTitles) {
+                        CircularProgressIndicator(size = 12.dp, strokeWidth = 1.6.dp)
+                    } else {
+                        Text(
+                            text = if (showTranslated) "原" else "译",
+                            color = if (showTranslated) accent.pink else colors.onSurface,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
                 ExtHeaderIconBtn(
                     icon = MiuixSymbols.search,
                     contentDescription = "搜索",
@@ -603,6 +668,8 @@ internal fun ExtCatalogSection(
                     favoriteKeys = favoriteKeys,
                     accent = accent,
                     bottomClearance = bottomClearance,
+                    showTranslated = showTranslated,
+                    titleCacheRev = titleCacheRev,
                     onOpenDetail = onOpenDetail,
                     onToggleFavorite = ::toggleFavorite,
                 )
@@ -617,6 +684,8 @@ internal fun ExtCatalogSection(
                     favoriteKeys = favoriteKeys,
                     accent = accent,
                     bottomClearance = bottomClearance,
+                    showTranslated = showTranslated,
+                    titleCacheRev = titleCacheRev,
                     onOpenDetail = onOpenDetail,
                     onToggleFavorite = ::toggleFavorite,
                 )
@@ -710,6 +779,8 @@ internal fun ExtCatalogSection(
                                 filters = latestFilterOptions,
                                 activeFilter = latestFilter,
                                 accent = accent,
+                                showTranslated = showTranslated,
+                                titleCacheRev = titleCacheRev,
                                 onSelectFilter = { latestFilter = it },
                                 onSeeAll = {
                                     browseMode = ExtBrowseMode.ALL
@@ -727,6 +798,8 @@ internal fun ExtCatalogSection(
                             items = shownFollowItems,
                             activeFilter = followFilter,
                             accent = accent,
+                            showTranslated = showTranslated,
+                            titleCacheRev = titleCacheRev,
                             onSelectFilter = { followFilter = it },
                             onManage = { browseMode = ExtBrowseMode.FAVORITES },
                             onOpenDetail = onOpenDetail,
@@ -765,6 +838,9 @@ internal fun ExtCatalogSection(
                             accent = accent,
                             rankNumber = null,
                             modifier = Modifier.padding(horizontal = Space.md),
+                            translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
+                                ExtTitleTranslator.displayTitle(item.title, showTranslated)
+                            },
                             onClick = { onOpenDetail(item) },
                             onToggleFavorite = { toggleFavorite(item) },
                         )
@@ -899,6 +975,9 @@ internal fun ExtCatalogSection(
                                     isFavorite = item.storageKey in favoriteKeys,
                                     accent = accent,
                                     rankNumber = rankNum,
+                                    translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
+                                        ExtTitleTranslator.displayTitle(item.title, showTranslated)
+                                    },
                                     onClick = { onOpenDetail(item) },
                                     onToggleFavorite = { toggleFavorite(item) },
                                 )
@@ -1013,6 +1092,8 @@ private fun ExtLatestPosterSection(
     filters: List<String>,
     activeFilter: String,
     accent: ExtAccentPalette,
+    showTranslated: Boolean,
+    titleCacheRev: Int,
     onSelectFilter: (String) -> Unit,
     onSeeAll: () -> Unit,
     onOpenDetail: (ExtCatalogItem) -> Unit,
@@ -1092,6 +1173,9 @@ private fun ExtLatestPosterSection(
                                     item = item,
                                     accent = accent,
                                     modifier = Modifier.weight(1f),
+                                    translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
+                                        ExtTitleTranslator.displayTitle(item.title, showTranslated)
+                                    },
                                     onClick = { onOpenDetail(item) },
                                 )
                             }
@@ -1139,10 +1223,11 @@ private fun ExtLatestPosterSection(
 }
 
 @Composable
-private fun ExtPosterCard(
+internal fun ExtPosterCard(
     item: ExtCatalogItem,
     accent: ExtAccentPalette,
     modifier: Modifier = Modifier,
+    translatedTitle: String? = null,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1204,7 +1289,7 @@ private fun ExtPosterCard(
         }
         Spacer(Modifier.height(1.dp))
         Text(
-            text = item.title,
+            text = translatedTitle?.takeIf { it.isNotBlank() } ?: item.title,
             color = colors.onSurface,
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
@@ -1257,6 +1342,8 @@ private fun ExtFollowSection(
     items: List<ExtCatalogItem>,
     activeFilter: ExtFollowFilter,
     accent: ExtAccentPalette,
+    showTranslated: Boolean,
+    titleCacheRev: Int,
     onSelectFilter: (ExtFollowFilter) -> Unit,
     onManage: () -> Unit,
     onOpenDetail: (ExtCatalogItem) -> Unit,
@@ -1343,6 +1430,9 @@ private fun ExtFollowSection(
                         isFavorite = true,
                         accent = accent,
                         rankNumber = null,
+                        translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
+                            ExtTitleTranslator.displayTitle(item.title, showTranslated)
+                        },
                         onClick = { onOpenDetail(item) },
                         onToggleFavorite = { onToggleFavorite(item) },
                     )
@@ -1358,12 +1448,13 @@ private fun ExtFollowSection(
  * - 下部直接排在页面底色上（去掉多余套盒），呈现标题、五星评分人数与彩色三段元数据。
  */
 @Composable
-private fun ExtDualPreviewCard(
+internal fun ExtDualPreviewCard(
     item: ExtCatalogItem,
     isFavorite: Boolean,
     accent: ExtAccentPalette,
     rankNumber: Int?,
     modifier: Modifier = Modifier,
+    translatedTitle: String? = null,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
@@ -1535,7 +1626,7 @@ private fun ExtDualPreviewCard(
             verticalArrangement = Arrangement.spacedBy(3.5.dp),
         ) {
             Text(
-                text = item.title,
+                text = translatedTitle?.takeIf { it.isNotBlank() } ?: item.title,
                 color = colors.onSurface,
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1633,6 +1724,8 @@ private fun ExtSimpleItemFeed(
     favoriteKeys: Set<String>,
     accent: ExtAccentPalette,
     bottomClearance: Dp,
+    showTranslated: Boolean,
+    titleCacheRev: Int,
     onOpenDetail: (ExtCatalogItem) -> Unit,
     onToggleFavorite: (ExtCatalogItem) -> Unit,
 ) {
@@ -1676,6 +1769,9 @@ private fun ExtSimpleItemFeed(
                 isFavorite = item.storageKey in favoriteKeys,
                 accent = accent,
                 rankNumber = null,
+                translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
+                    ExtTitleTranslator.displayTitle(item.title, showTranslated)
+                },
                 onClick = { onOpenDetail(item) },
                 onToggleFavorite = { onToggleFavorite(item) },
             )

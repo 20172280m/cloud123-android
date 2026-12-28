@@ -68,6 +68,11 @@ object ResourceSourcePrefs {
     private const val KEY_EXT_CATALOG_URL = "ext_catalog_base_url"
     private const val KEY_EXT_CATALOG_HISTORY = "ext_catalog_history_json"
     private const val KEY_EXT_CATALOG_FAVORITES = "ext_catalog_favorites_json"
+    private const val KEY_EXT_CATALOG_FOLLOWED_ACTORS = "ext_catalog_followed_actors_json"
+    private const val KEY_EXT_TITLE_AUTO_TRANSLATE = "ext_title_auto_translate"
+    private const val KEY_EXT_TITLE_CACHE = "ext_title_cache_json"
+    private const val KEY_EXT_CATALOG_FOLLOWED_COLLECTIONS = "ext_catalog_followed_collections_json"
+    private const val KEY_EXT_CATALOG_GRID_MODE = "ext_catalog_grid_mode"
 
     const val DEFAULT_MIKAN_URL = "https://mikanime.tv"
     const val DEFAULT_HGEME_URL = "https://www.xn--ykq321c.com/"
@@ -230,6 +235,54 @@ object ResourceSourcePrefs {
     fun saveExtCatalogFavoritesJson(json: String) {
         if (!::prefs.isInitialized) return
         prefs.edit().putString(KEY_EXT_CATALOG_FAVORITES, json).apply()
+        revision += 1
+    }
+
+    fun loadExtCatalogFollowedActorsJson(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_CATALOG_FOLLOWED_ACTORS, "").orEmpty()
+
+    fun saveExtCatalogFollowedActorsJson(json: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_EXT_CATALOG_FOLLOWED_ACTORS, json).apply()
+        revision += 1
+    }
+
+    fun isExtTitleAutoTranslate(): Boolean =
+        ::prefs.isInitialized && prefs.getBoolean(KEY_EXT_TITLE_AUTO_TRANSLATE, false)
+
+    fun saveExtTitleAutoTranslate(enabled: Boolean) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putBoolean(KEY_EXT_TITLE_AUTO_TRANSLATE, enabled).apply()
+        revision += 1
+    }
+
+    fun loadExtTitleCacheJson(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_TITLE_CACHE, "").orEmpty()
+
+    /** 标题缓存高频写入时不递增全局 revision，由 ExtTitleTranslator.cacheRevision 精确驱动刷新。 */
+    fun saveExtTitleCacheJson(json: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_EXT_TITLE_CACHE, json).apply()
+    }
+
+    fun loadExtCatalogFollowedCollectionsJson(): String =
+        if (!::prefs.isInitialized) ""
+        else prefs.getString(KEY_EXT_CATALOG_FOLLOWED_COLLECTIONS, "").orEmpty()
+
+    fun saveExtCatalogFollowedCollectionsJson(json: String) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putString(KEY_EXT_CATALOG_FOLLOWED_COLLECTIONS, json).apply()
+        revision += 1
+    }
+
+    fun isExtCatalogGridMode(): Boolean =
+        ::prefs.isInitialized && prefs.getBoolean(KEY_EXT_CATALOG_GRID_MODE, false)
+
+    fun saveExtCatalogGridMode(grid: Boolean) {
+        if (!::prefs.isInitialized) return
+        prefs.edit().putBoolean(KEY_EXT_CATALOG_GRID_MODE, grid).apply()
         revision += 1
     }
 

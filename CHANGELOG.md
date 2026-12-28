@@ -1,5 +1,16 @@
 # 更新日志（Changelog）
 
+## v1.2.48 (2026-12-28)
+
+补齐扩展片库独立演员主页、制作商/导演/系列/发行商/类别实体列表页（支持右上角随时切换双联宽卡与三列海报网格），以及「AI 优先 + 免费公开接口兜底」的外文标题翻译功能（一并包含 `v1.2.47` 因 CI 临时断网未发出的上游 `v1.1.38` 合入及复制体验优化）。
+
+### 扩展片库功能完善
+
+- **独立演员主页（直连 `/actors/<id>`）**：`ExtCatalogService` 新增 `ExtCatalogActorPage`、`buildActorUrl`、`fetchActorPage` 与 `parseActorPageHtml`（提取头像、别名、影片数、主流社交主页链接并排除分享/意图链接、作品列表、`nextPageUrl` 与繁简翻页，缺失主页地址时回退姓名搜索）；新增 `ExtCatalogActorScreen`，支持顶栏爱心关注（本地持久化）、双联/三列海报网格切换（共享持久化偏好）、社交外链按钮、`TA的作品` 分区、`全部 / 含字幕` 筛选、滑动自动翻页与 16 条内存缓存。`ExtCatalogDetailScreen` 的演员头像卡与元信息栏「演員：」文字链接均直达演员主页。
+- **制作商 / 导演 / 系列 / 发行商 / 类别实体列表页**：`ExtCatalogDetail` 提取并保留 `metaLinks` 与 `tagLinks` 真实链接；新增 `ExtCatalogCollectionScreen`，支持爱心关注（本地持久化）、右上角按钮在**单列双联预览卡**与**三列竖版海报网格**间即时切换、`影片 | 单体作品 | 可下载 | 字幕` 二级 Tab、`译 / 原` 胶囊及 `发布日期倒序 / 评分最高 / 默认顺序` 排序。`ResourceLibraryScreen` 将详情路由升级为 `extOverlayStack` 堆栈，支持「详情 ↔ 演员主页 / 实体列表 ↔ 作品详情」双向推拉转场与逐级返回。
+- **外文标题翻译与本地缓存**：新增 `ExtTitleTranslator`，优先复用「AI 字幕」已配置的 OpenAI 兼容接口（含本地 Ollama），未配置或请求失败时自动回退免费公开接口（`translate.googleapis.com` GTX → `api.mymemory.translated.net`），自动保留番号前缀、跳过纯中文标题并持久化 LRU 缓存（最多 `600` 条）；「站源设置 → 扩展片库」新增 `自动翻译外文标题` 开关（默认关闭），列表页、演员主页与详情页均提供轻量 `译 / 原` 替换切换。
+- **验证**：新增 `ExtCatalogActorTest`、`ExtCatalogCollectionTest` 与 `ExtTitleTranslatorTest`；5 个测试套件 / 14 项用例全通过（0 失败 / 0 错误 / 0 跳过）；最终 Release 构建通过（`63,688,869` 字节、`lintVitalRelease` 通过）；Android 模拟器实测通过演员主页直连 `/actors/<id>` 与元信息双入口、制作商页直连 `/makers/...` 与双联/三列切换、无 API Key 下日文标题实时翻译及详情页缓存秒切、`站源设置` 自动翻译开关。
+
 ## v1.2.47 (2026-12-28)
 
 同步合入上游 `ssabv/cloud123-android` `v1.1.38` 无冲突兼容更新，重做资源库复制反馈胶囊并统一文案为「已复制」，并将扩展片库磁力列表的复制按钮升级为与整体风格一致的浅蓝胶囊。

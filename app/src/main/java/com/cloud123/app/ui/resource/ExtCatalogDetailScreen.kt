@@ -82,12 +82,14 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.data.ExtCatalogActor
+import com.cloud123.app.data.ExtCatalogCollection
 import com.cloud123.app.data.ExtCatalogComment
 import com.cloud123.app.data.ExtCatalogDetail
 import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.ExtCatalogMagnet
 import com.cloud123.app.data.ExtCatalogService
 import com.cloud123.app.data.ExtCatalogStore
+import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
 import com.cloud123.app.data.ResourceVerificationRequiredException
@@ -163,7 +165,7 @@ internal fun resolveDetailImageReferer(
     detailReferer.ifBlank { initialReferer }
 }
 
-private fun buildDetailImageRequest(
+internal fun buildDetailImageRequest(
     context: android.content.Context,
     url: String,
     headers: Map<String, String>,
@@ -274,6 +276,8 @@ internal fun ExtCatalogDetailScreen(
     onClose: () -> Unit,
     onPickItem: (ResourceSearchItem) -> Unit,
     onOpenRelated: (ExtCatalogItem) -> Unit = {},
+    onOpenActor: (ExtCatalogActor, String) -> Unit = { _, _ -> },
+    onOpenCollection: (ExtCatalogCollection) -> Unit = {},
     onSearchKeyword: (String) -> Unit = {},
     onVerifySite: (String) -> Unit,
     onShowToast: (String) -> Unit,
@@ -301,6 +305,37 @@ internal fun ExtCatalogDetailScreen(
     val sourceRev = ResourceSourcePrefs.revision
     val currentItem = detail?.item ?: item
     val isFav = remember(currentItem.storageKey, sourceRev) { ExtCatalogStore.isFavorite(currentItem) }
+    val autoTranslatePref = remember(sourceRev) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
+    val titleNeedsTranslation = remember(currentItem.title, currentItem.code) {
+        ExtTitleTranslator.needsTranslation(currentItem.title, currentItem.code)
+    }
+    var showTranslatedTitle by remember(item.detailUrl, autoTranslatePref) { mutableStateOf(autoTranslatePref) }
+    var translatingTitle by remember(item.detailUrl) { mutableStateOf(false) }
+    var manualTranslateClick by remember(item.detailUrl) { mutableIntStateOf(0) }
+    val titleCacheRev = ExtTitleTranslator.cacheRevision
+    val displayHeroTitle = remember(currentItem.title, showTranslatedTitle, titleCacheRev) {
+        ExtTitleTranslator.displayTitle(currentItem.title, showTranslatedTitle)
+    }
+
+    LaunchedEffect(currentItem.title, currentItem.code, showTranslatedTitle, manualTranslateClick) {
+        if (!showTranslatedTitle || !titleNeedsTranslation) return@LaunchedEffect
+        if (ExtTitleTranslator.getCached(currentItem.title) != null) return@LaunchedEffect
+        val isManual = manualTranslateClick > 0
+        translatingTitle = true
+        try {
+            val out = ExtTitleTranslator.translateTitle(currentItem.title, currentItem.code)
+            if (isManual && out.isNullOrBlank()) {
+                onShowToast("翻译失败，请稍后重试或检查 AI 字幕配置")
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: Exception) {
+            if (isManual) onShowToast(err.message ?: "翻译失败")
+        } finally {
+            translatingTitle = false
+            manualTranslateClick = 0
+        }
+    }
 
     BackHandler {
         when {
@@ -505,7 +540,7 @@ internal fun ExtCatalogDetailScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = currentItem.title,
+                            text = displayHeroTitle,
                             color = Color.White.copy(alpha = 0.78f),
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -569,15 +604,55 @@ internal fun ExtCatalogDetailScreen(
                         modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(
-                            text = currentItem.title,
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 27.sp,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = displayHeroTitle,
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 27.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (titleNeedsTranslation) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 3.dp)
+                                        .height(26.dp)
+                                        .clip(RoundedCornerShape(Radius.pill))
+                                        .background(
+                                            if (showTranslatedTitle) Color.White.copy(alpha = 0.28f)
+                                            else Color.White.copy(alpha = 0.16f),
+                                        )
+                                        .clickable {
+                                            if (!showTranslatedTitle) {
+                                                manualTranslateClick += 1
+                                                showTranslatedTitle = true
+                                            } else {
+                                                showTranslatedTitle = false
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (translatingTitle) {
+                                        CircularProgressIndicator(size = 11.dp, strokeWidth = 1.6.dp)
+                                    } else {
+                                        Text(
+                                            text = if (showTranslatedTitle) "原" else "译",
+                                            color = Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -657,19 +732,46 @@ internal fun ExtCatalogDetailScreen(
                             }
                             shownMetaPairs.forEach { (k, v) ->
                                 val isMulti = v.contains(',') || v.contains('，') || v.contains('、')
+                                val isActorMeta = k.contains("演员") || k.contains("演員")
                                 val isLinkable = !isMulti && (
                                     k.contains("导演") || k.contains("導演") ||
                                         k.contains("制作") || k.contains("製作") ||
                                         k.contains("系列") || k.contains("片商") ||
                                         k.contains("类别") || k.contains("類別") ||
                                         k.contains("发行") || k.contains("發行") ||
-                                        k.contains("演员") || k.contains("演員")
+                                        isActorMeta
                                     )
                                 ExtMetaRow(
                                     label = k,
                                     value = v,
                                     clickable = isLinkable,
-                                    onClick = { onSearchKeyword(v) },
+                                    onClick = {
+                                        if (isActorMeta) {
+                                            val matched = actors.firstOrNull { it.name.equals(v.trim(), ignoreCase = true) }
+                                            if (matched != null) {
+                                                onOpenActor(matched, currentItem.referer)
+                                            } else {
+                                                onSearchKeyword(v)
+                                            }
+                                        } else {
+                                            val kindLabel = when {
+                                                k.contains("导演") || k.contains("導演") -> "导演"
+                                                k.contains("制作") || k.contains("製作") || k.contains("片商") -> "制作商"
+                                                k.contains("系列") -> "系列"
+                                                k.contains("发行") || k.contains("發行") -> "发行商"
+                                                k.contains("类别") || k.contains("類別") -> "类别"
+                                                else -> k
+                                            }
+                                            val href = detail?.metaLinks?.get("$k|$v").orEmpty()
+                                            onOpenCollection(
+                                                ExtCatalogCollection(
+                                                    kindLabel = kindLabel,
+                                                    name = v.trim(),
+                                                    url = href,
+                                                ),
+                                            )
+                                        }
+                                    },
                                 )
                             }
                             if (displayRatingCount > 0 && shownMetaPairs.none { it.first.contains("評分") || it.first.contains("评分") }) {
@@ -720,7 +822,15 @@ internal fun ExtCatalogDetailScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(Radius.pill))
                                         .background(Color.Black.copy(alpha = 0.24f))
-                                        .clickable { onSearchKeyword(tag) }
+                                        .clickable {
+                                            onOpenCollection(
+                                                ExtCatalogCollection(
+                                                    kindLabel = "类别",
+                                                    name = tag,
+                                                    url = detail?.tagLinks?.get(tag).orEmpty(),
+                                                ),
+                                            )
+                                        }
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -756,7 +866,7 @@ internal fun ExtCatalogDetailScreen(
                                     ExtActorCard(
                                         actor = actor,
                                         referer = currentItem.referer,
-                                        onClick = { onSearchKeyword(actor.name) },
+                                        onClick = { onOpenActor(actor, currentItem.referer) },
                                     )
                                 }
                             }
