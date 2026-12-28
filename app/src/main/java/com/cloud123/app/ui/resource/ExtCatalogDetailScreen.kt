@@ -2,19 +2,25 @@ package com.cloud123.app.ui.resource
 
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import android.os.Build
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,10 +61,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -67,6 +76,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.Coil
 import coil.compose.AsyncImage
+import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.cloud123.app.core.ResourceSourcePrefs
@@ -85,6 +96,7 @@ import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
@@ -107,7 +119,62 @@ private enum class ExtSheetTab(val label: String) {
     MAGNETS("全部磁力"),
 }
 
-private val DEFAULT_DETAIL_TINT = Color(0xFF6B4E52)
+// 中性深岩灰默认底色，避免进入详情页首帧出现突兀的红棕→冷蓝跳色
+private val DEFAULT_DETAIL_TINT = Color(0xFF2F3540)
+private val detailTintCache = LruCache<String, Color>(64)
+
+private fun peekCachedBackdropColor(
+    context: android.content.Context,
+    url: String,
+): Color? {
+    if (url.isBlank()) return null
+    detailTintCache.get(url)?.let { return it }
+    val memCache = Coil.imageLoader(context).memoryCache ?: return null
+    val bmp = memCache[MemoryCache.Key(url)]?.bitmap
+        ?: memCache.keys.firstOrNull { it.key == url }?.let { memCache[it]?.bitmap }
+        ?: return null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bmp.config == Bitmap.Config.HARDWARE) {
+        return null
+    }
+    return sampleAverageTint(bmp).also { detailTintCache.put(url, it) }
+}
+
+/** 计算页内「评论 | 全部磁力」分区标题在详情 LazyColumn 中的索引，确保跳转定位准确。 */
+internal fun resolveInlineSectionIndex(
+    hasTags: Boolean,
+    hasActors: Boolean,
+    hasGallery: Boolean,
+    hasRelated: Boolean,
+): Int = 3 +
+    (if (hasTags) 1 else 0) +
+    (if (hasActors) 1 else 0) +
+    (if (hasGallery) 1 else 0) +
+    (if (hasRelated) 1 else 0)
+
+/** 为详情页图片选择稳定的 Referer：列表已展示的图片固定沿用初始来源，避免详情返回时重建请求导致闪烁。 */
+internal fun resolveDetailImageReferer(
+    url: String,
+    initialReferer: String,
+    detailReferer: String,
+    itemPreviewUrls: Set<String>,
+): String = if (url in itemPreviewUrls && initialReferer.isNotBlank()) {
+    initialReferer
+} else {
+    detailReferer.ifBlank { initialReferer }
+}
+
+private fun buildDetailImageRequest(
+    context: android.content.Context,
+    url: String,
+    headers: Map<String, String>,
+    placeholderKey: String = url,
+): ImageRequest = ImageRequest.Builder(context)
+    .data(url)
+    .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+    .memoryCacheKey(url)
+    .placeholderMemoryCacheKey(placeholderKey.ifBlank { null })
+    .crossfade(false)
+    .build()
 
 /** 从封面图采样平均色并压暗为适合白字的沉浸底色（无额外依赖）。 */
 private suspend fun extractBackdropColor(
@@ -116,16 +183,35 @@ private suspend fun extractBackdropColor(
     headers: Map<String, String>,
 ): Color = withContext(Dispatchers.IO) {
     if (url.isBlank()) return@withContext DEFAULT_DETAIL_TINT
+    detailTintCache.get(url)?.let { return@withContext it }
+    val memCache = Coil.imageLoader(context).memoryCache
+    val cachedBmp = memCache?.get(MemoryCache.Key(url))?.bitmap
+        ?: memCache?.keys?.firstOrNull { it.key == url }?.let { memCache[it]?.bitmap }
+    if (cachedBmp != null) {
+        val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && cachedBmp.config == Bitmap.Config.HARDWARE) {
+            runCatching { cachedBmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        } else {
+            cachedBmp
+        }
+        if (readable != null) {
+            val tint = sampleAverageTint(readable)
+            if (readable !== cachedBmp) readable.recycle()
+            detailTintCache.put(url, tint)
+            return@withContext tint
+        }
+    }
     val req = ImageRequest.Builder(context)
         .data(url)
         .size(32, 32)
         .allowHardware(false)
+        // 禁止写回内存缓存，防止 32x32 采样图覆盖同 URL 的高清封面缓存引发闪屏重解码
+        .memoryCachePolicy(CachePolicy.DISABLED)
         .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
         .build()
     val res = runCatching { Coil.imageLoader(context).execute(req) }.getOrNull()
     val bmp = (res as? SuccessResult)?.drawable?.let { (it as? BitmapDrawable)?.bitmap }
         ?: return@withContext DEFAULT_DETAIL_TINT
-    sampleAverageTint(bmp)
+    sampleAverageTint(bmp).also { detailTintCache.put(url, it) }
 }
 
 private fun sampleAverageTint(bitmap: Bitmap): Color {
@@ -206,9 +292,11 @@ internal fun ExtCatalogDetailScreen(
     var sortBySize by remember(item.detailUrl) { mutableStateOf(false) }
     var zoomedIndex by remember { mutableStateOf<Int?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
-    var sheetExpanded by remember(item.detailUrl) { mutableStateOf(false) }
+    val scrollScope = rememberCoroutineScope()
     var sheetTab by remember(item.detailUrl) { mutableStateOf(ExtSheetTab.COMMENTS) }
-    var backdropTarget by remember(item.detailUrl) { mutableStateOf(DEFAULT_DETAIL_TINT) }
+    var backdropTarget by remember(item.detailUrl) {
+        mutableStateOf(peekCachedBackdropColor(context, item.coverUrl) ?: DEFAULT_DETAIL_TINT)
+    }
 
     val sourceRev = ResourceSourcePrefs.revision
     val currentItem = detail?.item ?: item
@@ -218,7 +306,6 @@ internal fun ExtCatalogDetailScreen(
         when {
             zoomedIndex != null -> zoomedIndex = null
             menuOpen -> menuOpen = false
-            sheetExpanded -> sheetExpanded = false
             else -> onClose()
         }
     }
@@ -247,9 +334,19 @@ internal fun ExtCatalogDetailScreen(
         }
     }
 
-    val coverUrl = currentItem.coverUrl.ifBlank { item.coverUrl }
-    val coverHeaders = remember(currentItem.referer, coverUrl) {
-        ExtCatalogService.imageHeadersFor(currentItem.referer, coverUrl)
+    val initialReferer = remember(item.detailUrl) { item.referer }
+    val itemPreviewSet = remember(item.detailUrl, item.coverUrl, item.sampleUrls) {
+        item.previewImages.toSet()
+    }
+    val coverUrl = item.coverUrl.ifBlank { currentItem.coverUrl }
+    val coverReferer = resolveDetailImageReferer(
+        url = coverUrl,
+        initialReferer = initialReferer,
+        detailReferer = currentItem.referer,
+        itemPreviewUrls = itemPreviewSet,
+    )
+    val coverHeaders = remember(coverReferer, coverUrl) {
+        ExtCatalogService.imageHeadersFor(coverReferer, coverUrl)
     }
     LaunchedEffect(coverUrl) {
         backdropTarget = extractBackdropColor(context, coverUrl, coverHeaders)
@@ -257,7 +354,7 @@ internal fun ExtCatalogDetailScreen(
 
     val animatedBackdrop by animateColorAsState(
         targetValue = backdropTarget,
-        animationSpec = tween(durationMillis = 420),
+        animationSpec = tween(durationMillis = 480),
         label = "detailBackdrop",
     )
     val darkerBackdrop = remember(animatedBackdrop) {
@@ -270,7 +367,7 @@ internal fun ExtCatalogDetailScreen(
     }
 
     val gallery = remember(detail, item) {
-        (detail?.galleryUrls?.takeIf { it.isNotEmpty() } ?: item.previewImages)
+        (detail?.galleryUrls?.takeIf { it.isNotEmpty() } ?: item.previewImages).distinct()
     }
     val allMagnets = detail?.magnets.orEmpty()
     val shownMagnets = remember(allMagnets, filter, sortBySize) {
@@ -294,6 +391,41 @@ internal fun ExtCatalogDetailScreen(
     val metaPairs = detail?.metaPairs.orEmpty()
 
     val listState = rememberLazyListState()
+    val inlineSectionIndex = remember(
+        tags.isNotEmpty(),
+        actors.isNotEmpty(),
+        gallery.isNotEmpty(),
+        relatedItems.isNotEmpty(),
+    ) {
+        resolveInlineSectionIndex(
+            hasTags = tags.isNotEmpty(),
+            hasActors = actors.isNotEmpty(),
+            hasGallery = gallery.isNotEmpty(),
+            hasRelated = relatedItems.isNotEmpty(),
+        )
+    }
+    val scrollToInlineMagnets: () -> Unit = {
+        sheetTab = ExtSheetTab.MAGNETS
+        scrollScope.launch { listState.animateScrollToItem(inlineSectionIndex) }
+    }
+    val scrollToInlineComments: () -> Unit = {
+        sheetTab = ExtSheetTab.COMMENTS
+        scrollScope.launch { listState.animateScrollToItem(inlineSectionIndex) }
+    }
+    val density = LocalDensity.current
+    val bottomPeekHidePx = remember(density, bottomClearance) {
+        with(density) { (bottomClearance + 28.dp).toPx() }
+    }
+    val inlineSectionVisible by remember(inlineSectionIndex, bottomPeekHidePx) {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val effectiveBottom = layoutInfo.viewportEndOffset - bottomPeekHidePx
+            layoutInfo.visibleItemsInfo.any { info ->
+                info.index >= inlineSectionIndex && info.offset < effectiveBottom
+            }
+        }
+    }
+
     val showStickyHeader by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 160
@@ -320,19 +452,12 @@ internal fun ExtCatalogDetailScreen(
     val sheetInk = if (isDark) Color.White else Color(0xFF1C1C21)
     val sheetMuted = if (isDark) Color.White.copy(alpha = 0.62f) else Color(0xFF6B7280)
     val accentPink = if (isDark) Color(0xFFEC6F8C) else Color(0xFFBA3C5B)
-    val sheetPeek = bottomClearance + 30.dp
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(animatedBackdrop, darkerBackdrop))),
     ) {
-        val expandedSheetHeight = (maxHeight * 0.64f).coerceAtLeast(360.dp)
-        val sheetHeight by animateDpAsState(
-            targetValue = if (sheetExpanded) expandedSheetHeight else sheetPeek,
-            animationSpec = tween(durationMillis = 280),
-            label = "detailSheetHeight",
-        )
 
         Column(modifier = Modifier.fillMaxSize()) {
             // 沉浸式顶栏（滚动时淡入缩略封面 + 番号标题）
@@ -359,11 +484,7 @@ internal fun ExtCatalogDetailScreen(
                     if (coverUrl.isNotBlank()) {
                         AsyncImage(
                             model = remember(coverUrl, coverHeaders) {
-                                ImageRequest.Builder(context)
-                                    .data(coverUrl)
-                                    .apply { coverHeaders.forEach { (k, v) -> addHeader(k, v) } }
-                                    .crossfade(true)
-                                    .build()
+                                buildDetailImageRequest(context, coverUrl, coverHeaders)
                             },
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
@@ -434,21 +555,20 @@ internal fun ExtCatalogDetailScreen(
                 }
             }
 
-            // 可滚动详情主体
+            // 统一连续滚动主体：详情信息在上，评论与全部磁力紧跟其后，自然下滑不遮挡上方内容
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    start = Space.md,
-                    end = Space.md,
-                    top = 4.dp,
-                    bottom = sheetPeek + 28.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(top = 4.dp),
             ) {
                 // 大标题 + 全宽 Hero 封面
                 item(key = "hero") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(
+                        modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Text(
                             text = currentItem.title,
                             color = Color.White,
@@ -469,11 +589,7 @@ internal fun ExtCatalogDetailScreen(
                             if (coverUrl.isNotBlank()) {
                                 AsyncImage(
                                     model = remember(coverUrl, coverHeaders) {
-                                        ImageRequest.Builder(context)
-                                            .data(coverUrl)
-                                            .apply { coverHeaders.forEach { (k, v) -> addHeader(k, v) } }
-                                            .crossfade(true)
-                                            .build()
+                                        buildDetailImageRequest(context, coverUrl, coverHeaders)
                                     },
                                     contentDescription = currentItem.title,
                                     contentScale = ContentScale.Crop,
@@ -495,10 +611,7 @@ internal fun ExtCatalogDetailScreen(
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(Color.Black.copy(alpha = 0.56f))
-                                    .clickable {
-                                        sheetTab = ExtSheetTab.MAGNETS
-                                        sheetExpanded = true
-                                    },
+                                    .clickable(onClick = scrollToInlineMagnets),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(MiuixSymbols.play, contentDescription = "查看下载链接", tint = Color.White, modifier = Modifier.size(20.dp))
@@ -509,7 +622,11 @@ internal fun ExtCatalogDetailScreen(
 
                 // 半透明深色元数据卡 + 右上角金色丝带评分角标
                 item(key = "meta_card") {
-                    Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = Space.md, end = Space.md, bottom = 14.dp),
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -587,6 +704,7 @@ internal fun ExtCatalogDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(start = Space.md, end = Space.md, bottom = 14.dp)
                                 .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -623,7 +741,10 @@ internal fun ExtCatalogDetailScreen(
                 // 演员/主创横滑白卡
                 if (actors.isNotEmpty()) {
                     item(key = "actors_row") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(
+                            modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Text(
                                 text = "演员",
                                 color = Color.White,
@@ -646,7 +767,10 @@ internal fun ExtCatalogDetailScreen(
                 // 剧照横滑画廊
                 if (gallery.isNotEmpty()) {
                     item(key = "stills_row") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(
+                            modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -679,17 +803,19 @@ internal fun ExtCatalogDetailScreen(
                                 }
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                itemsIndexed(gallery) { idx, url ->
-                                    val headers = remember(currentItem.referer, url) {
-                                        ExtCatalogService.imageHeadersFor(currentItem.referer, url)
+                                itemsIndexed(gallery, key = { _, url -> url }) { idx, url ->
+                                    val urlReferer = resolveDetailImageReferer(
+                                        url = url,
+                                        initialReferer = initialReferer,
+                                        detailReferer = currentItem.referer,
+                                        itemPreviewUrls = itemPreviewSet,
+                                    )
+                                    val headers = remember(urlReferer, url) {
+                                        ExtCatalogService.imageHeadersFor(urlReferer, url)
                                     }
                                     AsyncImage(
                                         model = remember(url, headers) {
-                                            ImageRequest.Builder(context)
-                                                .data(url)
-                                                .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-                                                .crossfade(true)
-                                                .build()
+                                            buildDetailImageRequest(context, url, headers)
                                         },
                                         contentDescription = "剧照 ${idx + 1}",
                                         contentScale = ContentScale.Crop,
@@ -710,6 +836,7 @@ internal fun ExtCatalogDetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(start = Space.md, end = Space.md, bottom = 14.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.Black.copy(alpha = 0.24f))
                             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -730,10 +857,7 @@ internal fun ExtCatalogDetailScreen(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(CircleShape)
-                                    .clickable {
-                                        sheetTab = ExtSheetTab.MAGNETS
-                                        sheetExpanded = true
-                                    },
+                                    .clickable(onClick = scrollToInlineMagnets),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -792,7 +916,10 @@ internal fun ExtCatalogDetailScreen(
                 // 相关推荐竖版海报行
                 if (relatedItems.isNotEmpty()) {
                     item(key = "related_row") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(
+                            modifier = Modifier.padding(start = Space.md, end = Space.md, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Text(
                                 text = "你可能也喜欢",
                                 color = Color.White,
@@ -810,6 +937,259 @@ internal fun ExtCatalogDetailScreen(
                         }
                     }
                 }
+
+                // 页内评论与全部磁力分区（随主页面自然下滑出现，绝不浮动遮挡上方信息）
+                item(key = "inline_section_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                            .background(sheetSurface)
+                            .padding(start = Space.md, end = Space.md, top = 14.dp, bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ExtSheetTab.entries.forEach { t ->
+                            val selected = sheetTab == t
+                            val tabLabel = when (t) {
+                                ExtSheetTab.COMMENTS -> if (comments.isNotEmpty()) "${t.label} (${comments.size})" else t.label
+                                ExtSheetTab.MAGNETS -> if (allMagnets.isNotEmpty()) "${t.label} (${allMagnets.size})" else t.label
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clickable { sheetTab = t }
+                                    .padding(vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = tabLabel,
+                                    color = if (selected) accentPink else sheetMuted,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(22.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(Radius.pill))
+                                        .background(if (selected) accentPink else Color.Transparent),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when (sheetTab) {
+                    ExtSheetTab.COMMENTS -> {
+                        if (comments.isEmpty()) {
+                            item(key = "inline_comments_empty") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(sheetSurface)
+                                        .padding(start = Space.md, end = Space.md, bottom = 12.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(sheetInk.copy(alpha = 0.045f))
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (detail?.description.orEmpty().isNotBlank()) "影片简介" else "暂无评论",
+                                            color = sheetInk,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = detail?.description.orEmpty()
+                                                .ifBlank { "当前站点页面未解析到评论内容，可切到「全部磁力」浏览或转存资源。" },
+                                            color = sheetMuted,
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 18.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            itemsIndexed(
+                                comments,
+                                key = { idx, c -> "c_${idx}_${c.author}_${c.date}" },
+                            ) { _, c ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(sheetSurface)
+                                        .padding(start = Space.md, end = Space.md, bottom = 10.dp),
+                                ) {
+                                    ExtCommentCard(
+                                        comment = c,
+                                        ink = sheetInk,
+                                        muted = sheetMuted,
+                                        onLongCopy = {
+                                            clipboard.setText(AnnotatedString(c.content))
+                                            onShowToast("已复制评论")
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    ExtSheetTab.MAGNETS -> {
+                        item(key = "inline_magnets_filters") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(sheetSurface)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(start = Space.md, end = Space.md, bottom = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ExtMagnetFilter.entries.forEach { f ->
+                                    ToolbarPill(f.label, enabled = true, selected = filter == f) { filter = f }
+                                }
+                                ToolbarPill(if (sortBySize) "按体积" else "默认序", enabled = true, selected = sortBySize) {
+                                    sortBySize = !sortBySize
+                                }
+                            }
+                        }
+                        if (shownMagnets.isEmpty()) {
+                            item(key = "inline_magnets_empty") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(sheetSurface)
+                                        .padding(start = Space.md, end = Space.md, bottom = 12.dp),
+                                ) {
+                                    Text(
+                                        text = "暂无符合条件的磁力链接",
+                                        color = sheetMuted,
+                                        fontSize = 12.5.sp,
+                                        modifier = Modifier.padding(vertical = Space.sm),
+                                    )
+                                }
+                            }
+                        } else {
+                            itemsIndexed(
+                                shownMagnets,
+                                key = { idx, m -> "m_${idx}_${m.magnet.hashCode()}" },
+                            ) { _, m ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(sheetSurface)
+                                        .padding(start = Space.md, end = Space.md, bottom = 8.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(sheetInk.copy(alpha = 0.045f))
+                                            .clickable { pickMagnet(m) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = m.title,
+                                            color = sheetInk,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (m.isHd) ExtOutlinedTag("高清", Color(0xFF059669))
+                                            if (m.hasSub) ExtOutlinedTag("字幕", Color(0xFFD97706))
+                                            if (m.sizeText.isNotBlank()) {
+                                                Text(m.sizeText, color = sheetMuted, fontSize = 11.5.sp)
+                                            }
+                                            if (m.dateText.isNotBlank()) {
+                                                Text(m.dateText, color = sheetMuted, fontSize = 11.sp)
+                                            }
+                                            Spacer(Modifier.weight(1f))
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(Radius.pill))
+                                                    .background(sheetInk.copy(alpha = 0.06f))
+                                                    .border(
+                                                        width = 0.6.dp,
+                                                        color = sheetInk.copy(alpha = 0.09f),
+                                                        shape = RoundedCornerShape(Radius.pill),
+                                                    )
+                                                    .clickable {
+                                                        clipboard.setText(AnnotatedString(m.magnet))
+                                                        onShowToast("已复制磁力链接")
+                                                    }
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = MiuixSymbols.copy,
+                                                    contentDescription = "复制磁力链接",
+                                                    tint = sheetInk.copy(alpha = 0.72f),
+                                                    modifier = Modifier.size(12.5.dp),
+                                                )
+                                                Text(
+                                                    text = "复制",
+                                                    color = sheetInk.copy(alpha = 0.80f),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 底部留白延展同色底，避免短评论列表下方露色且避开悬浮底栏
+                item(key = "inline_section_footer") {
+                    val isSparse = (sheetTab == ExtSheetTab.COMMENTS && comments.size <= 1) ||
+                        (sheetTab == ExtSheetTab.MAGNETS && shownMagnets.size <= 1)
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(sheetSurface)
+                            .height(bottomClearance + if (isSparse) 96.dp else Space.xl),
+                    )
+                }
+            }
+        }
+
+        // 底部轻巧白条快捷入口：评论区尚未滚入视野时显示，轻点平滑跳至页内评论区，滚到后自动隐去不遮挡内容
+        AnimatedVisibility(
+            visible = !inlineSectionVisible,
+            enter = slideInVertically(tween(200)) { it } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(150)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(bottomClearance + 28.dp)
+                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                    .background(sheetSurface)
+                    .clickable(onClick = scrollToInlineComments),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 12.dp)
+                        .size(width = 38.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(sheetInk.copy(alpha = 0.25f)),
+                )
             }
         }
 
@@ -845,220 +1225,6 @@ internal fun ExtCatalogDetailScreen(
                 }
             }
         }
-
-        // 底部可拖拽/点击展开的抽屉面板（评论 | 全部磁力）
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(sheetHeight)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .background(sheetSurface),
-        ) {
-            // 把手（轻点切换展开/收起，上下拖动控制）
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(28.dp)
-                    .pointerInput(sheetExpanded) {
-                        detectVerticalDragGestures { _, dragAmount ->
-                            if (dragAmount < -18f && !sheetExpanded) sheetExpanded = true
-                            else if (dragAmount > 18f && sheetExpanded) sheetExpanded = false
-                        }
-                    }
-                    .clickable { sheetExpanded = !sheetExpanded },
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 38.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(Radius.pill))
-                        .background(sheetInk.copy(alpha = 0.25f)),
-                )
-            }
-
-            if (sheetExpanded) {
-                // 抽屉 Tab 行
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Space.md, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ExtSheetTab.entries.forEach { t ->
-                        val selected = sheetTab == t
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clickable { sheetTab = t }
-                                .padding(vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = if (t == ExtSheetTab.MAGNETS && allMagnets.isNotEmpty()) {
-                                    "${t.label} (${allMagnets.size})"
-                                } else {
-                                    t.label
-                                },
-                                color = if (selected) accentPink else sheetMuted,
-                                fontSize = 14.5.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(22.dp)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(Radius.pill))
-                                    .background(if (selected) accentPink else Color.Transparent),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = "收起",
-                        color = sheetMuted,
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(Radius.xs))
-                            .clickable { sheetExpanded = false }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-
-                when (sheetTab) {
-                    ExtSheetTab.COMMENTS -> {
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(
-                                start = Space.md,
-                                end = Space.md,
-                                top = 8.dp,
-                                bottom = bottomClearance + Space.lg,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (comments.isEmpty()) {
-                                item {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(sheetInk.copy(alpha = 0.045f))
-                                            .padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = if (detail?.description.orEmpty().isNotBlank()) "影片简介" else "暂无评论",
-                                            color = sheetInk,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = detail?.description.orEmpty()
-                                                .ifBlank { "当前站点页面未解析到评论内容，可切到「全部磁力」浏览或转存资源。" },
-                                            color = sheetMuted,
-                                            fontSize = 12.5.sp,
-                                            lineHeight = 18.sp,
-                                        )
-                                    }
-                                }
-                            } else {
-                                items(comments) { c ->
-                                    ExtCommentCard(c, sheetInk, sheetMuted)
-                                }
-                            }
-                        }
-                    }
-                    ExtSheetTab.MAGNETS -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = Space.md, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ExtMagnetFilter.entries.forEach { f ->
-                                ToolbarPill(f.label, enabled = true, selected = filter == f) { filter = f }
-                            }
-                            ToolbarPill(if (sortBySize) "按体积" else "默认序", enabled = true, selected = sortBySize) {
-                                sortBySize = !sortBySize
-                            }
-                        }
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(
-                                start = Space.md,
-                                end = Space.md,
-                                top = 4.dp,
-                                bottom = bottomClearance + Space.lg,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (shownMagnets.isEmpty()) {
-                                item {
-                                    Text(
-                                        text = "暂无符合条件的磁力链接",
-                                        color = sheetMuted,
-                                        fontSize = 12.5.sp,
-                                        modifier = Modifier.padding(vertical = Space.sm),
-                                    )
-                                }
-                            } else {
-                                itemsIndexed(shownMagnets, key = { idx, m -> "${idx}_${m.magnet.hashCode()}" }) { _, m ->
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(sheetInk.copy(alpha = 0.045f))
-                                            .clickable { pickMagnet(m) }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Text(
-                                            text = m.title,
-                                            color = sheetInk,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            if (m.isHd) ExtOutlinedTag("高清", Color(0xFF059669))
-                                            if (m.hasSub) ExtOutlinedTag("字幕", Color(0xFFD97706))
-                                            if (m.sizeText.isNotBlank()) {
-                                                Text(m.sizeText, color = sheetMuted, fontSize = 11.5.sp)
-                                            }
-                                            if (m.dateText.isNotBlank()) {
-                                                Text(m.dateText, color = sheetMuted, fontSize = 11.sp)
-                                            }
-                                            Spacer(Modifier.weight(1f))
-                                            Text(
-                                                text = "复制",
-                                                color = accentPink,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(Radius.pill))
-                                                    .clickable {
-                                                        clipboard.setText(AnnotatedString(m.magnet))
-                                                        onShowToast("已复制磁力链接")
-                                                    }
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // 剧照全屏轮播弹窗
@@ -1081,16 +1247,18 @@ internal fun ExtCatalogDetailScreen(
                         .background(Color.Black.copy(alpha = 0.90f)),
                 ) { i ->
                     val url = gallery[i]
-                    val headers = remember(currentItem.referer, url) {
-                        ExtCatalogService.imageHeadersFor(currentItem.referer, url)
+                    val urlReferer = resolveDetailImageReferer(
+                        url = url,
+                        initialReferer = initialReferer,
+                        detailReferer = currentItem.referer,
+                        itemPreviewUrls = itemPreviewSet,
+                    )
+                    val headers = remember(urlReferer, url) {
+                        ExtCatalogService.imageHeadersFor(urlReferer, url)
                     }
                     AsyncImage(
                         model = remember(url, headers) {
-                            ImageRequest.Builder(context)
-                                .data(url)
-                                .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-                                .crossfade(true)
-                                .build()
+                            buildDetailImageRequest(context, url, headers)
                         },
                         contentDescription = "剧照 ${i + 1}",
                         contentScale = ContentScale.Fit,
@@ -1215,11 +1383,7 @@ private fun ExtActorCard(
             if (activeUrl.isNotBlank() && !loadFailed) {
                 AsyncImage(
                     model = remember(activeUrl, headers) {
-                        ImageRequest.Builder(context)
-                            .data(activeUrl)
-                            .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-                            .crossfade(true)
-                            .build()
+                        buildDetailImageRequest(context, activeUrl, headers)
                     },
                     contentDescription = actor.name,
                     contentScale = ContentScale.Crop,
@@ -1333,11 +1497,7 @@ private fun ExtRelatedPosterCard(
     ) {
         AsyncImage(
             model = remember(item.coverUrl, headers) {
-                ImageRequest.Builder(context)
-                    .data(item.coverUrl)
-                    .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-                    .crossfade(true)
-                    .build()
+                buildDetailImageRequest(context, item.coverUrl, headers)
             },
             contentDescription = item.title,
             contentScale = ContentScale.Crop,
@@ -1366,17 +1526,27 @@ private fun ExtRelatedPosterCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ExtCommentCard(
     comment: ExtCatalogComment,
     ink: Color,
     muted: Color,
+    onLongCopy: () -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(ink.copy(alpha = 0.045f))
+            .combinedClickable(
+                onClick = {},
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongCopy()
+                },
+            )
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

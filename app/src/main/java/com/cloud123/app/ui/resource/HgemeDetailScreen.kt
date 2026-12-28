@@ -344,14 +344,17 @@ internal fun HgemeDetailScreen(
                                             .clip(RoundedCornerShape(Radius.md))
                                             .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
                                     ) {
-                                        if (cover.isNotBlank()) {
+                                            if (cover.isNotBlank()) {
+                                            val placeholderKey = item.coverUrl.ifBlank { cover }
                                             AsyncImage(
-                                                model = remember(cover) {
+                                                model = remember(cover, placeholderKey) {
                                                     ImageRequest.Builder(context)
                                                         .data(cover)
                                                         .setHeader("User-Agent", HGEME_IMAGE_UA)
                                                         .setHeader("Referer", "https://img.1234cdn.com/")
-                                                        .crossfade(true)
+                                                        .memoryCacheKey(cover)
+                                                        .placeholderMemoryCacheKey(placeholderKey.ifBlank { null })
+                                                        .crossfade(false)
                                                         .build()
                                                 },
                                                 contentDescription = title,

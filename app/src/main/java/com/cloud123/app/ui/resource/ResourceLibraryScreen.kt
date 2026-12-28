@@ -3,6 +3,14 @@ package com.cloud123.app.ui.resource
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +34,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -43,8 +52,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -128,6 +142,39 @@ enum class ResourceSectionTab(val id: String, val label: String) {
  * - 三个板块共享同一「保存磁力到云盘」面板，可自由选择 123 云盘或光鸭云盘及指定目录（记忆上次目标盘与目录）。
  */
 private const val ALL_SOURCES_ID = "__all__"
+
+// 类 iOS/MIUI 导航推入曲线：起步响应利落，收尾柔和缓冲，避免生硬急停
+private val DetailEasePush = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+private const val DETAIL_ENTER_MS = 420
+private const val DETAIL_EXIT_MS = 360
+
+private val detailEnterTransition =
+    slideInHorizontally(
+        animationSpec = tween(durationMillis = DETAIL_ENTER_MS, easing = DetailEasePush),
+        initialOffsetX = { fullWidth -> fullWidth },
+    )
+
+private val detailExitTransition =
+    slideOutHorizontally(
+        animationSpec = tween(durationMillis = DETAIL_EXIT_MS, easing = DetailEasePush),
+        targetOffsetX = { fullWidth -> fullWidth },
+    )
+
+private fun Modifier.detailOverlaySurface(background: Color): Modifier = this
+    .fillMaxSize()
+    .drawBehind {
+        val shadowWidth = 18.dp.toPx()
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.18f)),
+                startX = -shadowWidth,
+                endX = 0f,
+            ),
+            topLeft = Offset(-shadowWidth, 0f),
+            size = Size(shadowWidth, size.height),
+        )
+    }
+    .background(background)
 
 @Composable
 fun ResourceLibraryScreen(
@@ -401,28 +448,84 @@ fun ResourceLibraryScreen(
     val openDetail = detailBangumi
     val hgemeOverlayActive = activeSection == ResourceSectionTab.HGEME &&
         !showSourceSettings && openDetail == null && detailHgeme == null && detailLumen == null && detailExtCatalog == null
-    val switcherBar: @Composable () -> Unit = {
-        ResourceSectionSwitcher(
-            active = activeSection,
-            tabs = visibleTabs,
-            extCatalogLabel = extCatalogName,
-            onSelect = { tab ->
-                activeSection = tab
-                ResourceSourcePrefs.saveSelectedSectionId(tab.id)
-            },
-        )
-    }
-    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+    val switcherBar: @Composable () -> Unit = {}
+    val openHgemeDetail = detailHgeme
+    val openLumenDetail = detailLumen
+    val openExtDetail = detailExtCatalog
+    val anyDetailOpen = showSourceSettings || openDetail != null || openHgemeDetail != null || openLumenDetail != null || openExtDetail != null
+    val transitionDurationMs = if (anyDetailOpen) DETAIL_ENTER_MS else DETAIL_EXIT_MS
+    val listOffsetFraction by animateFloatAsState(
+        targetValue = if (anyDetailOpen) -0.22f else 0f,
+        animationSpec = tween(durationMillis = transitionDurationMs, easing = DetailEasePush),
+        label = "resourceListOffset",
+    )
+    val listScale by animateFloatAsState(
+        targetValue = if (anyDetailOpen) 0.985f else 1f,
+        animationSpec = tween(durationMillis = transitionDurationMs, easing = DetailEasePush),
+        label = "resourceListScale",
+    )
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (anyDetailOpen) 0.24f else 0f,
+        animationSpec = tween(durationMillis = transitionDurationMs, easing = DetailEasePush),
+        label = "resourceListScrim",
+    )
+    var cachedMikanDetail by remember { mutableStateOf<MikanBangumi?>(null) }
+    var cachedHgemeDetail by remember { mutableStateOf<HgemeItem?>(null) }
+    var cachedLumenDetail by remember { mutableStateOf<LumenItem?>(null) }
+    var cachedExtDetail by remember { mutableStateOf<ExtCatalogItem?>(null) }
+    if (openDetail != null) cachedMikanDetail = openDetail
+    if (openHgemeDetail != null) cachedHgemeDetail = openHgemeDetail
+    if (openLumenDetail != null) cachedLumenDetail = openLumenDetail
+    if (openExtDetail != null) cachedExtDetail = openExtDetail
+
+    val overlayBg = MiuixTheme.colorScheme.background
+    Box(Modifier.fillMaxSize().background(overlayBg)) {
         PageScaffold(
             title = "资源库",
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = size.width * listOffsetFraction
+                    scaleX = listScale
+                    scaleY = listScale
+                },
+            showTitle = false,
             compact = true,
-            actions = {
-                PageIconButton(onClick = { showSourceSettings = true }) {
-                    Icon(MiuixSymbols.settings, "站源设置")
-                }
-            },
         ) {
+            // 顶部单行合并板块切换器与紧凑设置按钮，消除多余空白顶栏并对齐下方操作图标右缘
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = Space.md, end = Space.sm, top = 6.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                ResourceSectionSwitcher(
+                    active = activeSection,
+                    tabs = visibleTabs,
+                    extCatalogLabel = extCatalogName,
+                    modifier = Modifier.weight(1f),
+                    pillHeight = 32.dp,
+                    onSelect = { tab ->
+                        activeSection = tab
+                        ResourceSourcePrefs.saveSelectedSectionId(tab.id)
+                    },
+                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable { showSourceSettings = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = MiuixSymbols.settings,
+                        contentDescription = "站源设置",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 // 单一固定槽位保留 hgeme 板块与 WebView 会话，切换板块或打开站源设置时不销毁登录态
                 if (hgemeMounted) {
@@ -434,7 +537,6 @@ fun ResourceLibraryScreen(
                             Modifier.size(1.dp).alpha(0f)
                         },
                     ) {
-                        if (hgemeActive) switcherBar()
                         HgemeSection(
                             initialUrl = hgemeBaseUrl,
                             bottomClearance = bottomClearance,
@@ -624,112 +726,143 @@ fun ResourceLibraryScreen(
                 }
             }
         }
-        val openHgemeDetail = detailHgeme
-        val openLumenDetail = detailLumen
-        val openExtDetail = detailExtCatalog
-        if (showSourceSettings) {
-            ResourceSourcesScreen(
-                onClose = { showSourceSettings = false },
+        if (scrimAlpha > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha)),
             )
-        } else if (openDetail != null) {
-            MikanDetailScreen(
-                baseUrl = mikanBaseUrl,
-                bangumi = openDetail,
-                bottomClearance = bottomClearance,
-                onClose = { detailBangumi = null },
-                onPickItem = { pendingSaveItem = it },
-                onShowToast = { toast = it },
-            )
-            if (toast.isNotBlank()) {
-                PageMessage(
-                    message = toast,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = Space.md, vertical = Space.md),
+        }
+        AnimatedVisibility(
+            visible = showSourceSettings,
+            enter = detailEnterTransition,
+            exit = detailExitTransition,
+        ) {
+            Box(Modifier.detailOverlaySurface(overlayBg)) {
+                ResourceSourcesScreen(
+                    onClose = { showSourceSettings = false },
                 )
             }
-        } else if (openHgemeDetail != null) {
-            HgemeDetailScreen(
-                baseUrl = hgemeBaseUrl,
-                item = openHgemeDetail,
-                bottomClearance = bottomClearance,
-                onClose = { detailHgeme = null },
-                onPickItem = { pendingSaveItem = it },
-                onShowToast = { toast = it },
-                onRequireLogin = {
-                    detailHgeme = null
-                    openHgemeWebSignal += 1
-                },
-            )
-            if (toast.isNotBlank()) {
-                PageMessage(
-                    message = toast,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = Space.md, vertical = Space.md),
-                )
+        }
+        AnimatedVisibility(
+            visible = !showSourceSettings && openDetail != null,
+            enter = detailEnterTransition,
+            exit = detailExitTransition,
+        ) {
+            cachedMikanDetail?.let { mikan ->
+                Box(Modifier.detailOverlaySurface(overlayBg)) {
+                    MikanDetailScreen(
+                        baseUrl = mikanBaseUrl,
+                        bangumi = mikan,
+                        bottomClearance = bottomClearance,
+                        onClose = { detailBangumi = null },
+                        onPickItem = { pendingSaveItem = it },
+                        onShowToast = { toast = it },
+                    )
+                }
             }
-        } else if (openLumenDetail != null) {
-            LumenDetailScreen(
-                item = openLumenDetail,
-                bottomClearance = bottomClearance,
-                onClose = { detailLumen = null },
-                onOpenShareLink = { link ->
-                    detailLumen = null
-                    SharedLinkInbox.offer(link)
-                },
-                onShowToast = { toast = it },
-            )
-            if (toast.isNotBlank()) {
-                PageMessage(
-                    message = toast,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = Space.md, vertical = Space.md),
-                )
+        }
+        AnimatedVisibility(
+            visible = !showSourceSettings && openDetail == null && openHgemeDetail != null,
+            enter = detailEnterTransition,
+            exit = detailExitTransition,
+        ) {
+            cachedHgemeDetail?.let { hg ->
+                Box(Modifier.detailOverlaySurface(overlayBg)) {
+                    HgemeDetailScreen(
+                        baseUrl = hgemeBaseUrl,
+                        item = hg,
+                        bottomClearance = bottomClearance,
+                        onClose = { detailHgeme = null },
+                        onPickItem = { pendingSaveItem = it },
+                        onShowToast = { toast = it },
+                        onRequireLogin = {
+                            detailHgeme = null
+                            openHgemeWebSignal += 1
+                        },
+                    )
+                }
             }
-        } else if (openExtDetail != null) {
-            ExtCatalogDetailScreen(
-                siteName = extCatalogName,
-                baseUrl = extCatalogBaseUrl,
-                item = openExtDetail,
-                bottomClearance = bottomClearance,
-                reloadSignal = extCatalogReloadSignal,
-                onClose = { detailExtCatalog = null },
-                onPickItem = { pendingSaveItem = it },
-                onOpenRelated = { rel -> detailExtCatalog = rel },
-                onSearchKeyword = { kw ->
-                    detailExtCatalog = null
-                    extCatalogPendingSearch = kw
-                },
-                onVerifySite = { url ->
-                    verifyTarget = ResourceSource(
-                        id = "ext_catalog",
-                        name = extCatalogName,
-                        baseUrl = extCatalogBaseUrl,
-                        parser = ResourceSiteParser.GENERIC_HTML,
-                    ) to url
-                },
-                onShowToast = { toast = it },
-            )
-            if (toast.isNotBlank()) {
-                PageMessage(
-                    message = toast,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = Space.md, vertical = Space.md),
-                )
+        }
+        AnimatedVisibility(
+            visible = !showSourceSettings && openDetail == null && openHgemeDetail == null && openLumenDetail != null,
+            enter = detailEnterTransition,
+            exit = detailExitTransition,
+        ) {
+            cachedLumenDetail?.let { lm ->
+                Box(Modifier.detailOverlaySurface(overlayBg)) {
+                    LumenDetailScreen(
+                        item = lm,
+                        bottomClearance = bottomClearance,
+                        onClose = { detailLumen = null },
+                        onOpenShareLink = { link ->
+                            detailLumen = null
+                            SharedLinkInbox.offer(link)
+                        },
+                        onShowToast = { toast = it },
+                    )
+                }
             }
-        } else if (toast.isNotBlank() && activeSection != ResourceSectionTab.MAGNET) {
+        }
+        AnimatedVisibility(
+            visible = !showSourceSettings && openDetail == null && openHgemeDetail == null && openLumenDetail == null && openExtDetail != null,
+            enter = detailEnterTransition,
+            exit = detailExitTransition,
+        ) {
+            cachedExtDetail?.let { initialExt ->
+                Box(Modifier.detailOverlaySurface(overlayBg)) {
+                    AnimatedContent(
+                        targetState = initialExt,
+                        contentKey = { it.detailUrl.ifBlank { it.storageKey } },
+                        transitionSpec = {
+                            ContentTransform(
+                                targetContentEnter = slideInHorizontally(
+                                    tween(DETAIL_ENTER_MS, easing = DetailEasePush),
+                                ) { it },
+                                initialContentExit = slideOutHorizontally(
+                                    tween(DETAIL_EXIT_MS, easing = DetailEasePush),
+                                ) { -(it * 0.22f).toInt() },
+                                targetContentZIndex = 1f,
+                            )
+                        },
+                        label = "extDetailSwitch",
+                    ) { extItem ->
+                        ExtCatalogDetailScreen(
+                            siteName = extCatalogName,
+                            baseUrl = extCatalogBaseUrl,
+                            item = extItem,
+                            bottomClearance = bottomClearance,
+                            reloadSignal = extCatalogReloadSignal,
+                            onClose = { detailExtCatalog = null },
+                            onPickItem = { pendingSaveItem = it },
+                            onOpenRelated = { rel -> detailExtCatalog = rel },
+                            onSearchKeyword = { kw ->
+                                detailExtCatalog = null
+                                extCatalogPendingSearch = kw
+                            },
+                            onVerifySite = { url ->
+                                verifyTarget = ResourceSource(
+                                    id = "ext_catalog",
+                                    name = extCatalogName,
+                                    baseUrl = extCatalogBaseUrl,
+                                    parser = ResourceSiteParser.GENERIC_HTML,
+                                ) to url
+                            },
+                            onShowToast = { toast = it },
+                        )
+                    }
+                }
+            }
+        }
+        if (toast.isNotBlank() && (anyDetailOpen || activeSection != ResourceSectionTab.MAGNET)) {
             PageMessage(
                 message = toast,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = Space.md, vertical = bottomClearance + Space.sm),
+                    .then(
+                        if (anyDetailOpen) Modifier.navigationBarsPadding().padding(horizontal = Space.md, vertical = Space.md)
+                        else Modifier.padding(horizontal = Space.md, vertical = bottomClearance + Space.sm),
+                    ),
             )
         }
     }
@@ -791,12 +924,13 @@ internal fun ResourceSectionSwitcher(
     active: ResourceSectionTab,
     tabs: List<ResourceSectionTab> = ResourceSectionTab.entries,
     extCatalogLabel: String = "扩展片库",
+    modifier: Modifier = Modifier.padding(horizontal = Space.md, vertical = 2.dp),
+    pillHeight: Dp = 34.dp,
     onSelect: (ResourceSectionTab) -> Unit,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = Space.md, vertical = 2.dp)
             .clip(RoundedCornerShape(Radius.pill))
             .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
             .padding(3.dp),
@@ -808,7 +942,7 @@ internal fun ResourceSectionSwitcher(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(34.dp)
+                    .height(pillHeight)
                     .clip(RoundedCornerShape(Radius.pill))
                     .background(if (selected) MiuixTheme.colorScheme.surface else Color.Transparent)
                     .clickable { onSelect(tab) },
@@ -825,7 +959,6 @@ internal fun ResourceSectionSwitcher(
             }
         }
     }
-    Spacer(Modifier.height(2.dp))
 }
 
 @Composable

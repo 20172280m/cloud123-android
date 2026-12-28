@@ -1,5 +1,18 @@
 # 更新日志（Changelog）
 
+## v1.2.46 (2026-12-28)
+
+优化资源库顶栏布局与详情页视觉转场体验，修复进入详情页图片闪烁问题，并将扩展片库评论与全部磁力改为单页连续滚动展示，补齐底边快捷跳转白条、新版复制胶囊按钮与评论长按复制。
+
+### 资源库与详情页体验优化
+
+- **资源库单行紧凑顶栏**：`ResourceLibraryScreen` 移除冗余标题空白顶栏（`showTitle = false`），将板块切换器与站源设置按钮合并到同一行，设置按钮缩小为 `36dp` 点击区 / `19dp` 图标并与下方操作图标右缘对齐，显著释放顶部可视空间。
+- **详情页不透明丝滑转场与主色缓存**：`ResourceLibraryScreen` 为 4 个资源详情页、站源设置及相关推荐切换接入类 iOS/MIUI 缓动曲线（`CubicBezierEasing(0.32f, 0.72f, 0f, 1f)`，进场 `420ms` / 退场 `360ms`）的不透明水平推入动画，配合底层列表 `-22%` 视差、`0.985f` 微缩放、`0.24f` 暗遮罩与 `18dp` 柔和左边缘阴影，彻底消除半透明文字重影；`ExtCatalogDetailScreen` 将默认底色从红棕色调整为中性深岩灰（`#2F3540`），新增 64 条 `LruCache` 配色缓存并优先从 Coil 内存缓存采样，避免首帧底色跳变。
+- **详情页图片防闪烁**：`ExtCatalogDetailScreen` 新增 `resolveDetailImageReferer` 对列表已展示图片固定沿用初始来源，`extractBackdropColor` 取色请求禁用内存缓存写入（`CachePolicy.DISABLED`）防止小图覆盖高清缓存，并统一通过 `buildDetailImageRequest` 复用 `memoryCacheKey` + `placeholderMemoryCacheKey`、关闭 `crossfade` 及为剧照列表补稳定 `key`；`HgemeDetailScreen`、`MikanDetailScreen` 与 `LumenDetailScreen` 同步加固缓存键与请求复用。
+- **页内连续滚动评论与全部磁力**：`ExtCatalogDetailScreen` 移除浮层遮挡抽屉，将「`评论 (N)` | `全部磁力 (M)`」分区直接并入主 `LazyColumn`，随页面自然下滑出现不遮挡上方剧照与下载链接；恢复底边轻巧圆角白条快捷入口（按扣除 `bottomClearance + 28.dp` 后的可视底边判定可见性，轻点平滑滚动跳至评论区，滚入视野后自动滑出隐去）；封面播放按钮与下载链接展开按钮平滑跳转至页内「全部磁力」标签。
+- **复制按钮与长按复制评论**：磁力「复制」按钮由裸粉文字升级为极简圆角胶囊按钮（`MiuixSymbols.copy` 图标 +「复制」）；`ExtCommentCard` 接入 `combinedClickable` 与触感反馈，长按评论即可复制正文并提示「已复制评论」。
+- **验证**：新增 `ExtCatalogDetailImageTest` 与 `ExtCatalogDetailAutoCommentsTest`；Android 36 模拟器实测通过详情防闪图连续帧、紧凑单行顶栏、无重影进出场转场、页内评论连续滚动、底边白条一键跳评论、长按复制系统剪贴板校验及新版磁力复制按钮。
+
 ## v1.2.45 (2026-12-28)
 
 修复夸克网盘扫码登录后「未能获取夸克账号 UID」报错及 Cookie 滚动续期导致的空白页卡死问题，并完善夸克分享记录字段映射。

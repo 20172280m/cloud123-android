@@ -709,13 +709,19 @@ internal fun MikanDetailScreen(
                                 ) {
                                     val cover = detail?.coverUrl?.ifBlank { bangumi.coverUrl } ?: bangumi.coverUrl
                                     if (cover.isNotBlank()) {
-                                        AsyncImage(
-                                            model = ImageRequest.Builder(context)
+                                        val placeholderKey = bangumi.coverUrl.ifBlank { cover }
+                                        val coverModel = remember(cover, baseUrl, placeholderKey) {
+                                            ImageRequest.Builder(context)
                                                 .data(cover)
                                                 .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
                                                 .setHeader("Referer", "${baseUrl.trimEnd('/')}/")
-                                                .crossfade(true)
-                                                .build(),
+                                                .memoryCacheKey(cover)
+                                                .placeholderMemoryCacheKey(placeholderKey.ifBlank { null })
+                                                .crossfade(false)
+                                                .build()
+                                        }
+                                        AsyncImage(
+                                            model = coverModel,
                                             contentDescription = bangumi.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),

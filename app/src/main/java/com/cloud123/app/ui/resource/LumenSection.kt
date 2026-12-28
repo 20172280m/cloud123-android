@@ -819,12 +819,17 @@ internal fun LumenDetailContent(
             ) {
                 val bdUrl = if (backdropFallback) item.backdropFallback else item.backdropUrl
                 if (bdUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
+                    val bdModel = remember(bdUrl, baseReferer) {
+                        ImageRequest.Builder(context)
                             .data(bdUrl)
                             .addHeader("Referer", baseReferer)
-                            .crossfade(true)
-                            .build(),
+                            .memoryCacheKey(bdUrl)
+                            .placeholderMemoryCacheKey(bdUrl)
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = bdModel,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         onError = { if (!backdropFallback && item.backdropFallback != item.backdropUrl) backdropFallback = true },
@@ -859,12 +864,18 @@ internal fun LumenDetailContent(
                             .background(MiuixTheme.colorScheme.secondaryContainer),
                     ) {
                         if (psUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
+                            val psPlaceholderKey = item.cardPosterUrl.ifBlank { psUrl }
+                            val psModel = remember(psUrl, baseReferer, psPlaceholderKey) {
+                                ImageRequest.Builder(context)
                                     .data(psUrl)
                                     .addHeader("Referer", baseReferer)
-                                    .crossfade(true)
-                                    .build(),
+                                    .memoryCacheKey(psUrl)
+                                    .placeholderMemoryCacheKey(psPlaceholderKey.ifBlank { null })
+                                    .crossfade(false)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = psModel,
                                 contentDescription = item.displayTitle,
                                 contentScale = ContentScale.Crop,
                                 onError = { if (!posterFallback && item.cardPosterFallback != item.detailPosterUrl) posterFallback = true },
