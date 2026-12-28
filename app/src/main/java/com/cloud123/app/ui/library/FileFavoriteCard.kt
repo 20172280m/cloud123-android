@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.library
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.TextButton
 import androidx.compose.foundation.layout.PaddingValues
@@ -103,7 +104,7 @@ fun FileFavoriteCard(file: PanFile) {
                     showPicker = false
                     feedback = "已移动到「${LocalLibraryStore.favoriteGroupPath(groupId)}」"
                 } catch (error: Exception) {
-                    pickerError = error.message ?: "移动分组失败"
+                    pickerError = error.userMessage("移动分组失败")
                 }
             },
             onCreateGroup = {
@@ -130,7 +131,7 @@ fun FileFavoriteCard(file: PanFile) {
                     showGroupEdit = false
                     feedback = "分组已创建，收藏已移入"
                 } catch (error: Exception) {
-                    groupError = error.message ?: "创建分组失败"
+                    groupError = error.userMessage("创建分组失败")
                 }
             },
         )

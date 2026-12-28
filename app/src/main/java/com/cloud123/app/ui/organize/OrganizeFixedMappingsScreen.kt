@@ -180,7 +180,7 @@ fun OrganizeFixedMappingsScreen(
                 verticalArrangement = Arrangement.spacedBy(Space.sm),
             ) {
                 if (activeGroup == null) {
-                    itemsIndexed(groups) { _, group ->
+                    itemsIndexed(groups, key = { _, group -> group.key }) { _, group ->
                         Card(modifier = Modifier.fillMaxWidth()) {
                             ArrowPreference(
                                 title = group.label,
@@ -191,7 +191,7 @@ fun OrganizeFixedMappingsScreen(
                         }
                     }
                 } else {
-                    itemsIndexed(activeGroup.entries) { index, entry ->
+                    itemsIndexed(activeGroup.entries, key = { _, entry -> entry.id }) { index, entry ->
                         if (entry.id == editId) {
                             EntryEditor(
                                 standard = editStandard,

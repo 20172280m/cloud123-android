@@ -9,6 +9,8 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
@@ -160,6 +162,32 @@ private val detailExitTransition =
         targetOffsetX = { fullWidth -> fullWidth },
     )
 
+private const val RESOURCE_TOAST_MS = 1100L
+
+@Composable
+private fun CompactToastPill(
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(Radius.pill))
+            .background(Color(0xE01F2329))
+            .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(Radius.pill))
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = message,
+            color = Color.White,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 private fun Modifier.detailOverlaySurface(background: Color): Modifier = this
     .fillMaxSize()
     .drawBehind {
@@ -272,6 +300,8 @@ fun ResourceLibraryScreen(
     var warningText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf("") }
     var toast by remember { mutableStateOf("") }
+    var lastShownToast by remember { mutableStateOf("") }
+    if (toast.isNotBlank()) lastShownToast = toast
     var pendingSaveItem by remember { mutableStateOf<ResourceSearchItem?>(null) }
 
     DisposableEffect(Unit) {
@@ -677,7 +707,7 @@ fun ResourceLibraryScreen(
                             val url = pageUrl.ifBlank { ResourceSearchService.buildBrowserPageUrl(activeSource, query, page) }
                             if (url.isNotBlank()) {
                                 clipboard.setText(AnnotatedString(url))
-                                toast = "已复制当前页链接"
+                                toast = "已复制"
                             }
                         },
                         onOpenBrowser = {
@@ -690,7 +720,7 @@ fun ResourceLibraryScreen(
                         onCopyMagnet = { item ->
                             if (item.magnet.isNotBlank()) {
                                 clipboard.setText(AnnotatedString(item.magnet))
-                                toast = "已复制磁力链接"
+                                toast = "已复制"
                             } else {
                                 toast = "请点击条目进入详情提取磁力"
                             }
@@ -740,6 +770,7 @@ fun ResourceLibraryScreen(
         ) {
             Box(Modifier.detailOverlaySurface(overlayBg)) {
                 ResourceSourcesScreen(
+                    bottomClearance = bottomClearance,
                     onClose = { showSourceSettings = false },
                 )
             }
@@ -854,22 +885,21 @@ fun ResourceLibraryScreen(
                 }
             }
         }
-        if (toast.isNotBlank() && (anyDetailOpen || activeSection != ResourceSectionTab.MAGNET)) {
-            PageMessage(
-                message = toast,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .then(
-                        if (anyDetailOpen) Modifier.navigationBarsPadding().padding(horizontal = Space.md, vertical = Space.md)
-                        else Modifier.padding(horizontal = Space.md, vertical = bottomClearance + Space.sm),
-                    ),
-            )
+        AnimatedVisibility(
+            visible = toast.isNotBlank() && (anyDetailOpen || activeSection != ResourceSectionTab.MAGNET),
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(160)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = Space.md, end = Space.md, bottom = bottomClearance + 14.dp),
+        ) {
+            CompactToastPill(message = lastShownToast)
         }
     }
 
     LaunchedEffect(toast) {
         if (toast.isNotBlank()) {
-            kotlinx.coroutines.delay(2400)
+            kotlinx.coroutines.delay(RESOURCE_TOAST_MS)
             toast = ""
         }
     }
@@ -1805,7 +1835,10 @@ internal fun MetaPill(text: String, fg: Color, bg: Color) {
 
 /** 站源管理页：统一管理 Emby、光影阁账号与默认转存、观影账号与节点测速、蜜柑及磁力站源。 */
 @Composable
-internal fun ResourceSourcesScreen(onClose: () -> Unit) {
+internal fun ResourceSourcesScreen(
+    bottomClearance: Dp = 0.dp,
+    onClose: () -> Unit,
+) {
     BackHandler { onClose() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1855,7 +1888,7 @@ internal fun ResourceSourcesScreen(onClose: () -> Unit) {
 
     LaunchedEffect(sourceToast) {
         if (sourceToast.isNotEmpty()) {
-            kotlinx.coroutines.delay(1800)
+            kotlinx.coroutines.delay(RESOURCE_TOAST_MS)
             sourceToast = ""
         }
     }
@@ -2251,12 +2284,11 @@ internal fun ResourceSourcesScreen(onClose: () -> Unit) {
         }
 
         if (sourceToast.isNotEmpty()) {
-            PageMessage(
+            CompactToastPill(
                 message = sourceToast,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 28.dp),
+                    .padding(start = Space.md, end = Space.md, bottom = bottomClearance + 14.dp),
             )
         }
     }

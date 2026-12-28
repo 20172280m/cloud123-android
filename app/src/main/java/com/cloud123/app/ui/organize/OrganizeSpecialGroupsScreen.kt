@@ -57,7 +57,11 @@ import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 
-private data class SpecialGroup(val name: String, val note: String)
+private data class SpecialGroup(
+    val name: String,
+    val note: String,
+    val rowId: String = java.util.UUID.randomUUID().toString(),
+)
 
 /** 特殊发布组：组名带空格/上标/@ 时整词精确匹配。口径对齐鸿蒙 `OrganizeSpecialGroupsPage`。 */
 @Composable
@@ -96,7 +100,7 @@ fun OrganizeSpecialGroupsScreen(
             error = "组名不能为空"
             return false
         }
-        groups[editing] = SpecialGroup(name, editNote.trim())
+        groups[editing] = groups[editing].copy(name = name, note = editNote.trim())
         editing = -1
         error = ""
         return true
@@ -157,7 +161,7 @@ fun OrganizeSpecialGroupsScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(Space.xs),
             ) {
-                itemsIndexed(groups) { index, group ->
+                itemsIndexed(groups, key = { _, row -> row.rowId }) { index, group ->
                     if (editing == index) {
                         GroupEditor(
                             name = editName,

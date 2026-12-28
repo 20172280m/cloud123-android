@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.device
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.Text
@@ -86,7 +87,7 @@ fun DevicesScreen(onClose: () -> Unit) {
                         pendingVerify = device
                     }
                 }
-                .onFailure { toast = "获取账号信息失败：${it.message ?: "请稍后重试"}" }
+                .onFailure { toast = "获取账号信息失败：${it.userMessage("请稍后重试")}" }
         }
     }
 
@@ -96,7 +97,7 @@ fun DevicesScreen(onClose: () -> Unit) {
         scope.launch {
             runCatching { AppGraph.devices.list() }
                 .onSuccess { devices = it.devices; directKick = it.canKick; loading = false }
-                .onFailure { error = it.message ?: "设备列表加载失败"; loading = false }
+                .onFailure { error = it.userMessage("设备列表加载失败"); loading = false }
         }
     }
 
@@ -106,7 +107,7 @@ fun DevicesScreen(onClose: () -> Unit) {
                 .onSuccess { toast = "已退出该设备"; reload() }
                 .onFailure { error ->
                     if (VerifyApi.needsVerify(error)) requestVerify(device)
-                    else toast = error.message ?: "退出失败"
+                    else toast = error.userMessage("退出失败")
                 }
         }
     }
@@ -175,7 +176,7 @@ fun DevicesScreen(onClose: () -> Unit) {
                 },
                 onConfirm = { code ->
                     runCatching { AppGraph.devices.kick(device.key, code, passport) }
-                        .fold(onSuccess = { "" }, onFailure = { it.message ?: "退出失败" })
+                        .fold(onSuccess = { "" }, onFailure = { it.userMessage("退出失败") })
                 },
                 onSuccess = {
                     toast = "该设备已退出登录"

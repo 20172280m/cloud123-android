@@ -1,5 +1,8 @@
 package com.cloud123.app.ui.theme
 
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.Composable
@@ -36,8 +39,17 @@ fun Cloud123Theme(
     val context = if (LocalInspectionMode.current) null else LocalContext.current
     val appearance = remember(context) { MiuixAppearance(context) }
     val density = LocalDensity.current
-    val scaledDensity = remember(density, appearance.scale) {
-        Density(density.density * appearance.scale / 100f, density.fontScale)
+    val scale = appearance.scale / 100f
+    val scaledDensity = remember(density, scale) { Density(density.density * scale, density.fontScale) }
+    val deviceConfig = LocalViewConfiguration.current
+    val touchConfig = remember(deviceConfig, scale) {
+        // 保留界面缩放和系统字号；小于 100% 时补偿 Compose 命中范围的物理尺寸。
+        object : ViewConfiguration by deviceConfig {
+            override val minimumTouchTargetSize: DpSize = deviceConfig.minimumTouchTargetSize.let { size ->
+                val factor = scale.coerceAtMost(1f)
+                DpSize(size.width / factor, size.height / factor)
+            }
+        }
     }
     val deviceFeedback = LocalHapticFeedback.current
     val feedback = remember(deviceFeedback, appearance) {
@@ -74,6 +86,7 @@ fun Cloud123Theme(
     CompositionLocalProvider(
         LocalAppearance provides appearance,
         LocalDensity provides scaledDensity,
+        LocalViewConfiguration provides touchConfig,
         LocalHapticFeedback provides feedback,
     ) {
         MiuixTheme(controller = controller) {

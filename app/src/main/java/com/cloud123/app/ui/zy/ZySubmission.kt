@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.zy
 
+import com.cloud123.app.ui.userMessage
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -94,7 +95,7 @@ internal fun ZySubmission(fileId: String, original: PanFile?, initialLink: Strin
             require(canSubmit(folder)) { "仅支持名称含 TMDB 编号的普通文件夹" }
             file = folder
             draft = ZyDraft.prepare(folder, prefs)
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { message = e.message?.take(120) ?: "读取失败，请重试" } finally { progress = "" }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { message = e.userMessage("读取失败，请重试") } finally { progress = "" }
     }
 
     fun runStep(title: String, call: suspend () -> Unit) {
@@ -102,7 +103,7 @@ internal fun ZySubmission(fileId: String, original: PanFile?, initialLink: Strin
         progress = title
         message = ""
         scope.launch {
-            try { call() } catch (e: CancellationException) { throw e } catch (e: Exception) { message = e.message?.take(140) ?: "请求失败，请检查网络和登录状态" } finally { progress = "" }
+            try { call() } catch (e: CancellationException) { throw e } catch (e: Exception) { message = e.userMessage("请求失败，请检查网络和登录状态") } finally { progress = "" }
         }
     }
 

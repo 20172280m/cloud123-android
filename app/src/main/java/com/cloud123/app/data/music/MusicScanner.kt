@@ -12,6 +12,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /** 可注入只读分页，测试无需账号、Android 或真实网络。 */
@@ -69,6 +70,8 @@ internal class MusicScanner(
         fun snapshot() = MusicLibrary.Scan(
             tracks.values.toList(), folders, truncated, failures, files, encrypted, skipped.size,
         )
+        var lastUpdate = System.nanoTime()
+        var publishedTracks = 0
         queue.add(id to name)
         // 按目录顺序合并；网络完成顺序不会打乱播放队列。
         while (queue.isNotEmpty() && tracks.size < limits.tracks) {
@@ -78,37 +81,56 @@ internal class MusicScanner(
             val contents = batch.map { (folderId, _) ->
                 async(Dispatchers.IO) { folder(folderId, folderId == id, ::takePage) }
             }.awaitAll()
-            for ((index, page) in contents.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                checkSession()
-                folders++
-                files += page.files
-                encrypted += page.encrypted
-                if (page.failed) failures++
-                if (page.limited) truncated = true
-                for (child in page.items) {
-                    if (!child.isFolder) continue
-                    // 备份目录同样可能存放音乐，不能按 isSystem 一概跳过。保险箱仍需单独授权。
-                    if (child.name == "保险箱" || child.isSystem && child.name != "我的123备份") {
-                        skipped += child.id
-                        continue
+            // 目录聚合和歌词匹配随曲库增长，放到后台；只在调用方线程发布节流后的快照。
+            val partial = withContext(Dispatchers.Default) {
+                for ((index, page) in contents.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    checkSession()
+                    folders++
+                    files += page.files
+                    encrypted += page.encrypted
+                    if (page.failed) failures++
+                    if (page.limited) truncated = true
+                    for (child in page.items) {
+                        if (!child.isFolder) continue
+                        // 备份目录同样可能存放音乐，不能按 isSystem 一概跳过。保险箱仍需单独授权。
+                        if (child.name == "保险箱" || child.isSystem && child.name != "我的123备份") {
+                            skipped += child.id
+                            continue
+                        }
+                        if (child.id in visited) continue
+                        if (visited.size >= limits.folders) truncated = true
+                        else { visited += child.id; queue.add(child.id to child.name) }
                     }
-                    if (child.id in visited) continue
-                    if (visited.size >= limits.folders) truncated = true
-                    else { visited += child.id; queue.add(child.id to child.name) }
+                    for (song in MusicLibrary.songs(page.items, batch[index].second)) {
+                        if (song.id in tracks) continue
+                        if (tracks.size >= limits.tracks) { truncated = true; break }
+                        tracks[song.id] = song
+                    }
                 }
-                for (song in MusicLibrary.songs(page.items, batch[index].second)) {
-                    if (song.id in tracks) continue
-                    if (tracks.size >= limits.tracks) { truncated = true; break }
-                    tracks[song.id] = song
-                }
+                val now = System.nanoTime()
+                val publish = (publishedTracks == 0 && tracks.isNotEmpty()) || now - lastUpdate >= 500_000_000L
+                if (publish && queue.isNotEmpty() && tracks.size < limits.tracks) {
+                    lastUpdate = now
+                    snapshot()
+                } else null
+            }
+            if (partial != null) {
+                checkSession()
                 progress(folders, tracks.size)
-                onUpdate(snapshot())
+                if (tracks.size != publishedTracks) {
+                    publishedTracks = tracks.size
+                    onUpdate(partial)
+                }
             }
         }
         checkSession()
         truncated = truncated || queue.isNotEmpty()
-        snapshot()
+        val result = withContext(Dispatchers.Default) { snapshot() }
+        checkSession()
+        progress(folders, tracks.size)
+        onUpdate(result)
+        result
     }
 
     /**

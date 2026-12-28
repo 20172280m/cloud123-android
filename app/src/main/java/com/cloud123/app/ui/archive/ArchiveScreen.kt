@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.archive
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
@@ -157,7 +158,7 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
                         needPassword = true
                         passwordError = ""
                     } else {
-                        error = it.message ?: "获取压缩包列表失败"
+                        error = it.userMessage("获取压缩包列表失败")
                     }
                 }
         }
@@ -287,13 +288,13 @@ fun ArchiveScreen(file: PanFile, onClose: () -> Unit, onToast: (String) -> Unit 
                         when (error) {
                             is ArchiveSubmitPending -> {
                                 submitOutcomeUnknown = true
-                                showToast(error.message ?: "解压结果不明，请检查目标目录")
+                                showToast(error.userMessage("解压结果不明，请检查目标目录"))
                             }
                             is ArchivePasswordRequired -> {
                                 needPassword = true
-                                passwordError = error.message ?: "需要压缩包密码"
+                                passwordError = error.userMessage("需要压缩包密码")
                             }
-                            else -> showToast(error.message ?: "解压失败")
+                            else -> showToast(error.userMessage("解压失败"))
                         }
                     }
                 }

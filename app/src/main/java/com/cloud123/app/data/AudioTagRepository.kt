@@ -29,9 +29,20 @@ object AudioTagRepository {
     private const val MAX_DISK_BYTES = 64L * 1024 * 1024
     private val limiter = Semaphore(2)
     private val epoch = java.util.concurrent.atomic.AtomicLong()
-    fun clearSession() { epoch.incrementAndGet(); synchronized(cache) { cache.clear() }; synchronized(failures) { failures.clear() } }
-    private val cache = object : LinkedHashMap<String, AudioTags>(64, .75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AudioTags>?) = size > 64
+    private const val MAX_MEMORY_BYTES = 8 * 1024 * 1024
+    private val cache = object : android.util.LruCache<String, AudioTags>(MAX_MEMORY_BYTES) {
+        override fun sizeOf(key: String, value: AudioTags): Int = with(value) {
+            val characters = key.length + title.length + artist.length + album.length + albumArtist.length +
+                track.length + disc.length + year.length + genre.length + lyrics.length
+            // 小条目也计费，避免没有封面的歌曲占用无限多的缓存项。
+            1024 + characters * 2 + (cover?.size ?: 0)
+        }
+    }
+
+    fun clearSession() {
+        epoch.incrementAndGet()
+        synchronized(cache) { cache.evictAll() }
+        synchronized(failures) { failures.clear() }
     }
     private val failures = linkedMapOf<String, Long>()
     private val client = OkHttpClient.Builder().connectTimeout(12,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS).callTimeout(45,TimeUnit.SECONDS).build()
@@ -44,13 +55,13 @@ object AudioTagRepository {
         val session = com.cloud123.app.AppGraph.auth.loginUuid()
         fun stale() = generation != epoch.get() || session != com.cloud123.app.AppGraph.auth.loginUuid()
         val key = "${file.id}|${file.size}|${file.etag}|${file.modifiedAt}"
-        synchronized(cache) { cache[key] }?.let { return it }
+        cache[key]?.let { return it }
         return limiter.withPermit {
             withContext(Dispatchers.IO) {
                 if (stale()) throw CancellationException("音频所属会话已变化")
-                synchronized(cache) { cache[key] }?.let { return@withContext it }
+                cache[key]?.let { return@withContext it }
                 loadDisk(key)?.let { tags ->
-                    if (!stale()) synchronized(cache) { cache[key] = tags }
+                    synchronized(cache) { if (!stale()) cache.put(key, tags) }
                     return@withContext tags
                 }
                 synchronized(failures) { failures[key]?.takeIf { System.currentTimeMillis()-it in 0..60_000 } }
@@ -69,7 +80,7 @@ object AudioTagRepository {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     if (stale()) throw CancellationException("音频所属会话已变化")
                     if (tags.meaningful()) {
-                        synchronized(cache) { if (!stale()) cache[key] = tags }
+                        synchronized(cache) { if (!stale()) cache.put(key, tags) }
                         runCatching { saveDisk(key, tags) }
                     }
                     tags

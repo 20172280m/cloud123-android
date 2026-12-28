@@ -2,6 +2,7 @@ package com.cloud123.app.ui.components
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import top.yukonga.miuix.kmp.basic.Snackbar
 import top.yukonga.miuix.kmp.basic.SnackbarData
@@ -16,6 +17,7 @@ internal fun PageMessage(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
+    val currentAction = rememberUpdatedState(onAction)
     val data = remember(message, actionLabel) {
         object : SnackbarData {
             override val visuals = SnackbarVisuals(
@@ -25,7 +27,7 @@ internal fun PageMessage(
                 duration = SnackbarDuration.Indefinite,
             )
             override suspend fun dismiss() = Unit
-            override suspend fun performAction() { onAction?.invoke() }
+            override suspend fun performAction() { currentAction.value?.invoke() }
         }
     }
     Snackbar(data = data, modifier = modifier)

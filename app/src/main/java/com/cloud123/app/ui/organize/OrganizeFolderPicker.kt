@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.organize
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.BreadcrumbBar
 import top.yukonga.miuix.kmp.basic.BreadcrumbItem
@@ -146,7 +147,7 @@ internal fun OrganizeFolderPicker(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
-            error = failure.message?.takeIf { it.isNotBlank() } ?: "加载目录失败，请重试"
+            error = failure.userMessage("加载目录失败，请重试")
         } finally {
             loading = false
         }

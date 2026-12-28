@@ -1,5 +1,17 @@
 # 更新日志（Changelog）
 
+## v1.2.47 (2026-12-28)
+
+同步合入上游 `ssabv/cloud123-android` `v1.1.38` 无冲突兼容更新，重做资源库复制反馈胶囊并统一文案为「已复制」，并将扩展片库磁力列表的复制按钮升级为与整体风格一致的浅蓝胶囊。
+
+### 上游同步与资源库体验优化
+
+- **合入上游 `v1.1.38` 兼容改动**：合入 `d3717b4` 与 `0d39322` 中无冲突且兼容多网盘架构的 `41` 个文件（涉及 `OrganizeHistoryStore`、`AudioTagRepository`、`BoundedInput`、`MusicScanner`、`PageMessage`、`UserMessage`、`Theme` 及整理规则/收藏/保险箱/归档/备份/预览/回收站等界面与回归测试 `FrontendRegressionTest`），跳过已分叉的 CI 工作流、多盘冲突文件与会破坏现有签名/本地 LAN TMDB 的改动。
+- **紧凑型复制提示胶囊**：`ResourceLibraryScreen` 新增 `CompactToastPill`（居中深色半透明圆角胶囊，`bottomClearance + 14.dp` 避开悬浮底栏不遮挡，时长缩短为 `1100ms` 并附平滑淡入淡出），`ResourceSourcesScreen` 同步接入。
+- **单条复制文案统一为「已复制」**：精简 `ExtCatalogDetailScreen`、`HgemeDetailScreen`、`LumenSection`、`MikanSection`、`ResourceLibraryScreen` 与 `SaveMagnetSheet` 的单条复制反馈为「已复制」，批量复制仍保留「已复制 N 条磁力链接」。
+- **扩展片库磁力卡片与浅蓝「复制」胶囊**：`ExtCatalogDetailScreen`「全部磁力」行改为外层 `Row` 布局，左侧磁力卡片略微收窄（`weight(1f)`，避免与按钮嵌套误触），右侧独立放置垂直居中、放大至 `horizontal = 16.dp / vertical = 10.dp`（`13.sp`）的无图标浅蓝圆角胶囊（浅色 `primary` `12%` 底 / 深色 `20%` 底），与 `SaveMagnetSheet` 及上方筛选胶囊保持一致；补充 `sizeText` / `dateText` 单行省略保护。
+- **验证**：合入上游后全量单测 `137` 套件 / `893` 用例全通过（0 失败 / 0 错误 / 0 跳过）；最终 Release 构建通过（`63,590,557` 字节、`lintVitalRelease` 通过）；Android 模拟器实测通过「已复制」紧凑胶囊定位、新版磁力卡片宽度与浅蓝「复制」按钮排版及剪贴板写入。
+
 ## v1.2.46 (2026-12-28)
 
 优化资源库顶栏布局与详情页视觉转场体验，修复进入详情页图片闪烁问题，并将扩展片库评论与全部磁力改为单页连续滚动展示，补齐底边快捷跳转白条、新版复制胶囊按钮与评论长按复制。

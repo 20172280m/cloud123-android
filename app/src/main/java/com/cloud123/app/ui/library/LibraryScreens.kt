@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.library
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.data.TaggedFile
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
@@ -145,7 +146,7 @@ private fun CreateTagDialog(onDismiss: () -> Unit, onCreated: () -> Unit) {
             onCreate = {
                 runCatching { LocalLibraryStore.createTag(name, "#1266E0") }
                     .onSuccess { onCreated() }
-                    .onFailure { error = it.message ?: "创建失败" }
+                    .onFailure { error = it.userMessage("创建失败") }
             },
         )
     }

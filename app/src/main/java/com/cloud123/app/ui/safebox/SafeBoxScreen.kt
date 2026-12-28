@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.safebox
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.ui.files.FilesUiState
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.ViewModelStore
@@ -157,7 +158,7 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
                             password = ""
                             unlockError = ""
                         }
-                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; unlockError = it.message ?: "解锁失败" }
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; unlockError = it.userMessage("解锁失败") }
                     unlocking = false
                 }
             },
@@ -192,7 +193,7 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
     fun download(file: PanFile) {
         AppGraph.downloads.enqueue(file)
             .onSuccess { showToast("已加入下载") }
-            .onFailure { showToast(it.message ?: "下载失败") }
+            .onFailure { showToast(it.userMessage("下载失败")) }
     }
 
     fun open(file: PanFile) {
@@ -226,7 +227,7 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
                 unlocked = false
                 result.exceptionOrNull()?.let { failure ->
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
-                    showToast("本机已锁定，服务端锁定未确认：${failure.message}")
+                    showToast("本机已锁定，服务端锁定未确认：${failure.userMessage("请检查网络")}")
                 }
             }
         },
@@ -268,7 +269,7 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
                 dialogError = ""
                 vm.rename(current.file, name) { result ->
                     result.onSuccess { sheet = null; showToast("已重命名") }
-                        .onFailure { dialogError = it.message ?: "重命名失败" }
+                        .onFailure { dialogError = it.userMessage("重命名失败") }
                 }
             },
         )
@@ -282,7 +283,7 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
                 dialogError = ""
                 vm.move(current.file, target) { result ->
                     result.onSuccess { sheet = null; showToast("已移出保险箱") }
-                        .onFailure { dialogError = it.message ?: "移动失败" }
+                        .onFailure { dialogError = it.userMessage("移动失败") }
                 }
             },
             excludeIds = setOf(current.file.id, fileId.toString()),
@@ -296,7 +297,7 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
                 dialogError = ""
                 vm.trash(current.file) { result ->
                     result.onSuccess { sheet = null; showToast("已移入回收站") }
-                        .onFailure { dialogError = it.message ?: "删除失败" }
+                        .onFailure { dialogError = it.userMessage("删除失败") }
                 }
             },
         )
@@ -310,7 +311,7 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
                 dialogError = ""
                 vm.moveSelected(target) { result ->
                     result.onSuccess { sheet = null; showToast("已移出保险箱") }
-                        .onFailure { dialogError = it.message ?: "移动失败" }
+                        .onFailure { dialogError = it.userMessage("移动失败") }
                 }
             },
             excludeIds = state.selectedIds + fileId.toString(),
@@ -324,7 +325,7 @@ fun SafeBoxScreen(onClose: () -> Unit, onToast: (String) -> Unit = {}) {
                 dialogError = ""
                 vm.trashSelected { result ->
                     result.onSuccess { sheet = null; showToast("已移入回收站") }
-                        .onFailure { dialogError = it.message ?: "删除失败" }
+                        .onFailure { dialogError = it.userMessage("删除失败") }
                 }
             },
         )

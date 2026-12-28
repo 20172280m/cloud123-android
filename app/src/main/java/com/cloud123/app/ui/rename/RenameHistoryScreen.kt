@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.rename
 
+import com.cloud123.app.ui.userMessage
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.preference.CheckboxPreference
@@ -113,11 +114,11 @@ fun RenameHistoryScreen(
                         selected = selected - ref.key
                         onChanged()
                     } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                    catch (failure: Exception) { blocked += ref.item.id; failed++; error = "恢复失败 $failed 项：${failure.message}" }
+                    catch (failure: Exception) { blocked += ref.item.id; failed++; error = "恢复失败 $failed 项：${failure.userMessage("请稍后重试")}" }
                 }
                 confirm = false
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-            catch (failure: Exception) { error = failure.message ?: "还原失败" }
+            catch (failure: Exception) { error = failure.userMessage("还原失败") }
             finally { busy = false }
 
         }

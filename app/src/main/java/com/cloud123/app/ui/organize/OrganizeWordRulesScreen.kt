@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.organize
 
+import com.cloud123.app.ui.userMessage
 import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import androidx.compose.ui.unit.DpSize
 import top.yukonga.miuix.kmp.basic.Text
@@ -48,7 +49,7 @@ fun OrganizeWordRulesScreen(lines: List<String>, mode: String, onBack: () -> Uni
     BackHandler { onBack() }
     fun validate(): List<String>? = try {
         text.lines().also { RecognitionWords.validate(it, selectedMode) }
-    } catch (failure: Exception) { error = failure.message ?: "识别词无效"; null }
+    } catch (failure: Exception) { error = failure.userMessage("识别词无效"); null }
     PageScaffold(
         title = "识别词",
         onBack = onBack,
@@ -71,6 +72,7 @@ fun OrganizeWordRulesScreen(lines: List<String>, mode: String, onBack: () -> Uni
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = FontSize.caption)
         Spacer(Modifier.height(8.dp))
         TextAreaField(
+            label = "识别词，每行一条规则",
             value = text,
             onValueChange = { if (it.length <= 512_000) { text = it; result = ""; error = "" } },
             modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = Space.sm),
@@ -91,7 +93,7 @@ fun OrganizeWordRulesScreen(lines: List<String>, mode: String, onBack: () -> Uni
                 text = "试算",
                 onClick = { validate()?.let { rules ->
                 try { result = RecognitionWords.apply(sample, rules, selectedMode).ifEmpty { "（空结果）" }; error = "" }
-                catch (failure: Exception) { error = failure.message ?: "试算失败" }
+                catch (failure: Exception) { error = failure.userMessage("试算失败") }
             } },
                 colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
                 insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),

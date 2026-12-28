@@ -1,5 +1,8 @@
 package com.cloud123.app.ui.components
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +33,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun TextAreaField(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
+    label: String,
     modifier: Modifier = Modifier,
     placeholder: String = "",
     focusRequester: FocusRequester? = null,
@@ -39,7 +43,9 @@ internal fun TextAreaField(
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxSize().then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+            modifier = Modifier.fillMaxSize()
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .semantics { contentDescription = label },
             textStyle = textStyle,
             cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
         )
@@ -50,6 +56,7 @@ internal fun TextAreaField(
 internal fun TextAreaField(
     value: String,
     onValueChange: (String) -> Unit,
+    label: String,
     modifier: Modifier = Modifier,
     placeholder: String = "",
 ) {
@@ -58,7 +65,7 @@ internal fun TextAreaField(
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().semantics { contentDescription = label },
             textStyle = textStyle,
             cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
         )
@@ -88,6 +95,7 @@ private fun TextAreaFrame(
         if (empty && placeholder.isNotEmpty()) {
             Text(
                 text = placeholder,
+                modifier = Modifier.clearAndSetSemantics { },
                 fontSize = FontSize.body,
                 lineHeight = 26.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,

@@ -1,5 +1,8 @@
 package com.cloud123.app.ui.medialib
 
+import com.cloud123.app.ui.displayMessage
+import com.cloud123.app.ui.userMessage
+import com.cloud123.app.ui.components.PageMessage
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.drawWithCache
@@ -166,6 +169,7 @@ fun MediaLibraryScreen(
     var settingsOpen by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var scanError by remember { mutableStateOf("") }
+    var readError by remember { mutableStateOf("") }
     var clearing by remember { mutableStateOf(false) }
     var refreshAfterEdit by remember { mutableStateOf(0) }
 
@@ -217,11 +221,12 @@ fun MediaLibraryScreen(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            scanError = "媒体库读取失败，原文件已保留：${error.message}"
+            readError = error.userMessage("媒体库读取失败，原文件已保留")
             return@LaunchedEffect
         } finally {
             reading = false
         }
+        readError = ""
         items = latest
         lastScanAt = store.lastScanAt()
         loadedFinishedAt = finishedAt
@@ -237,7 +242,7 @@ fun MediaLibraryScreen(
             onScanHandled(finishedAt)
             scanError = when {
                 scanState.cancelled -> ""
-                scanState.error.isNotBlank() -> scanState.error
+                scanState.error.isNotBlank() -> scanState.error.displayMessage("扫描失败，请检查网络后重试")
                 items.isEmpty() -> "没有匹配到影片，请检查目录结构或 TMDB Key"
                 else -> ""
             }
@@ -285,7 +290,12 @@ fun MediaLibraryScreen(
         return
     }
 
-    val continueItems = remember(items) { continueWatching(items) }
+    val playback = remember { AppGraph.playback }
+    val playbackRevision by playback.revision.collectAsState()
+    val continueItems by produceState<List<ContinueItem>>(emptyList(), items, playbackRevision) {
+        val records = playback.list()
+        value = withContext(Dispatchers.Default) { continueWatching(items, records) }
+    }
     // 5000 部时逐条转拼音会卡住首帧，放到后台构建；未进入搜索时不构建。
     val searchIndex by produceState(emptyMap<String, String>(), items, searchMode) {
         value = if (!searchMode) {
@@ -323,6 +333,8 @@ fun MediaLibraryScreen(
         scanning = scanning,
         progress = progress,
         scanError = scanError,
+        readError = readError,
+        onReload = { refreshAfterEdit++ },
         configured = prefs.ready,
         setupMessage = librarySetupMessage(prefs),
         rootName = prefs.rootName,
@@ -402,7 +414,7 @@ fun MediaLibraryScreen(
                                         } catch (cancel: CancellationException) {
                                             throw cancel
                                         } catch (error: Exception) {
-                                            Toast.makeText(context, "清空失败：${error.message}", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, error.userMessage("清空媒体库失败，请稍后重试"), Toast.LENGTH_LONG).show()
                                         } finally {
                                             clearing = false
                                         }
@@ -762,18 +774,15 @@ private fun MediaDetailScreen(
         item.posterPath.isNotBlank() -> TmdbApi.posterUrl(item.posterPath, "w500")
         else -> ""
     }
-    val playbackRevision by AppGraph.playback.revision.collectAsState()
-    val continuation = remember(item.key, playbackRevision) {
-        AppGraph.playback.list().firstOrNull { record ->
-            record.fileId.isNotEmpty() && item.files.any { it.id == record.fileId } &&
-                !record.finished && record.positionMs > 5_000
+    val playback = remember { AppGraph.playback }
+    val playbackRevision by playback.revision.collectAsState()
+    val history by produceState<List<PlaybackRecord>>(emptyList(), playbackRevision) { value = playback.list() }
+    val continuation = remember(item.files, history) {
+        history.firstOrNull { record ->
+            !record.finished && record.positionMs > 5_000 && item.files.any { it.id == record.fileId }
         }
     }
-    val playbackByFileId = remember(item.key, playbackRevision) {
-        AppGraph.playback.list()
-            .filter { it.fileId.isNotEmpty() }
-            .associateBy { it.fileId }
-    }
+    val playbackByFileId = remember(history) { history.associateBy { it.fileId } }
     BackHandler(onBack = onBack)
 
     Box(modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
@@ -941,7 +950,7 @@ private fun RematchSheet(
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
-            error = failure.message ?: "搜索失败"
+            error = failure.userMessage("搜索失败，请稍后重试")
         } finally {
             loading = false
         }
@@ -988,7 +997,7 @@ private fun RematchSheet(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                error = "媒体库保存失败：${failure.message ?: "请稍后重试"}"
+                error = failure.userMessage("媒体库保存失败，请稍后重试")
             } finally {
                 saving = false
             }
@@ -1035,10 +1044,9 @@ private fun pinyinOf(text: String): String {
     return pinyin.replace(Regex("[^a-z]"), "") + " " + initials
 }
 
-private fun continueWatching(items: List<LibraryItem>): List<ContinueItem> {
+private fun continueWatching(items: List<LibraryItem>, records: List<PlaybackRecord>): List<ContinueItem> {
     val byFile = items.flatMap { item -> item.files.map { it.id to item } }.toMap()
-    return AppGraph.playback.list()
-        .asSequence()
+    return records.asSequence()
         .filter { it.fileId.isNotEmpty() && !it.finished && it.positionMs > 5_000 }
         .mapNotNull { record -> byFile[record.fileId]?.let { ContinueItem(it, record) } }
         .distinctBy { it.item.key }
@@ -1111,6 +1119,8 @@ internal fun MediaLibraryContent(
     scanning: Boolean,
     progress: MediaLibraryScanner.Progress?,
     scanError: String,
+    readError: String,
+    onReload: () -> Unit,
     configured: Boolean,
     setupMessage: String,
     rootName: String,
@@ -1148,8 +1158,13 @@ internal fun MediaLibraryContent(
                 LibrarySummary(items.size, lastScanAt)
             }
 
+            if (readError.isNotBlank()) {
+                PageMessage(readError, actionLabel = "重试读取", onAction = onReload)
+            } else if (items.isNotEmpty() && scanError.isNotBlank() && !scanning) {
+                PageMessage(scanError, actionLabel = "重试扫描", onAction = onScan)
+            }
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Adaptive(minSize = 92.dp),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = Space.sm,
@@ -1580,7 +1595,10 @@ internal fun MediaDetailContent(
                     }
                 }
             } else {
-                itemsIndexed(item.files.sortedWith(compareBy({ it.season }, { it.episode }, { it.name }))) { _, file ->
+                itemsIndexed(
+                    items = item.files.sortedWith(compareBy({ it.season }, { it.episode }, { it.name })),
+                    key = { _, file -> "${item.key}-file-${file.id}" },
+                ) { _, file ->
                     EpisodeRow(
                         file = file,
                         record = recordFor(file.id),

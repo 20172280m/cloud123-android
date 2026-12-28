@@ -62,6 +62,8 @@ class FrontendRegressionTest {
         assertEquals("加载失败", "java.lang.IllegalStateException: Not initialized".displayMessage("加载失败"))
         assertEquals("加载失败", "错误 https://example.invalid/".displayMessage("加载失败"))
         assertEquals("验证码已过期", "验证码已过期".displayMessage("加载失败"))
+        assertEquals("文件已移动", java.io.FileNotFoundException("/data/file").userMessage("文件已移动"))
+        assertEquals("文件超过预览上限", java.io.IOException("文件超过预览上限").userMessage("预览失败"))
     }
 
     @Test fun changingSearchQueryDropsStaleResultsAndErrors() {

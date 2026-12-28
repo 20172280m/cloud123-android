@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.trash
 
+import com.cloud123.app.ui.userMessage
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -54,7 +55,7 @@ class TrashViewModel(private val api: com.cloud123.app.data.CloudFileBackend) : 
 
     fun loadMore(retry: Boolean = false) {
         val current = state
-        if (current.loading || current.refreshing || current.loadingMore || !current.hasMore) return
+        if (current.loading || current.refreshing || current.loadingMore || current.error.isNotBlank() || !current.hasMore) return
         if (!retry && current.paginationError.isNotEmpty()) return
         val token = generation
         val requestedPage = page
@@ -71,7 +72,7 @@ class TrashViewModel(private val api: com.cloud123.app.data.CloudFileBackend) : 
                 if (token == generation) {
                     state = state.copy(
                         loadingMore = false,
-                        paginationError = error.message?.takeIf { it.isNotBlank() } ?: "回收站分页失败",
+                        paginationError = error.userMessage("回收站分页失败，请重试"),
                     )
                 }
             }
@@ -156,7 +157,7 @@ class TrashViewModel(private val api: com.cloud123.app.data.CloudFileBackend) : 
             catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) { Result.failure(error) }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            state = state.copy(actionError = result.exceptionOrNull()?.message.orEmpty())
+            state = state.copy(actionError = result.exceptionOrNull()?.userMessage("操作失败，请重试").orEmpty())
             if (result.isSuccess) {
                 state = state.copy(selectionMode = false, selectedIds = emptySet())
                 reload()
@@ -191,7 +192,7 @@ class TrashViewModel(private val api: com.cloud123.app.data.CloudFileBackend) : 
                     state = state.copy(
                         loading = false,
                         refreshing = false,
-                        error = error.message?.takeIf { it.isNotBlank() } ?: "加载失败",
+                        error = error.userMessage("加载失败，请重试"),
                     )
                 }
         }

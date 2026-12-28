@@ -155,7 +155,7 @@ class SearchViewModel(
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) {
                 if (token == generation) {
-                    state = state.withPaginationError(error.message ?: "搜索分页失败")
+                    state = state.withPaginationError(error.userMessage("搜索分页失败"))
                 }
             }
         }
@@ -176,10 +176,12 @@ class SearchViewModel(
                 .distinct()
             val allTags = LocalLibraryStore.tags()
             if (terms.isEmpty()) {
+                if (token != generation) return@launch
                 state = state.copy(loading = false, results = emptyList(), hasMore = false, tagHint = "输入标签名，例如 #工作")
                 return@launch
             }
             if (allTags.isEmpty()) {
+                if (token != generation) return@launch
                 state = state.copy(
                     loading = false,
                     results = emptyList(),
@@ -191,6 +193,7 @@ class SearchViewModel(
             val resolved = terms.mapNotNull { term -> allTags.firstOrNull { it.name.equals(term, true) }?.id }
             val missing = terms.filter { term -> allTags.none { it.name.equals(term, true) } }
             if (missing.isNotEmpty() || resolved.isEmpty()) {
+                if (token != generation) return@launch
                 state = state.copy(
                     loading = false,
                     results = emptyList(),
@@ -203,6 +206,7 @@ class SearchViewModel(
                 .filter { tagged -> resolved.all { it in tagged.tagIds } }
                 .map { it.fileId }
             if (ids.isEmpty()) {
+                if (token != generation) return@launch
                 state = state.copy(
                     loading = false,
                     results = emptyList(),
@@ -223,7 +227,7 @@ class SearchViewModel(
                 .onFailure { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     if (token != generation) return@onFailure
-                    state = state.copy(loading = false, results = emptyList(), error = error.message ?: "标签搜索失败")
+                    state = state.copy(loading = false, results = emptyList(), error = error.userMessage("标签搜索失败"))
                 }
         }
     }
@@ -266,7 +270,7 @@ class SearchViewModel(
                 catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                 catch (error: Exception) { Result.failure(error) }
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                state = state.copy(actionError = result.exceptionOrNull()?.message.orEmpty())
+                state = state.copy(actionError = result.exceptionOrNull()?.userMessage("操作失败，请重试").orEmpty())
                 if (result.isSuccess) search(state.query)
                 onResult(result)
             } finally { state = state.copy(busy = false) }

@@ -247,7 +247,7 @@ internal fun HgemeDetailScreen(
             return
         }
         clipboard.setText(AnnotatedString(HgemeApi.buildMagnet(hash, m.title)))
-        onShowToast("已复制磁力链接")
+        onShowToast("已复制")
     }
 
     fun panCopyText(p: HgemePan): String {
@@ -626,7 +626,7 @@ internal fun HgemeDetailScreen(
                                                 onShowToast("该网盘资源暂无可用链接")
                                             } else {
                                                 clipboard.setText(AnnotatedString(text))
-                                                onShowToast(if (p.password.isNotBlank()) "已复制网盘链接与提取码" else "已复制网盘链接")
+                                                onShowToast("已复制")
                                             }
                                         },
                                     )

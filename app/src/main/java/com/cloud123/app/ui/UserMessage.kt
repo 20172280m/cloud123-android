@@ -1,14 +1,17 @@
 package com.cloud123.app.ui
 
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.nio.file.FileSystemException
 import kotlinx.coroutines.CancellationException
 
 /** 不把底层异常、服务器地址或 HTML 带到用户界面。保留可操作的业务提示。 */
 internal fun Throwable.userMessage(fallback: String): String = when (this) {
     is CancellationException -> throw this
     is SocketTimeoutException -> "连接超时，请稍后重试"
-    is IOException -> "网络连接失败，请检查网络后重试"
+    is FileNotFoundException, is FileSystemException, is SecurityException -> fallback
+    is IOException -> message.orEmpty().displayMessage("网络连接失败，请检查网络后重试")
     else -> message.orEmpty().displayMessage(fallback)
 }
 

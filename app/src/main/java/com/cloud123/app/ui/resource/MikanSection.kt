@@ -293,7 +293,7 @@ internal fun MikanSection(
         onPickEpisode = { ep -> onPickItem(ep.toResourceSearchItem()) },
         onCopyMagnet = { ep ->
             clipboard.setText(AnnotatedString(ep.magnet))
-            onShowToast("已复制磁力链接")
+            onShowToast("已复制")
         },
     )
 }
@@ -839,7 +839,7 @@ internal fun MikanDetailScreen(
                                     onClick = { onPickItem(ep.toResourceSearchItem()) },
                                     onCopy = {
                                         clipboard.setText(AnnotatedString(ep.magnet))
-                                        onShowToast("已复制磁力链接")
+                                        onShowToast("已复制")
                                     },
                                 )
                             }

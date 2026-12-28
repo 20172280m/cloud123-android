@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.community
 
+import com.cloud123.app.ui.userMessage
 import androidx.compose.ui.text.style.TextOverflow
 
 import androidx.compose.foundation.layout.Arrangement
@@ -213,7 +214,7 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
-            message = failure.message?.take(160) ?: "读取失败，请重试"
+            message = failure.userMessage("读取失败，请重试")
         } finally {
             progress = ""
         }
@@ -238,7 +239,7 @@ internal fun CommunitySubmission(fileId: String, original: PanFile?, initialLink
                     loggedIn = false
                     loginOpen = true
                 }
-                message = failure.message?.take(160) ?: "请求失败，请检查网络和登录状态"
+                message = failure.userMessage("请求失败，请检查网络和登录状态")
             } finally {
                 progress = ""
             }

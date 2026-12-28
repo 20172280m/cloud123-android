@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.preview
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.data.AudioTags
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -84,7 +85,7 @@ fun AudioPreviewDialog(
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (e: Exception) {
-            error = e.message?.takeIf { it.isNotBlank() } ?: "获取播放地址失败"
+            error = e.userMessage("获取播放地址失败")
         } finally {
             loading = false
         }

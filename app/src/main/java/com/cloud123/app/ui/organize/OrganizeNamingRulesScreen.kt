@@ -173,7 +173,7 @@ fun OrganizeNamingRulesScreen(
                     Spacer(Modifier.height(Space.sm))
                 }
 
-                items(fields.size) { index ->
+                items(fields.size, key = { index -> "$kind-${fields[index]}" }) { index ->
                     val field = fields[index]
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(bottom = Space.sm)

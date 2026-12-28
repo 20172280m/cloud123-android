@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.files
 
+import com.cloud123.app.ui.userMessage
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -69,7 +70,7 @@ internal fun CloudFolderPickerSheet(
             .onSuccess { folders = it }
             .onFailure { failure ->
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
-                error = failure.message ?: "加载目录失败"
+                error = failure.userMessage("加载目录失败")
             }
         loading = false
     }

@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.components
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Button
@@ -113,15 +114,16 @@ fun SafetyVerifySheet(config: SafetyVerifyConfig) {
                 confirming = true
                 message = ""
                 scope.launch {
-                    val check = runCatching { config.checkSms(code.trim()) }
-                    if (check.isFailure) {
-                        message = check.exceptionOrNull()?.message ?: "验证码校验失败"
+                    val result = try {
+                        runCatching { config.checkSms(code.trim()) }.onFailure {
+                            message = it.userMessage("验证码校验失败")
+                            return@launch
+                        }
+                        runCatching { config.onConfirm(code.trim()) }
+                            .getOrElse { it.userMessage("操作失败，请重试") }
+                    } finally {
                         confirming = false
-                        return@launch
                     }
-                    val result = runCatching { config.onConfirm(code.trim()) }
-                        .getOrElse { it.message ?: "操作失败，请重试" }
-                    confirming = false
                     if (result.isEmpty()) {
                         config.onSuccess()
                         config.onDismiss()
@@ -158,7 +160,7 @@ fun SafetyVerifySheet(config: SafetyVerifyConfig) {
                                 resolve = CaptchaResolve(key, true)
                                 sending = false
                                 captchaOpen = false
-                                message = error.message ?: "发送验证码失败，请重试"
+                                message = error.userMessage("发送验证码失败，请重试")
                             }
                         }
                 }

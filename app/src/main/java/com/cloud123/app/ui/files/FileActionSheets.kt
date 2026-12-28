@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.files
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.data.TagRecord
 import com.cloud123.app.AppGraph
 import com.cloud123.app.ui.dockScrim
@@ -865,7 +866,7 @@ fun MovePickerSheet(
             loading = false
         }.onFailure {
             if (it is kotlinx.coroutines.CancellationException) throw it
-            error = it.message?.takeIf { message -> message.isNotBlank() } ?: "加载失败"
+            error = it.userMessage("加载失败")
             loading = false
         }
     }

@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.files
 
+import com.cloud123.app.ui.userMessage
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -66,7 +67,7 @@ fun MediaFactsSection(file: PanFile) {
             AppGraph.auth.ensureCurrent(token)
             facts = loaded
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-        catch (failure: Exception) { error = failure.message ?: "读取失败" }
+        catch (failure: Exception) { error = failure.userMessage("读取失败") }
         finally { loading = false }
     }
 

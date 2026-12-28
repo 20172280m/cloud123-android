@@ -733,7 +733,7 @@ internal fun LumenDetailScreen(
             onOpenShareLink = onOpenShareLink,
             onCopyLink = { url ->
                 clipboard.setText(AnnotatedString(url))
-                onShowToast("已复制 123 云盘转存链接")
+                onShowToast("已复制")
             },
             onOpenBrowser = { url ->
                 runCatching {

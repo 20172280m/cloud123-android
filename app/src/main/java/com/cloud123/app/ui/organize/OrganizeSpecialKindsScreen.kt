@@ -62,7 +62,11 @@ import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 
-private data class SpecialKind(val kind: String, val keywords: List<String>)
+private data class SpecialKind(
+    val kind: String,
+    val keywords: List<String>,
+    val rowId: String = java.util.UUID.randomUUID().toString(),
+)
 
 /** 特别篇关键词：文件名命中触发词就归到 Season 00。口径对齐鸿蒙 `OrganizeSpecialKindsPage`。 */
 @Composable
@@ -105,7 +109,7 @@ fun OrganizeSpecialKindsScreen(
             error = "「$kind」至少要有一个触发词"
             return false
         }
-        rules[editing] = SpecialKind(kind, editKeywords.toList())
+        rules[editing] = rules[editing].copy(kind = kind, keywords = editKeywords.toList())
         editing = -1
         error = ""
         return true
@@ -161,7 +165,7 @@ fun OrganizeSpecialKindsScreen(
                 contentPadding = PaddingValues(start = Space.md, end = Space.md, top = Space.sm, bottom = 110.dp),
                 verticalArrangement = Arrangement.spacedBy(Space.sm),
             ) {
-                itemsIndexed(rules) { index, rule ->
+                itemsIndexed(rules, key = { _, row -> row.rowId }) { index, rule ->
                     if (editing == index) {
                         KindEditor(
                             kind = editKind,

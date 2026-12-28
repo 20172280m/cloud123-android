@@ -1032,7 +1032,7 @@ internal fun ExtCatalogDetailScreen(
                                         muted = sheetMuted,
                                         onLongCopy = {
                                             clipboard.setText(AnnotatedString(c.content))
-                                            onShowToast("已复制评论")
+                                            onShowToast("已复制")
                                         },
                                     )
                                 }
@@ -1078,15 +1078,18 @@ internal fun ExtCatalogDetailScreen(
                                 shownMagnets,
                                 key = { idx, m -> "m_${idx}_${m.magnet.hashCode()}" },
                             ) { _, m ->
-                                Box(
+                                val copyPillBg = if (isDark) colors.primary.copy(alpha = 0.20f) else colors.primary.copy(alpha = 0.12f)
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(sheetSurface)
                                         .padding(start = Space.md, end = Space.md, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Column(
                                         modifier = Modifier
-                                            .fillMaxWidth()
+                                            .weight(1f)
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(sheetInk.copy(alpha = 0.045f))
                                             .clickable { pickMagnet(m) }
@@ -1109,43 +1112,37 @@ internal fun ExtCatalogDetailScreen(
                                             if (m.isHd) ExtOutlinedTag("高清", Color(0xFF059669))
                                             if (m.hasSub) ExtOutlinedTag("字幕", Color(0xFFD97706))
                                             if (m.sizeText.isNotBlank()) {
-                                                Text(m.sizeText, color = sheetMuted, fontSize = 11.5.sp)
+                                                Text(m.sizeText, color = sheetMuted, fontSize = 11.5.sp, maxLines = 1)
                                             }
                                             if (m.dateText.isNotBlank()) {
-                                                Text(m.dateText, color = sheetMuted, fontSize = 11.sp)
-                                            }
-                                            Spacer(Modifier.weight(1f))
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(Radius.pill))
-                                                    .background(sheetInk.copy(alpha = 0.06f))
-                                                    .border(
-                                                        width = 0.6.dp,
-                                                        color = sheetInk.copy(alpha = 0.09f),
-                                                        shape = RoundedCornerShape(Radius.pill),
-                                                    )
-                                                    .clickable {
-                                                        clipboard.setText(AnnotatedString(m.magnet))
-                                                        onShowToast("已复制磁力链接")
-                                                    }
-                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = MiuixSymbols.copy,
-                                                    contentDescription = "复制磁力链接",
-                                                    tint = sheetInk.copy(alpha = 0.72f),
-                                                    modifier = Modifier.size(12.5.dp),
-                                                )
                                                 Text(
-                                                    text = "复制",
-                                                    color = sheetInk.copy(alpha = 0.80f),
+                                                    text = m.dateText,
+                                                    color = sheetMuted,
                                                     fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
                                         }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(Radius.pill))
+                                            .background(copyPillBg)
+                                            .clickable {
+                                                clipboard.setText(AnnotatedString(m.magnet))
+                                                onShowToast("已复制")
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "复制",
+                                            color = colors.primary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
                                     }
                                 }
                             }
@@ -1221,7 +1218,7 @@ internal fun ExtCatalogDetailScreen(
                 ExtMenuActionRow("复制详情链接", sheetInk) {
                     menuOpen = false
                     clipboard.setText(AnnotatedString(currentItem.detailUrl))
-                    onShowToast("已复制详情页链接")
+                    onShowToast("已复制")
                 }
             }
         }

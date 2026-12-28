@@ -136,7 +136,7 @@ fun MountScreen(onClose: () -> Unit) {
                 if (request == toolsGeneration) tools = result
             } catch (error: kotlinx.coroutines.CancellationException) { throw error }
             catch (error: Exception) {
-                if (request == toolsGeneration) toolsError = error.message ?: "授权列表加载失败"
+                if (request == toolsGeneration) toolsError = error.userMessage("授权列表加载失败")
             } finally {
                 if (request == toolsGeneration) toolsLoading = false
             }
@@ -277,7 +277,7 @@ fun MountScreen(onClose: () -> Unit) {
                             scope.launch {
                                 try { AppGraph.mounts.revoke(tool.appId); revoking = null; toast = "授权已撤销"; reloadTools() }
                                 catch (error: kotlinx.coroutines.CancellationException) { throw error }
-                                catch (error: Exception) { revokeError = error.message ?: "撤销失败" }
+                                catch (error: Exception) { revokeError = error.userMessage("撤销失败") }
                                 finally { revokeBusy = false }
                             }
                         },
@@ -320,7 +320,7 @@ fun MountScreen(onClose: () -> Unit) {
                             scope.launch {
                                 runCatching { AppGraph.mounts.delete(target.id) }
                                     .onSuccess { toast = "已删除"; reload() }
-                                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; toast = it.message ?: "删除失败" }
+                                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; toast = it.userMessage("删除失败") }
                             }
                         },
                             colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
@@ -457,9 +457,9 @@ private fun CreateWebdavSheet(initial: WebdavAccount?, onDismiss: () -> Unit, on
                         catch (failure: Exception) {
                             if (initial == null && failure is MountCreatePending) {
                                 createOutcomeUnknown = true
-                                error = failure.message ?: "创建结果未知"
+                                error = failure.userMessage("创建结果未知")
                             } else {
-                                error = failure.message ?: "保存失败"
+                                error = failure.userMessage("保存失败")
                             }
                         }
                         finally { busy = false }

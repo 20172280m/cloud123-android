@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.library
 
+import com.cloud123.app.ui.userMessage
 import androidx.activity.compose.BackHandler
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
@@ -190,7 +191,7 @@ fun FavoritesScreen(
             fileIndex = files.associateBy { it.id }
             missingCount = allItems.size - files.size
         } catch (error: Exception) {
-            refreshError = error.message?.takeIf { it.isNotBlank() } ?: "刷新收藏信息失败"
+            refreshError = error.userMessage("刷新收藏信息失败")
         }
     }
 
@@ -222,7 +223,7 @@ fun FavoritesScreen(
                     onOpen(file)
                 }
             } catch (error: Exception) {
-                toast(error.message?.takeIf { it.isNotBlank() } ?: "读取文件信息失败，请稍后重试")
+                toast(error.userMessage("读取文件信息失败，请稍后重试"))
             } finally {
                 openingFileId = ""
             }
@@ -320,7 +321,7 @@ fun FavoritesScreen(
                     showGroupEdit = false
                     toast(if (groupEditing == null) "分组已创建" else "分组已重命名")
                 } catch (error: Exception) {
-                    groupError = error.message ?: "保存分组失败"
+                    groupError = error.userMessage("保存分组失败")
                 }
             },
         )
@@ -363,7 +364,7 @@ fun FavoritesScreen(
                     showPicker = false
                     toast("已移动到「${LocalLibraryStore.favoriteGroupPath(groupId)}」")
                 } catch (error: Exception) {
-                    pickerError = error.message ?: "移动分组失败"
+                    pickerError = error.userMessage("移动分组失败")
                 }
             },
             onCreateGroup = {
@@ -418,7 +419,7 @@ fun FavoritesScreen(
                                 confirmDeleteGroup = null
                                 toast("分组已删除，收藏未受影响")
                             } catch (error: Exception) {
-                                toast(error.message ?: "删除分组失败")
+                                toast(error.userMessage("删除分组失败"))
                             }
                         },
                             colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),

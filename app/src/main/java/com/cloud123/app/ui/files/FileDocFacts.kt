@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.files
 
+import com.cloud123.app.ui.userMessage
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.foundation.layout.size
@@ -58,7 +59,7 @@ fun DocumentFactsSection(file: PanFile) {
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (e: Exception) {
-            error = e.message ?: "读取失败"
+            error = e.userMessage("读取失败")
             facts = emptyList()
         } finally {
             loading = false

@@ -101,6 +101,7 @@ object OrganizeHistoryStore {
         }
     }
 
+    @Synchronized
     fun append(context: Context, record: Record, account: String = AccountStorage.namespace) {
         if (record.rows.isEmpty()) return
         require(record.rows.size <= MAX_ROWS) { "本批整理超过2000项，请分批执行" }
@@ -110,6 +111,7 @@ object OrganizeHistoryStore {
     }
 
     /** 还原销账：保留仍失败的行；全部还完的记录直接删除。 */
+    @Synchronized
     fun replaceRows(context: Context, recordId: String, rows: List<Row>, account: String = AccountStorage.namespace) {
         require(rows.size <= MAX_ROWS) { "还原记录超过2000项，未截断保存" }
         val records = loadStrict(context, account).mapNotNull { record ->
@@ -120,6 +122,7 @@ object OrganizeHistoryStore {
         persist(context, records, account)
     }
 
+    @Synchronized
     fun remove(context: Context, recordId: String, account: String = AccountStorage.namespace) {
         persist(context, loadStrict(context, account).filter { it.id != recordId }, account)
     }

@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.backup
 
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.ui.components.PreferenceGroup
 import com.cloud123.app.ui.components.PreferenceEntry
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -99,7 +100,7 @@ fun BackupScreen(onClose: () -> Unit) {
                             ?: throw IllegalStateException("无法写入备份文件")
                     }
                 }.onSuccess { status = "已导出备份文件" }
-                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "导出失败" }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.userMessage("导出失败") }
             } finally {
                 busy = false
             }
@@ -135,7 +136,7 @@ fun BackupScreen(onClose: () -> Unit) {
                     pending = it
                     pendingName = uri.lastPathSegment.orEmpty()
                     error = ""
-                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "导入失败" }
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.userMessage("导入失败") }
             } finally {
                 busy = false
             }
@@ -156,7 +157,7 @@ fun BackupScreen(onClose: () -> Unit) {
                 exportLauncher.launch(name)
             } catch (failure: Exception) {
                 busy = false
-                error = failure.message ?: "无法打开文件选择器"
+                error = failure.userMessage("无法打开文件选择器")
             }
         },
         onImport = {
@@ -168,7 +169,7 @@ fun BackupScreen(onClose: () -> Unit) {
                 importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
             } catch (failure: Exception) {
                 busy = false
-                error = failure.message ?: "无法打开文件选择器"
+                error = failure.userMessage("无法打开文件选择器")
             }
         },
     )
@@ -226,7 +227,7 @@ fun BackupScreen(onClose: () -> Unit) {
                                         }
                                     }
                                         .onSuccess { status = "已还原 ${restoring.totalEntries} 项设置${if (restoring.warnings.isNotEmpty()) "（部分内容未导入，见导入预览）" else ""}；浏览和整理页面如仍显示旧状态，请重新打开页面"; error = "" }
-                                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message ?: "还原失败"; status = "" }
+                                        .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.userMessage("还原失败"); status = "" }
                                 } finally {
                                     busy = false
                                 }

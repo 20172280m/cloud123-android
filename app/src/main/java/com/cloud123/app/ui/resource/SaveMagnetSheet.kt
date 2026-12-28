@@ -413,7 +413,7 @@ fun SaveMagnetSheet(
         },
         onCopyMagnet = {
             clipboard.setText(AnnotatedString(magnet))
-            statusText = "已复制磁力链接"
+            statusText = "已复制"
         },
         onPickFolder = { pickingFolder = true },
         onDismiss = onDismiss,

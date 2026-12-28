@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.trash
 
+import com.cloud123.app.ui.userMessage
 import androidx.compose.foundation.lazy.LazyListState
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.components.FileListRow
@@ -133,7 +134,7 @@ fun TrashScreen(onClose: () -> Unit) {
                         pendingVerify = action
                     }
                 }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; toast = "获取账号信息失败：${it.message ?: "请稍后重试"}" }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; toast = "获取账号信息失败：${it.userMessage("请稍后重试")}" }
         }
     }
 
@@ -277,7 +278,7 @@ fun TrashScreen(onClose: () -> Unit) {
                         is TrashVerify.Delete -> vm.deleteForeverVerified(action.ids, code)
                         TrashVerify.Clear -> vm.clearAllVerified(code)
                     }
-                    if (result.isSuccess) "" else result.exceptionOrNull()?.message ?: "操作失败"
+                    if (result.isSuccess) "" else result.exceptionOrNull()?.userMessage("操作失败") ?: "操作失败"
                 },
                 onSuccess = {
                     toast = if (action is TrashVerify.Clear) "回收站已清空" else "已彻底删除"
@@ -395,6 +396,9 @@ internal fun TrashContent(
             }
 
             CloudSearch(state.filter, onSetFilter, "搜索回收站文件")
+            if (state.items.isNotEmpty() && state.error.isNotBlank()) {
+                PageMessage("刷新失败，当前显示上次的列表。${state.error}", actionLabel = "重试", onAction = onReload)
+            }
             Spacer(Modifier.height(Space.xxs))
 
             when {

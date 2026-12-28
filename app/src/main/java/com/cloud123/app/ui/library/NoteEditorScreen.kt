@@ -163,6 +163,7 @@ internal fun NoteEditorContent(file: PanFile, initial: String, onSave: (String) 
                 )
                 Spacer(Modifier.height(Space.sm))
                 TextAreaField(
+                    label = "文件备注",
                     value = value,
                     onValueChange = { value = it },
                     modifier = Modifier

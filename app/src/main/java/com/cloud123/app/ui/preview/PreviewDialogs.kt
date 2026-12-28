@@ -1,5 +1,9 @@
 package com.cloud123.app.ui.preview
 
+import java.io.InputStream
+import com.cloud123.app.core.CancellableHttp
+import com.cloud123.app.data.BoundedInput
+import com.cloud123.app.ui.userMessage
 import com.cloud123.app.ui.theme.MiuixSymbols
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -65,7 +69,6 @@ import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -86,27 +89,23 @@ internal fun Request.Builder.cloudHeaders(): Request.Builder {
         .header("Accept", "*/*")
 }
 
-internal suspend fun downloadUrlBytes(url: String, maxBytes: Long): ByteArray = withContext(Dispatchers.IO) {
+private suspend fun <T> readPreviewStream(
+    url: String,
+    maxBytes: Long,
+    read: (InputStream, () -> Unit) -> T,
+): T {
     require(maxBytes in 1..80L * 1024 * 1024)
     val request = Request.Builder().url(url).cloudHeaders().build()
-    val call = AppGraph.http.newCall(request)
-    kotlinx.coroutines.coroutineScope {
-        val parent = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]!!
-        val watcher = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            try { kotlinx.coroutines.awaitCancellation() } finally { call.cancel() }
-        }
-        try {
-            call.execute().use { response ->
-                if (!response.isSuccessful) throw IllegalStateException("下载失败（HTTP ${response.code}）")
-                val body = response.body ?: throw IllegalStateException("文件内容为空")
-                require(body.contentLength() <= maxBytes) { "文件过大，暂时无法内置预览" }
-                body.byteStream().use { input ->
-                    com.cloud123.app.data.BoundedInput.read(input, maxBytes) { parent.ensureActive() }
-                }
-            }
-        } finally { watcher.cancel() }
+    return CancellableHttp.use(AppGraph.http.newCall(request)) { response, job ->
+        check(response.isSuccessful) { "下载失败（HTTP ${response.code}）" }
+        val body = response.body ?: error("文件内容为空")
+        require(body.contentLength() <= maxBytes) { "文件过大，暂时无法内置预览" }
+        body.byteStream().use { input -> read(input) { job.ensureActive() } }
     }
 }
+
+internal suspend fun downloadUrlBytes(url: String, maxBytes: Long): ByteArray =
+    readPreviewStream(url, maxBytes) { input, checkActive -> BoundedInput.read(input, maxBytes, checkActive) }
 
 internal suspend fun downloadPreviewBytes(file: PanFile, maxBytes: Long = MAX_TEXT_BYTES.toLong()): ByteArray =
     downloadUrlBytes(resolvePreviewUrl(file), maxBytes)
@@ -139,10 +138,12 @@ fun PdfPreviewDialog(file: PanFile, onClose: () -> Unit, onDownload: (() -> Unit
         truncated = false
         try {
             val result = withContext(Dispatchers.IO) {
-                val bytes = downloadPreviewBytes(file, 80L * 1024 * 1024)
+                val maxBytes = 80L * 1024 * 1024
                 val cache = File.createTempFile("pdf-preview-", ".pdf", AppGraph.appContext.cacheDir)
                 try {
-                    cache.writeBytes(bytes)
+                    readPreviewStream(resolvePreviewUrl(file), maxBytes) { input, checkActive ->
+                        cache.outputStream().use { output -> BoundedInput.copy(input, output, maxBytes, checkActive) }
+                    }
                     ParcelFileDescriptor.open(cache, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
                         PdfRenderer(descriptor).use { renderer ->
                             val count = minOf(renderer.pageCount, MAX_PDF_PAGES)
@@ -173,7 +174,7 @@ fun PdfPreviewDialog(file: PanFile, onClose: () -> Unit, onDownload: (() -> Unit
             pages = result.first
             truncated = result.second
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-        catch (failure: Exception) { owner.close(); error = failure.message ?: "PDF 加载失败" }
+        catch (failure: Exception) { owner.close(); error = failure.userMessage("PDF 加载失败，请下载后查看") }
     }
     FullScreenLayer(onClose = onClose) {
         PdfContent(
@@ -193,10 +194,18 @@ private class PdfBitmapOwner {
     private var closed = false
     private var transferredToUi = false
     private val images = mutableListOf<Bitmap>()
-    @Synchronized fun render(bitmap: Bitmap, draw: () -> Unit) {
-        if (closed) { bitmap.recycle(); throw kotlinx.coroutines.CancellationException("PDF preview closed") }
-        images += bitmap
-        draw()
+    fun render(bitmap: Bitmap, draw: () -> Unit) {
+        // 渲染期间只有后台线程持有当前页，关闭预览时主线程无需等待绘制。
+        try {
+            draw()
+            synchronized(this) {
+                if (closed) throw kotlinx.coroutines.CancellationException("PDF preview closed")
+                images += bitmap
+            }
+        } catch (failure: Throwable) {
+            bitmap.recycle()
+            throw failure
+        }
     }
     @Synchronized fun transferToUi() {
         check(!closed) { "PDF preview closed before images were delivered" }

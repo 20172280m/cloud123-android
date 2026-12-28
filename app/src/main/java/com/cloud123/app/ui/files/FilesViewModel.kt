@@ -104,6 +104,29 @@ class FilesViewModel(
         load(reset = true, refreshing = false, preferCache = true)
     }
 
+    // 首页会在覆盖页关闭后重新组合。消费记录随目录状态保存在 ViewModel 中。
+    private var handledRefresh = 0
+    private var handledUploads = 0
+    private var handledOrganize = 0
+    private var handledTop = 0
+
+    fun consumeUpdates(refresh: Int, uploads: Int, organized: Int) {
+        if (organized != handledOrganize) {
+            handledOrganize = organized
+            if (organized > 0) exitSelection()
+        }
+        val changed = (refresh > 0 && refresh != handledRefresh) || (uploads > 0 && uploads != handledUploads)
+        handledRefresh = refresh
+        handledUploads = uploads
+        if (changed) silentReload()
+    }
+
+    fun consumeTopRequest(request: Int): Boolean {
+        if (request == handledTop) return false
+        handledTop = request
+        return request > 0
+    }
+
     fun reload() {
         FolderListingStore.cache.invalidate(listingKey(state))
         folderSizeFailed.clear()
@@ -123,6 +146,7 @@ class FilesViewModel(
     fun loadMore(retry: Boolean = false) {
         val current = state
         if (current.loading || current.loadingMore || current.refreshing || !current.hasMore ||
+            current.error.isNotBlank() || job?.isActive == true ||
             (current.paginationError.isNotEmpty() && !retry)
         ) return
         state = current.copy(loadingMore = true, paginationError = "")
@@ -133,12 +157,6 @@ class FilesViewModel(
             runCatching { api.list(parentId, requestedPage, current.sortKey, current.ascending, current.filter, current.keyword) }
                 .onSuccess { result ->
                     if (token != generation) return@onSuccess
-                    try { com.cloud123.app.data.FilePagination.append(state.files, result, requestedPage) }
-                    catch (error: IllegalArgumentException) {
-                        state = state.copy(loadingMore = false, hasMore = true, paginationError = messageOf(error))
-                        return@onSuccess
-                    }
-                    page = result.nextPage
                     val withSizes = result.files.map { file ->
                         if (!file.isFolder) file else {
                             val cached = FolderSizeStore.get(file.id, account)
@@ -154,15 +172,26 @@ class FilesViewModel(
                             }
                         }
                     }
+                    val merged = try {
+                        com.cloud123.app.data.FilePagination.append(
+                            state.files,
+                            result.copy(files = withSizes),
+                            requestedPage,
+                        )
+                    } catch (error: IllegalArgumentException) {
+                        state = state.copy(loadingMore = false, hasMore = true, paginationError = messageOf(error))
+                        return@onSuccess
+                    }
+                    page = result.nextPage
                     state = state.copy(
-                        files = state.files + withSizes,
+                        files = merged,
                         hasMore = result.hasMore,
                         loadingMore = false,
                         paginationError = "",
                     )
                     FolderListingStore.cache.put(
                         listingKey(current),
-                        FolderListingCache.Snapshot(state.files, state.hasMore, page),
+                        FolderListingCache.Snapshot(merged, state.hasMore, page),
                     )
                 }
                 .onFailure { error ->
@@ -447,6 +476,7 @@ class FilesViewModel(
             loading = !refreshing && !silent,
             refreshing = refreshing,
             loadingMore = false,
+            paginationError = "",
             error = "",
         )
         val token = generation

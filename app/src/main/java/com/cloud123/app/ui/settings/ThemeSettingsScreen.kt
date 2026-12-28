@@ -156,6 +156,9 @@ internal fun ThemeSettingsContent(
 
 private fun ThemePaletteStyle.displayName(): String = when (this) {
     ThemePaletteStyle.TonalSpot -> "Tonal Spot"
+    ThemePaletteStyle.Neutral -> "中性"
+    ThemePaletteStyle.Vibrant -> "鲜艳"
+    ThemePaletteStyle.Expressive -> "表现力"
     ThemePaletteStyle.FruitSalad -> "Fruit Salad"
     ThemePaletteStyle.Cmf -> "CMF"
     else -> name
