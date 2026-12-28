@@ -51,6 +51,8 @@ import com.cloud123.app.data.ExtCatalogService
 import com.cloud123.app.data.ExtCatalogStore
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceVerificationRequiredException
+import com.cloud123.app.ui.components.AnchoredActionMenu
+import com.cloud123.app.ui.components.AnchoredActionMenuItem
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
@@ -83,7 +85,7 @@ private enum class ExtCollectionSortMode(val label: String) {
  * 扩展片库实体列表页（制作商 / 导演 / 系列 / 发行 / 类别 / 标签）：
  * - 顶栏支持爱心关注（本地持久化）与右上角视图形态切换（双联宽卡 ↔ 3 列竖版海报网格，偏好持久化）；
  * - 二级下划线 Tab：影片 | 单体作品 | 可下载 | 字幕；
- * - 标题行展示引号名称 + 轻巧「译 / 原」胶囊 + 排序切换（发布日期倒序 / 评分最高 / 默认顺序）；
+ * - 标题行展示引号名称 + 轻巧「译 / 原」胶囊 + 排序下拉选择（发布日期倒序 / 评分最高 / 默认顺序）；
  * - 直连站点真实实体链接并自动翻页，缺少链接时自动回退姓名搜索。
  */
 @Composable
@@ -119,6 +121,7 @@ internal fun ExtCatalogCollectionScreen(
     var localReload by remember { mutableIntStateOf(0) }
     var filterTab by remember(cacheKey) { mutableStateOf(ExtCollectionFilterTab.ALL) }
     var sortMode by remember(cacheKey) { mutableStateOf(ExtCollectionSortMode.DATE_DESC) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
 
     val gridMode = remember(sourceRev) { ResourceSourcePrefs.isExtCatalogGridMode() }
@@ -136,7 +139,11 @@ internal fun ExtCatalogCollectionScreen(
     val listState = rememberLazyListState()
 
     BackHandler {
-        if (menuOpen) menuOpen = false else onClose()
+        when {
+            sortMenuOpen -> sortMenuOpen = false
+            menuOpen -> menuOpen = false
+            else -> onClose()
+        }
     }
 
     LaunchedEffect(cacheKey, reloadSignal, localReload) {
@@ -452,28 +459,46 @@ internal fun ExtCatalogCollectionScreen(
                                 }
                             }
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(Radius.xs))
-                                .clickable {
-                                    val modes = ExtCollectionSortMode.entries
-                                    sortMode = modes[(sortMode.ordinal + 1) % modes.size]
+                        Box {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(Radius.xs))
+                                    .clickable { sortMenuOpen = true }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = sortMode.label,
+                                    color = colors.onSurface,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Icon(
+                                    imageVector = MiuixSymbols.chevronDown,
+                                    contentDescription = "选择排序方式",
+                                    tint = colors.onSurfaceVariantSummary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            AnchoredActionMenu(
+                                expanded = sortMenuOpen,
+                                onDismissRequest = { sortMenuOpen = false },
+                                title = "排序方式",
+                                width = 212.dp,
+                            ) {
+                                ExtCollectionSortMode.entries.forEach { mode ->
+                                    AnchoredActionMenuItem(
+                                        text = mode.label,
+                                        icon = MiuixSymbols.sort1,
+                                        selected = sortMode == mode,
+                                        onClick = {
+                                            sortMode = mode
+                                            sortMenuOpen = false
+                                        },
+                                    )
                                 }
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = sortMode.label,
-                                color = colors.onSurface,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = "⇅",
-                                color = colors.onSurfaceVariantSummary,
-                                fontSize = 12.sp,
-                            )
+                            }
                         }
                     }
                 }

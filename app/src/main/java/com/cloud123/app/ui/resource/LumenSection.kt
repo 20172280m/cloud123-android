@@ -76,6 +76,8 @@ import com.cloud123.app.data.LumenSort
 import com.cloud123.app.data.LumenSubtitleTrack
 import com.cloud123.app.data.LumenTransferManager
 import com.cloud123.app.data.LumenTransferState
+import com.cloud123.app.ui.components.AnchoredActionMenu
+import com.cloud123.app.ui.components.AnchoredActionMenuItem
 import com.cloud123.app.ui.components.FullScreenLayer
 import com.cloud123.app.ui.components.PageIconButton
 import com.cloud123.app.ui.components.PageScaffold
@@ -218,10 +220,7 @@ internal fun LumenSection(
                 category = category,
                 onCategoryChange = { category = it },
                 sort = sort,
-                onSortToggle = {
-                    val entries = LumenSort.entries
-                    sort = entries[(entries.indexOf(sort) + 1) % entries.size]
-                },
+                onSortChange = { sort = it },
                 items = filtered,
                 totalCount = allItems.size,
                 loading = loading,
@@ -246,7 +245,7 @@ internal fun LumenCatalogContent(
     category: LumenCategory,
     onCategoryChange: (LumenCategory) -> Unit,
     sort: LumenSort,
-    onSortToggle: () -> Unit,
+    onSortChange: (LumenSort) -> Unit,
     items: List<LumenItem>,
     totalCount: Int,
     loading: Boolean,
@@ -260,6 +259,8 @@ internal fun LumenCatalogContent(
     onRetry: () -> Unit,
     onOpenDetail: (LumenItem) -> Unit,
 ) {
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -283,45 +284,81 @@ internal fun LumenCatalogContent(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
             .padding(horizontal = Space.md, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LumenCategory.entries.forEach { cat ->
-            val selected = cat == category
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Radius.pill))
-                    .background(
-                        if (selected) MiuixTheme.colorScheme.primary
-                        else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LumenCategory.entries.forEach { cat ->
+                val selected = cat == category
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(Radius.pill))
+                        .background(
+                            if (selected) MiuixTheme.colorScheme.primary
+                            else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                        )
+                        .clickable { onCategoryChange(cat) }
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = cat.label,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+                        maxLines = 1,
                     )
-                    .clickable { onCategoryChange(cat) }
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    text = cat.label,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                )
+                }
             }
         }
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(Radius.pill))
-                .background(MiuixTheme.colorScheme.secondaryContainer)
-                .clickable(onClick = onSortToggle)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-        ) {
-            Text(
-                text = "排序：${sort.label}",
-                fontSize = 12.sp,
-                color = MiuixTheme.colorScheme.primary,
-                maxLines = 1,
-            )
+        Box {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Radius.pill))
+                    .background(MiuixTheme.colorScheme.secondaryContainer)
+                    .clickable { sortMenuOpen = true }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = sort.label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = MiuixSymbols.chevronDown,
+                    contentDescription = "选择排序方式",
+                    tint = MiuixTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            AnchoredActionMenu(
+                expanded = sortMenuOpen,
+                onDismissRequest = { sortMenuOpen = false },
+                title = "排序方式",
+                width = 192.dp,
+            ) {
+                LumenSort.entries.forEach { mode ->
+                    AnchoredActionMenuItem(
+                        text = mode.label,
+                        icon = MiuixSymbols.sort1,
+                        selected = sort == mode,
+                        onClick = {
+                            onSortChange(mode)
+                            sortMenuOpen = false
+                        },
+                    )
+                }
+            }
         }
     }
 

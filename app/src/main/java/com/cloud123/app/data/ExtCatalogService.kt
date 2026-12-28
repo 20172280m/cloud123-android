@@ -5,6 +5,10 @@ import com.cloud123.app.core.CancellableHttp
 import com.cloud123.app.core.ResourceSourcePrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -62,11 +66,22 @@ data class ExtCatalogItem(
             }
         }
 
-    /** 右侧横向预览帧：优先使用 sampleUrls，若无额外样本则回退封面。 */
+    val stillUrls: List<String>
+        get() = sampleUrls.map { it.trim() }.filter { it != coverUrl.trim() && ExtCatalogService.isConfigured(it) }.distinct()
+
+    /** 右侧只轮播剧照，没有剧照时单独显示长封面。 */
     val sidePreviews: List<String>
-        get() = sampleUrls.filter { it.isNotBlank() }.ifEmpty {
+        get() = stillUrls.ifEmpty {
             listOfNotNull(coverUrl.takeIf { it.isNotBlank() })
         }
+
+    /** null means the detail gallery is still unknown. Don't flash a poster while waiting. */
+    internal fun bannerUrls(detailStills: List<String>?, failed: Set<String>): List<String> {
+        val available = (stillUrls + detailStills.orEmpty()).distinct().filterNot { it in failed || it == coverUrl }
+        if (available.isNotEmpty()) return available
+        if (detailStills == null && ExtCatalogService.isConfigured(detailUrl)) return emptyList()
+        return listOfNotNull(coverUrl.takeIf { it.isNotBlank() && it !in failed })
+    }
 
     /** 唯一存储键（足迹/收藏去重）。 */
     val storageKey: String
@@ -281,6 +296,43 @@ object ExtCatalogService {
         parseListHtml(html, url, page.coerceAtLeast(1))
     }
 
+    // Only keep gallery URLs. Scrolling past a card must never record a detail view.
+    private data class StillsEntry(val urls: List<String>, val expiresAt: Long)
+    private val stillsCache = LinkedHashMap<String, StillsEntry>(64, 0.75f, true)
+    private val stillsSlots = Semaphore(2)
+    private val stillsLocks = Array(16) { Mutex() }
+
+    internal fun cachedStills(item: ExtCatalogItem): List<String>? = synchronized(stillsCache) {
+        stillsCache[item.detailUrl]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.urls
+    }
+
+    private fun cacheStills(url: String, urls: List<String>) = synchronized(stillsCache) {
+        val ttl = if (urls.isEmpty()) 60_000L else 15 * 60_000L
+        stillsCache[url] = StillsEntry(urls, System.currentTimeMillis() + ttl)
+        if (stillsCache.size > 128) stillsCache.remove(stillsCache.keys.first())
+    }
+
+    internal suspend fun fetchStills(
+        item: ExtCatalogItem,
+        client: OkHttpClient = AppGraph.http,
+    ): List<String> {
+        val url = item.detailUrl
+        if (!isConfigured(url)) return emptyList()
+        cachedStills(item)?.let { return it }
+        val lock = stillsLocks[url.hashCode().mod(stillsLocks.size)]
+        return lock.withLock {
+            cachedStills(item) ?: stillsSlots.withPermit {
+                withContext(Dispatchers.IO) {
+                    val html = fetchHtml("扩展片库", url, item.referer, client)
+                    val (_, stills) = extractGallery(Jsoup.parse(html, url), url, item.coverUrl)
+                    ensureActive()
+                    cacheStills(url, stills)
+                    stills
+                }
+            }
+        }
+    }
+
     suspend fun fetchDetail(
         item: ExtCatalogItem,
         baseUrl: String,
@@ -290,7 +342,7 @@ object ExtCatalogService {
         val target = item.detailUrl.trim()
         require(isConfigured(target)) { "该条目缺少有效的详情页地址" }
         val html = fetchHtml(siteName, target, baseUrl, client)
-        parseDetailHtml(html, item, target)
+        parseDetailHtml(html, item, target).also { cacheStills(target, it.item.stillUrls) }
     }
 
     /** 构造演员主页分页请求地址：优先直连 actor.profileUrl，缺少主页地址时回退到按姓名搜索。 */
@@ -745,25 +797,8 @@ object ExtCatalogService {
             }
             ).distinct().take(18)
 
-        val gallery = LinkedHashSet<String>()
-        if (fallbackItem.coverUrl.isNotBlank()) gallery += fallbackItem.coverUrl
-        doc.select(".video-cover, .cover img, meta[property='og:image']").forEach { el ->
-            val u = if (el.tagName() == "meta") el.attr("content").trim() else extractImageUrl(el, pageUrl)
-            if (u.startsWith("http://", true) || u.startsWith("https://", true)) gallery += u
-        }
-        fallbackItem.sampleUrls.forEach { if (it.startsWith("http", true)) gallery += it }
-        doc.select(".preview-images a[href], .gallery a[href], .screenshots a[href]").forEach { a ->
-            val href = a.absUrl("href").ifBlank { a.attr("href") }.trim()
-            if (isImageUrl(href)) gallery += href
-            a.selectFirst("img")?.let { img ->
-                val src = extractImageUrl(img, pageUrl)
-                if (src.startsWith("http", true)) gallery += src
-            }
-        }
-        doc.select(".preview-images img, .gallery img, .screenshots img").forEach { img ->
-            val src = extractImageUrl(img, pageUrl)
-            if (src.startsWith("http", true)) gallery += src
-        }
+        val (cover, detailStills) = extractGallery(doc, pageUrl, fallbackItem.coverUrl)
+        val stills = detailStills.ifEmpty { fallbackItem.stillUrls }
 
         val description = doc.selectFirst(".overview, .description, .summary, .video-desc")
             ?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
@@ -804,7 +839,7 @@ object ExtCatalogService {
             doc = doc,
             labeledMetaBlocks = labeledMetaBlocks,
             pageUrl = pageUrl,
-            coverUrl = gallery.firstOrNull().orEmpty(),
+            coverUrl = cover,
             preferJpgAvatar = preferJpgAvatar,
         )
 
@@ -851,8 +886,8 @@ object ExtCatalogService {
         val mergedItem = fallbackItem.copy(
             code = code,
             title = rawTitle,
-            coverUrl = gallery.firstOrNull().orEmpty(),
-            sampleUrls = gallery.drop(1),
+            coverUrl = cover,
+            sampleUrls = stills,
             detailUrl = pageUrl,
             referer = pageUrl,
             rating = detailRating,
@@ -864,7 +899,7 @@ object ExtCatalogService {
             metaLinks = metaLinks,
             tags = tags,
             tagLinks = tagLinks,
-            galleryUrls = gallery.toList().take(24),
+            galleryUrls = mergedItem.previewImages.take(24),
             description = description,
             magnets = magnets,
             rating = detailRating,
@@ -1209,22 +1244,65 @@ object ExtCatalogService {
         }
     }
 
-    private fun extractSampleUrls(container: Element, coverUrl: String, pageUrl: String): List<String> {
-        val urls = LinkedHashSet<String>()
-        listOf("data-samples", "data-previews", "data-gallery").forEach { attr ->
-            val raw = container.attr(attr).ifBlank { container.selectFirst("[$attr]")?.attr(attr).orEmpty() }
-            if (raw.isNotBlank()) {
-                raw.split(",", "|", ";").forEach { part ->
-                    val resolved = resolveUrl(part.trim(), pageUrl)
-                    if (resolved.startsWith("http", true) && resolved != coverUrl) urls += resolved
+    /** Keep cover variants out of the stills, and pair each thumbnail with its full image. */
+    private fun extractGallery(doc: Element, pageUrl: String, listCover: String): Pair<String, List<String>> {
+        val covers = linkedSetOf<String>()
+        if (listCover.isNotBlank()) covers += listCover.trim()
+        doc.select("img.video-cover, .video-cover img, .cover img, meta[property=og:image], video[poster]").forEach { el ->
+            val url = when (el.tagName()) {
+                "meta" -> resolveUrl(el.attr("content").trim(), pageUrl)
+                "video" -> resolveUrl(el.attr("poster").trim(), pageUrl)
+                else -> extractImageUrl(el, pageUrl)
+            }
+            if (isConfigured(url)) covers += url
+        }
+        val stills = linkedSetOf<String>()
+        doc.select(".preview-images, .tile-images, .preview-image, .movie-images, .video-preview, .screenshots, .gallery, .sample-images, .video-samples, #sample-waterfall").forEach { group ->
+            if (group.isChromeOrNav() || group.closest(".related-movies, .recommendations, .similar") != null) return@forEach
+            group.select("a[href], img, [data-src], [data-original], [data-bg], [style*=background]").forEach image@{ el ->
+                if (el.closest(".avatar, .badge, .video-cover, .cover, .icon, .trailer, .video-trailer, .preview-video-container, .video-player, [data-fancybox='video']") != null) return@image
+                val rawAnchor = el.closest("a[href]")?.attr("href")?.trim().orEmpty()
+                if (rawAnchor.startsWith("#")) return@image
+                val link = el.closest("a[href]")?.absUrl("href").orEmpty().trim()
+                val url = when {
+                    isImageUrl(link) -> link
+                    el.tagName() == "img" || el.hasAttr("data-src") || el.hasAttr("data-original") -> extractImageUrl(el, pageUrl)
+                    else -> extractBgImageUrl(el, pageUrl)
+                }
+                if (isConfigured(url) && url !in covers) stills += url
+            }
+            stills += sampleAttributes(group, pageUrl).filterNot { it in covers }
+        }
+        return covers.firstOrNull().orEmpty() to stills.take(24)
+    }
+
+    private fun sampleAttributes(container: Element, pageUrl: String): List<String> {
+        val urls = linkedSetOf<String>()
+        for (attr in listOf("data-samples", "data-previews", "data-gallery")) {
+            for (el in container.select("[$attr]")) {
+                val raw = el.attr(attr).trim()
+                val parts = if (raw.startsWith("[")) {
+                    val values = runCatching { JSONArray(raw) }.getOrNull() ?: continue
+                    (0 until values.length()).mapNotNull { values.opt(it) as? String }
+                } else raw.split(',', '|', ';')
+                for (part in parts) {
+                    val url = resolveUrl(part.trim(), pageUrl)
+                    if (isConfigured(url)) urls += url
                 }
             }
         }
+        return urls.toList()
+    }
+
+    private fun extractSampleUrls(container: Element, coverUrl: String, pageUrl: String): List<String> {
+        val urls = sampleAttributes(container, pageUrl).toMutableSet()
         container.select("img").forEach { img ->
+            if (img.closest(".avatar, .icon, .badge, .logo, .tag, .actor, .cover, .video-cover, .poster") != null) return@forEach
             val resolved = extractImageUrl(img, pageUrl)
-            if (resolved.startsWith("http", true) && resolved != coverUrl) urls += resolved
+            if (isConfigured(resolved)) urls += resolved
         }
-        return urls.toList().take(12)
+        urls.remove(coverUrl)
+        return urls.take(12)
     }
 
     private fun resolveUrl(raw: String, pageUrl: String): String = when {

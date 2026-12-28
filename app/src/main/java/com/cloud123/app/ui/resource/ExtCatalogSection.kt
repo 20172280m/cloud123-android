@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,7 +74,9 @@ import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Icon
@@ -1442,9 +1446,90 @@ private fun ExtFollowSection(
     }
 }
 
+/** 双联卡右侧的剧照只在卡片进入列表后补取，不影响详情页足迹。 */
+@Composable
+private fun BoxScope.ExtStillBanner(item: ExtCatalogItem, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var failed by remember { mutableStateOf(emptySet<String>()) }
+    var gallery by remember { mutableStateOf(ExtCatalogService.cachedStills(item)) }
+    val listed = remember(item.sampleUrls) { item.stillUrls }
+    val previews = remember(gallery, failed) { item.bannerUrls(gallery, failed) }
+    val needsGallery = gallery == null && previews.size < 2 && ExtCatalogService.isConfigured(item.detailUrl)
+    LaunchedEffect(needsGallery) {
+        if (!needsGallery) return@LaunchedEffect
+        // Avoid detail requests for cards that are only passing through the viewport.
+        delay(250)
+        gallery = try {
+            withTimeoutOrNull(8_000) { ExtCatalogService.fetchStills(item) }.orEmpty()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // A card must not interrupt scrolling with a site-verification prompt.
+            emptyList()
+        }
+    }
+    if (previews.isEmpty()) {
+        if (needsGallery) {
+            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center).size(18.dp))
+        } else {
+            Icon(MiuixSymbols.image, contentDescription = "暂无图片", modifier = Modifier.align(Alignment.Center).size(22.dp))
+        }
+        return
+    }
+
+    val pagerState = rememberPagerState(pageCount = { previews.size })
+    HorizontalPager(
+        state = pagerState,
+        key = { previews[it] },
+        userScrollEnabled = previews.size > 1,
+        modifier = Modifier.fillMaxSize().clickable {
+            if (previews.size == 1) {
+                onClick()
+            } else {
+                scope.launch { pagerState.animateScrollToPage((pagerState.currentPage + 1) % previews.size) }
+            }
+        },
+    ) { index ->
+        val url = previews.getOrNull(index) ?: return@HorizontalPager
+        val cover = url == item.coverUrl
+        val referer = if (cover || url in listed) item.referer else item.detailUrl
+        AsyncImage(
+            model = remember(url, referer) {
+                buildDetailImageRequest(context, url, ExtCatalogService.imageHeadersFor(referer, url))
+            },
+            contentDescription = if (cover) "横版封面" else "剧照 ${index + 1} / ${previews.size}",
+            contentScale = ContentScale.Crop,
+            onError = { failed = failed + url },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+    if (previews.size > 1) {
+        val position = pagerState.currentPage.coerceIn(previews.indices)
+        Row(
+            modifier = Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 7.dp)
+                .clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.42f))
+                .padding(horizontal = 7.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (previews.size > 5) {
+                Text(text = "${position + 1} / ${previews.size}", color = Color.White, fontSize = 10.sp)
+            } else {
+                repeat(previews.size) { i ->
+                    Box(
+                        modifier = Modifier.size(if (i == position) 6.dp else 5.dp).clip(CircleShape)
+                            .background(if (i == position) Color.White else Color.White.copy(alpha = 0.48f)),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /**
  * 无边框通透双联预览卡片（对齐官方移动端视觉）：
- * - 图区：左竖版封面（34% 宽） + 右横向预览图轮播（66% 宽），左下角最多 5 颗白点指示器，轻点切换帧；
+ * - 图区：左竖版封面（34% 宽） + 右侧剧照（66% 宽），可横滑或轻点换图，无剧照才显示横版封面。
  * - 下部直接排在页面底色上（去掉多余套盒），呈现标题、五星评分人数与彩色三段元数据。
  */
 @Composable
@@ -1460,10 +1545,6 @@ internal fun ExtDualPreviewCard(
 ) {
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
-    val scope = rememberCoroutineScope()
-    val rightPreviews = remember(item.coverUrl, item.sampleUrls) { item.sidePreviews }
-    val pagerState = rememberPagerState(pageCount = { rightPreviews.size.coerceAtLeast(1) })
-    val dotCount = rightPreviews.size.coerceAtMost(5)
     val coverHeaders = remember(item.referer, item.coverUrl) {
         ExtCatalogService.imageHeadersFor(item.referer, item.coverUrl)
     }
@@ -1543,37 +1624,8 @@ internal fun ExtDualPreviewCard(
                     .clip(RoundedCornerShape(10.dp))
                     .background(accent.surfaceSoft),
             ) {
-                if (rightPreviews.isNotEmpty()) {
-                    HorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable {
-                                if (rightPreviews.size > 1) {
-                                    val next = (pagerState.currentPage + 1) % rightPreviews.size
-                                    scope.launch { pagerState.animateScrollToPage(next) }
-                                } else {
-                                    onClick()
-                                }
-                            },
-                    ) { idx ->
-                        val url = rightPreviews[idx]
-                        val headers = remember(item.referer, url) {
-                            ExtCatalogService.imageHeadersFor(item.referer, url)
-                        }
-                        AsyncImage(
-                            model = remember(url, headers) {
-                                ImageRequest.Builder(context)
-                                    .data(url)
-                                    .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-                                    .crossfade(true)
-                                    .build()
-                            },
-                            contentDescription = "预览帧 ${idx + 1}",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                key(item.storageKey, item.coverUrl, item.sampleUrls) {
+                    ExtStillBanner(item, onClick)
                 }
 
                 // 右上角轻量收藏开关
@@ -1593,29 +1645,6 @@ internal fun ExtDualPreviewCard(
                         tint = if (isFavorite) accent.pink else Color.White,
                         modifier = Modifier.size(15.dp),
                     )
-                }
-
-                // 右侧预览图左下角 5 颗圆点指示器
-                if (dotCount > 1) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 8.dp, bottom = 7.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val activeDot = pagerState.currentPage.coerceAtMost(dotCount - 1)
-                        repeat(dotCount) { i ->
-                            Box(
-                                modifier = Modifier
-                                    .size(if (i == activeDot) 6.dp else 5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (i == activeDot) Color.White else Color.White.copy(alpha = 0.48f),
-                                    ),
-                            )
-                        }
-                    }
                 }
             }
         }
