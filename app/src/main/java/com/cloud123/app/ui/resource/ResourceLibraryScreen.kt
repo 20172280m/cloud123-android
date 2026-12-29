@@ -46,6 +46,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -168,7 +169,7 @@ private val detailExitTransition =
         targetOffsetX = { fullWidth -> fullWidth },
     )
 
-private sealed interface ExtOverlayEntry {
+internal sealed interface ExtOverlayEntry {
     val key: String
 
     data class Detail(val item: ExtCatalogItem) : ExtOverlayEntry {
@@ -181,6 +182,54 @@ private sealed interface ExtOverlayEntry {
 
     data class Collection(val collection: ExtCatalogCollection) : ExtOverlayEntry {
         override val key: String = "c:${collection.storageKey}"
+    }
+}
+
+/**
+ * 资源库进程内会话状态：资源库内容与当前激活网盘无关，在其他页面切换网盘导致
+ * AccountDataGate 重建 MainScreen 后，恢复原先的详情栈、磁力搜索结果与板块位置。
+ */
+internal object ResourceLibrarySessionState {
+    var detailBangumi: MikanBangumi? = null
+    var detailHgeme: HgemeItem? = null
+    var detailLumen: LumenItem? = null
+    var extOverlayStack: List<ExtOverlayEntry> = emptyList()
+    var extCatalogReloadSignal: Int = 0
+    var query: String = ""
+    var batchMode: Boolean = false
+    var batchKeywordsText: String = ""
+    var page: Int = 1
+    var hasNext: Boolean = false
+    var searchedOnce: Boolean = false
+    var pageUrl: String = ""
+    var items: List<ResourceSearchItem> = emptyList()
+    var batchStatuses: List<BatchSiteStatus> = emptyList()
+    var sortMode: ResourceSortMode = ResourceSortMode.DEFAULT
+    var timeFilter: ResourceTimeFilter = ResourceTimeFilter.ALL
+    var sizeFilter: ResourceSizeFilter = ResourceSizeFilter.ALL
+    var warningText: String = ""
+    var errorText: String = ""
+
+    fun clear() {
+        detailBangumi = null
+        detailHgeme = null
+        detailLumen = null
+        extOverlayStack = emptyList()
+        extCatalogReloadSignal = 0
+        query = ""
+        batchMode = false
+        batchKeywordsText = ""
+        page = 1
+        hasNext = false
+        searchedOnce = false
+        pageUrl = ""
+        items = emptyList()
+        batchStatuses = emptyList()
+        sortMode = ResourceSortMode.DEFAULT
+        timeFilter = ResourceTimeFilter.ALL
+        sizeFilter = ResourceSizeFilter.ALL
+        warningText = ""
+        errorText = ""
     }
 }
 
@@ -257,12 +306,6 @@ fun ResourceLibraryScreen(
         val saved = ResourceSectionTab.fromId(ResourceSourcePrefs.loadSelectedSectionId())
         mutableStateOf(if (saved == ResourceSectionTab.EXT_CATALOG && !extCatalogEnabled) ResourceSectionTab.MIKAN else saved)
     }
-    LaunchedEffect(extCatalogEnabled) {
-        if (!extCatalogEnabled && activeSection == ResourceSectionTab.EXT_CATALOG) {
-            activeSection = ResourceSectionTab.MIKAN
-            ResourceSourcePrefs.saveSelectedSectionId(ResourceSectionTab.MIKAN.id)
-        }
-    }
     var selectedSourceId by remember(sourceRevision) {
         val saved = ResourceSourcePrefs.loadSelectedId()
         mutableStateOf(
@@ -278,20 +321,34 @@ fun ResourceLibraryScreen(
         sources.firstOrNull { it.id == selectedSourceId } ?: sources.first()
     }
 
-    var query by remember { mutableStateOf("") }
-    var batchMode by remember { mutableStateOf(false) }
-    var batchKeywordsText by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf(ResourceLibrarySessionState.query) }
+    var batchMode by remember { mutableStateOf(ResourceLibrarySessionState.batchMode) }
+    var batchKeywordsText by remember { mutableStateOf(ResourceLibrarySessionState.batchKeywordsText) }
     var batchSelectedSourceIds by remember(sourceRevision) {
         mutableStateOf(sources.map { it.id }.toSet())
     }
     var menuOpen by remember { mutableStateOf(false) }
     var showSourceSettings by remember { mutableStateOf(false) }
     var openPluginImportSignal by remember { mutableIntStateOf(0) }
-    var detailBangumi by remember { mutableStateOf<MikanBangumi?>(null) }
-    var detailHgeme by remember { mutableStateOf<HgemeItem?>(null) }
-    var detailLumen by remember { mutableStateOf<LumenItem?>(null) }
-    var extOverlayStack by remember { mutableStateOf<List<ExtOverlayEntry>>(emptyList()) }
-    var extCatalogReloadSignal by remember { mutableIntStateOf(0) }
+    var detailBangumi by remember { mutableStateOf(ResourceLibrarySessionState.detailBangumi) }
+    var detailHgeme by remember { mutableStateOf(ResourceLibrarySessionState.detailHgeme) }
+    var detailLumen by remember { mutableStateOf(ResourceLibrarySessionState.detailLumen) }
+    var extOverlayStack by remember {
+        mutableStateOf(if (extCatalogEnabled) ResourceLibrarySessionState.extOverlayStack else emptyList())
+    }
+    LaunchedEffect(extCatalogEnabled) {
+        if (!extCatalogEnabled) {
+            extOverlayStack = emptyList()
+            ResourceLibrarySessionState.extOverlayStack = emptyList()
+            ExtCatalogSessionCache.clear()
+            extDetailPageCache.evictAll()
+            if (activeSection == ResourceSectionTab.EXT_CATALOG) {
+                activeSection = ResourceSectionTab.MIKAN
+                ResourceSourcePrefs.saveSelectedSectionId(ResourceSectionTab.MIKAN.id)
+            }
+        }
+    }
+    var extCatalogReloadSignal by remember { mutableIntStateOf(ResourceLibrarySessionState.extCatalogReloadSignal) }
     var extCatalogPendingSearch by remember { mutableStateOf("") }
     var openHgemeWebSignal by remember { mutableIntStateOf(0) }
     var verifyTarget by remember { mutableStateOf<Pair<ResourceSource, String>?>(null) }
@@ -309,25 +366,47 @@ fun ResourceLibraryScreen(
     var searching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var searchRequestId by remember { mutableIntStateOf(0) }
-    var page by remember { mutableIntStateOf(1) }
-    var hasNext by remember { mutableStateOf(false) }
-    var searchedOnce by remember { mutableStateOf(false) }
-    var pageUrl by remember { mutableStateOf("") }
-    var items by remember { mutableStateOf<List<ResourceSearchItem>>(emptyList()) }
-    var sortMode by remember { mutableStateOf(ResourceSortMode.DEFAULT) }
-    var timeFilter by remember { mutableStateOf(ResourceTimeFilter.ALL) }
-    var sizeFilter by remember { mutableStateOf(ResourceSizeFilter.ALL) }
+    var page by remember { mutableIntStateOf(ResourceLibrarySessionState.page) }
+    var hasNext by remember { mutableStateOf(ResourceLibrarySessionState.hasNext) }
+    var searchedOnce by remember { mutableStateOf(ResourceLibrarySessionState.searchedOnce) }
+    var pageUrl by remember { mutableStateOf(ResourceLibrarySessionState.pageUrl) }
+    var items by remember { mutableStateOf(ResourceLibrarySessionState.items) }
+    var sortMode by remember { mutableStateOf(ResourceLibrarySessionState.sortMode) }
+    var timeFilter by remember { mutableStateOf(ResourceLibrarySessionState.timeFilter) }
+    var sizeFilter by remember { mutableStateOf(ResourceLibrarySessionState.sizeFilter) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var timeMenuOpen by remember { mutableStateOf(false) }
     var sizeMenuOpen by remember { mutableStateOf(false) }
     val displayedItems = remember(items, sortMode, sizeFilter, timeFilter) {
         ResourceSearchService.applyFiltersAndSort(items, sortMode, sizeFilter, timeFilter)
     }
-    var batchStatuses by remember { mutableStateOf<List<BatchSiteStatus>>(emptyList()) }
+    var batchStatuses by remember { mutableStateOf(ResourceLibrarySessionState.batchStatuses) }
     var needsVerifySource by remember { mutableStateOf<ResourceSource?>(null) }
     var needsVerifyUrl by remember { mutableStateOf("") }
-    var warningText by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf("") }
+    var warningText by remember { mutableStateOf(ResourceLibrarySessionState.warningText) }
+    var errorText by remember { mutableStateOf(ResourceLibrarySessionState.errorText) }
+
+    SideEffect {
+        ResourceLibrarySessionState.detailBangumi = detailBangumi
+        ResourceLibrarySessionState.detailHgeme = detailHgeme
+        ResourceLibrarySessionState.detailLumen = detailLumen
+        ResourceLibrarySessionState.extOverlayStack = extOverlayStack
+        ResourceLibrarySessionState.extCatalogReloadSignal = extCatalogReloadSignal
+        ResourceLibrarySessionState.query = query
+        ResourceLibrarySessionState.batchMode = batchMode
+        ResourceLibrarySessionState.batchKeywordsText = batchKeywordsText
+        ResourceLibrarySessionState.page = page
+        ResourceLibrarySessionState.hasNext = hasNext
+        ResourceLibrarySessionState.searchedOnce = searchedOnce
+        ResourceLibrarySessionState.pageUrl = pageUrl
+        ResourceLibrarySessionState.items = items
+        ResourceLibrarySessionState.batchStatuses = batchStatuses
+        ResourceLibrarySessionState.sortMode = sortMode
+        ResourceLibrarySessionState.timeFilter = timeFilter
+        ResourceLibrarySessionState.sizeFilter = sizeFilter
+        ResourceLibrarySessionState.warningText = warningText
+        ResourceLibrarySessionState.errorText = errorText
+    }
     var toast by remember { mutableStateOf("") }
     var lastShownToast by remember { mutableStateOf("") }
     if (toast.isNotBlank()) lastShownToast = toast

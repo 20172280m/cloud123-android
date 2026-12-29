@@ -7,6 +7,7 @@ import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,6 +23,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -91,6 +94,7 @@ import com.cloud123.app.data.ExtCatalogService
 import com.cloud123.app.data.ExtCatalogStore
 import com.cloud123.app.data.ExtImageDecoder
 import com.cloud123.app.data.ExtImageLoader
+import com.cloud123.app.data.ExtSourcePlugin
 import com.cloud123.app.data.ExtSourcePluginEngine
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceSearchItem
@@ -119,6 +123,7 @@ private enum class ExtMagnetFilter(val label: String) {
     ALL("全部"),
     HD("高清"),
     SUB("含字幕"),
+    LTX("LTX"),
 }
 
 internal enum class ExtMagnetSort(val label: String) {
@@ -132,9 +137,10 @@ internal fun filterAndSortExtMagnets(
     filterHd: Boolean,
     filterSub: Boolean,
     sort: ExtMagnetSort,
+    filterLtx: Boolean = false,
 ): List<ExtCatalogMagnet> {
     val filtered = magnets.filter { m ->
-        (!filterHd || m.isHd) && (!filterSub || m.hasSub)
+        (!filterHd || m.isHd) && (!filterSub || m.hasSub) && (!filterLtx || m.isLtx)
     }
     return when (sort) {
         ExtMagnetSort.DEFAULT -> filtered
@@ -145,6 +151,48 @@ internal fun filterAndSortExtMagnets(
     }
 }
 
+internal fun cleanMagnetRowTitle(title: String, sizeText: String): String {
+    val noExt = title.trim().removeSuffix(".torrent").trim()
+    val cleaned = if (sizeText.isNotBlank()) {
+        noExt.replace(sizeText, "")
+            .replace(Regex("\\s*,\\s*\\d+\\s*(?:files?|個文件|个文件)$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*[-–—,，]?\\s*\\d+(?:\\.\\d+)?\\s*(?:GB|MB|GiB|MiB|TB|TiB)$", RegexOption.IGNORE_CASE), "")
+            .trim(' ', '-', '–', '—', ',', '，')
+    } else {
+        noExt
+    }
+    return cleaned.ifBlank { noExt.ifBlank { title.trim() } }
+}
+
+internal fun resolveMagnetExtraBadges(magnet: ExtCatalogMagnet): List<String> {
+    val covered = buildSet {
+        if (magnet.isHd) {
+            add("高清")
+            add("hd")
+        }
+        if (magnet.hasSub) {
+            add("字幕")
+            add("中字")
+            add("subtitle")
+            add("sub")
+            add("cnsub")
+        }
+        if (magnet.isLtx) {
+            add("ltx")
+        }
+    }
+    val noise = setOf("下载", "下載", "磁力", "有资源", "有資源", "dl", "复制", "複製")
+    return magnet.tags
+        .map { it.trim() }
+        .filter { t ->
+            if (t.isEmpty()) return@filter false
+            val low = t.lowercase(Locale.ROOT)
+            low !in covered && low !in noise
+        }
+        .distinctBy { it.lowercase(Locale.ROOT) }
+        .take(2)
+}
+
 private enum class ExtSheetTab(val label: String) {
     COMMENTS("评论"),
     MAGNETS("全部磁力"),
@@ -153,6 +201,8 @@ private enum class ExtSheetTab(val label: String) {
 // 中性深岩灰默认底色，避免进入详情页首帧出现突兀的红棕→冷蓝跳色
 private val DEFAULT_DETAIL_TINT = Color(0xFF2F3540)
 private val detailTintCache = LruCache<String, Color>(64)
+internal val extDetailPageCache = LruCache<String, ExtCatalogDetail>(24)
+private val extDetailScrollCache = LruCache<String, Pair<Int, Int>>(24)
 
 private fun peekCachedBackdropColor(
     context: android.content.Context,
@@ -196,6 +246,65 @@ internal fun resolveDetailImageReferer(
     detailReferer.ifBlank { initialReferer }
 }
 
+internal data class ResolvedDetailImage(
+    val effectiveUrl: String,
+    val fallbackUrl: String?,
+)
+
+internal fun shouldApplyExtMirror(
+    url: String,
+    plugin: ExtSourcePlugin? = ExtSourcePluginEngine.activeOrNull(),
+): Boolean {
+    val rawHost = runCatching { java.net.URI(url).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+    if (rawHost.isBlank()) return false
+    val pluginHosts = buildList {
+        plugin?.baseUrl?.let { add(it) }
+        plugin?.webBaseUrl?.let { add(it) }
+        plugin?.fallbackBaseUrls?.let { addAll(it) }
+        plugin?.image?.baseUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+    }.mapNotNull { runCatching { java.net.URI(it).host?.lowercase(Locale.ROOT) }.getOrNull() }.toSet()
+    val pluginImgHost = plugin?.image?.baseUrl?.let {
+        runCatching { java.net.URI(it).host?.lowercase(Locale.ROOT) }.getOrNull()
+    }.orEmpty()
+    // 站点封面/竖封/剧照/头像原图或站点图床请求走镜像前缀改写；WhatsLink 等第三方预览图直连原图。
+    return rawHost == pluginImgHost ||
+        rawHost in pluginHosts ||
+        "/covers/" in url ||
+        "/small_covers/" in url ||
+        "/thumbs/" in url ||
+        "/small_thumbs/" in url ||
+        "/samples/" in url ||
+        "/avatars/" in url
+}
+
+internal fun resolveDetailImageUrls(
+    url: String,
+    applyMirror: Boolean = true,
+    plugin: ExtSourcePlugin? = ExtSourcePluginEngine.activeOrNull(),
+    mirrorPrefixOverride: String? = null,
+): ResolvedDetailImage {
+    val cleanUrl = url.trim()
+    if (cleanUrl.isEmpty()) return ResolvedDetailImage("", null)
+    val mirrorPrefix = (mirrorPrefixOverride
+        ?: plugin?.image?.mirrorPrefix?.takeIf { it.isNotBlank() }
+        ?: ResourceSourcePrefs.loadExtImageMirrorPrefix()).trim()
+    val pathReplacements = plugin?.image?.pathReplacements.orEmpty()
+    val effectiveUrl = if (applyMirror && mirrorPrefix.isNotEmpty() && shouldApplyExtMirror(cleanUrl, plugin)) {
+        ExtImageDecoder.rewriteWithMirrorPrefix(cleanUrl, mirrorPrefix, pathReplacements)
+    } else {
+        cleanUrl
+    }
+    // 经过 portraitCoverOf 改写后的 /small_covers/ 在原站静态图床通常不存在，回退时还原为 /thumbs/。
+    val fallbackUrl = when {
+        effectiveUrl != cleanUrl -> {
+            if ("/small_covers/" in cleanUrl) cleanUrl.replace("/small_covers/", "/thumbs/") else cleanUrl
+        }
+        applyMirror && "/small_covers/" in cleanUrl -> cleanUrl.replace("/small_covers/", "/thumbs/")
+        else -> null
+    }
+    return ResolvedDetailImage(effectiveUrl = effectiveUrl, fallbackUrl = fallbackUrl)
+}
+
 internal fun buildDetailImageRequest(
     context: android.content.Context,
     url: String,
@@ -203,32 +312,17 @@ internal fun buildDetailImageRequest(
     placeholderKey: String = url,
     applyMirror: Boolean = true,
 ): ImageRequest {
-    val shouldUseMirror = applyMirror && run {
-        val plugin = ExtSourcePluginEngine.activeOrNull()
-        val pluginHosts = buildList {
-            plugin?.baseUrl?.let { add(it) }
-            plugin?.webBaseUrl?.let { add(it) }
-            plugin?.fallbackBaseUrls?.let { addAll(it) }
-            plugin?.image?.baseUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
-        }.mapNotNull { runCatching { java.net.URI(it).host?.lowercase() }.getOrNull() }.toSet()
-        val rawHost = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
-        val pluginImgHost = plugin?.image?.baseUrl?.let { runCatching { java.net.URI(it).host?.lowercase() }.getOrNull() }.orEmpty()
-        // 站点封面/剧照原图或站点镜像图床的请求才走镜像前缀改写；WhatsLink 等第三方预览图直连原图。
-        rawHost.isNotBlank() && (rawHost == pluginImgHost || rawHost in pluginHosts || "/covers/" in url || "/thumbs/" in url || "/small_thumbs/" in url || "/samples/" in url || "/avatars/" in url)
-    }
-    val effectiveUrl = if (shouldUseMirror) {
-        ExtImageDecoder.rewriteWithMirrorPrefix(url, ResourceSourcePrefs.loadExtImageMirrorPrefix())
-    } else {
-        url
-    }
+    val resolved = resolveDetailImageUrls(url = url, applyMirror = applyMirror)
+    val effectiveUrl = resolved.effectiveUrl
     return ImageRequest.Builder(context)
         .data(effectiveUrl)
         .apply {
             if (headers.isNotEmpty()) {
                 headers.forEach { (k, v) -> addHeader(k, v) }
             }
-            if (effectiveUrl != url) {
-                addHeader(ExtImageDecoder.HEADER_FALLBACK_URL, url)
+            val fallback = resolved.fallbackUrl
+            if (!fallback.isNullOrBlank() && fallback != effectiveUrl) {
+                addHeader(ExtImageDecoder.HEADER_FALLBACK_URL, fallback)
             }
         }
         .memoryCacheKey(effectiveUrl)
@@ -355,13 +449,21 @@ internal fun ExtCatalogDetailScreen(
     val colors = MiuixTheme.colorScheme
     val isDark = colors.background.luminance() < 0.5f
 
-    var loading by remember(item.detailUrl) { mutableStateOf(true) }
-    var detail by remember(item.detailUrl) { mutableStateOf<ExtCatalogDetail?>(null) }
-    var errorText by remember(item.detailUrl) { mutableStateOf("") }
-    var verifyUrl by remember(item.detailUrl) { mutableStateOf("") }
-    var localReload by remember { mutableIntStateOf(0) }
+    val detailCacheKey = remember(baseUrl, item.detailUrl, item.storageKey) {
+        "$baseUrl|${item.detailUrl.ifBlank { item.storageKey }}"
+    }
+    val cachedDetail = remember(detailCacheKey) { extDetailPageCache.get(detailCacheKey) }
+
+    var loading by remember(detailCacheKey) { mutableStateOf(cachedDetail == null) }
+    var detail by remember(detailCacheKey) { mutableStateOf(cachedDetail) }
+    var errorText by remember(detailCacheKey) { mutableStateOf("") }
+    var verifyUrl by remember(detailCacheKey) { mutableStateOf("") }
+    var localReload by remember(detailCacheKey) { mutableIntStateOf(0) }
+    var handledReloadSignal by remember(detailCacheKey) { mutableIntStateOf(reloadSignal) }
+    var handledLocalReload by remember(detailCacheKey) { mutableIntStateOf(0) }
     var filter by remember(item.detailUrl) { mutableStateOf(ExtMagnetFilter.ALL) }
     var magnetSort by remember(item.detailUrl) { mutableStateOf(ExtMagnetSort.DEFAULT) }
+    var magnetsExpanded by remember(item.detailUrl) { mutableStateOf(false) }
     var zoomedIndex by remember { mutableStateOf<Int?>(null) }
     var photoBrowserMode by remember { mutableStateOf(ExtPhotoViewMode.GALLERY) }
     var previewMagnet by remember { mutableStateOf<ExtCatalogMagnet?>(null) }
@@ -420,13 +522,21 @@ internal fun ExtCatalogDetailScreen(
         ExtCatalogStore.recordHistory(item)
     }
 
-    LaunchedEffect(item.detailUrl, reloadSignal, localReload) {
+    LaunchedEffect(detailCacheKey, reloadSignal, localReload) {
+        val forceRefresh = reloadSignal != handledReloadSignal || localReload != handledLocalReload
+        handledReloadSignal = reloadSignal
+        handledLocalReload = localReload
+        if (!forceRefresh && detail != null) {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         errorText = ""
         verifyUrl = ""
         try {
             val fetched = ExtCatalogService.fetchDetail(item, baseUrl, siteName)
             detail = fetched
+            extDetailPageCache.put(detailCacheKey, fetched)
             ExtCatalogStore.recordHistory(fetched.item)
         } catch (cancel: CancellationException) {
             throw cancel
@@ -476,12 +586,14 @@ internal fun ExtCatalogDetailScreen(
         (detail?.galleryUrls?.takeIf { it.isNotEmpty() } ?: item.previewImages).distinct()
     }
     val allMagnets = detail?.magnets.orEmpty()
+    val hasLtxMagnets = remember(allMagnets) { allMagnets.any { it.isLtx } }
     val shownMagnets = remember(allMagnets, filter, magnetSort) {
         filterAndSortExtMagnets(
             magnets = allMagnets,
             filterHd = filter == ExtMagnetFilter.HD,
             filterSub = filter == ExtMagnetFilter.SUB,
             sort = magnetSort,
+            filterLtx = filter == ExtMagnetFilter.LTX,
         )
     }
     val displayRating = (detail?.rating ?: 0f).takeIf { it > 0f } ?: currentItem.rating
@@ -495,13 +607,16 @@ internal fun ExtCatalogDetailScreen(
             return@LaunchedEffect
         }
         val lead = actors.first()
+        val actorKey = "$baseUrl|${lead.storageKey}"
+        val cachedActorPage = extActorPageCache.get(actorKey)
         val loaded = try {
-            ExtCatalogService.fetchActorPage(
+            val actorPage = cachedActorPage ?: ExtCatalogService.fetchActorPage(
                 actor = lead,
                 baseUrl = baseUrl,
                 siteName = siteName,
                 page = 1,
-            ).items.filterNot {
+            ).also { extActorPageCache.put(actorKey, it) }
+            actorPage.items.filterNot {
                 it.storageKey == currentItem.storageKey ||
                     (it.id.isNotBlank() && it.id == currentItem.id) ||
                     (it.code.isNotBlank() && it.code.equals(currentItem.code, ignoreCase = true))
@@ -519,7 +634,19 @@ internal fun ExtCatalogDetailScreen(
     val tags = detail?.tags.orEmpty()
     val metaPairs = detail?.metaPairs.orEmpty()
 
-    val listState = rememberLazyListState()
+    val savedScroll = remember(detailCacheKey) { extDetailScrollCache.get(detailCacheKey) }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = savedScroll?.first ?: 0,
+        initialFirstVisibleItemScrollOffset = savedScroll?.second ?: 0,
+    )
+    androidx.compose.runtime.DisposableEffect(detailCacheKey, listState) {
+        onDispose {
+            extDetailScrollCache.put(
+                detailCacheKey,
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset,
+            )
+        }
+    }
     val inlineSectionIndex = remember(
         tags.isNotEmpty(),
         actors.isNotEmpty(),
@@ -827,6 +954,24 @@ internal fun ExtCatalogDetailScreen(
                                     onClick = { onSearchKeyword(currentItem.code) },
                                 )
                             }
+                            if (currentItem.hasSub || currentItem.is4k || currentItem.isHd || currentItem.isLtx || currentItem.hasMagnet) {
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    if (currentItem.hasSub) ExtOutlinedTag("字幕", Color(0xFFFDBA74))
+                                    if (currentItem.is4k) {
+                                        ExtOutlinedTag("4K", Color(0xFF7DD3FC))
+                                    } else if (currentItem.isHd) {
+                                        ExtOutlinedTag("高清", Color(0xFF86EFAC))
+                                    }
+                                    if (currentItem.isLtx) ExtOutlinedTag("LTX", Color(0xFF7DD3FC))
+                                    if (!currentItem.hasSub && !currentItem.is4k && !currentItem.isHd && !currentItem.isLtx && currentItem.hasMagnet) {
+                                        ExtOutlinedTag("有资源", Color(0xFF86EFAC))
+                                    }
+                                }
+                            }
                             if (currentItem.date.isNotBlank() && metaPairs.none { it.first.contains("日期") || it.first == "发行日期" }) {
                                 ExtMetaRow(label = "发行日期", value = currentItem.date)
                             }
@@ -1062,39 +1207,81 @@ internal fun ExtCatalogDetailScreen(
 
                 // 下载链接半透明预览卡
                 item(key = "downloads_card") {
+                    val visibleLimit = if (magnetsExpanded) 8 else 4
+                    val previewRows = allMagnets.take(visibleLimit)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = Space.md, end = Space.md, bottom = 14.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.Black.copy(alpha = 0.24f))
+                            .animateContentSize()
                             .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = "下载链接",
-                                color = Color.White,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.Bold,
+                            Row(
                                 modifier = Modifier.weight(1f),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = scrollToInlineMagnets),
-                                contentAlignment = Alignment.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(
-                                    MiuixSymbols.expandDiagonal,
-                                    contentDescription = "展开全部链接",
-                                    tint = Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(16.dp),
+                                Text(
+                                    text = "下载链接",
+                                    color = Color.White,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Bold,
                                 )
+                                if (allMagnets.isNotEmpty()) {
+                                    Text(
+                                        text = "${allMagnets.size}",
+                                        color = Color.White.copy(alpha = 0.68f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                            if (allMagnets.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (magnetsExpanded) Color.White.copy(alpha = 0.18f)
+                                            else Color.Transparent,
+                                        )
+                                        .clickable { magnetsExpanded = !magnetsExpanded },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        MiuixSymbols.expandDiagonal,
+                                        contentDescription = if (magnetsExpanded) "收起文件名" else "展开完整文件名",
+                                        tint = Color.White.copy(alpha = if (magnetsExpanded) 1f else 0.85f),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(Radius.xs))
+                                        .clickable(onClick = scrollToInlineMagnets)
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = "全部",
+                                        color = Color.White.copy(alpha = 0.84f),
+                                        fontSize = 12.sp,
+                                    )
+                                    Icon(
+                                        MiuixSymbols.chevronForward,
+                                        contentDescription = "查看全部下载链接",
+                                        tint = Color.White.copy(alpha = 0.78f),
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
                             }
                         }
 
@@ -1132,13 +1319,54 @@ internal fun ExtCatalogDetailScreen(
                                 color = Color.White.copy(alpha = 0.72f),
                                 fontSize = 12.5.sp,
                             )
-                            else -> allMagnets.take(4).forEach { m ->
-                                ExtInlineMagnetRow(
-                                    magnet = m,
-                                    onClick = { pickMagnet(m) },
-                                    onMore = { actionMagnet = m },
-                                    onPreview = { previewMagnet = m },
-                                )
+                            else -> {
+                                previewRows.forEachIndexed { idx, m ->
+                                    if (idx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(0.5.dp)
+                                                .background(Color.White.copy(alpha = 0.10f)),
+                                        )
+                                    }
+                                    ExtInlineMagnetRow(
+                                        magnet = m,
+                                        expanded = magnetsExpanded,
+                                        onClick = { pickMagnet(m) },
+                                        onMore = { actionMagnet = m },
+                                        onPreview = { previewMagnet = m },
+                                    )
+                                }
+                                if (allMagnets.size > visibleLimit) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(0.5.dp)
+                                            .background(Color.White.copy(alpha = 0.10f)),
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(onClick = scrollToInlineMagnets)
+                                            .padding(vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "查看全部 ${allMagnets.size} 条下载链接与筛选",
+                                            color = Color.White.copy(alpha = 0.80f),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Icon(
+                                            MiuixSymbols.chevronForward,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.72f),
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1305,9 +1533,11 @@ internal fun ExtCatalogDetailScreen(
                                     .padding(start = Space.md, end = Space.md, bottom = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                ExtMagnetFilter.entries.forEach { f ->
-                                    ToolbarPill(f.label, enabled = true, selected = filter == f) { filter = f }
-                                }
+                                ExtMagnetFilter.entries
+                                    .filter { it != ExtMagnetFilter.LTX || hasLtxMagnets }
+                                    .forEach { f ->
+                                        ToolbarPill(f.label, enabled = true, selected = filter == f) { filter = f }
+                                    }
                                 ExtMagnetSort.entries.forEach { s ->
                                     ToolbarPill(s.label, enabled = true, selected = magnetSort == s) {
                                         magnetSort = s
@@ -1337,87 +1567,101 @@ internal fun ExtCatalogDetailScreen(
                                 key = { idx, m -> "m_${idx}_${m.magnet.hashCode()}" },
                             ) { _, m ->
                                 val copyPillBg = if (isDark) colors.primary.copy(alpha = 0.20f) else colors.primary.copy(alpha = 0.12f)
-                                Row(
+                                val hdColor = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+                                val subColor = if (isDark) Color(0xFFF6A241) else Color(0xFFD97706)
+                                val ltxColor = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+                                val cleanTitle = remember(m.title, m.sizeText) { cleanMagnetRowTitle(m.title, m.sizeText) }
+                                val extraBadges = remember(m.tags, m.isHd, m.hasSub, m.isLtx) { resolveMagnetExtraBadges(m) }
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(sheetSurface)
-                                        .padding(start = Space.md, end = Space.md, bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        .padding(start = Space.md, end = Space.md, bottom = 9.dp),
                                 ) {
                                     Column(
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(sheetInk.copy(alpha = 0.045f))
                                             .clickable { pickMagnet(m) }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                            .padding(horizontal = 13.dp, vertical = 11.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(
-                                            text = m.title,
+                                            text = cleanTitle,
                                             color = sheetInk,
-                                            fontSize = 13.sp,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 19.sp,
                                             fontWeight = FontWeight.Medium,
-                                            maxLines = 2,
+                                            maxLines = 3,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            if (m.isHd) ExtOutlinedTag("高清", Color(0xFF059669))
-                                            if (m.hasSub) ExtOutlinedTag("字幕", Color(0xFFD97706))
-                                            if (m.sizeText.isNotBlank()) {
-                                                Text(m.sizeText, color = sheetMuted, fontSize = 11.5.sp, maxLines = 1)
+                                            @OptIn(ExperimentalLayoutApi::class)
+                                            FlowRow(
+                                                modifier = Modifier.weight(1f),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                if (m.isHd) ExtOutlinedTag("高清", hdColor)
+                                                if (m.hasSub) ExtOutlinedTag("字幕", subColor)
+                                                if (m.isLtx) ExtOutlinedTag("LTX", ltxColor)
+                                                extraBadges.forEach { tag ->
+                                                    ExtOutlinedTag(tag, sheetMuted)
+                                                }
+                                                if (m.sizeText.isNotBlank()) {
+                                                    Text(m.sizeText, color = sheetMuted, fontSize = 11.5.sp, maxLines = 1)
+                                                }
+                                                if (m.dateText.isNotBlank()) {
+                                                    Text(
+                                                        text = m.dateText,
+                                                        color = sheetMuted,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                    )
+                                                }
                                             }
-                                            if (m.dateText.isNotBlank()) {
-                                                Text(
-                                                    text = m.dateText,
-                                                    color = sheetMuted,
-                                                    fontSize = 11.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(Radius.pill))
+                                                        .background(sheetInk.copy(alpha = 0.08f))
+                                                        .clickable { previewMagnet = m }
+                                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "预览",
+                                                        color = sheetInk,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(Radius.pill))
+                                                        .background(copyPillBg)
+                                                        .clickable { actionMagnet = m }
+                                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "更多",
+                                                        color = colors.primary,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                    )
+                                                }
                                             }
-                                        }
-                                    }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(Radius.pill))
-                                                .background(sheetInk.copy(alpha = 0.08f))
-                                                .clickable { previewMagnet = m }
-                                                .padding(horizontal = 11.dp, vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = "预览",
-                                                color = sheetInk,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(Radius.pill))
-                                                .background(copyPillBg)
-                                                .clickable { actionMagnet = m }
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = "更多",
-                                                color = colors.primary,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                            )
                                         }
                                     }
                                 }
@@ -1577,9 +1821,10 @@ private fun ExtMagnetActionSheet(
     androidx.activity.compose.BackHandler(onBack = onDismiss)
     val colors = MiuixTheme.colorScheme
     val cleanTitle = remember(magnet.title, magnet.sizeText) {
-        val base = magnet.title.removeSuffix(".torrent").replace(magnet.sizeText, "").trim()
-        base.replace(Regex("\\s*,\\s*\\d+\\s*(?:files?)$", RegexOption.IGNORE_CASE), "")
-            .trim(' ', ',').ifBlank { magnet.title }
+        cleanMagnetRowTitle(magnet.title, magnet.sizeText)
+    }
+    val extraBadges = remember(magnet.tags, magnet.isHd, magnet.hasSub, magnet.isLtx) {
+        resolveMagnetExtraBadges(magnet)
     }
 
     OverlayDialog(
@@ -1589,18 +1834,28 @@ private fun ExtMagnetActionSheet(
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.md)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = cleanTitle,
-                        color = colors.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (magnet.isHd) ExtOutlinedTag("HD", Color(0xFF059669))
-                    if (magnet.hasSub) ExtOutlinedTag("字幕", Color(0xFFD97706))
+                Text(
+                    text = cleanTitle,
+                    color = colors.onSurface,
+                    fontSize = 14.5.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (magnet.isHd || magnet.hasSub || magnet.isLtx || extraBadges.isNotEmpty()) {
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (magnet.isHd) ExtOutlinedTag("高清", Color(0xFF059669))
+                        if (magnet.hasSub) ExtOutlinedTag("字幕", Color(0xFFD97706))
+                        if (magnet.isLtx) ExtOutlinedTag("LTX", Color(0xFF0284C7))
+                        extraBadges.forEach { tag ->
+                            ExtOutlinedTag(tag, colors.onSurfaceVariantSummary)
+                        }
+                    }
                 }
                 val meta = listOf(magnet.sizeText, magnet.dateText).filter { it.isNotBlank() }.joinToString(" · ")
                 if (meta.isNotBlank()) {
@@ -1913,71 +2168,111 @@ private fun ExtActorCard(
 @Composable
 private fun ExtInlineMagnetRow(
     magnet: ExtCatalogMagnet,
+    expanded: Boolean = false,
     onClick: () -> Unit,
     onMore: () -> Unit,
     onPreview: () -> Unit = {},
 ) {
     val cleanRowTitle = remember(magnet.title, magnet.sizeText) {
-        val noExt = magnet.title.removeSuffix(".torrent").trim()
-        if (magnet.sizeText.isNotBlank()) {
-            noExt.replace(magnet.sizeText, "")
-                .replace(Regex("\\s*,\\s*\\d+\\s*(?:files?|個文件|个文件)$", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("\\s*[-–—,，]?\\s*\\d+(?:\\.\\d+)?\\s*(?:GB|MB|GiB|MiB|TB|TiB)$", RegexOption.IGNORE_CASE), "")
-                .trim(' ', '-', '–', '—', ',', '，')
-        } else noExt
-    }.let { it.ifBlank { magnet.title.removeSuffix(".torrent") } }
+        cleanMagnetRowTitle(magnet.title, magnet.sizeText)
+    }
+    val extraBadges = remember(magnet.tags, magnet.isHd, magnet.hasSub, magnet.isLtx) {
+        resolveMagnetExtraBadges(magnet)
+    }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(MiuixSymbols.play, null, tint = Color.White, modifier = Modifier.size(14.dp))
-        Text(
-            text = cleanRowTitle,
-            color = Color.White,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (magnet.isHd) ExtOutlinedTag("HD", Color(0xFF86EFAC))
-        if (magnet.hasSub) ExtOutlinedTag("字幕", Color(0xFFFDBA74))
-        if (magnet.sizeText.isNotBlank()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = MiuixSymbols.play,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.88f),
+                modifier = Modifier
+                    .padding(top = 3.dp)
+                    .size(13.dp),
+            )
             Text(
-                text = magnet.sizeText,
-                color = Color.White.copy(alpha = 0.88f),
-                fontSize = 12.sp,
-                maxLines = 1,
+                text = cleanRowTitle,
+                color = Color.White,
+                fontSize = 13.5.sp,
+                lineHeight = 18.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
-        if (magnet.dateText.isNotBlank()) {
-            Text(
-                text = magnet.dateText,
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 11.5.sp,
-                maxLines = 1,
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (magnet.isHd) ExtOutlinedTag("高清", Color(0xFF86EFAC))
+                if (magnet.hasSub) ExtOutlinedTag("字幕", Color(0xFFFDBA74))
+                if (magnet.isLtx) ExtOutlinedTag("LTX", Color(0xFF7DD3FC))
+                extraBadges.forEach { tag ->
+                    ExtOutlinedTag(tag, Color.White.copy(alpha = 0.80f))
+                }
+                if (magnet.sizeText.isNotBlank()) {
+                    Text(
+                        text = magnet.sizeText,
+                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                    )
+                }
+                if (magnet.dateText.isNotBlank()) {
+                    Text(
+                        text = magnet.dateText,
+                        color = Color.White.copy(alpha = 0.68f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "截图",
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable(onClick = onPreview)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+                Icon(
+                    MiuixSymbols.more,
+                    contentDescription = "更多磁力操作",
+                    tint = Color.White.copy(alpha = 0.90f),
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onMore)
+                        .padding(4.dp),
+                )
+            }
         }
-        Text(
-            text = "截图",
-            color = Color.White.copy(alpha = 0.92f),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color.White.copy(alpha = 0.16f))
-                .clickable(onClick = onPreview)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-        )
-        Icon(
-            MiuixSymbols.more, contentDescription = "更多磁力操作", tint = Color.White,
-            modifier = Modifier.size(32.dp).clickable(onClick = onMore).padding(6.dp),
-        )
     }
 }
 
@@ -2007,8 +2302,12 @@ private fun ExtRelatedPosterCard(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val headers = remember(item.referer, item.coverUrl) {
-        ExtCatalogService.imageHeadersFor(item.referer, item.coverUrl)
+    val sourceRev = ResourceSourcePrefs.revision
+    val wideFallbackUrl = remember(item.coverUrl) { ExtCatalogService.wideCoverOf(item.coverUrl) }
+    var useWideFallback by remember(item.coverUrl, sourceRev) { mutableStateOf(false) }
+    val activeUrl = if (useWideFallback && wideFallbackUrl.isNotBlank()) wideFallbackUrl else item.coverUrl
+    val headers = remember(item.referer, activeUrl, sourceRev) {
+        ExtCatalogService.imageHeadersFor(item.referer, activeUrl)
     }
     Column(
         modifier = Modifier
@@ -2016,19 +2315,46 @@ private fun ExtRelatedPosterCard(
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        AsyncImage(
-            model = remember(item.coverUrl, headers) {
-                buildDetailImageRequest(context, item.coverUrl, headers)
-            },
-            imageLoader = remember(context) { ExtImageLoader.get(context) },
-            contentDescription = item.title,
-            contentScale = ContentScale.Crop,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.69f)
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black.copy(alpha = 0.25f)),
-        )
+        ) {
+            AsyncImage(
+                model = remember(activeUrl, headers, sourceRev) {
+                    buildDetailImageRequest(context, activeUrl, headers)
+                },
+                imageLoader = remember(context) { ExtImageLoader.get(context) },
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                onError = {
+                    if (!useWideFallback && wideFallbackUrl.isNotBlank() && wideFallbackUrl != item.coverUrl) {
+                        useWideFallback = true
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (item.isLtx) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xE62B91AF))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = "LTX",
+                        color = Color.White,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
         Text(
             text = item.title,
             color = Color.White,
@@ -2037,13 +2363,31 @@ private fun ExtRelatedPosterCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (item.code.isNotBlank()) {
-            Text(
-                text = item.code,
-                color = Color.White.copy(alpha = 0.72f),
-                fontSize = 10.sp,
-                maxLines = 1,
-            )
+        if (item.code.isNotBlank() || item.hasSub) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (item.code.isNotBlank()) {
+                    Text(
+                        text = item.code,
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                if (item.hasSub) {
+                    Text(
+                        text = "字幕",
+                        color = Color(0xFFFDBA74),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }

@@ -66,6 +66,7 @@ data class ExtCatalogItem(
     val isHd: Boolean = false,
     val is4k: Boolean = false,
     val hasMagnet: Boolean = false,
+    val isLtx: Boolean = false,
 ) {
     /** 合并封面与预览图，供卡片切换与详情页画廊使用。 */
     val previewImages: List<String>
@@ -122,6 +123,7 @@ data class ExtCatalogMagnet(
     val tags: List<String> = emptyList(),
     val isHd: Boolean = false,
     val hasSub: Boolean = false,
+    val isLtx: Boolean = false,
 )
 
 data class ExtCatalogActor(
@@ -222,10 +224,11 @@ object ExtCatalogService {
     private val RATING_COUNT_REGEX = Regex("(\\d{1,7})\\s*(?:人|votes?|ratings?|评(?:价|论)?|評(?:價|論)?)(?!分)", RegexOption.IGNORE_CASE)
     private val SIZE_REGEX = Regex("(\\d+(?:\\.\\d+)?\\s*(?:TiB|GiB|MiB|KiB|TB|GB|MB|KB|B))", RegexOption.IGNORE_CASE)
     private val MAGNET_REGEX = Regex("magnet:\\?[^\"'\\s<>]+", RegexOption.IGNORE_CASE)
-    private val SUB_REGEX = Regex("字幕|中字|含中字|中文字幕|繁中|简中|簡中|\\b(?:chs|cht|chi)\\b|sub(?:title)?|-c\\b", RegexOption.IGNORE_CASE)
+    private val SUB_REGEX = Regex("字幕|中字|含中字|中文字幕|繁中|简中|簡中|cnsub|\\b(?:chs|cht|chi)\\b|sub(?:title)?|(?:^|[-_\\s.\\[])u?c(?:$|[-_\\s.\\]]|\\.(?:mp4|mkv|avi|wmv|torrent))", RegexOption.IGNORE_CASE)
     private val HD_REGEX = Regex("\\b(?:hd|fhd|uhd|1080[pi]?|720[pi]?|2160[pi]?|4k|2k|bluray|blu-?ray|bd)\\b|高清|超清|高畫質|高画质|藍光|蓝光", RegexOption.IGNORE_CASE)
     private val UHD_4K_REGEX = Regex("\\b(?:4k|2160[pi]?|uhd)\\b|超高清", RegexOption.IGNORE_CASE)
-    private val MAGNET_BADGE_REGEX = Regex("磁力|可下載|可下载|下載|下载|有資源|有资源|magnet|download", RegexOption.IGNORE_CASE)
+    private val LTX_REGEX = Regex("\\bltx\\b|含ltx|ltx磁", RegexOption.IGNORE_CASE)
+    private val MAGNET_BADGE_REGEX = Regex("磁力|磁鏈|磁链|可下載|可下载|下載|下载|有資源|有资源|magnet|download|\\bdl\\b", RegexOption.IGNORE_CASE)
     private val FILTER_LINK_NOISE_PATH = Regex("/(?:v|video|movie|movies|actors?|login|register|signup|signin|logout|account)(?:/|$)", RegexOption.IGNORE_CASE)
     private val SECTION_LINK_NOISE_PATH = Regex("/(?:(?:v|video|movie|movies)/[^/]+|actors?|login|register|signup|signin|logout|account|rankings?|search|lists?|users?|help|about|privacy|terms|app|download|feedback|faq)(?:/|$)", RegexOption.IGNORE_CASE)
     private val NON_SECTION_LABELS = setOf(
@@ -516,8 +519,9 @@ object ExtCatalogService {
         return when (cleanFilter) {
             "高清" -> item.isHd || item.is4k || HD_REGEX.containsMatchIn(combined)
             "中字", "含字幕" -> item.hasSub || SUB_REGEX.containsMatchIn(combined) || item.badge.contains("字")
-            "可下载" -> item.hasMagnet || item.isHd || item.is4k || MAGNET_BADGE_REGEX.containsMatchIn(combined)
+            "可下载" -> item.hasMagnet || item.hasSub || item.isHd || item.is4k || item.isLtx || MAGNET_BADGE_REGEX.containsMatchIn(combined)
             "4K" -> item.is4k || UHD_4K_REGEX.containsMatchIn(combined)
+            "LTX", "ltx" -> item.isLtx || LTX_REGEX.containsMatchIn(combined)
             "热门" -> true
             else -> item.category.equals(cleanFilter, true) ||
                 item.badge.equals(cleanFilter, true) ||
@@ -1390,6 +1394,14 @@ object ExtCatalogService {
                 )
             }
 
+        val detailLtx = fallbackItem.isLtx ||
+            magnets.any { it.isLtx } ||
+            doc.select(".tag-can-play, .movie-panel-info .tag, .video-meta-panel .tag")
+                .any { !it.isChromeOrNav() && it.text().contains("LTX", ignoreCase = true) } ||
+            tags.any { LTX_REGEX.containsMatchIn(it) }
+        val detailHas4k = fallbackItem.is4k ||
+            magnets.any { UHD_4K_REGEX.containsMatchIn(it.title + " " + it.tags.joinToString(" ")) }
+        val detailIsHd = fallbackItem.isHd || detailHas4k || magnets.any { it.isHd }
         val mergedItem = fallbackItem.copy(
             code = code.ifBlank {
                 labeledMetaBlocks.firstOrNull { (lbl, _) -> canonicalMetaKey(lbl) == "code" }
@@ -1404,8 +1416,11 @@ object ExtCatalogService {
             referer = pageUrl,
             rating = detailRating,
             ratingCount = detailRatingCount,
-            hasMagnet = if (forPlugin) magnets.isNotEmpty() || fallbackItem.hasMagnet else fallbackItem.hasMagnet,
-            hasSub = if (forPlugin) fallbackItem.hasSub || magnets.any { it.hasSub } else fallbackItem.hasSub,
+            hasMagnet = magnets.isNotEmpty() || fallbackItem.hasMagnet,
+            hasSub = fallbackItem.hasSub || magnets.any { it.hasSub },
+            isHd = detailIsHd,
+            is4k = detailHas4k,
+            isLtx = detailLtx,
         )
         return ExtCatalogDetail(
             item = mergedItem,
@@ -1467,24 +1482,35 @@ object ExtCatalogService {
             } ?: SIZE_REGEX.find(rowText)?.groupValues?.getOrNull(1).orEmpty()
             val dateText = row?.selectFirst(".time, .date")?.text()?.let { normalizeDateText(it) }.orEmpty()
             .ifBlank { normalizeDateText(rowText) }
-            val tags = row?.select(".tag, .badge, .label")
-                ?.map { it.text().trim() }
-                ?.filter { it.length in 1..12 && it.isNotBlank() }
-                ?.map { t -> if (t.equals("Subtitle", true) || t.equals("SUB", true)) "字幕" else t }
-                ?.distinct()
-                ?.take(5)
+            val rawTags = row?.select(".tags > span, .tags > *, .tag, .badge, .label")
+                ?.map { it.text().replace(Regex("\\s+"), " ").trim() }
+                ?.filter { it.length in 1..16 && it.isNotBlank() }
                 .orEmpty()
-            val combined = (title + " " + tags.joinToString(" ")).lowercase(Locale.ROOT)
-            val isHd = "hd" in combined || "1080" in combined || "4k" in combined || "2160" in combined || "高清" in combined
-            val hasSub = "字幕" in combined || "中字" in combined || "subtitle" in combined || "sub" in combined || "chs" in combined || "-c" in combined
+            val normalizedTags = rawTags.mapNotNull { t ->
+                when {
+                    t.equals("Subtitle", true) || t.equals("SUB", true) || t.equals("CnSub", true) ||
+                        t.contains("字幕") || t.contains("中字") -> "字幕"
+                    t.equals("HD", true) || t.contains("高清") -> "高清"
+                    t.contains("LTX", true) -> "LTX"
+                    UHD_4K_REGEX.containsMatchIn(t) -> "4K"
+                    t.equals("下载", true) || t.equals("下載", true) || t.equals("复制", true) || t.equals("複製", true) -> null
+                    else -> t.take(12)
+                }
+            }.distinct().take(6)
+            val tagCombined = rawTags.joinToString(" ")
+            val combined = "$title $tagCombined"
+            val isHd = HD_REGEX.containsMatchIn(combined)
+            val hasSub = SUB_REGEX.containsMatchIn(combined)
+            val isLtx = LTX_REGEX.containsMatchIn(combined) || rawTags.any { it.contains("LTX", ignoreCase = true) }
             result += ExtCatalogMagnet(
                 title = title,
                 magnet = href,
                 sizeText = sizeText,
                 dateText = dateText,
-                tags = tags,
+                tags = normalizedTags,
                 isHd = isHd,
                 hasSub = hasSub,
+                isLtx = isLtx,
             )
         }
 
@@ -1753,6 +1779,8 @@ object ExtCatalogService {
             val tags = card.select(".badge, .tag, .label, .sub, .tags span, .meta-tags span, .video-tags span")
                 .mapNotNull { it.text().replace(Regex("\\s+"), " ").trim().take(16).takeIf(String::isNotEmpty) }
                 .distinct().take(8)
+            val canPlayTags = card.select(".cover .tag-can-play, .tag-can-play")
+                .mapNotNull { it.text().replace(Regex("\\s+"), " ").trim().takeIf(String::isNotEmpty) }
             val badge = tags.firstOrNull()?.take(10).orEmpty()
             val samples = extractSampleUrls(card, coverUrl, pageUrl)
             val ratingAttr = card.attr("data-rating").trim()
@@ -1766,7 +1794,11 @@ object ExtCatalogService {
             val tagCombined = buildString {
                 append(rawTitle).append(' ').append(category).append(' ')
                 tags.forEach { append(it).append(' ') }
+                canPlayTags.forEach { append(it).append(' ') }
             }
+            val isLtx = card.attr("data-ltx").equals("true", true) ||
+                canPlayTags.any { it.contains("LTX", ignoreCase = true) } ||
+                tags.any { it.contains("LTX", ignoreCase = true) }
             return ExtCatalogItem(
                 id = detailUrl.hashCode().toString(),
                 code = code.uppercase(Locale.ROOT),
@@ -1785,7 +1817,8 @@ object ExtCatalogService {
                 tags = tags,
                 isHd = card.attr("data-hd").equals("true", true) || HD_REGEX.containsMatchIn(tagCombined),
                 is4k = card.attr("data-4k").equals("true", true) || UHD_4K_REGEX.containsMatchIn(tagCombined),
-                hasMagnet = card.attr("data-magnet").equals("true", true) || MAGNET_BADGE_REGEX.containsMatchIn(tagCombined),
+                hasMagnet = card.attr("data-magnet").equals("true", true) || isLtx || MAGNET_BADGE_REGEX.containsMatchIn(tagCombined),
+                isLtx = isLtx,
             )
         }
 
@@ -1808,25 +1841,38 @@ object ExtCatalogService {
             .map { it.text().replace(Regex("\\s+"), " ").trim() }
             .filter { it.length in 1..24 }
             .distinct()
+        val canPlayTexts = card.select(".cover .tag-can-play, .tag-can-play")
+            .map { it.text().replace(Regex("\\s+"), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
         val tagText = rawTagSpans.joinToString(" ")
         val tagHasSub = Regex("字幕|含中字|中字磁|CnSub|Subtitle|\\bSUB\\b", RegexOption.IGNORE_CASE).containsMatchIn(tagText)
-        val tagHasMagnet = tagHasSub || Regex("含磁鏈|含磁链|含磁力|下载|下載|磁鏈|磁链|磁力|LTX|\\bDL\\b", RegexOption.IGNORE_CASE).containsMatchIn(tagText)
-        val tagIsHd = Regex("高清|\\bHD\\b|1080", RegexOption.IGNORE_CASE).containsMatchIn(tagText)
+        val tagIsLtx = canPlayTexts.any { it.contains("LTX", ignoreCase = true) } ||
+            rawTagSpans.any { it.contains("LTX", ignoreCase = true) }
+        val tagHasMagnet = tagHasSub || tagIsLtx ||
+            Regex("含磁鏈|含磁链|含磁力|下载|下載|磁鏈|磁链|磁力|有资源|有資源|\\bDL\\b", RegexOption.IGNORE_CASE).containsMatchIn(tagText)
+        val tagIsHd = Regex("高清|\\bHD\\b|1080|4K|2160", RegexOption.IGNORE_CASE).containsMatchIn(tagText)
 
-        val cleanTags = rawTagSpans.mapNotNull { t ->
-            val trimmed = t.trim()
-            when {
-                trimmed.equals("SUB", ignoreCase = true) || trimmed.equals("Subtitle", ignoreCase = true) -> "字幕"
-                trimmed.startsWith("LTX", true) -> "LTX磁力"
-                trimmed.equals("DL", ignoreCase = true) || trimmed.endsWith("DL", ignoreCase = true) -> "磁力"
-                trimmed.equals("Today", ignoreCase = true) -> "新种"
-                trimmed in listOf("含磁鏈", "含磁链", "含磁力", "含LTX磁鏈", "含LTX磁链") -> "磁力"
-                trimmed in listOf("今日新種", "今日首种", "今日首種", "今日新种") -> "新种"
-                trimmed.isNotBlank() -> trimmed.take(12)
-                else -> null
+        val cleanTags = buildList {
+            rawTagSpans.forEach { t ->
+                val trimmed = t.trim()
+                val mapped = when {
+                    trimmed.equals("SUB", ignoreCase = true) || trimmed.equals("Subtitle", ignoreCase = true) ||
+                        trimmed.contains("字幕") || trimmed.contains("含中字") || trimmed.contains("CnSub", true) -> "字幕"
+                    trimmed.contains("LTX", true) -> "LTX"
+                    trimmed.equals("HD", ignoreCase = true) || trimmed.contains("高清") -> "高清"
+                    trimmed.equals("DL", ignoreCase = true) || trimmed.endsWith("DL", ignoreCase = true) ||
+                        trimmed in listOf("含磁鏈", "含磁链", "含磁力", "可下载", "可下載", "有资源", "有資源") -> "有资源"
+                    trimmed.equals("Today", ignoreCase = true) || trimmed.equals("Yesterday", ignoreCase = true) ||
+                        trimmed in listOf("今日新種", "今日首种", "今日首種", "今日新种", "昨日新種", "昨日新种") -> "新种"
+                    trimmed.isNotBlank() -> trimmed.take(12)
+                    else -> null
+                }
+                if (mapped != null) add(mapped)
             }
+            if (tagIsLtx) add("LTX")
         }.distinct().let { tags ->
-            // 有字幕时优先把「字幕」排在标签首位（与官方 Subtitles 优先展示一致）
+            // 有字幕时优先把「字幕」排在标签首位（与原 App Subtitles 优先展示一致）
             val sorted = if ("字幕" in tags) listOf("字幕") + tags.filter { it != "字幕" } else tags
             sorted.take(8)
         }
@@ -1848,7 +1894,8 @@ object ExtCatalogService {
         val hasSub = card.attr("data-sub").equals("true", true) || tagHasSub || SUB_REGEX.containsMatchIn(tagText)
         val is4k = card.attr("data-4k").equals("true", true) || UHD_4K_REGEX.containsMatchIn(tagText)
         val isHd = card.attr("data-hd").equals("true", true) || is4k || tagIsHd
-        val hasMagnet = card.attr("data-magnet").equals("true", true) || tagHasMagnet
+        val isLtx = card.attr("data-ltx").equals("true", true) || tagIsLtx
+        val hasMagnet = card.attr("data-magnet").equals("true", true) || tagHasMagnet || isHd || isLtx
         val samples = extractSampleUrls(card, coverUrl, pageUrl)
         return ExtCatalogItem(
             id = detailUrl.hashCode().toString(),
@@ -1869,6 +1916,7 @@ object ExtCatalogService {
             isHd = isHd,
             is4k = is4k,
             hasMagnet = hasMagnet,
+            isLtx = isLtx,
         )
     }
 
@@ -2027,6 +2075,11 @@ object ExtCatalogService {
         val rawTitle = el.selectFirst(".video-title, .title, .name")?.text()?.trim().orEmpty()
             .ifBlank { anchor.attr("title").trim() }
         val title = cleanDisplayTitle(rawTitle, code)
+        val tileTagText = el.select(".tags > span, .tag, .badge").joinToString(" ") { it.text() }
+        val tileLtx = el.select(".tag-can-play").any { it.text().contains("LTX", ignoreCase = true) } ||
+            tileTagText.contains("LTX", ignoreCase = true)
+        val tileHasSub = Regex("字幕|含中字|中字|CnSub|Subtitle|\\bSUB\\b", RegexOption.IGNORE_CASE).containsMatchIn(tileTagText)
+        val tileIsHd = Regex("高清|\\bHD\\b|1080|4K|2160", RegexOption.IGNORE_CASE).containsMatchIn(tileTagText)
         return ExtCatalogItem(
             id = href.hashCode().toString(),
             code = code,
@@ -2034,6 +2087,10 @@ object ExtCatalogService {
             coverUrl = cover,
             detailUrl = anchor.absUrl("href").ifBlank { href },
             referer = pageUrl,
+            hasSub = tileHasSub,
+            isHd = tileIsHd,
+            isLtx = tileLtx,
+            hasMagnet = tileHasSub || tileIsHd || tileLtx || MAGNET_BADGE_REGEX.containsMatchIn(tileTagText),
         )
     }
 
@@ -2231,7 +2288,8 @@ internal object ExtCatalogItemCodec {
                     .put("tags", tags)
                     .put("isHd", item.isHd)
                     .put("is4k", item.is4k)
-                    .put("hasMagnet", item.hasMagnet),
+                    .put("hasMagnet", item.hasMagnet)
+                    .put("isLtx", item.isLtx),
             )
         }
         return arr.toString()
@@ -2283,6 +2341,7 @@ internal object ExtCatalogItemCodec {
                         isHd = obj.optBoolean("isHd", false),
                         is4k = obj.optBoolean("is4k", false),
                         hasMagnet = obj.optBoolean("hasMagnet", false),
+                        isLtx = obj.optBoolean("isLtx", false),
                     ),
                 )
             }

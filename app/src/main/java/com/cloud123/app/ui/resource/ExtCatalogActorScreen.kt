@@ -68,7 +68,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private val actorPageCache = LruCache<String, ExtCatalogActorPage>(16)
+internal val extActorPageCache = LruCache<String, ExtCatalogActorPage>(16)
 
 private enum class ExtActorWorksFilter(val label: String) {
     ALL("全部"),
@@ -105,7 +105,7 @@ internal fun ExtCatalogActorScreen(
     val sourceRev = ResourceSourcePrefs.revision
 
     val cacheKey = remember(baseUrl, actor.storageKey) { "$baseUrl|${actor.storageKey}" }
-    val cachedFirstPage = remember(cacheKey) { actorPageCache.get(cacheKey) }
+    val cachedFirstPage = remember(cacheKey) { extActorPageCache.get(cacheKey) }
 
     var pageData by remember(cacheKey) { mutableStateOf(cachedFirstPage) }
     var items by remember(cacheKey) { mutableStateOf(cachedFirstPage?.items.orEmpty()) }
@@ -161,7 +161,7 @@ internal fun ExtCatalogActorScreen(
             page = fetched.page
             hasNext = fetched.hasNext
             nextPageUrl = fetched.nextPageUrl
-            actorPageCache.put(cacheKey, fetched)
+            extActorPageCache.put(cacheKey, fetched)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (verify: ResourceVerificationRequiredException) {
@@ -204,7 +204,7 @@ internal fun ExtCatalogActorScreen(
                 items = merged,
             )
             pageData = updatedHead
-            actorPageCache.put(cacheKey, updatedHead)
+            extActorPageCache.put(cacheKey, updatedHead)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (verify: ResourceVerificationRequiredException) {

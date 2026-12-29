@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -44,7 +47,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -109,25 +114,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class ExtBrowseMode {
-    TAB,
-    ALL,
-    CATEGORY,
-    MAGNET,
-    FAVORITES,
-    SEARCH,
-}
-
-private enum class ExtFollowFilter(val label: String) {
-    ALL("全部"),
-    SUB("含字幕"),
-    LATEST("最新"),
-}
-
 internal data class ExtAccentPalette(
     val pink: Color,
     val pinkSoft: Color,
     val amber: Color,
+    val blue: Color,
+    val green: Color,
     val cardBg: Color,
     val surfaceSoft: Color,
     val starDim: Color,
@@ -143,6 +135,8 @@ internal fun rememberExtAccentPalette(): ExtAccentPalette {
                 pink = Color(0xFFEC6F8C),
                 pinkSoft = Color(0xFFEC6F8C).copy(alpha = 0.18f),
                 amber = Color(0xFFF6A241),
+                blue = Color(0xFF4CC2E0),
+                green = Color(0xFF34D399),
                 cardBg = Color(0xFF1C1C21),
                 surfaceSoft = Color.White.copy(alpha = 0.07f),
                 starDim = Color.White.copy(alpha = 0.18f),
@@ -152,6 +146,8 @@ internal fun rememberExtAccentPalette(): ExtAccentPalette {
                 pink = Color(0xFFD04A6A),
                 pinkSoft = Color(0xFFD04A6A).copy(alpha = 0.11f),
                 amber = Color(0xFFC97008),
+                blue = Color(0xFF2B91AF),
+                green = Color(0xFF059669),
                 cardBg = Color(0xFFF4F5F7),
                 surfaceSoft = colors.onSurface.copy(alpha = 0.055f),
                 starDim = colors.onSurface.copy(alpha = 0.15f),
@@ -168,18 +164,6 @@ private val PRIMARY_TABS = listOf(
 
 private val DEFAULT_LATEST_FILTERS = listOf("全部", "高清", "中字", "4K", "热门")
 private val BUILTIN_CATEGORY_FILTERS = setOf("高清", "中字", "4K", "热门")
-
-private enum class ExtListFilter(val label: String, val filterKey: String) {
-    ALL("全部", "全部"),
-    DOWNLOAD("可下载", "可下载"),
-    SUB("含字幕", "中字"),
-}
-
-private enum class ExtListSort(val label: String) {
-    NEWEST("最新发布"),
-    MAGNET("磁力更新"),
-    RATING("评分优先"),
-}
 
 /**
  * 扩展片库首页（默认关闭，用户自填域名启用），采用五层信息结构（去广告、适配浅/深色主题）：
@@ -214,45 +198,130 @@ internal fun ExtCatalogSection(
     val configured = activePlugin != null && effectiveBaseUrl.isNotBlank()
     val colors = MiuixTheme.colorScheme
     val accent = rememberExtAccentPalette()
+    val sourceKey = remember(effectiveBaseUrl, activePlugin?.id, activePlugin?.rawJson) {
+        ExtCatalogSessionCache.buildSourceKey(
+            effectiveBaseUrl = effectiveBaseUrl,
+            pluginId = activePlugin?.id.orEmpty(),
+            pluginRawJson = activePlugin?.rawJson.orEmpty(),
+        )
+    }
+    val restored = remember(sourceKey) { ExtCatalogSessionCache.restore(sourceKey) }
 
-    var activeTab by remember { mutableStateOf(ExtCatalogTab.RECOMMEND) }
-    var browseMode by remember { mutableStateOf(ExtBrowseMode.TAB) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var sort by remember { mutableStateOf(ExtCatalogSort.DEFAULT) }
-    var period by remember { mutableStateOf(ExtCatalogPeriod.DAY) }
-    var latestFilter by remember { mutableStateOf("全部") }
-    var followFilter by remember { mutableStateOf(ExtFollowFilter.ALL) }
-    var browseCategory by remember { mutableStateOf("全部") }
-    var rankingSection by remember(effectiveBaseUrl, activePlugin?.id) { mutableStateOf("") }
-    var listFilter by remember { mutableStateOf(ExtListFilter.ALL) }
-    var listSort by remember { mutableStateOf(ExtListSort.NEWEST) }
-    var listSortMenuOpen by remember { mutableStateOf(false) }
-    var queryInput by remember { mutableStateOf("") }
-    var submittedQuery by remember { mutableStateOf("") }
-    var searchScope by remember { mutableStateOf(ExtSearchScope.MOVIES) }
-    var actorSearchResults by remember { mutableStateOf<List<ExtCatalogActor>>(emptyList()) }
-    var actorSearchLoading by remember { mutableStateOf(false) }
-    var page by remember { mutableIntStateOf(1) }
-    var hasNext by remember { mutableStateOf(false) }
-    var items by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
-    var itemsContextKey by remember { mutableStateOf("") }
-    var latestItems by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
-    var filterLinks by remember(baseUrl) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var sectionLinks by remember(baseUrl) { mutableStateOf<List<ExtCatalogSectionLink>>(emptyList()) }
-    var sortLinks by remember(baseUrl) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var latestRemoteResult by remember(baseUrl) { mutableStateOf<Pair<String, List<ExtCatalogItem>>?>(null) }
-    var latestFilterLoading by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf("") }
-    var verifyUrl by remember { mutableStateOf("") }
-    var loginRequiredUrl by remember { mutableStateOf("") }
-    var isActorRanking by remember { mutableStateOf(false) }
-    var rankingCategory by remember(effectiveBaseUrl, activePlugin?.id) { mutableStateOf("censored") }
-    var actorRankingItems by remember { mutableStateOf<List<ExtCatalogActor>>(emptyList()) }
-    var actorRankingLoading by remember { mutableStateOf(false) }
-    var localReload by remember { mutableIntStateOf(0) }
+    var activeTab by remember(sourceKey) { mutableStateOf(restored?.activeTab ?: ExtCatalogTab.RECOMMEND) }
+    var browseMode by remember(sourceKey) { mutableStateOf(restored?.browseMode ?: ExtBrowseMode.TAB) }
+    var searchOpen by remember(sourceKey) { mutableStateOf(restored?.searchOpen ?: false) }
+    var sort by remember(sourceKey) { mutableStateOf(restored?.sort ?: ExtCatalogSort.DEFAULT) }
+    var period by remember(sourceKey) { mutableStateOf(restored?.period ?: ExtCatalogPeriod.DAY) }
+    var latestFilter by remember(sourceKey) { mutableStateOf(restored?.latestFilter ?: "全部") }
+    var followFilter by remember(sourceKey) { mutableStateOf(restored?.followFilter ?: ExtFollowFilter.ALL) }
+    var browseCategory by remember(sourceKey) { mutableStateOf(restored?.browseCategory ?: "全部") }
+    var rankingSection by remember(sourceKey) { mutableStateOf(restored?.rankingSection ?: "") }
+    var listFilter by remember(sourceKey) { mutableStateOf(restored?.listFilter ?: ExtListFilter.ALL) }
+    var listSort by remember(sourceKey) { mutableStateOf(restored?.listSort ?: ExtListSort.NEWEST) }
+    var listSortMenuOpen by remember(sourceKey) { mutableStateOf(false) }
+    var queryInput by remember(sourceKey) { mutableStateOf(restored?.queryInput ?: "") }
+    var submittedQuery by remember(sourceKey) { mutableStateOf(restored?.submittedQuery ?: "") }
+    var searchScope by remember(sourceKey) { mutableStateOf(restored?.searchScope ?: ExtSearchScope.MOVIES) }
+    var actorSearchResults by remember(sourceKey) { mutableStateOf(restored?.actorSearchResults.orEmpty()) }
+    var actorSearchKey by remember(sourceKey) { mutableStateOf(restored?.actorSearchKey ?: "") }
+    var actorSearchLoading by remember(sourceKey) { mutableStateOf(false) }
+    var page by remember(sourceKey) { mutableIntStateOf(restored?.page ?: 1) }
+    var hasNext by remember(sourceKey) { mutableStateOf(restored?.hasNext ?: false) }
+    var items by remember(sourceKey) { mutableStateOf(restored?.items.orEmpty()) }
+    var itemsContextKey by remember(sourceKey) { mutableStateOf(restored?.itemsContextKey ?: "") }
+    var latestItems by remember(sourceKey) { mutableStateOf(restored?.latestItems.orEmpty()) }
+    var filterLinks by remember(sourceKey) { mutableStateOf(restored?.filterLinks.orEmpty()) }
+    var sectionLinks by remember(sourceKey) { mutableStateOf(restored?.sectionLinks.orEmpty()) }
+    var sortLinks by remember(sourceKey) { mutableStateOf(restored?.sortLinks.orEmpty()) }
+    var latestRemoteResult by remember(sourceKey) { mutableStateOf(restored?.latestRemoteResult) }
+    var latestFilterLoading by remember(sourceKey) { mutableStateOf(false) }
+    var loading by remember(sourceKey) { mutableStateOf(false) }
+    var errorText by remember(sourceKey) { mutableStateOf("") }
+    var verifyUrl by remember(sourceKey) { mutableStateOf("") }
+    var loginRequiredUrl by remember(sourceKey) { mutableStateOf("") }
+    var isActorRanking by remember(sourceKey) { mutableStateOf(restored?.isActorRanking ?: false) }
+    var rankingCategory by remember(sourceKey) { mutableStateOf(restored?.rankingCategory ?: "censored") }
+    var actorRankingItems by remember(sourceKey) { mutableStateOf(restored?.actorRankingItems.orEmpty()) }
+    var actorRankingKey by remember(sourceKey) { mutableStateOf(restored?.actorRankingKey ?: "") }
+    var actorRankingLoading by remember(sourceKey) { mutableStateOf(false) }
+    var localReload by remember(sourceKey) { mutableIntStateOf(0) }
+    var handledReloadSignal by remember(sourceKey) { mutableIntStateOf(restored?.handledReloadSignal ?: reloadSignal) }
+    var handledLocalReload by remember(sourceKey) { mutableIntStateOf(0) }
+    var handledActorRankReload by remember(sourceKey) { mutableIntStateOf(restored?.handledReloadSignal ?: reloadSignal) }
+    var handledActorRankLocalReload by remember(sourceKey) { mutableIntStateOf(0) }
+    var handledActorSearchReload by remember(sourceKey) { mutableIntStateOf(restored?.handledReloadSignal ?: reloadSignal) }
+    var handledActorSearchLocalReload by remember(sourceKey) { mutableIntStateOf(0) }
     // 插件模式：推荐首页「近期更新」胶囊对应的选中分区值（"" 表示默认分区）
-    var latestPluginSection by remember(effectiveBaseUrl, activePlugin?.id) { mutableStateOf("") }
+    var latestPluginSection by remember(sourceKey) { mutableStateOf(restored?.latestPluginSection ?: "") }
+
+    val recommendListState = remember(sourceKey) {
+        val (idx, off) = ExtCatalogSessionCache.getScroll(sourceKey, "recommend")
+        LazyListState(idx, off)
+    }
+    val twoTierListState = remember(sourceKey) {
+        val (idx, off) = ExtCatalogSessionCache.getScroll(sourceKey, "twoTier")
+        LazyListState(idx, off)
+    }
+    val rankingListState = remember(sourceKey) {
+        val (idx, off) = ExtCatalogSessionCache.getScroll(sourceKey, "ranking")
+        LazyListState(idx, off)
+    }
+    val otherListState = remember(sourceKey) {
+        val (idx, off) = ExtCatalogSessionCache.getScroll(sourceKey, "other")
+        LazyListState(idx, off)
+    }
+
+    SideEffect {
+        if (configured) {
+            ExtCatalogSessionCache.save(
+                ExtCatalogSessionSnapshot(
+                    sourceKey = sourceKey,
+                    activeTab = activeTab,
+                    browseMode = browseMode,
+                    searchOpen = searchOpen,
+                    sort = sort,
+                    period = period,
+                    latestFilter = latestFilter,
+                    latestPluginSection = latestPluginSection,
+                    followFilter = followFilter,
+                    browseCategory = browseCategory,
+                    rankingSection = rankingSection,
+                    rankingCategory = rankingCategory,
+                    isActorRanking = isActorRanking,
+                    listFilter = listFilter,
+                    listSort = listSort,
+                    queryInput = queryInput,
+                    submittedQuery = submittedQuery,
+                    searchScope = searchScope,
+                    page = page,
+                    hasNext = hasNext,
+                    items = items,
+                    itemsContextKey = itemsContextKey,
+                    latestItems = latestItems,
+                    filterLinks = filterLinks,
+                    sectionLinks = sectionLinks,
+                    sortLinks = sortLinks,
+                    latestRemoteResult = latestRemoteResult,
+                    actorRankingItems = actorRankingItems,
+                    actorRankingKey = actorRankingKey,
+                    actorSearchResults = actorSearchResults,
+                    actorSearchKey = actorSearchKey,
+                    handledReloadSignal = handledReloadSignal,
+                ),
+            )
+        }
+    }
+
+    DisposableEffect(sourceKey, recommendListState, twoTierListState, rankingListState, otherListState) {
+        onDispose {
+            if (configured) {
+                ExtCatalogSessionCache.saveScroll(sourceKey, "recommend", recommendListState.firstVisibleItemIndex, recommendListState.firstVisibleItemScrollOffset)
+                ExtCatalogSessionCache.saveScroll(sourceKey, "twoTier", twoTierListState.firstVisibleItemIndex, twoTierListState.firstVisibleItemScrollOffset)
+                ExtCatalogSessionCache.saveScroll(sourceKey, "ranking", rankingListState.firstVisibleItemIndex, rankingListState.firstVisibleItemScrollOffset)
+                ExtCatalogSessionCache.saveScroll(sourceKey, "other", otherListState.firstVisibleItemIndex, otherListState.firstVisibleItemScrollOffset)
+            }
+        }
+    }
 
     val historyItems = remember(sourceRev) { ExtCatalogStore.loadHistory() }
     val searchHistory = remember(sourceRev) { ExtCatalogStore.loadSearchHistory() }
@@ -361,12 +430,10 @@ internal fun ExtCatalogSection(
         else -> sort
     }
 
-    // 与下方列表请求 LaunchedEffect 的键严格一致：用于识别当前 items 是否属于当前查询/Tab/筛选上下文，
-    // 防止从其它 Tab 切过来时把旧列表误当作排行榜编上名次，或搜索结果短暂被上一页覆盖。
+    // 内容上下文键（不含刷新计数）：用于在切换网盘/切换资源库子板块返回或切换 Tab 时匹配进程内缓存，
+    // 防止旧列表误当作排行榜编名次，同时避免切盘返回后无意义重载主页。
     val listRequestContextKey = listOf(
-        effectiveBaseUrl,
-        activePlugin?.id.orEmpty(),
-        activePlugin?.rawJson.orEmpty(),
+        sourceKey,
         configured.toString(),
         effectiveFetchTab?.name.orEmpty(),
         effectiveSortForRequest.name,
@@ -380,32 +447,18 @@ internal fun ExtCatalogSection(
         rankingCategory,
         submittedQuery,
         page.toString(),
-        reloadSignal.toString(),
-        localReload.toString(),
     ).joinToString("|")
 
     LaunchedEffect(
-        effectiveBaseUrl,
-        activePlugin?.id,
-        activePlugin?.rawJson,
-        configured,
-        effectiveFetchTab,
-        effectiveSortForRequest,
-        period,
-        effectiveCategory,
-        activePluginFilterKey,
-        activePluginSortKey,
-        categoryFilterUrl,
-        isLocalBuiltinCategory,
-        isActorRanking,
-        rankingCategory,
-        submittedQuery,
-        page,
+        listRequestContextKey,
         reloadSignal,
         localReload,
     ) {
         val targetTab = effectiveFetchTab
         val requestContextKey = listRequestContextKey
+        val forceRefresh = reloadSignal != handledReloadSignal || localReload != handledLocalReload
+        handledReloadSignal = reloadSignal
+        handledLocalReload = localReload
         if (!configured || targetTab == null || (targetTab == ExtCatalogTab.RANKING && isActorRanking && activePlugin != null)) {
             loading = false
             return@LaunchedEffect
@@ -429,6 +482,30 @@ internal fun ExtCatalogSection(
             verifyUrl = ""
             loading = false
             return@LaunchedEffect
+        }
+        if (!forceRefresh) {
+            if (itemsContextKey == requestContextKey && items.isNotEmpty()) {
+                loading = false
+                return@LaunchedEffect
+            }
+            val cachedPage = ExtCatalogSessionCache.getPage(sourceKey, requestContextKey)
+            if (cachedPage != null && cachedPage.items.isNotEmpty()) {
+                itemsContextKey = requestContextKey
+                items = cachedPage.items
+                hasNext = cachedPage.hasNext
+                if (cachedPage.sectionLinks.isNotEmpty()) sectionLinks = cachedPage.sectionLinks
+                if (targetTab == ExtCatalogTab.DISCOVER && browseMode == ExtBrowseMode.TAB && page == 1) {
+                    if (cachedPage.latestItems.isNotEmpty()) latestItems = cachedPage.latestItems
+                    latestRemoteResult = null
+                    if (cachedPage.filterLinks.isNotEmpty()) filterLinks = cachedPage.filterLinks
+                    if (cachedPage.sortLinks.isNotEmpty()) sortLinks = cachedPage.sortLinks
+                }
+                errorText = ""
+                verifyUrl = ""
+                loginRequiredUrl = ""
+                loading = false
+                return@LaunchedEffect
+            }
         }
         loading = true
         errorText = ""
@@ -464,14 +541,32 @@ internal fun ExtCatalogSection(
             if (activePlugin != null && res.sectionLinks.isNotEmpty()) {
                 sectionLinks = res.sectionLinks
             }
-            if (targetTab == ExtCatalogTab.DISCOVER && browseMode == ExtBrowseMode.TAB && page == 1) {
-                latestItems = res.items.take(18)
-                latestRemoteResult = null
-                if (res.filterLinks.isNotEmpty()) filterLinks = res.filterLinks
-                if (res.sectionLinks.isNotEmpty()) sectionLinks = res.sectionLinks
-                if (res.sortLinks.isNotEmpty()) sortLinks = res.sortLinks
+            val resolvedLatest = if (targetTab == ExtCatalogTab.DISCOVER && browseMode == ExtBrowseMode.TAB && page == 1) {
+                res.items.take(18).also {
+                    latestItems = it
+                    latestRemoteResult = null
+                    if (res.filterLinks.isNotEmpty()) filterLinks = res.filterLinks
+                    if (res.sectionLinks.isNotEmpty()) sectionLinks = res.sectionLinks
+                    if (res.sortLinks.isNotEmpty()) sortLinks = res.sortLinks
+                }
+            } else {
+                emptyList()
             }
             hasNext = res.hasNext
+            if (res.items.isNotEmpty()) {
+                ExtCatalogSessionCache.putPage(
+                    sourceKey = sourceKey,
+                    contentKey = requestContextKey,
+                    page = ExtCatalogCachedPage(
+                        items = res.items,
+                        hasNext = res.hasNext,
+                        latestItems = resolvedLatest,
+                        filterLinks = res.filterLinks,
+                        sectionLinks = res.sectionLinks,
+                        sortLinks = res.sortLinks,
+                    ),
+                )
+            }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (login: ExtLoginRequiredException) {
@@ -537,9 +632,16 @@ internal fun ExtCatalogSection(
     }
 
     // 演员月榜加载（排行榜左侧「演员」分类）
-    LaunchedEffect(isActorRanking, rankingSection, effectiveBaseUrl, activePlugin?.id, reloadSignal, localReload, period) {
+    LaunchedEffect(isActorRanking, rankingSection, sourceKey, reloadSignal, localReload, period) {
+        val forceRefresh = reloadSignal != handledActorRankReload || localReload != handledActorRankLocalReload
+        handledActorRankReload = reloadSignal
+        handledActorRankLocalReload = localReload
         if (!isActorRanking || activePlugin == null) {
-            actorRankingItems = emptyList()
+            actorRankingLoading = false
+            return@LaunchedEffect
+        }
+        val rankKey = "$sourceKey|$rankingSection|${period.name}"
+        if (!forceRefresh && actorRankingKey == rankKey && actorRankingItems.isNotEmpty()) {
             actorRankingLoading = false
             return@LaunchedEffect
         }
@@ -549,23 +651,27 @@ internal fun ExtCatalogSection(
             val list = ExtSourcePluginEngine.fetchActorRanking(activePlugin, rankingSection)
             coroutineContext.ensureActive()
             actorRankingItems = list
+            actorRankingKey = rankKey
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (login: ExtLoginRequiredException) {
             if (coroutineContext.isActive) {
                 actorRankingItems = emptyList()
+                actorRankingKey = ""
                 loginRequiredUrl = login.loginUrl.ifBlank { activePlugin.webBaseUrl.ifBlank { effectiveBaseUrl } }
             }
         } catch (_: Exception) {
-            if (coroutineContext.isActive) actorRankingItems = emptyList()
+            if (coroutineContext.isActive) {
+                actorRankingItems = emptyList()
+                actorRankingKey = ""
+            }
         } finally {
             if (coroutineContext.isActive) actorRankingLoading = false
         }
     }
 
     LaunchedEffect(
-        effectiveBaseUrl,
-        activePlugin?.id,
+        sourceKey,
         configured,
         browseMode,
         searchScope,
@@ -573,7 +679,15 @@ internal fun ExtCatalogSection(
         reloadSignal,
         localReload,
     ) {
+        val forceRefresh = reloadSignal != handledActorSearchReload || localReload != handledActorSearchLocalReload
+        handledActorSearchReload = reloadSignal
+        handledActorSearchLocalReload = localReload
         if (!configured || browseMode != ExtBrowseMode.SEARCH || searchScope != ExtSearchScope.ACTORS || submittedQuery.isBlank()) {
+            actorSearchLoading = false
+            return@LaunchedEffect
+        }
+        val searchKey = "$sourceKey|$submittedQuery"
+        if (!forceRefresh && actorSearchKey == searchKey && actorSearchResults.isNotEmpty()) {
             actorSearchLoading = false
             return@LaunchedEffect
         }
@@ -586,18 +700,21 @@ internal fun ExtCatalogSection(
             )
             coroutineContext.ensureActive()
             actorSearchResults = results
+            actorSearchKey = searchKey
             errorText = ""
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (verify: ResourceVerificationRequiredException) {
             if (coroutineContext.isActive) {
                 actorSearchResults = emptyList()
+                actorSearchKey = ""
                 verifyUrl = verify.verifyUrl
                 errorText = verify.message ?: "该站点需要完成人工验证"
             }
         } catch (err: Exception) {
             if (coroutineContext.isActive) {
                 actorSearchResults = emptyList()
+                actorSearchKey = ""
                 errorText = err.message ?: "演员搜索失败"
             }
         } finally {
@@ -1254,6 +1371,7 @@ internal fun ExtCatalogSection(
             // 推荐首页（完整 5 层复刻，无广告条；失败/未登录时保留快捷入口与分区胶囊骨架）
             browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RECOMMEND -> {
                 LazyColumn(
+                    state = recommendListState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(
                         top = 6.dp,
@@ -1637,6 +1755,7 @@ internal fun ExtCatalogSection(
                             }
                         } else {
                             LazyColumn(
+                                state = twoTierListState,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                 contentPadding = PaddingValues(
                                     start = Space.md, end = Space.md,
@@ -2024,6 +2143,7 @@ internal fun ExtCatalogSection(
 
                                         else -> {
                                             LazyColumn(
+                                                state = rankingListState,
                                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                                 contentPadding = PaddingValues(
                                                     start = Space.sm, end = Space.sm,
@@ -2090,6 +2210,7 @@ internal fun ExtCatalogSection(
                             }
                         } else {
                             LazyColumn(
+                                state = otherListState,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                 contentPadding = PaddingValues(
                                     start = Space.md, end = Space.md,
@@ -2470,8 +2591,6 @@ internal fun ExtPosterCard(
 ) {
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
-    val isDark = colors.background.luminance() < 0.5f
-    val resourceGreen = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
     val sourceRev = ResourceSourcePrefs.revision
     val mirrorPrefix = remember(sourceRev) { ResourceSourcePrefs.loadExtImageMirrorPrefix() }
     val mirroredCover = remember(item.coverUrl, mirrorPrefix) {
@@ -2527,6 +2646,13 @@ internal fun ExtPosterCard(
                     modifier = Modifier.size(22.dp).align(Alignment.Center),
                 )
             }
+            if (item.isLtx) {
+                ExtLtxCornerBadge(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp),
+                )
+            }
             if (item.rating > 0f) {
                 Box(
                     modifier = Modifier
@@ -2565,6 +2691,8 @@ internal fun ExtPosterCard(
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
             when {
@@ -2577,7 +2705,7 @@ internal fun ExtPosterCard(
                 )
                 highlightFilter == "高清" && item.isHd -> Text(
                     text = if (item.is4k) "4K" else "高清",
-                    color = resourceGreen,
+                    color = accent.blue,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -2591,14 +2719,39 @@ internal fun ExtPosterCard(
                 )
                 item.is4k -> Text(
                     text = "4K",
-                    color = resourceGreen,
+                    color = accent.blue,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                 )
+                item.isHd -> Text(
+                    text = "高清",
+                    color = accent.blue,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                item.hasMagnet -> Text(
+                    text = "有资源",
+                    color = accent.green,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                item.isLtx -> Text(
+                    text = "LTX",
+                    color = accent.blue,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
                 item.badge.isNotBlank() -> Text(
-                    text = if (item.badge.equals("HD", true)) "高清" else item.badge,
-                    color = resourceGreen,
+                    text = when {
+                        item.badge.equals("HD", true) -> "高清"
+                        item.badge.equals("磁力", true) -> "有资源"
+                        else -> item.badge
+                    },
+                    color = accent.green,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -2931,6 +3084,13 @@ internal fun ExtDualPreviewCard(
                         )
                     }
                 }
+                if (item.isLtx) {
+                    ExtLtxCornerBadge(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp),
+                    )
+                }
             }
 
             // 右横向预览图轮播
@@ -3013,51 +3173,11 @@ internal fun ExtDualPreviewCard(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                var needSlash = false
-                if (item.code.isNotBlank()) {
-                    Text(
-                        text = item.code,
-                        color = accent.pink,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                    needSlash = true
-                }
-                if (item.date.isNotBlank()) {
-                    if (needSlash) {
-                        Text("/", color = colors.onSurfaceVariantSummary.copy(alpha = 0.55f), fontSize = 11.sp)
-                    }
-                    Text(
-                        text = item.date,
-                        color = colors.onSurfaceVariantSummary,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                    )
-                    needSlash = true
-                }
-                val tagLabel = when {
-                    item.hasSub -> "字幕"
-                    item.badge.isNotBlank() -> item.badge
-                    else -> ""
-                }
-                if (tagLabel.isNotBlank()) {
-                    if (needSlash) {
-                        Text("/", color = colors.onSurfaceVariantSummary.copy(alpha = 0.55f), fontSize = 11.sp)
-                    }
-                    Text(
-                        text = tagLabel,
-                        color = accent.amber,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                }
-            }
+            ExtItemMetaBadgesRow(
+                item = item,
+                accent = accent,
+                fontSizeSp = 11.5f,
+            )
         }
     }
 }
@@ -3076,17 +3196,11 @@ private fun ExtRankPreviewCard(
     val context = LocalContext.current
     val colors = MiuixTheme.colorScheme
     val sourceRev = ResourceSourcePrefs.revision
-    val mirrorPrefix = remember(sourceRev) { ResourceSourcePrefs.loadExtImageMirrorPrefix() }
     val coverTarget = remember(item.coverUrl) { ExtCatalogService.portraitCoverOf(item.coverUrl) }
+    val wideFallback = remember(coverTarget) { ExtCatalogService.wideCoverOf(coverTarget) }
     // 欧美作品镜像竖封偶发 404：回退链 = 镜像竖封 -> 镜像横封(自适应裁切) -> 原站地址
-    val mirroredFallback = remember(coverTarget, mirrorPrefix) {
-        ExtImageDecoder.rewriteWithMirrorPrefix(ExtCatalogService.wideCoverOf(coverTarget), mirrorPrefix)
-    }
-    val mirroredCover = remember(coverTarget, mirrorPrefix) {
-        ExtImageDecoder.rewriteWithMirrorPrefix(coverTarget, mirrorPrefix)
-    }
-    var fallbackOrigin by remember(coverTarget, mirrorPrefix) { mutableStateOf(false) }
-    val activeCoverUrl = if (fallbackOrigin) coverTarget else mirroredCover
+    var useWideFallback by remember(coverTarget, sourceRev) { mutableStateOf(false) }
+    val activeCoverUrl = if (useWideFallback && wideFallback.isNotBlank()) wideFallback else coverTarget
     val coverHeaders = remember(item.referer, activeCoverUrl, sourceRev) {
         ExtCatalogService.imageHeadersFor(item.referer, activeCoverUrl)
     }
@@ -3164,16 +3278,25 @@ private fun ExtRankPreviewCard(
             ) {
                 if (activeCoverUrl.isNotBlank()) {
                     AsyncImage(
-                        model = remember(activeCoverUrl, coverHeaders, coverTarget) {
+                        model = remember(activeCoverUrl, coverHeaders, sourceRev) {
                             buildDetailImageRequest(context, activeCoverUrl, coverHeaders)
                         },
                         imageLoader = extImageLoader,
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         onError = {
-                            if (!fallbackOrigin && mirroredCover != coverTarget) fallbackOrigin = true
+                            if (!useWideFallback && wideFallback.isNotBlank() && wideFallback != coverTarget) {
+                                useWideFallback = true
+                            }
                         },
                         modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (item.isLtx) {
+                    ExtLtxCornerBadge(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(4.dp),
                     )
                 }
             }
@@ -3221,31 +3344,106 @@ private fun ExtRankPreviewCard(
                         }
                     }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    var needSep = false
-                    if (item.code.isNotBlank()) {
-                        Text(item.code, color = accent.pink, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                        needSep = true
-                    }
-                    if (item.date.isNotBlank()) {
-                        if (needSep) Text("/", color = colors.onSurfaceVariantSummary.copy(alpha = 0.55f), fontSize = 10.5.sp)
-                        Text(item.date, color = colors.onSurfaceVariantSummary, fontSize = 11.sp, maxLines = 1)
-                        needSep = true
-                    }
-                    val tagLabel = when {
-                        item.hasSub -> "字幕"
-                        item.badge.isNotBlank() -> item.badge
-                        else -> ""
-                    }
-                    if (tagLabel.isNotBlank()) {
-                        if (needSep) Text("/", color = colors.onSurfaceVariantSummary.copy(alpha = 0.55f), fontSize = 10.5.sp)
-                        Text(tagLabel, color = accent.amber, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                    }
-                }
+                ExtItemMetaBadgesRow(
+                    item = item,
+                    accent = accent,
+                    fontSizeSp = 11f,
+                )
             }
+        }
+    }
+}
+
+@Composable
+internal fun ExtLtxCornerBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color(0xE62B91AF))
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+    ) {
+        Text(
+            text = "LTX",
+            color = Color.White,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 列表/排行卡片底部元数据行（对齐原 App：`编号 / 日期 / 字幕 / 高清 / 有资源 / LTX`）。 */
+@Composable
+internal fun ExtItemMetaBadgesRow(
+    item: ExtCatalogItem,
+    accent: ExtAccentPalette,
+    fontSizeSp: Float,
+) {
+    val colors = MiuixTheme.colorScheme
+    val badges = remember(item.hasSub, item.is4k, item.isHd, item.hasMagnet, item.isLtx, item.badge) {
+        buildList<Triple<String, Color, Boolean>> {
+            if (item.hasSub) add(Triple("字幕", accent.amber, false))
+            if (item.is4k) {
+                add(Triple("4K", accent.blue, false))
+            } else if (item.isHd) {
+                add(Triple("高清", accent.blue, false))
+            }
+            if (!item.hasSub && !item.is4k && !item.isHd && item.hasMagnet) {
+                add(Triple("有资源", accent.green, false))
+            }
+            if (item.isLtx) {
+                add(Triple("LTX", accent.blue, true))
+            }
+            if (isEmpty() && item.badge.isNotBlank()) {
+                val label = when {
+                    item.badge.equals("HD", true) -> "高清"
+                    item.badge.equals("磁力", true) -> "有资源"
+                    else -> item.badge
+                }
+                add(Triple(label, accent.green, false))
+            }
+        }
+    }
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        var needSep = false
+        if (item.code.isNotBlank()) {
+            Text(
+                text = item.code,
+                color = accent.pink,
+                fontSize = fontSizeSp.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+            needSep = true
+        }
+        if (item.date.isNotBlank()) {
+            if (needSep) {
+                Text("/", color = colors.onSurfaceVariantSummary.copy(alpha = 0.55f), fontSize = (fontSizeSp - 0.5f).sp)
+            }
+            Text(
+                text = item.date,
+                color = colors.onSurfaceVariantSummary,
+                fontSize = fontSizeSp.sp,
+                maxLines = 1,
+            )
+            needSep = true
+        }
+        badges.forEach { (label, color, bold) ->
+            if (needSep) {
+                Text("/", color = colors.onSurfaceVariantSummary.copy(alpha = 0.55f), fontSize = (fontSizeSp - 0.5f).sp)
+            }
+            Text(
+                text = label,
+                color = color,
+                fontSize = fontSizeSp.sp,
+                fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+            )
+            needSep = true
         }
     }
 }

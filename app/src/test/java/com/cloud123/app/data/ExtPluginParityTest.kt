@@ -315,4 +315,164 @@ class ExtPluginParityTest {
         assertEquals(1, actors.size)
         assertEquals("桃園怜奈", actors[0].name)
     }
+
+    @Test
+    fun htmlListAndDetailParseLtxSubHdAndResourceBadgesAndPersistCodec() {
+        val listHtml = """
+            <html><body>
+              <div class="movie-list">
+                <div class="item">
+                  <a href="/v/m1" class="box">
+                    <div class="cover">
+                      <img src="https://img.test/thumbs/a/m1.jpg"/>
+                      <div class="tag-can-play">LTX</div>
+                    </div>
+                    <div class="video-title"><strong>DEMO-501</strong> Sample One</div>
+                    <div class="meta">2026-08-12</div>
+                    <div class="tags has-addons"><span class="tag">含中字磁鏈</span><span class="tag">高清</span></div>
+                  </a>
+                </div>
+                <div class="item">
+                  <a href="/v/m2" class="box">
+                    <div class="cover"><img src="https://img.test/thumbs/a/m2.jpg"/></div>
+                    <div class="video-title"><strong>DEMO-502</strong> Sample Two</div>
+                    <div class="meta">2026-08-11</div>
+                    <div class="tags has-addons"><span class="tag">DL</span></div>
+                  </a>
+                </div>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val page = ExtCatalogService.parseListHtml(listHtml, "https://site.example.test/", 1, forPlugin = true)
+        assertEquals(2, page.items.size)
+        val first = page.items[0]
+        assertTrue(first.isLtx)
+        assertTrue(first.hasSub)
+        assertTrue(first.isHd)
+        assertTrue(first.hasMagnet)
+        assertTrue(ExtCatalogService.matchesItemFilter(first, "LTX"))
+
+        val second = page.items[1]
+        assertFalse(second.isLtx)
+        assertFalse(second.hasSub)
+        assertFalse(second.isHd)
+        assertTrue(second.hasMagnet)
+
+        val roundTrip = ExtCatalogItemCodec.decodeList(ExtCatalogItemCodec.encodeList(page.items))
+        assertEquals(2, roundTrip.size)
+        assertTrue(roundTrip[0].isLtx)
+        assertFalse(roundTrip[1].isLtx)
+
+        val detailHtml = """
+            <html><body>
+              <h2 class="title"><strong>DEMO-501</strong> <strong class="current-title">Sample One</strong></h2>
+              <div id="magnets-content">
+                <div class="item" data-type="magnet">
+                  <div class="magnet-name">
+                    <a href="magnet:?xt=urn:btih:1111111111111111111111111111111111111111">
+                      <span class="name">DEMO-501-UC.4K.LTX.mp4</span>
+                      <span class="meta">8.40GB, 1個文件</span>
+                      <div class="tags"><span>高清</span><span>字幕</span><span>LTX</span><span>无码</span></div>
+                    </a>
+                  </div>
+                  <div class="date"><span class="time">2026-08-12</span></div>
+                </div>
+                <div class="item" data-type="magnet">
+                  <div class="magnet-name">
+                    <a href="magnet:?xt=urn:btih:2222222222222222222222222222222222222222">
+                      <span class="name">DEMO-501-C.torrent</span>
+                      <span class="meta">4.20GB</span>
+                    </a>
+                  </div>
+                  <div class="date"><span class="time">2026-08-10</span></div>
+                </div>
+              </div>
+            </body></html>
+        """.trimIndent()
+        val detail = ExtCatalogService.parseDetailHtml(
+            detailHtml,
+            ExtCatalogItem(id = "m1", title = "DEMO-501", detailUrl = "https://site.example.test/v/m1"),
+            "https://site.example.test/v/m1",
+            forPlugin = true,
+        )
+        assertEquals(2, detail.magnets.size)
+        assertTrue(detail.magnets[0].isHd)
+        assertTrue(detail.magnets[0].hasSub)
+        assertTrue(detail.magnets[0].isLtx)
+        assertTrue("无码" in detail.magnets[0].tags)
+        assertTrue(detail.magnets[1].hasSub)
+        assertFalse(detail.magnets[1].isLtx)
+        assertTrue(detail.item.isLtx)
+        assertTrue(detail.item.isHd)
+        assertTrue(detail.item.hasSub)
+        assertTrue(detail.item.is4k)
+    }
+
+    @Test
+    fun jsonPluginParsesCrackModelLtxAndMagnetFlags() {
+        val plugin = ExtSourcePluginEngine.parse(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "json-badge-test",
+              "name": "JSON标识测试",
+              "baseUrl": "https://api.example.test",
+              "mode": "json",
+              "endpoints": {
+                "latest": { "path": "/list?page={page}", "itemsPath": "data.items" },
+                "magnets": { "path": "/magnets/{id}", "itemsPath": "data.magnets" }
+              }
+            }
+            """.trimIndent(),
+        )
+        val listJson = """
+            {
+              "success": true,
+              "data": {
+                "items": [
+                  {
+                    "id": "101",
+                    "number": "TEST-101",
+                    "title": "Demo Movie",
+                    "release_date": "2026-09-01",
+                    "has_cnsub": true,
+                    "is_hd": true,
+                    "crack_model": { "key": "ltx", "name": "LTX" }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val page = ExtSourcePluginEngine.parseListJson(plugin, plugin.endpoints.latest!!, listJson, plugin.baseUrl, 1)
+        assertEquals(1, page.items.size)
+        assertTrue(page.items[0].isLtx)
+        assertTrue(page.items[0].hasSub)
+        assertTrue(page.items[0].isHd)
+        assertTrue(page.items[0].hasMagnet)
+
+        val magnetsJson = """
+            {
+              "success": true,
+              "data": {
+                "magnets": [
+                  {
+                    "name": "TEST-101-UC.mp4",
+                    "link": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "size_label": "6.5GB",
+                    "time": "2026-09-01",
+                    "hd": true,
+                    "cnsub": true,
+                    "crack_model": { "key": "ltx", "name": "LTX" }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val magnets = ExtSourcePluginEngine.parseMagnetsJson(plugin, plugin.endpoints.magnets!!, magnetsJson)
+        assertEquals(1, magnets.size)
+        assertTrue(magnets[0].isHd)
+        assertTrue(magnets[0].hasSub)
+        assertTrue(magnets[0].isLtx)
+        assertTrue("LTX" in magnets[0].tags)
+    }
 }

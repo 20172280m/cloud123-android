@@ -132,6 +132,7 @@ data class ExtPluginFields(
     val hasMagnet: List<String> = listOf("has_magnet", "has_download", "magnet_count"),
     val isHd: List<String> = listOf("is_hd", "hd"),
     val is4k: List<String> = listOf("is_4k", "uhd"),
+    val isLtx: List<String> = listOf("is_ltx", "ltx", "crack_model", "crackModel"),
     val category: List<String> = listOf("type", "category"),
     val detailUrl: List<String> = listOf("url", "detail_url"),
     val tags: List<String> = listOf("tags"),
@@ -152,6 +153,7 @@ data class ExtPluginFields(
     val magnetDate: List<String> = listOf("time", "date", "updated_at"),
     val magnetHd: List<String> = listOf("hd", "is_hd"),
     val magnetSub: List<String> = listOf("cnsub", "has_sub"),
+    val magnetLtx: List<String> = listOf("is_ltx", "ltx", "crack_model", "crackModel"),
     val reviewAuthor: List<String> = listOf("username", "author", "user.name"),
     val reviewContent: List<String> = listOf("content", "text", "body"),
     val reviewScore: List<String> = listOf("score", "rating"),
@@ -547,10 +549,16 @@ object ExtSourcePluginEngine {
                 parseReviewsJson(plugin, revEp, rRes.body)
             }.getOrDefault(emptyList())
         }.orEmpty()
+        val finalMagnets = magnets.ifEmpty { baseDetail.magnets }
         baseDetail.copy(
-            magnets = magnets.ifEmpty { baseDetail.magnets },
+            magnets = finalMagnets,
             comments = comments.ifEmpty { baseDetail.comments },
-            item = baseDetail.item.copy(hasMagnet = baseDetail.item.hasMagnet || magnets.isNotEmpty()),
+            item = baseDetail.item.copy(
+                hasMagnet = baseDetail.item.hasMagnet || finalMagnets.isNotEmpty(),
+                hasSub = baseDetail.item.hasSub || finalMagnets.any { it.hasSub },
+                isHd = baseDetail.item.isHd || finalMagnets.any { it.isHd },
+                isLtx = baseDetail.item.isLtx || finalMagnets.any { it.isLtx },
+            ),
         )
     }
 
@@ -894,6 +902,9 @@ object ExtSourcePluginEngine {
             ratingCount = if (parsedItem.ratingCount > 0) parsedItem.ratingCount else fallbackItem.ratingCount,
             hasSub = parsedItem.hasSub || fallbackItem.hasSub,
             hasMagnet = parsedItem.hasMagnet || fallbackItem.hasMagnet,
+            isHd = parsedItem.isHd || fallbackItem.isHd,
+            is4k = parsedItem.is4k || fallbackItem.is4k,
+            isLtx = parsedItem.isLtx || fallbackItem.isLtx,
         )
         val tags = extractStringListFromFields(obj, f.tags)
         val metaPairs = mutableListOf<Pair<String, String>>()
@@ -991,9 +1002,11 @@ object ExtSourcePluginEngine {
                 }
                 val isHd = readBooleanOrPositive(obj, f.magnetHd)
                 val hasSub = readBooleanOrPositive(obj, f.magnetSub)
+                val isLtx = readLtxFlag(obj, f.magnetLtx) || Regex("\\bltx\\b", RegexOption.IGNORE_CASE).containsMatchIn(title)
                 val tags = buildList {
                     if (isHd) add("高清")
-                    if (hasSub) add("中字")
+                    if (hasSub) add("字幕")
+                    if (isLtx) add("LTX")
                 }
                 add(
                     ExtCatalogMagnet(
@@ -1004,6 +1017,7 @@ object ExtSourcePluginEngine {
                         tags = tags,
                         isHd = isHd,
                         hasSub = hasSub,
+                        isLtx = isLtx,
                     ),
                 )
             }
@@ -1059,15 +1073,19 @@ object ExtSourcePluginEngine {
             else -> "$usedBase$ITEM_URL_MARKER${encodeSegment(resolvedId)}"
         }
         val hasSub = readBooleanOrPositive(obj, f.hasSub)
-        val hasMagnet = readBooleanOrPositive(obj, f.hasMagnet)
         val isHd = readBooleanOrPositive(obj, f.isHd)
         val is4k = readBooleanOrPositive(obj, f.is4k)
+        val isLtx = readLtxFlag(obj, f.isLtx)
+        val hasMagnet = readBooleanOrPositive(obj, f.hasMagnet) || hasSub || isHd || is4k || isLtx
         val tags = extractStringListFromFields(obj, f.tags).take(8)
-        val badge = buildList {
-            if (hasSub) add("中字")
-            if (is4k) add("4K") else if (isHd) add("高清")
-            if (hasMagnet) add("磁力")
-        }.joinToString(" · ")
+        val badge = when {
+            hasSub -> "字幕"
+            is4k -> "4K"
+            isHd -> "高清"
+            hasMagnet -> "有资源"
+            isLtx -> "LTX"
+            else -> ""
+        }
         val referer = plugin.webBaseUrl.ifBlank { usedBase }
         return ExtCatalogItem(
             id = resolvedId,
@@ -1087,6 +1105,7 @@ object ExtSourcePluginEngine {
             isHd = isHd,
             is4k = is4k,
             hasMagnet = hasMagnet,
+            isLtx = isLtx,
         )
     }
 
@@ -1603,6 +1622,37 @@ object ExtSourcePluginEngine {
         return false
     }
 
+    private fun readLtxFlag(obj: JSONObject, candidates: List<String>): Boolean {
+        for (path in candidates) {
+            val v = resolveValue(obj, path) ?: continue
+            when (v) {
+                is Boolean -> if (v) return true
+                is Number -> if (v.toDouble() > 0.0) return true
+                is String -> {
+                    val s = v.trim()
+                    if (s.equals("true", true) || s == "1" || s.equals("ltx", true) || s.contains("LTX", true)) return true
+                }
+                is JSONObject -> {
+                    val key = v.optString("key", "").trim()
+                    val name = v.optString("name", "").trim()
+                    if (key.equals("ltx", true) || name.contains("LTX", true)) return true
+                }
+                is JSONArray -> {
+                    for (i in 0 until v.length()) {
+                        val el = v.opt(i)
+                        if (el is String && (el.equals("ltx", true) || el.contains("LTX", true))) return true
+                        if (el is JSONObject) {
+                            val key = el.optString("key", "").trim()
+                            val name = el.optString("name", "").trim()
+                            if (key.equals("ltx", true) || name.contains("LTX", true)) return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     private fun extractImageList(obj: JSONObject, candidates: List<String>, imgBase: String): List<String> {
         val out = LinkedHashSet<String>()
         for (path in candidates) {
@@ -1693,6 +1743,7 @@ object ExtSourcePluginEngine {
             hasMagnet = listOrDefault("hasMagnet", d.hasMagnet),
             isHd = listOrDefault("isHd", d.isHd),
             is4k = listOrDefault("is4k", d.is4k),
+            isLtx = listOrDefault("isLtx", d.isLtx),
             category = listOrDefault("category", d.category),
             detailUrl = listOrDefault("detailUrl", d.detailUrl),
             tags = listOrDefault("tags", d.tags),
@@ -1713,6 +1764,7 @@ object ExtSourcePluginEngine {
             magnetDate = listOrDefault("magnetDate", d.magnetDate),
             magnetHd = listOrDefault("magnetHd", d.magnetHd),
             magnetSub = listOrDefault("magnetSub", d.magnetSub),
+            magnetLtx = listOrDefault("magnetLtx", d.magnetLtx),
             reviewAuthor = listOrDefault("reviewAuthor", d.reviewAuthor),
             reviewContent = listOrDefault("reviewContent", d.reviewContent),
             reviewScore = listOrDefault("reviewScore", d.reviewScore),

@@ -103,6 +103,23 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+/** 光影阁进程内轻量缓存：切盘重建主界面或切换资源库子板块返回时免重载片库与筛选状态。 */
+private object LumenTabCache {
+    var authRevision: Int = -1
+    var allItems: List<LumenItem> = emptyList()
+    var query: String = ""
+    var category: LumenCategory = LumenCategory.ALL
+    var sort: LumenSort = LumenSort.NEWEST
+
+    fun clear() {
+        authRevision = -1
+        allItems = emptyList()
+        query = ""
+        category = LumenCategory.ALL
+        sort = LumenSort.NEWEST
+    }
+}
+
 /** 光影阁（LUMEN）资源板块：口令加密登录、本机版本缓存、分类海报墙与后台自动转存。 */
 @Composable
 internal fun LumenSection(
@@ -114,17 +131,32 @@ internal fun LumenSection(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val authRevision = LumenCredentialStore.authRevision
     var hasCreds by remember { mutableStateOf(LumenCredentialStore.hasCredentials()) }
-    var allItems by remember { mutableStateOf<List<LumenItem>>(emptyList()) }
+    val cacheHit = remember(authRevision) {
+        hasCreds && LumenTabCache.authRevision == authRevision && LumenTabCache.allItems.isNotEmpty()
+    }
+    var allItems by remember { mutableStateOf(if (cacheHit) LumenTabCache.allItems else emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf("") }
     var authError by remember { mutableStateOf("") }
     var loggingIn by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(LumenCategory.ALL) }
-    var sort by remember { mutableStateOf(LumenSort.NEWEST) }
-    val authRevision = LumenCredentialStore.authRevision
+    var query by remember { mutableStateOf(if (cacheHit) LumenTabCache.query else "") }
+    var category by remember { mutableStateOf(if (cacheHit) LumenTabCache.category else LumenCategory.ALL) }
+    var sort by remember { mutableStateOf(if (cacheHit) LumenTabCache.sort else LumenSort.NEWEST) }
     var lastHandledAuthRevision by remember { mutableIntStateOf(authRevision) }
+
+    LaunchedEffect(authRevision, hasCreds, allItems, query, category, sort) {
+        if (hasCreds && allItems.isNotEmpty()) {
+            LumenTabCache.authRevision = authRevision
+            LumenTabCache.allItems = allItems
+            LumenTabCache.query = query
+            LumenTabCache.category = category
+            LumenTabCache.sort = sort
+        } else if (!hasCreds) {
+            LumenTabCache.clear()
+        }
+    }
 
     fun fetchCatalog(forceRefresh: Boolean = false) {
         if (loading) return

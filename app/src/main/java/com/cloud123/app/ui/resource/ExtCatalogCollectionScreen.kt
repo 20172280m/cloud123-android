@@ -269,7 +269,11 @@ internal fun ExtCatalogCollectionScreen(
             ExtCollectionFilterTab.ALL -> items
             ExtCollectionFilterTab.SOLO -> items.filterNot { MULTI_WORK_REGEX.containsMatchIn(it.title) }
             ExtCollectionFilterTab.DOWNLOADABLE -> items.filter {
-                it.hasSub ||
+                it.hasMagnet ||
+                    it.hasSub ||
+                    it.isHd ||
+                    it.is4k ||
+                    it.isLtx ||
                     it.badge.contains("资源") ||
                     it.badge.contains("HD", true) ||
                     it.badge.contains("4K", true) ||
