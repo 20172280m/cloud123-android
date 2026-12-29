@@ -7,6 +7,7 @@ import com.cloud123.app.data.OfflineApi
 import com.cloud123.app.data.OfflineTask
 import com.cloud123.app.data.remote.JsonDeep
 import com.cloud123.app.data.remote.Pan115HttpClient
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -22,10 +23,12 @@ class Pan115OfflineBackend(
 ) : CloudOfflineBackend {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    override suspend fun listAll(): List<OfflineTask> {
+    override suspend fun listAll(): List<OfflineTask> = listTasks(20)
+
+    internal suspend fun listTasks(maxPages: Int = 1): List<OfflineTask> {
         val all = mutableListOf<OfflineTask>()
         var page = 1
-        repeat(20) {
+        repeat(maxPages) {
             val resp = http.postForm(
                 url = Pan115Config.API_OFFLINE_LIST,
                 query = mapOf("page" to page.toString()),
@@ -77,6 +80,8 @@ class Pan115OfflineBackend(
         val saveDir = Pan115Mappers.normalizeParentId(targetParentId)
         val encryptedResult = runCatching { submitEncrypted(resourceId, saveDir, uid) }
         if (encryptedResult.isSuccess) return
+        encryptedResult.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         // 兼容回退：部分账号或风控窗口下 lixianssp 返回异常时走 web/lixian 签名通道。
         val space = http.getJson(
             url = Pan115Config.API_OFFLINE_SPACE,

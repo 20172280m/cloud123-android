@@ -82,6 +82,7 @@ data class OfflineTask(
     val type: Int,
     val fileId: String = "",
     val parentFileId: String = "",
+    val infoHash: String = "",
 ) {
     val active: Boolean get() = status == 0 || status == 3 || status == 4
     val success: Boolean get() = status == 2

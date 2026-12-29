@@ -104,13 +104,17 @@ object ExtImageDecoder {
         val incoming = chain.request()
         val shouldDecode = incoming.header(HEADER_XOR_DECODE) == "1"
         val fallbackUrl = incoming.header(HEADER_FALLBACK_URL)?.trim().orEmpty()
-        val outgoing = incoming.newBuilder()
+        val hasCustomUa = incoming.headers.names().any { it.equals("User-Agent", ignoreCase = true) }
+        val outgoingBuilder = incoming.newBuilder()
             .removeHeader(HEADER_XOR_DECODE)
             .removeHeader(HEADER_FALLBACK_URL)
             .removeHeader("If-None-Match")
             .removeHeader("If-Modified-Since")
             .header("Cache-Control", "no-cache")
-            .build()
+        if (!hasCustomUa) {
+            outgoingBuilder.header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+        }
+        val outgoing = outgoingBuilder.build()
         var lastError: Exception? = null
         try {
             val res = chain.proceed(outgoing)
@@ -201,6 +205,110 @@ object ExtImageDecoder {
     }
 }
 
+/**
+ * 第三方预览图专用图片加载器（例如磁力预览截图）：
+ * - 不复用站点业务的连接池与 Cookie，避免被站点域名/封面图床连接拥塞拖慢；
+ * - 优先尝试 IPv6 地址（部分网络下目标图床 IPv4 被阻断而 IPv6 直连可用），同时并发尝试其余地址；
+ * - 独立的精简拦截器只做标准图片头校正与超时控制，不做 XOR 解码也不重写地址。
+ */
+object ExtDirectImageLoader {
+    @Volatile
+    private var instance: ImageLoader? = null
+
+    fun get(context: Context): ImageLoader {
+        instance?.let { return it }
+        synchronized(this) {
+            instance?.let { return it }
+            val appCtx = context.applicationContext
+            val okHttp = OkHttpClient.Builder()
+                .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .dispatcher(okhttp3.Dispatcher().apply {
+                    maxRequests = 24
+                    maxRequestsPerHost = 8
+                })
+                .connectionPool(okhttp3.ConnectionPool(16, 5, java.util.concurrent.TimeUnit.MINUTES))
+                .dns(ipv6FirstDns)
+                .addInterceptor(directImageHeaderInterceptor)
+                .build()
+            return ImageLoader.Builder(appCtx)
+                .okHttpClient(okHttp)
+                .memoryCache {
+                    MemoryCache.Builder(appCtx)
+                        .maxSizePercent(0.15)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(appCtx.cacheDir, "ext_direct_img_cache"))
+                        .maxSizeBytes(96L * 1024 * 1024)
+                        .build()
+                }
+                .build()
+                .also { instance = it }
+        }
+    }
+
+    /** 优先 IPv6，其余 IPv4 紧随其后，降低 IPv4 被墙时的首包阻塞等待。 */
+    private val ipv6FirstDns = object : okhttp3.Dns {
+        override fun lookup(hostname: String): List<java.net.InetAddress> {
+            return runCatching {
+                java.net.InetAddress.getAllByName(hostname).toList().sortedByDescending { it is java.net.Inet6Address }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    private val directImageHeaderInterceptor = Interceptor { chain ->
+        val req = chain.request().newBuilder()
+            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+            .removeHeader("Cookie")
+            .build()
+        val res = chain.proceed(req)
+        if (!res.isSuccessful) return@Interceptor res
+        val body = res.body ?: return@Interceptor res
+        val bytes = runCatching { body.bytes() }.getOrElse { return@Interceptor res }
+        if (bytes.isEmpty() || !ExtImageDecoder.isStandardImage(bytes)) {
+            throw java.io.IOException("预览图响应非有效图片（HTTP ${res.code}）")
+        }
+        val mime = ExtImageDecoder.detectMimeType(bytes).toMediaType()
+        res.newBuilder()
+            .header("Content-Type", mime.toString())
+            .header("Cache-Control", "public, max-age=86400")
+            .removeHeader("Content-Length")
+            .removeHeader("expires")
+            .removeHeader("Expires")
+            .body(bytes.toResponseBody(mime))
+            .build()
+    }
+}
+
+/** WhatsLink 等第三方预览接口专用 OkHttp 客户端：独立连接池 + 优先 IPv6，避免业务接口拥塞。 */
+object ExtDirectHttpClient {
+    val instance: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(16, java.util.concurrent.TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 24
+                maxRequestsPerHost = 8
+            })
+            .dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String): List<java.net.InetAddress> {
+                    return runCatching {
+                        java.net.InetAddress.getAllByName(hostname).toList()
+                            .sortedByDescending { it is java.net.Inet6Address }
+                    }.getOrDefault(emptyList())
+                }
+            })
+            .build()
+    }
+}
+
 /** 扩展片库专用 Coil ImageLoader（共享底层连接池、独立磁盘缓存、不干扰其它网盘图片）。 */
 object ExtImageLoader {
     @Volatile
@@ -212,9 +320,9 @@ object ExtImageLoader {
             instance?.let { return it }
             val appCtx = context.applicationContext
             val okHttp = Http.client.newBuilder()
-                .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-                .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                 .addInterceptor(ExtImageDecoder.singleByteXorInterceptor)
                 .build()
             return ImageLoader.Builder(appCtx)

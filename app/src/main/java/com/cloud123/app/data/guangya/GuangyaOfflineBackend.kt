@@ -2,6 +2,7 @@ package com.cloud123.app.data.guangya
 
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.data.CloudOfflineBackend
+import com.cloud123.app.data.MagnetTicket
 import com.cloud123.app.data.OfflineApi
 import com.cloud123.app.data.OfflineTask
 import com.cloud123.app.data.remote.GuangyaHttpClient
@@ -17,13 +18,15 @@ import kotlinx.serialization.json.put
 
 class GuangyaOfflineBackend(private val http: GuangyaHttpClient) : CloudOfflineBackend {
 
-    override suspend fun listAll(): List<OfflineTask> {
+    override suspend fun listAll(): List<OfflineTask> = listTasks(200)
+
+    internal suspend fun listTasks(maxPages: Int = 1): List<OfflineTask> {
         val output = mutableListOf<OfflineTask>()
         val seenIds = mutableSetOf<String>()
         val seenCursors = mutableSetOf<String>()
         var cursor = ""
         val pageSize = 50
-        repeat(200) {
+        repeat(maxPages) {
             currentCoroutineContext().ensureActive()
             val body = buildJsonObject {
                 put("pageSize", pageSize)
@@ -72,14 +75,24 @@ class GuangyaOfflineBackend(private val http: GuangyaHttpClient) : CloudOfflineB
         submitToFolder(resourceId, fileIds, "")
 
     override suspend fun submitToFolder(resourceId: String, fileIds: List<String>, targetParentId: String) {
+        submitTracked(resourceId, targetParentId)
+    }
+
+    internal suspend fun submitTracked(resourceId: String, targetParentId: String): MagnetTicket {
         require(resourceId.isNotBlank()) { "离线资源链接无效" }
-        http.apiPost(
+        val response = http.apiPost(
             "/nd.bizcloudcollection.s/v1/create_task",
             buildJsonObject {
                 put("url", resourceId)
                 put("parentId", GuangyaMappers.toApiParentId(targetParentId))
             },
         )
+        val data = response["data"] ?: response
+        val taskId = JsonDeep.findString(data, listOf("taskId", "task_id"))
+            ?: ((data as? JsonObject)?.get("id") as? JsonPrimitive)?.content
+        val completed = (data as? JsonObject)?.takeIf { it.containsKey("status") }
+            ?.let(GuangyaMappers::toOfflineTask)?.takeIf { it.success && it.fileId.isNotBlank() }
+        return MagnetTicket(taskId.orEmpty(), task = completed)
     }
 
     override suspend fun abort(ids: List<String>) {

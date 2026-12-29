@@ -1296,6 +1296,15 @@ object ExtSourcePluginEngine {
         val savedCookie = savedCreds?.cookie?.trim().orEmpty()
         if (savedCookie.isNotEmpty()) mergedCookie = mergeCookies(mergedCookie, savedCookie)
         if (cookieOverride != null) mergedCookie = mergeCookies(mergedCookie, cookieOverride)
+        // 语言锁定：站点可能下发繁体语言 Cookie 导致演员名/字段变繁体，这里按插件 Accept-Language 强制统一 locale
+        val langHeader = (headers["Accept-Language"] ?: "en-US,en;q=0.9").lowercase(Locale.ROOT)
+        val targetLocale = when {
+            langHeader.startsWith("en") -> "en"
+            langHeader.startsWith("zh-tw") || langHeader.startsWith("zh-hk") -> "zh_tw"
+            langHeader.startsWith("zh") -> "zh"
+            else -> "en"
+        }
+        mergedCookie = forceCookieValue(mergedCookie, "locale", targetLocale)
         headers.entries.filter { it.key.equals("Cookie", true) }.map { it.key }.forEach { headers.remove(it) }
         if (mergedCookie.isNotEmpty()) headers["Cookie"] = mergedCookie
         if (plugin.mode == ExtPluginMode.JSON) {
@@ -1464,6 +1473,21 @@ object ExtSourcePluginEngine {
             }
         }
         return resolveItemId(item)
+    }
+
+    internal fun forceCookieValue(cookieHeader: String, name: String, value: String): String {
+        val map = LinkedHashMap<String, String>()
+        cookieHeader.split(';').forEach { part ->
+            val eq = part.indexOf('=')
+            if (eq > 0) {
+                val k = part.substring(0, eq).trim()
+                if (k.isNotEmpty() && !k.equals(name, ignoreCase = true)) {
+                    map[k] = part.substring(eq + 1).trim()
+                }
+            }
+        }
+        map[name] = value
+        return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     internal fun mergeCookies(baseCookie: String, overrideCookie: String): String {

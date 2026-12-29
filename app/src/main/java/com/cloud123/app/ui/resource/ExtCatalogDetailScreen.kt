@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -202,7 +203,20 @@ internal fun buildDetailImageRequest(
     placeholderKey: String = url,
     applyMirror: Boolean = true,
 ): ImageRequest {
-    val effectiveUrl = if (applyMirror) {
+    val shouldUseMirror = applyMirror && run {
+        val plugin = ExtSourcePluginEngine.activeOrNull()
+        val pluginHosts = buildList {
+            plugin?.baseUrl?.let { add(it) }
+            plugin?.webBaseUrl?.let { add(it) }
+            plugin?.fallbackBaseUrls?.let { addAll(it) }
+            plugin?.image?.baseUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }.mapNotNull { runCatching { java.net.URI(it).host?.lowercase() }.getOrNull() }.toSet()
+        val rawHost = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+        val pluginImgHost = plugin?.image?.baseUrl?.let { runCatching { java.net.URI(it).host?.lowercase() }.getOrNull() }.orEmpty()
+        // 站点封面/剧照原图或站点镜像图床的请求才走镜像前缀改写；WhatsLink 等第三方预览图直连原图。
+        rawHost.isNotBlank() && (rawHost == pluginImgHost || rawHost in pluginHosts || "/covers/" in url || "/thumbs/" in url || "/small_thumbs/" in url || "/samples/" in url || "/avatars/" in url)
+    }
+    val effectiveUrl = if (shouldUseMirror) {
         ExtImageDecoder.rewriteWithMirrorPrefix(url, ResourceSourcePrefs.loadExtImageMirrorPrefix())
     } else {
         url
@@ -210,7 +224,9 @@ internal fun buildDetailImageRequest(
     return ImageRequest.Builder(context)
         .data(effectiveUrl)
         .apply {
-            headers.forEach { (k, v) -> addHeader(k, v) }
+            if (headers.isNotEmpty()) {
+                headers.forEach { (k, v) -> addHeader(k, v) }
+            }
             if (effectiveUrl != url) {
                 addHeader(ExtImageDecoder.HEADER_FALLBACK_URL, url)
             }
@@ -315,7 +331,7 @@ private fun sampleAverageTint(bitmap: Bitmap): Color {
  * - 封面提取主色渐变背景 + 滚动吸顶迷你封面顶栏；
  * - 全宽大标题与 Hero 封面 + 半透明元数据卡与右上角燕尾金色评分角标；
  * - 相关分类横滑胶囊、主创/演员卡片、剧照横滑画廊、下载链接预览卡与相关推荐海报；
- * - 底部可点击/拖拽展开的评论与全部磁力抽屉，点击磁力直接拉起 SaveMagnetSheet（含 WhatsLink 预览）。
+ * - 底部可点击/拖拽展开的评论与全部磁力抽屉，点击磁力按设置播放或转存，更多操作可单独预览、分享。
  */
 @Composable
 internal fun ExtCatalogDetailScreen(
@@ -326,6 +342,7 @@ internal fun ExtCatalogDetailScreen(
     reloadSignal: Int = 0,
     onClose: () -> Unit,
     onPickItem: (ResourceSearchItem) -> Unit,
+    onManualSave: (ResourceSearchItem) -> Unit,
     onOpenRelated: (ExtCatalogItem) -> Unit = {},
     onOpenActor: (ExtCatalogActor, String) -> Unit = { _, _ -> },
     onOpenCollection: (ExtCatalogCollection) -> Unit = {},
@@ -348,6 +365,7 @@ internal fun ExtCatalogDetailScreen(
     var zoomedIndex by remember { mutableStateOf<Int?>(null) }
     var photoBrowserMode by remember { mutableStateOf(ExtPhotoViewMode.GALLERY) }
     var previewMagnet by remember { mutableStateOf<ExtCatalogMagnet?>(null) }
+    var actionMagnet by remember { mutableStateOf<ExtCatalogMagnet?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     val scrollScope = rememberCoroutineScope()
     var sheetTab by remember(item.detailUrl) { mutableStateOf(ExtSheetTab.COMMENTS) }
@@ -545,9 +563,10 @@ internal fun ExtCatalogDetailScreen(
         }
     }
 
-    fun pickMagnet(m: ExtCatalogMagnet) {
+    fun pickMagnet(m: ExtCatalogMagnet, manual: Boolean = false) {
         val hash = ResourceSearchService.extractInfoHash(m.magnet) ?: m.magnet.hashCode().toString()
-        onPickItem(
+        val action = if (manual) onManualSave else onPickItem
+        action(
             ResourceSearchItem(
                 id = "ext_$hash",
                 sourceId = "ext_catalog",
@@ -1117,6 +1136,7 @@ internal fun ExtCatalogDetailScreen(
                                 ExtInlineMagnetRow(
                                     magnet = m,
                                     onClick = { pickMagnet(m) },
+                                    onMore = { actionMagnet = m },
                                     onPreview = { previewMagnet = m },
                                 )
                             }
@@ -1387,15 +1407,12 @@ internal fun ExtCatalogDetailScreen(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(Radius.pill))
                                                 .background(copyPillBg)
-                                                .clickable {
-                                                    clipboard.setText(AnnotatedString(m.magnet))
-                                                    onShowToast("已复制")
-                                                }
+                                                .clickable { actionMagnet = m }
                                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = "复制",
+                                                text = "更多",
                                                 color = colors.primary,
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Medium,
@@ -1505,149 +1522,249 @@ internal fun ExtCatalogDetailScreen(
         )
     }
 
-    // WhatsLink 磁力内容预览弹窗
+    // 磁力操作面板：转存 / 预览截图 / 复制 / 分享（无广告，无重复标题）
+    val activeActionMagnet = actionMagnet
+    if (activeActionMagnet != null) {
+        ExtMagnetActionSheet(
+            magnet = activeActionMagnet,
+            onDismiss = { actionMagnet = null },
+            onPreviewScreenshots = {
+                actionMagnet = null
+                previewMagnet = activeActionMagnet
+            },
+            onSaveToCloud = {
+                actionMagnet = null
+                pickMagnet(activeActionMagnet, manual = true)
+            },
+            onCopyMagnet = {
+                clipboard.setText(AnnotatedString(activeActionMagnet.magnet))
+                onShowToast("已复制磁力链接")
+            },
+            onShareMagnet = {
+                runCatching {
+                    val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_SUBJECT, activeActionMagnet.title)
+                        putExtra(android.content.Intent.EXTRA_TEXT, activeActionMagnet.magnet)
+                    }
+                    context.startActivity(android.content.Intent.createChooser(shareIntent, "分享磁力"))
+                }.onFailure { onShowToast("未找到可用的分享应用") }
+            },
+        )
+    }
+
+    // 磁力截图预览：直接使用网格预览墙展示全部截图，点击任意张进入全屏大图滑动查看
     val activePreviewMagnet = previewMagnet
     if (activePreviewMagnet != null) {
-        ExtWhatsLinkPreviewDialog(
+        ExtMagnetScreenshotViewer(
             magnet = activePreviewMagnet,
             bottomClearance = bottomClearance,
             onDismiss = { previewMagnet = null },
-            onCopyMagnet = {
-                clipboard.setText(AnnotatedString(activePreviewMagnet.magnet))
-                onShowToast("已复制")
-            },
-            onSaveToCloud = {
-                previewMagnet = null
-                pickMagnet(activePreviewMagnet)
-            },
             onShowToast = onShowToast,
         )
     }
 }
 
 @Composable
-private fun ExtWhatsLinkPreviewDialog(
+private fun ExtMagnetActionSheet(
+    magnet: ExtCatalogMagnet,
+    onDismiss: () -> Unit,
+    onPreviewScreenshots: () -> Unit,
+    onSaveToCloud: () -> Unit,
+    onCopyMagnet: () -> Unit,
+    onShareMagnet: () -> Unit,
+) {
+    androidx.activity.compose.BackHandler(onBack = onDismiss)
+    val colors = MiuixTheme.colorScheme
+    val cleanTitle = remember(magnet.title, magnet.sizeText) {
+        val base = magnet.title.removeSuffix(".torrent").replace(magnet.sizeText, "").trim()
+        base.replace(Regex("\\s*,\\s*\\d+\\s*(?:files?)$", RegexOption.IGNORE_CASE), "")
+            .trim(' ', ',').ifBlank { magnet.title }
+    }
+
+    OverlayDialog(
+        show = true,
+        title = "磁力链接",
+        onDismissRequest = onDismiss,
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.md)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = cleanTitle,
+                        color = colors.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (magnet.isHd) ExtOutlinedTag("HD", Color(0xFF059669))
+                    if (magnet.hasSub) ExtOutlinedTag("字幕", Color(0xFFD97706))
+                }
+                val meta = listOf(magnet.sizeText, magnet.dateText).filter { it.isNotBlank() }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(meta, color = colors.onSurfaceVariantSummary, fontSize = 12.5.sp)
+                }
+                Text(
+                    text = magnet.magnet,
+                    color = colors.onSurfaceVariantSummary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    Triple("预览内容截图", MiuixSymbols.movie, onPreviewScreenshots),
+                    Triple("转存到网盘", MiuixSymbols.folder, onSaveToCloud),
+                    Triple("复制磁力链接", MiuixSymbols.copy, onCopyMagnet),
+                    Triple("分享磁力", MiuixSymbols.share, onShareMagnet),
+                ).forEach { (label, icon, action) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.onSurface.copy(alpha = 0.05f))
+                            .clickable(onClick = action)
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                        Text(label, color = colors.onSurface, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExtMagnetScreenshotViewer(
     magnet: ExtCatalogMagnet,
     bottomClearance: Dp = 0.dp,
     onDismiss: () -> Unit,
-    onCopyMagnet: () -> Unit,
-    onSaveToCloud: () -> Unit,
     onShowToast: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val colors = MiuixTheme.colorScheme
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var loading by remember(magnet.magnet) { mutableStateOf(true) }
-    var preview by remember(magnet.magnet) { mutableStateOf<WhatsLinkPreview?>(null) }
+    var screenshotUrls by remember(magnet.magnet) { mutableStateOf<List<String>>(emptyList()) }
     var errorText by remember(magnet.magnet) { mutableStateOf("") }
-    var zoomedShotIdx by remember(magnet.magnet) { mutableStateOf<Int?>(null) }
+    var reloadTick by remember { mutableStateOf(0) }
+    var initialViewMode by remember(magnet.magnet) { mutableStateOf(ExtPhotoViewMode.GRID) }
 
-    LaunchedEffect(magnet.magnet) {
+    LaunchedEffect(magnet.magnet, reloadTick) {
         loading = true
         errorText = ""
         try {
-            preview = WhatsLinkService.fetchPreview(magnet.magnet)
+            val p = WhatsLinkService.fetchPreview(magnet.magnet, forceRefresh = reloadTick > 0)
+            screenshotUrls = p.screenshots.map { it.url }.distinct()
+            if (screenshotUrls.isEmpty()) errorText = "暂未收录该磁力的视频截图，可换另一条磁力或稍后重试"
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (err: Exception) {
-            errorText = err.message ?: "预览失败"
+            errorText = err.message ?: "预览加载失败"
         } finally {
             loading = false
         }
     }
 
-    OverlayDialog(
-        show = true,
-        title = "磁力内容预览",
-        onDismissRequest = onDismiss,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-            Text(
-                text = magnet.title,
-                color = colors.onSurface,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+    if (screenshotUrls.isEmpty()) {
+        androidx.activity.compose.BackHandler(onBack = onDismiss)
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (screenshotUrls.isNotEmpty()) {
+            ExtPhotoBrowserOverlay(
+                images = screenshotUrls,
+                initialIndex = 0,
+                initialMode = initialViewMode,
+                refererResolver = { "" },
+                bottomClearance = bottomClearance,
+                titlePrefix = "磁力预览",
+                gridAspectRatio = 1.5f,
+                useDirectLoader = true,
+                onDismiss = onDismiss,
+                onShowToast = onShowToast,
             )
-            when {
-                loading -> Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                    horizontalArrangement = Arrangement.Center,
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF141418))
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+            )
+            Column(
+                modifier = Modifier.align(Alignment.TopStart).fillMaxWidth(),
+                horizontalAlignment = Alignment.Start,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator(size = 18.dp, strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("正在通过 WhatsLink 解析…", color = colors.onSurfaceVariantSummary, fontSize = 12.5.sp)
+                    Text(
+                        text = "‹ 返回",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                    Text(
+                        text = if (loading) "正在获取截图…" else "磁力内容预览",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
-                errorText.isNotBlank() -> Text(
-                    text = "预览不可用：$errorText",
-                    color = colors.error,
-                    fontSize = 12.5.sp,
-                    modifier = Modifier.padding(vertical = 8.dp),
-                )
-                preview != null -> {
-                    val p = preview!!
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (p.name.isNotBlank()) {
-                            Text(p.name, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
-                        }
-                        val meta = buildList {
-                            if (p.sizeBytes > 0L) add(com.cloud123.app.core.formatSize(p.sizeBytes))
-                            if (p.fileCount > 0) add("${p.fileCount} 个文件")
-                            if (p.type.isNotBlank()) add(p.type)
-                        }.joinToString(" · ")
-                        if (meta.isNotBlank()) {
-                            Text(meta, color = colors.onSurfaceVariantSummary, fontSize = 12.sp)
-                        }
-                        val shotUrls = p.screenshots.map { it.url }.filter { it.isNotBlank() }
-                        if (shotUrls.isNotEmpty()) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                itemsIndexed(shotUrls, key = { idx, u -> "${idx}_$u" }) { idx, shotUrl ->
-                                    AsyncImage(
-                                        model = remember(shotUrl) {
-                                            ImageRequest.Builder(context)
-                                                .data(shotUrl)
-                                                .crossfade(true)
-                                                .build()
-                                        },
-                                        imageLoader = remember(context) { ExtImageLoader.get(context) },
-                                        contentDescription = "截图 ${idx + 1}",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(width = 168.dp, height = 100.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(colors.secondaryContainer)
-                                            .clickable { zoomedShotIdx = idx },
-                                    )
-                                }
-                            }
-                        } else {
-                            Text("该磁力暂无可展示的视频截图", color = colors.onSurfaceVariantSummary, fontSize = 12.sp)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 160.dp, start = 28.dp, end = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(size = 28.dp, strokeWidth = 2.5.dp)
+                        Text("正在解析视频截图，请稍候…", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+                    } else {
+                        Text(
+                            text = "预览不可用\n$errorText",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TextButton(
+                                text = "重试",
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                onClick = { reloadTick += 1 },
+                            )
+                            TextButton(
+                                text = "复制磁力",
+                                colors = ButtonDefaults.textButtonColors(),
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(magnet.magnet))
+                                    onShowToast("已复制磁力链接")
+                                },
+                            )
                         }
                     }
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                TextButton("关闭", onClick = onDismiss, colors = ButtonDefaults.textButtonColors(), modifier = Modifier.weight(1f))
-                TextButton("复制", onClick = onCopyMagnet, colors = ButtonDefaults.textButtonColors(), modifier = Modifier.weight(1f))
-                TextButton("转存", onClick = onSaveToCloud, colors = ButtonDefaults.textButtonColorsPrimary(), modifier = Modifier.weight(1f))
-            }
         }
-    }
-
-    val shotIdx = zoomedShotIdx
-    val shotUrls = preview?.screenshots?.map { it.url }?.filter { it.isNotBlank() }.orEmpty()
-    if (shotIdx != null && shotUrls.isNotEmpty()) {
-        ExtPhotoBrowserOverlay(
-            images = shotUrls,
-            initialIndex = shotIdx,
-            initialMode = ExtPhotoViewMode.GALLERY,
-            refererResolver = { "" },
-            bottomClearance = bottomClearance,
-            titlePrefix = "预览图",
-            onDismiss = { zoomedShotIdx = null },
-            onShowToast = onShowToast,
-        )
     }
 }
 
@@ -1797,6 +1914,7 @@ private fun ExtActorCard(
 private fun ExtInlineMagnetRow(
     magnet: ExtCatalogMagnet,
     onClick: () -> Unit,
+    onMore: () -> Unit,
     onPreview: () -> Unit = {},
 ) {
     val cleanRowTitle = remember(magnet.title, magnet.sizeText) {
@@ -1818,6 +1936,7 @@ private fun ExtInlineMagnetRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Icon(MiuixSymbols.play, null, tint = Color.White, modifier = Modifier.size(14.dp))
         Text(
             text = cleanRowTitle,
             color = Color.White,
@@ -1845,7 +1964,7 @@ private fun ExtInlineMagnetRow(
             )
         }
         Text(
-            text = "预览",
+            text = "截图",
             color = Color.White.copy(alpha = 0.92f),
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
@@ -1853,7 +1972,11 @@ private fun ExtInlineMagnetRow(
                 .clip(RoundedCornerShape(4.dp))
                 .background(Color.White.copy(alpha = 0.16f))
                 .clickable(onClick = onPreview)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        Icon(
+            MiuixSymbols.more, contentDescription = "更多磁力操作", tint = Color.White,
+            modifier = Modifier.size(32.dp).clickable(onClick = onMore).padding(6.dp),
         )
     }
 }

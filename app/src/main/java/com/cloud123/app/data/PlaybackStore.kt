@@ -107,8 +107,8 @@ internal fun decodePlaybackHistory(raw: String?): PlaybackHistoryDecode {
  * 播放进度与片头片尾持久化（单 JSON 存档，与 Android 端其余本地库同一实现方式）。
  * 超出容量的淘汰：按最近播放时间淘汰最旧的记录。
  */
-class PlaybackStore(context: Context) {
-    private val prefs = AccountStorage.preferences(context.applicationContext, "cloud123_playback")
+class PlaybackStore(context: Context, account: String = AccountStorage.namespace) {
+    private val prefs = AccountStorage.preferences(context.applicationContext, "cloud123_playback", account)
     private val _revision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = _revision
     private var lastReadFailed = false

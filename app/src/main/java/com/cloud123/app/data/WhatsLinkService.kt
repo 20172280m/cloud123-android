@@ -44,7 +44,7 @@ object WhatsLinkService {
     suspend fun fetchPreview(
         magnet: String,
         baseUrl: String = ResourceSourcePrefs.loadWhatsLinkBaseUrl(),
-        client: OkHttpClient = AppGraph.http,
+        client: OkHttpClient = ExtDirectHttpClient.instance,
         forceRefresh: Boolean = false,
     ): WhatsLinkPreview = withContext(Dispatchers.IO) {
         val cleanMagnet = magnet.trim()

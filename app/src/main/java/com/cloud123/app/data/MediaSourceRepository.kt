@@ -1,6 +1,7 @@
 package com.cloud123.app.data
 
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.core.AppConfig
 import com.cloud123.app.core.FileCategory
@@ -34,8 +35,13 @@ data class PlaybackAttempt(
 /** 视频播放源通过现有列表直链或 v2 download_info 获取（默认安卓口径，备份开关开时走网页 detail profile）；字幕与剧集来自同目录文件列表。 */
 object MediaSourceRepository {
 
-    suspend fun resolve(source: PanFile, parentId: String): MediaSource {
-        val siblings = listAllEntries(parentId.ifEmpty { source.parentId })
+    suspend fun resolve(
+        source: PanFile,
+        parentId: String,
+        provider: CloudProvider = AppGraph.provider.current,
+        entries: List<PanFile>? = null,
+    ): MediaSource {
+        val siblings = entries ?: listAllEntries(parentId.ifEmpty { source.parentId }, provider)
         val urls = linkedSetOf<String>()
         val listed = siblings.firstOrNull { it.id == source.id }
         if (listed != null && isDirectMediaUrl(listed.downloadUrl)) {
@@ -44,7 +50,6 @@ object MediaSourceRepository {
         if (isDirectMediaUrl(source.downloadUrl)) {
             urls += source.downloadUrl
         }
-        val provider = AppGraph.provider.current
         val needQuarkHlsCandidate = provider == com.cloud123.app.core.CloudProvider.QUARK &&
             fileCategoryOf(source.name) == FileCategory.VIDEO &&
             source.size > 90L * 1024 * 1024
@@ -52,7 +57,7 @@ object MediaSourceRepository {
             // 历史项没有临时签名和 s3KeyFlag；百度还需拉取多节点与云端转码流兜底，夸克大视频补充 HLS 转码流兜底。
             val current = listed
                 ?: try {
-                    AppGraph.files.info(source.id)?.takeIf { it.id == source.id && !it.trashed && !it.isFolder }
+                    AppGraph.filesFor(provider).info(source.id)?.takeIf { it.id == source.id && !it.trashed && !it.isFolder }
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
@@ -64,7 +69,7 @@ object MediaSourceRepository {
             var directError: Exception? = null
             if (urls.isEmpty() || provider == com.cloud123.app.core.CloudProvider.BAIDU) {
                 try {
-                    urls += downloadCandidates(current)
+                    urls += downloadCandidates(current, provider)
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
@@ -174,7 +179,8 @@ object MediaSourceRepository {
     )
 
     /** 按 fileId 获取原片直链。 */
-    suspend fun downloadInfo(file: PanFile): String = downloadCandidates(file).first()
+    suspend fun downloadInfo(file: PanFile, provider: CloudProvider = AppGraph.provider.current): String =
+        downloadCandidates(file, provider).first()
 
     /**
      * 扫库缓存不保存临时直链，缓存里的 etag/s3KeyFlag 也可能缺失或过期。
@@ -204,7 +210,7 @@ object MediaSourceRepository {
         if (urls.isEmpty() && file.parentId.isNotBlank()) {
             // 详情不带直链时列同目录取列表直链，和重新扫库拿到的是同一种地址。
             try {
-                listAllEntries(file.parentId).firstOrNull { it.id == file.id }
+                listAllEntries(file.parentId, AppGraph.provider.current).firstOrNull { it.id == file.id }
                     ?.downloadUrl?.takeIf(::isDirectMediaUrl)?.let(urls::add)
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) { failure = failure ?: error }
@@ -239,13 +245,13 @@ object MediaSourceRepository {
     }
 
     /** 保留所有合法调度节点供下载失败时切换；不把缩略图当原文件。 */
-    suspend fun downloadCandidates(file: PanFile): List<String> {
-        return when (AppGraph.provider.current) {
+    suspend fun downloadCandidates(file: PanFile, provider: CloudProvider = AppGraph.provider.current): List<String> {
+        return when (provider) {
             com.cloud123.app.core.CloudProvider.GUANGYA,
             com.cloud123.app.core.CloudProvider.PAN115,
             com.cloud123.app.core.CloudProvider.BAIDU,
             com.cloud123.app.core.CloudProvider.PIKPAK,
-            com.cloud123.app.core.CloudProvider.QUARK -> AppGraph.files.directDownloadUrls(file)
+            com.cloud123.app.core.CloudProvider.QUARK -> AppGraph.filesFor(provider).directDownloadUrls(file)
             com.cloud123.app.core.CloudProvider.CLOUD123 -> downloadCandidates123(file)
         }
     }
@@ -287,9 +293,9 @@ object MediaSourceRepository {
     }
 
     /** 同目录列举：失败不阻断起播（字幕与选集都是增强能力）。 */
-    private suspend fun listAllEntries(parentId: String): List<PanFile> {
+    private suspend fun listAllEntries(parentId: String, provider: CloudProvider): List<PanFile> {
         if (parentId.isEmpty()) return emptyList()
-        return try { AppGraph.files.listAll(parentId) }
+        return try { AppGraph.filesFor(provider).listAll(parentId) }
         catch (error: kotlinx.coroutines.CancellationException) { throw error }
         catch (_: Exception) { emptyList() }
     }

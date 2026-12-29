@@ -584,7 +584,7 @@ internal fun HgemeDetailScreen(
                                 }
                             } else {
                                 item(key = "magnet_caption") {
-                                    HgemeSectionCaption("磁力资源（${filteredMagnets.size} 条 · 点击选择保存云盘与目录）")
+                                    HgemeSectionCaption("磁力资源（${filteredMagnets.size} 条 · 点击播放或转存）")
                                 }
                                 itemsIndexed(
                                     items = filteredMagnets,

@@ -225,6 +225,10 @@ internal object GuangyaMappers {
             type = 0,
             fileId = fileId,
             parentFileId = parentFileId,
+            infoHash = JsonDeep.findString(json, listOf("infoHash", "info_hash", "btih"))
+                ?: com.cloud123.app.data.ResourceSearchService.extractInfoHash(
+                    JsonDeep.findString(json, listOf("url", "resUrl", "taskUrl", "sourceUrl", "magnetUrl", "magnet")).orEmpty(),
+                ).orEmpty(),
         )
     }
 

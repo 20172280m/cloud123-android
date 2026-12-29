@@ -424,7 +424,10 @@ object AppGraph {
     val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline, pan115Offline, baiduOffline, pikpakOffline, quarkOffline) }
     val offlineBatch: com.cloud123.app.data.OfflineBatchRunner by lazy { com.cloud123.app.data.OfflineBatchRunner(offline) }
     private val playbackStores = mutableMapOf<String, PlaybackStore>()
-    val playback: PlaybackStore get() = synchronized(playbackStores) { playbackStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { PlaybackStore(appContext) } }
+    val playback: PlaybackStore get() = playbackFor(com.cloud123.app.core.AccountStorage.namespace)
+    fun playbackFor(namespace: String): PlaybackStore = synchronized(playbackStores) {
+        playbackStores.getOrPut(namespace) { PlaybackStore(appContext, namespace) }
+    }
     val mediaLibrary: com.cloud123.app.data.MediaLibraryScanner by lazy {
         com.cloud123.app.data.MediaLibraryScanner(files, tmdb)
     }

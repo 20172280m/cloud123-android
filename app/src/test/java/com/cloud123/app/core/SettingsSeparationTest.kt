@@ -97,6 +97,23 @@ class SettingsSeparationTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Test
+    fun magnetTargetsSurviveReopenAndStayIsolatedAcrossDrivesAndAccounts() {
+        val prefs = InMemorySharedPreferences()
+        val plan = MagnetPlan(MagnetMode.PARALLEL, MagnetPlan.supported, 30)
+        val folders = plan.providers.associateWith { MagnetFolder("alice", it.id + "-1", "视频 · ${it.shortLabel}") }
+        val store = MagnetPlanStore(prefs)
+        assertEquals(null, store.load())
+        store.save(plan, folders)
+        val other = MagnetFolder("bob", "0", "根目录")
+        store.save(plan, mapOf(CloudProvider.PIKPAK to other))
+        val reopened = MagnetPlanStore(prefs)
+        assertEquals(plan, reopened.load())
+        folders.forEach { (provider, folder) -> assertEquals(folder, reopened.folder(provider, "alice")) }
+        assertEquals(other, reopened.folder(CloudProvider.PIKPAK, "bob"))
+        assertEquals(null, reopened.folder(CloudProvider.GUANGYA, "bob"))
+    }
+
+    @Test
     fun renamePresetsAreSharedAcrossAccountsWhileHistoryStaysIsolated() {
         val shared = InMemorySharedPreferences()
         val account123 = InMemorySharedPreferences()

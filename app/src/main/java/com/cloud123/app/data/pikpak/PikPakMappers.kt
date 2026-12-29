@@ -177,6 +177,9 @@ object PikPakMappers {
         val parentId = task.params["parent_id"].orEmpty()
         return OfflineTask(
             id = task.id,
+            infoHash = task.params["info_hash"] ?: com.cloud123.app.data.ResourceSearchService.extractInfoHash(
+                extractPikPakRetryUrl(task.params).orEmpty(),
+            ).orEmpty(),
             name = task.name.ifBlank { task.fileName }.ifBlank { "离线任务" },
             size = size,
             downloaded = downloaded,

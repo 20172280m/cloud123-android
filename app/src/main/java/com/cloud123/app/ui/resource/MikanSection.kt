@@ -826,7 +826,7 @@ internal fun MikanDetailScreen(
                             }
                         } else {
                             item(key = "detail_ep_caption") {
-                                SectionCaption("剧集磁力（${filteredEpisodes.size} 条 · 点击选择保存云盘与目录）")
+                                SectionCaption("剧集磁力（${filteredEpisodes.size} 条 · 点击播放或转存）")
                             }
                             itemsIndexed(
                                 items = filteredEpisodes,

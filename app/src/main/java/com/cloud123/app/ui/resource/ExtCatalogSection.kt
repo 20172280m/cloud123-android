@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.resource
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -198,6 +199,7 @@ internal fun ExtCatalogSection(
     onConsumeExternalSearch: () -> Unit = {},
     headerContent: @Composable () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenImportPlugin: () -> Unit = onOpenSettings,
     onOpenDetail: (ExtCatalogItem) -> Unit,
     onOpenActor: (ExtCatalogActor, String) -> Unit = { _, _ -> },
     onOpenGlobalMagnetSearch: (String) -> Unit = {},
@@ -207,10 +209,9 @@ internal fun ExtCatalogSection(
     val keyboard = LocalSoftwareKeyboardController.current
     val sourceRev = ResourceSourcePrefs.revision
     val activePlugin = remember(sourceRev) { ExtSourcePluginEngine.activeOrNull() }
-    val effectiveBaseUrl = activePlugin?.baseUrl?.takeIf { it.isNotBlank() } ?: baseUrl
-    val configured = remember(effectiveBaseUrl, activePlugin) {
-        activePlugin != null || ExtCatalogService.isConfigured(effectiveBaseUrl)
-    }
+    // 所有站点地址、图床、解码与接口参数均由插件包圆：未导入或未启用插件时不使用手填域名裸连。
+    val effectiveBaseUrl = activePlugin?.baseUrl?.trim()?.takeIf { it.isNotBlank() }.orEmpty()
+    val configured = activePlugin != null && effectiveBaseUrl.isNotBlank()
     val colors = MiuixTheme.colorScheme
     val accent = rememberExtAccentPalette()
 
@@ -722,12 +723,32 @@ internal fun ExtCatalogSection(
         }
     }
 
+
+    // 扩展片库内部返回优先级：先消费本板块内的搜索/子模式/非推荐 Tab 返回，避免直接落到 AppRoot 跳去网盘文件页。
+    BackHandler(
+        enabled = searchOpen || browseMode != ExtBrowseMode.TAB || activeTab != ExtCatalogTab.RECOMMEND,
+    ) {
+        keyboard?.hide()
+        when {
+            searchOpen || browseMode == ExtBrowseMode.SEARCH -> {
+                returnToRecommend()
+                searchOpen = false
+                queryInput = ""
+            }
+            browseMode != ExtBrowseMode.TAB -> returnToRecommend()
+            activeTab != ExtCatalogTab.RECOMMEND -> {
+                activeTab = ExtCatalogTab.RECOMMEND
+                page = 1
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         headerContent()
 
         if (!configured) {
-            ExtUnconfiguredState(
-                onOpenSettings = onOpenSettings,
+            ExtPluginRequiredState(
+                onOpenImportPlugin = onOpenImportPlugin,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             return@Column
@@ -3405,8 +3426,8 @@ private fun ExtSkeletonFeed(
 }
 
 @Composable
-private fun ExtUnconfiguredState(
-    onOpenSettings: () -> Unit,
+private fun ExtPluginRequiredState(
+    onOpenImportPlugin: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MiuixTheme.colorScheme
@@ -3423,24 +3444,24 @@ private fun ExtUnconfiguredState(
         )
         Spacer(Modifier.height(Space.md))
         Text(
-            text = "尚未填写站点地址",
+            text = "请先导入数据源插件",
             color = colors.onSurface,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "本板块默认关闭且不内置站点域名。前往「站源设置」填写你的站点地址后即可浏览与保存磁力。",
+            text = "站点地址、接口参数、图床与语言配置全部由插件包圆管理，不再支持手填域名直接访问。请导入对应的数据源插件（.json 文件或订阅链接）后使用。",
             color = colors.onSurfaceVariantSummary,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,
         )
         Spacer(Modifier.height(Space.md))
         TextButton(
-            text = "前往站源设置",
+            text = "去导入数据源插件",
             colors = ButtonDefaults.textButtonColorsPrimary(),
             insideMargin = PaddingValues(horizontal = Space.lg, vertical = 10.dp),
-            onClick = onOpenSettings,
+            onClick = onOpenImportPlugin,
         )
     }
 }

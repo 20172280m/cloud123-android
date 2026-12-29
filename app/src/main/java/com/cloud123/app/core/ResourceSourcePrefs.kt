@@ -404,6 +404,18 @@ object ResourceSourcePrefs {
         writeCustomSources(current)
     }
 
+    private val magnetStore by lazy { MagnetPlanStore(prefs) }
+
+    internal fun loadMagnetPlan(): MagnetPlan? = if (::prefs.isInitialized) magnetStore.load() else null
+
+    internal fun magnetFolder(provider: CloudProvider, namespace: String): MagnetFolder =
+        magnetStore.folder(provider, namespace) ?: loadLastSaveFolder(provider, namespace).let { (id, name) ->
+            MagnetFolder(namespace, id, name)
+        }
+
+    internal fun saveMagnetPlan(plan: MagnetPlan, folders: Map<CloudProvider, MagnetFolder>) =
+        magnetStore.save(plan, folders)
+
     fun loadLastSaveProvider(): CloudProvider? {
         if (!::prefs.isInitialized) return null
         val raw = prefs.getString(KEY_LAST_SAVE_PROVIDER, "").orEmpty().trim()

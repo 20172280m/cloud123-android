@@ -149,6 +149,7 @@ import com.cloud123.app.data.AiSubtitleCache
 import com.cloud123.app.data.AiSubtitleTranslator
 import com.cloud123.app.data.AiTranslationOptions
 import com.cloud123.app.data.MediaSource
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.data.MediaSourceRepository
 import com.cloud123.app.data.PlaybackRecord
 import com.cloud123.app.data.SubtitleCleaner
@@ -301,10 +302,23 @@ private class PlayerSessionState(
  * 横滑定位、长按 2x；控制层与侧边面板分层，锁定后只留退出与解锁。
  */
 @Composable
-fun PlayerScreen(initial: PanFile, parentId: String, onClose: () -> Unit, audioOnly: Boolean = false) {
+fun PlayerScreen(
+    initial: PanFile,
+    parentId: String,
+    onClose: () -> Unit,
+    audioOnly: Boolean = false,
+    provider: CloudProvider = AppGraph.provider.current,
+    account: String = com.cloud123.app.core.AccountStorage.namespace,
+    prepared: MediaSource? = null,
+    onStartup: (Boolean) -> Unit = {},
+) {
     var current by remember(initial.id) { mutableStateOf(initial) }
     PlayerRuntime(
         file = current,
+        providerNow = provider,
+        account = account,
+        prepared = prepared?.takeIf { current.id == initial.id },
+        onStartup = onStartup,
         parentId = parentId,
         audioOnly = audioOnly,
         onClose = onClose,
@@ -316,6 +330,10 @@ fun PlayerScreen(initial: PanFile, parentId: String, onClose: () -> Unit, audioO
 @Composable
 private fun PlayerRuntime(
     file: PanFile,
+    providerNow: CloudProvider,
+    account: String,
+    prepared: MediaSource?,
+    onStartup: (Boolean) -> Unit,
     parentId: String,
     audioOnly: Boolean,
     onClose: () -> Unit,
@@ -334,7 +352,7 @@ private fun PlayerRuntime(
     var playerView by remember(fileIdentity) { mutableStateOf<PlayerView?>(null) }
     var subtitleView by remember(fileIdentity) { mutableStateOf<SubtitleView?>(null) }
     var assHandler by remember(fileIdentity) { mutableStateOf<AssHandler?>(null) }
-    val playbackStore = remember { AppGraph.playback }
+    val playbackStore = remember(account) { AppGraph.playbackFor(account) }
     var record by remember(fileIdentity) { mutableStateOf(playbackStore.load(file.etag.ifEmpty { file.id })) }
     val ss = remember { PlayerSessionState(initialInPipMode = activity?.isInPictureInPictureMode == true) }
     val fs = remember(fileIdentity) { PlayerFileState(initialRecord = record, initialDisableSubtitle = record.subtitlesDisabled) }
@@ -377,7 +395,7 @@ private fun PlayerRuntime(
     val isPikPakLoggedIn = pikpakAuthState is com.cloud123.app.auth.AuthState.LoggedIn
     val pikpakSubtitleAvailable = remember(fileIdentity, isPikPakLoggedIn) {
         com.cloud123.app.data.pikpak.PikPakFileBackend.canQueryCloudSubtitles(
-            provider = runCatching { AppGraph.provider.current }.getOrDefault(com.cloud123.app.core.CloudProvider.CLOUD123),
+            provider = providerNow,
             pikpakLoggedIn = isPikPakLoggedIn,
             etag = fileIdentity.etag,
             fileId = fileIdentity.fileId,
@@ -416,15 +434,15 @@ private fun PlayerRuntime(
             fs.onlineDownloadJob?.cancel()
         }
     }
-    val providerNow = remember(fileIdentity) { runCatching { AppGraph.provider.current }.getOrDefault(com.cloud123.app.core.CloudProvider.CLOUD123) }
-    val libraryItem = remember(fileIdentity) {
+    val libraryItem = remember(fileIdentity, account) {
+        if (account != com.cloud123.app.core.AccountStorage.namespace) return@remember null
         runCatching {
             AppGraph.mediaLibraryStore.load().firstOrNull { item ->
                 item.files.any { it.id == file.id } || (item.folderId.isNotEmpty() && item.folderId == file.parentId)
             }
         }.getOrNull()
     }
-    val sourceBadge = if (providerNow == com.cloud123.app.core.CloudProvider.GUANGYA) "光" else "1"
+    val sourceBadge = providerNow.shortLabel.take(1)
     val sourceLabel = remember(libraryItem, providerNow) {
         libraryItem?.title?.takeIf { it.isNotBlank() } ?: providerNow.displayName
     }
@@ -456,6 +474,10 @@ private fun PlayerRuntime(
         }
     }
 
+    LaunchedEffect(ui.error) {
+        if (ui.error.isNotBlank()) onStartup(false)
+    }
+
     // ===== 取源 =====
     LaunchedEffect(fileIdentity, fs.resolveAttempt) {
         ui.reset()
@@ -471,7 +493,9 @@ private fun PlayerRuntime(
         fs.dvShaderAppliedKey = ""
         ss.rippleZone = 0
         ss.rippleText = ""
-        runCatching { MediaSourceRepository.resolve(file, parentId) }
+        runCatching {
+            prepared?.takeIf { fs.resolveAttempt == 0 } ?: MediaSourceRepository.resolve(file, parentId, providerNow)
+        }
             .onSuccess {
                 source = it
                 episodes = it.episodes.ifEmpty { listOf(file) }
@@ -511,7 +535,6 @@ private fun PlayerRuntime(
         if (!fs.onlineCacheLoaded) return@LaunchedEffect
         if (!audioOnly && (playerView == null || subtitleView == null)) return@LaunchedEffect
         ui.loading = true
-        val providerNow = AppGraph.provider.current
         val attempts = MediaSourceRepository.buildPlaybackAttempts(src.allUrls(), providerNow)
         val attemptIndex = fs.candidateIndex.coerceIn(0, (attempts.size - 1).coerceAtLeast(0))
         val activeAttempt = attempts.getOrNull(attemptIndex) ?: com.cloud123.app.data.PlaybackAttempt(src.url)
@@ -525,6 +548,7 @@ private fun PlayerRuntime(
         val built = try {
             buildPlayer(
                 context = context,
+                providerNow = providerNow,
                 subtitleView = if (audioOnly) null else subtitleView,
                 file = file,
                 ui = ui,
@@ -565,6 +589,7 @@ private fun PlayerRuntime(
                     }
                 },
                 onReady = {
+                    onStartup(true)
                     if (ss.noticeText.startsWith("当前线路不可用") || ss.noticeText.startsWith("原画线路不可用")) {
                         ss.noticeText = ""
                     }
@@ -614,7 +639,7 @@ private fun PlayerRuntime(
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (error: Throwable) {
-            recordPikPakPlaybackDiagnostic(context, "buildPlayer", error)
+            recordPikPakPlaybackDiagnostic(context, providerNow, "buildPlayer", error)
             ui.loading = false
             ui.error = error.message ?: "播放器初始化失败"
             return@LaunchedEffect
@@ -632,7 +657,7 @@ private fun PlayerRuntime(
                 extSubtitles,
                 defaultSubtitleId = defaultSubId,
                 overrideVideoUri = sessionUri ?: activeAttempt.url,
-                cacheKey = playbackCacheKey(file),
+                cacheKey = playbackCacheKey(file, account),
             )
             if (defaultSubId != null) {
                 engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
@@ -651,7 +676,7 @@ private fun PlayerRuntime(
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (error: Throwable) {
-            recordPikPakPlaybackDiagnostic(context, "preparePlayer", error)
+            recordPikPakPlaybackDiagnostic(context, providerNow, "preparePlayer", error)
             ui.loading = false
             ui.buffering = false
             ui.error = error.message ?: "播放器初始化失败"
@@ -751,9 +776,9 @@ private fun PlayerRuntime(
     // PikPak 走自身多连接分块缓存，不再额外向 SimpleCache 预取以免重复消耗流量。
     LaunchedEffect(player, episodes, episodeIndex, playMode) {
         val engine = player ?: return@LaunchedEffect
-        if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK ||
-            AppGraph.provider.current == com.cloud123.app.core.CloudProvider.BAIDU ||
-            AppGraph.provider.current == com.cloud123.app.core.CloudProvider.QUARK
+        if (providerNow == CloudProvider.PIKPAK ||
+            providerNow == CloudProvider.BAIDU ||
+            providerNow == CloudProvider.QUARK
         ) return@LaunchedEffect
         val percent = PlayerSettings.preloadNextPercent
         if (percent <= 0 || PlayerSettings.cacheLevel == PlayerCacheLevel.DISABLED) return@LaunchedEffect
@@ -764,8 +789,8 @@ private fun PlayerRuntime(
             if (duration > 0 && engine.isPlaying && engine.currentPosition >= duration * percent / 100) {
                 runCatching {
                     val url = next.downloadUrl.takeIf(MediaSourceRepository::isDirectMediaUrl)
-                        ?: MediaSourceRepository.downloadInfo(next)
-                    com.cloud123.app.data.PlaybackCache.preload(context, url, playbackCacheKey(next), PlayerSettings.cacheLevel)
+                        ?: MediaSourceRepository.downloadInfo(next, providerNow)
+                    com.cloud123.app.data.PlaybackCache.preload(context, url, playbackCacheKey(next, account), PlayerSettings.cacheLevel, providerNow)
                 }
                 break
             }
@@ -1197,7 +1222,7 @@ private fun PlayerRuntime(
                 src.subtitles + updatedLocals + fs.onlineSubtitles,
                 defaultSubtitleId = subId,
                 overrideVideoUri = fs.activePikPakUri ?: fs.activeCandidateUrl,
-                cacheKey = playbackCacheKey(file),
+                cacheKey = playbackCacheKey(file, account),
             )
             engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -1807,7 +1832,7 @@ private fun PlayerRuntime(
                 if (MediaSourceRepository.isHlsUrl(cur)) {
                     null
                 } else {
-                    val attempts = MediaSourceRepository.buildPlaybackAttempts(urls, AppGraph.provider.current)
+                    val attempts = MediaSourceRepository.buildPlaybackAttempts(urls, providerNow)
                     val idx = attempts.indexOfFirst { MediaSourceRepository.isHlsUrl(it.url) }
                     if (idx >= 0) idx to attempts[idx] else null
                 }
@@ -2393,7 +2418,7 @@ private fun PlayerRuntime(
                                             src.subtitles + fs.localSubtitles + updatedOnline,
                                             defaultSubtitleId = savedPan.id,
                                             overrideVideoUri = fs.activePikPakUri ?: fs.activeCandidateUrl,
-                                            cacheKey = playbackCacheKey(file),
+                                            cacheKey = playbackCacheKey(file, account),
                                         )
                                         engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                                             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -2465,7 +2490,7 @@ private fun PlayerRuntime(
                                     src.subtitles + fs.localSubtitles + updatedOnline,
                                     defaultSubtitleId = savedPan.id,
                                     overrideVideoUri = fs.activePikPakUri ?: fs.activeCandidateUrl,
-                                    cacheKey = playbackCacheKey(file),
+                                    cacheKey = playbackCacheKey(file, account),
                                 )
                                 engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                                     .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -2812,7 +2837,7 @@ private fun PlayerRuntime(
                                             src.subtitles + fs.localSubtitles + updatedOnline,
                                             defaultSubtitleId = savedPan.id,
                                             overrideVideoUri = fs.activePikPakUri ?: fs.activeCandidateUrl,
-                                            cacheKey = playbackCacheKey(file),
+                                            cacheKey = playbackCacheKey(file, account),
                                         )
                                         engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
                                             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -2859,6 +2884,7 @@ private data class BuiltPlayer(
 @OptIn(UnstableApi::class)
 private fun buildPlayer(
     context: Context,
+    providerNow: CloudProvider,
     subtitleView: SubtitleView?,
     file: PanFile,
     ui: PlayerUi,
@@ -2915,20 +2941,21 @@ private fun buildPlayer(
         context = context,
         level = cacheLevel,
         transferListener = transferListener,
+        provider = providerNow,
         forceBypassCache = isHlsStream,
         baiduHls = isHlsStream,
         baiduUserAgentOverride = baiduUserAgentOverride,
     )
-    val pikpakSession = if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PIKPAK) {
+    val pikpakSession = if (providerNow == CloudProvider.PIKPAK) {
         try {
             com.cloud123.app.data.pikpak.PikPakPlaybackSessionHandle.create(
                 auth = AppGraph.pikpakAuth,
                 file = file,
                 cacheLevel = cacheLevel,
-                onBackgroundError = { err -> recordPikPakPlaybackDiagnostic(context, "sdkIoScope", err) },
+                onBackgroundError = { err -> recordPikPakPlaybackDiagnostic(context, providerNow, "sdkIoScope", err) },
             )
         } catch (error: Throwable) {
-            recordPikPakPlaybackDiagnostic(context, "createPikPakSession", error)
+            recordPikPakPlaybackDiagnostic(context, providerNow, "createPikPakSession", error)
             null
         }
     } else {
@@ -2940,7 +2967,7 @@ private fun buildPlayer(
             fallbackFactory = fallbackDataSourceFactory,
             transferListener = transferListener,
             fallbackUrl = fallbackUrl,
-            onFallback = { err -> recordPikPakPlaybackDiagnostic(context, "fallbackToDirect", err) },
+            onFallback = { err -> recordPikPakPlaybackDiagnostic(context, providerNow, "fallbackToDirect", err) },
         )
     } else {
         fallbackDataSourceFactory
@@ -3343,9 +3370,9 @@ private fun DolbyVisionProfile5Pill(
 }
 
 @OptIn(UnstableApi::class)
-private fun recordPikPakPlaybackDiagnostic(context: Context, stage: String, error: Throwable) {
+private fun recordPikPakPlaybackDiagnostic(context: Context, provider: CloudProvider, stage: String, error: Throwable) {
     runCatching {
-        if (AppGraph.provider.current != com.cloud123.app.core.CloudProvider.PIKPAK) return
+        if (provider != CloudProvider.PIKPAK) return
         val text = "${java.util.Date()} [$stage]\n${error.stackTraceToString()}\n"
         listOfNotNull(context.filesDir, context.getExternalFilesDir(null)).forEach { dir ->
             runCatching { java.io.File(dir, "pikpak_play_error.txt").writeText(text) }
@@ -3391,8 +3418,8 @@ private fun recordBaiduPlaybackDiagnostic(
     }
 }
 
-private fun playbackCacheKey(file: PanFile): String =
-    "${com.cloud123.app.core.AccountStorage.namespace}|${file.etag.ifEmpty { file.id }}"
+private fun playbackCacheKey(file: PanFile, account: String): String =
+    "$account|${file.etag.ifEmpty { file.id }}"
 
 private fun buildMediaItem(
     source: MediaSource,

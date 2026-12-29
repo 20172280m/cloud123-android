@@ -117,14 +117,15 @@ private suspend fun loadImageBitmap(
     context: Context,
     url: String,
     headers: Map<String, String>,
+    useDirectLoader: Boolean = false,
 ): Bitmap? = withContext(Dispatchers.IO) {
-    val req = ImageRequest.Builder(context)
-        .data(url)
-        .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+    val req = buildDetailImageRequest(context, url, if (useDirectLoader) emptyMap() else headers, applyMirror = !useDirectLoader)
+        .newBuilder()
         .allowHardware(false)
         .memoryCachePolicy(CachePolicy.ENABLED)
         .build()
-    val res = runCatching { ExtImageLoader.get(context).execute(req) }.getOrNull()
+    val loader = if (useDirectLoader) com.cloud123.app.data.ExtDirectImageLoader.get(context) else ExtImageLoader.get(context)
+    val res = runCatching { loader.execute(req) }.getOrNull()
     (res as? SuccessResult)?.drawable?.let { (it as? BitmapDrawable)?.bitmap }
 }
 
@@ -186,6 +187,8 @@ internal fun ExtPhotoBrowserOverlay(
     refererResolver: (String) -> String,
     bottomClearance: androidx.compose.ui.unit.Dp = 0.dp,
     titlePrefix: String = "剧照",
+    gridAspectRatio: Float = 0.78f,
+    useDirectLoader: Boolean = false,
     onDismiss: () -> Unit,
     onShowToast: (String) -> Unit,
 ) {
@@ -220,7 +223,7 @@ internal fun ExtPhotoBrowserOverlay(
     fun withCurrentBitmap(action: suspend (Bitmap) -> Unit) {
         if (exporting) return
         val url = images.getOrNull(pagerState.currentPage) ?: return
-        val headers = ExtCatalogService.imageHeadersFor(refererResolver(url), url)
+        val headers = if (useDirectLoader) emptyMap() else ExtCatalogService.imageHeadersFor(refererResolver(url), url)
         exporting = true
         scope.launch {
             try {
@@ -271,12 +274,12 @@ internal fun ExtPhotoBrowserOverlay(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         itemsIndexed(images, key = { idx, url -> "${idx}_$url" }) { idx, url ->
-                            val headers = remember(url) {
-                                ExtCatalogService.imageHeadersFor(refererResolver(url), url)
+                            val headers = remember(url, useDirectLoader) {
+                                if (useDirectLoader) emptyMap() else ExtCatalogService.imageHeadersFor(refererResolver(url), url)
                             }
                             Box(
                                 modifier = Modifier
-                                    .aspectRatio(0.78f)
+                                    .aspectRatio(gridAspectRatio)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(Color.White.copy(alpha = 0.08f))
                                     .clickable {
@@ -287,9 +290,11 @@ internal fun ExtPhotoBrowserOverlay(
                             ) {
                                 AsyncImage(
                                     model = remember(url, headers) {
-                                        buildDetailImageRequest(context, url, headers)
+                                        buildDetailImageRequest(context, url, if (useDirectLoader) emptyMap() else headers, applyMirror = !useDirectLoader)
                                     },
-                                    imageLoader = remember(context) { ExtImageLoader.get(context) },
+                                    imageLoader = remember(url) {
+                                        if (useDirectLoader) com.cloud123.app.data.ExtDirectImageLoader.get(context) else ExtImageLoader.get(context)
+                                    },
                                     contentDescription = "$titlePrefix ${idx + 1}",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
@@ -378,9 +383,9 @@ internal fun ExtPhotoBrowserOverlay(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     ) { i ->
                         val url = images[i]
-                        val headers = remember(url) {
-                            ExtCatalogService.imageHeadersFor(refererResolver(url), url)
-                        }
+                        val headers = remember(url, useDirectLoader) {
+                    if (useDirectLoader) emptyMap() else ExtCatalogService.imageHeadersFor(refererResolver(url), url)
+                }
                         ZoomableGalleryImage(
                             url = url,
                             headers = headers,
@@ -389,6 +394,7 @@ internal fun ExtPhotoBrowserOverlay(
                             onZoomStateChange = { zoomed ->
                                 if (i == pagerState.currentPage) currentZoomed = zoomed
                             },
+                            useDirectLoader = useDirectLoader,
                         )
                     }
 
@@ -404,14 +410,16 @@ internal fun ExtPhotoBrowserOverlay(
                         ) {
                             lazyRowItemsIndexed(images, key = { idx, url -> "t_${idx}_$url" }) { idx, url ->
                                 val selected = idx == pagerState.currentPage
-                                val headers = remember(url) {
-                                    ExtCatalogService.imageHeadersFor(refererResolver(url), url)
+                                val headers = remember(url, useDirectLoader) {
+                                    if (useDirectLoader) emptyMap() else ExtCatalogService.imageHeadersFor(refererResolver(url), url)
                                 }
                                 AsyncImage(
                                     model = remember(url, headers) {
-                                        buildDetailImageRequest(context, url, headers)
+                                        buildDetailImageRequest(context, url, if (useDirectLoader) emptyMap() else headers, applyMirror = !useDirectLoader)
                                     },
-                                    imageLoader = remember(context) { ExtImageLoader.get(context) },
+                                    imageLoader = remember(url) {
+                                        if (useDirectLoader) com.cloud123.app.data.ExtDirectImageLoader.get(context) else ExtImageLoader.get(context)
+                                    },
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -467,6 +475,7 @@ private fun ZoomableGalleryImage(
     contentDescription: String,
     isActivePage: Boolean,
     onZoomStateChange: (Boolean) -> Unit,
+    useDirectLoader: Boolean = false,
 ) {
     val context = LocalContext.current
     var scale by remember(url) { mutableFloatStateOf(1f) }
@@ -533,9 +542,11 @@ private fun ZoomableGalleryImage(
     ) {
         AsyncImage(
             model = remember(url, headers) {
-                buildDetailImageRequest(context, url, headers)
+                buildDetailImageRequest(context, url, if (useDirectLoader) emptyMap() else headers, applyMirror = !useDirectLoader)
             },
-            imageLoader = remember(context) { ExtImageLoader.get(context) },
+            imageLoader = remember(url) {
+                if (useDirectLoader) com.cloud123.app.data.ExtDirectImageLoader.get(context) else ExtImageLoader.get(context)
+            },
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             modifier = Modifier

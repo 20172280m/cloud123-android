@@ -108,6 +108,8 @@ import com.cloud123.app.ui.player.AiSubtitleSettingsScreen
 import com.cloud123.app.ui.player.OnlineSubtitleSettingsScreen
 import com.cloud123.app.ui.player.PlaybackSettingsScreen
 import com.cloud123.app.ui.player.PlayerScreen
+import com.cloud123.app.ui.resource.MagnetPlaybackOverlay
+import com.cloud123.app.ui.resource.MagnetRequest
 import com.cloud123.app.ui.resource.ResourceLibraryScreen
 import com.cloud123.app.ui.safebox.SafeBoxScreen
 import com.cloud123.app.ui.search.SearchScreen
@@ -458,6 +460,7 @@ private fun MainScreen(
             }
         }
     }
+    var magnetRequest by remember(tab, overlay) { mutableStateOf<MagnetRequest?>(null) }
     var playerFile by remember { mutableStateOf<PanFile?>(null) }
     var playerParent by remember { mutableStateOf("0") }
     var playerAudio by remember { mutableStateOf(false) }
@@ -1139,6 +1142,9 @@ private fun MainScreen(
                 )
                 HomeTab.RESOURCES -> ResourceLibraryScreen(
                     bottomClearance = bottomClearance,
+                    onMagnetPlayback = { item, manual ->
+                        if (tab == HomeTab.RESOURCES && magnetRequest == null) magnetRequest = MagnetRequest(item, manual)
+                    },
                     onOpenTransfer = { target ->
                         if (target == AppGraph.provider.current) {
                             offlineRequest += 1
@@ -1244,6 +1250,9 @@ private fun MainScreen(
                 if (!side) HomeNavigationBar(visibleTabs, tab, selectTab, toggleFiles, backdrop)
             }
         }
+    }
+    magnetRequest?.let { request ->
+        MagnetPlaybackOverlay(request, onClose = { magnetRequest = null })
     }
     }
 

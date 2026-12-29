@@ -4,6 +4,7 @@ import com.cloud123.app.auth.PikPakAuthRepository
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.core.PikPakConfig
 import com.cloud123.app.data.CloudOfflineBackend
+import com.cloud123.app.data.MagnetTicket
 import com.cloud123.app.data.OfflineApi
 import com.cloud123.app.data.OfflineTask
 import io.github.nihildigit.pikpak.CreateUrlResult
@@ -46,19 +47,25 @@ class PikPakOfflineBackend(
 ) : CloudOfflineBackend {
     private val submittedTargets = ConcurrentHashMap<String, Pair<String, String>>()
 
-    override suspend fun listAll(): List<OfflineTask> = try {
+    override suspend fun listAll(): List<OfflineTask> = listTasks(allPages = true)
+
+    internal suspend fun listTasks(taskId: String = "", allPages: Boolean = false): List<OfflineTask> = try {
         val cli = auth.client()
-        val phases = "${TaskPhase.PENDING},${TaskPhase.RUNNING},${TaskPhase.COMPLETE},${TaskPhase.ERROR}"
-        val collected = mutableListOf<OfflineTask>()
-        var pageToken: String? = null
-        val seen = HashSet<String>()
-        do {
-            val resp = cli.listOfflineTasks(phaseFilter = phases, limit = 500, pageToken = pageToken)
-            resp.tasks.forEach { collected += PikPakMappers.toOfflineTask(it) }
-            val next = resp.nextPageToken.orEmpty()
-            pageToken = if (next.isNotEmpty() && seen.add(next)) next else null
-        } while (pageToken != null)
-        collected.sortedByDescending { it.createdAt }
+        if (taskId.isNotBlank()) {
+            cli.getTasks(listOf(taskId)).map(PikPakMappers::toOfflineTask)
+        } else {
+            val phases = "${TaskPhase.PENDING},${TaskPhase.RUNNING},${TaskPhase.COMPLETE},${TaskPhase.ERROR}"
+            val collected = mutableListOf<OfflineTask>()
+            var pageToken: String? = null
+            val seen = HashSet<String>()
+            do {
+                val resp = cli.listOfflineTasks(phaseFilter = phases, limit = if (allPages) 500 else 50, pageToken = pageToken)
+                resp.tasks.forEach { collected += PikPakMappers.toOfflineTask(it) }
+                val next = resp.nextPageToken.orEmpty()
+                pageToken = if (next.isNotEmpty() && seen.add(next)) next else null
+            } while (allPages && pageToken != null)
+            collected.sortedByDescending { it.createdAt }
+        }
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (error: Throwable) {
@@ -107,17 +114,24 @@ class PikPakOfflineBackend(
         submitToFolder(resourceId, fileIds, "0")
 
     override suspend fun submitToFolder(resourceId: String, fileIds: List<String>, targetParentId: String) {
+        submitTracked(resourceId, targetParentId)
+    }
+
+    internal suspend fun submitTracked(resourceId: String, targetParentId: String): MagnetTicket {
         val clean = resourceId.trim()
         require(clean.isNotEmpty()) { "离线链接不能为空" }
         try {
             val apiParent = PikPakConfig.toApiParentId(targetParentId)
-            when (val res = auth.client().createUrlFile(apiParent, clean)) {
+            return when (val res = auth.client().createUrlFile(apiParent, clean)) {
                 is CreateUrlResult.Queued -> {
                     if (res.task.id.isNotBlank()) {
                         submittedTargets[res.task.id] = clean to apiParent
                     }
+                    MagnetTicket(res.task.id, task = PikPakMappers.toOfflineTask(res.task))
                 }
-                is CreateUrlResult.InstantComplete -> Unit
+                is CreateUrlResult.InstantComplete -> MagnetTicket(
+                    fileId = res.file?.id ?: (res.raw["file_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty(),
+                )
             }
         } catch (cancel: CancellationException) {
             throw cancel

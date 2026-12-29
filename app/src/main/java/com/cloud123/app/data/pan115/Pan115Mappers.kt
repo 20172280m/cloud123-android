@@ -196,6 +196,7 @@ internal object Pan115Mappers {
         val updateTime = parseAnyTimestampMs(directString(obj, "last_update"))
         return OfflineTask(
             id = hash,
+            infoHash = hash,
             name = name,
             size = size,
             downloaded = downloaded,

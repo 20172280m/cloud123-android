@@ -147,7 +147,7 @@ enum class ResourceSectionTab(val id: String, val label: String) {
 /**
  * 在线资源库（底栏一级 Tab「资源库」）：
  * - 顶部横向板块切换：蜜柑计划（封面海报墙/番剧搜索/详情字幕组）、hgeme（原生海报墙/磁力/网盘 + 网页登录）、磁力搜索（多站聚合）；
- * - 三个板块共享同一「保存磁力到云盘」面板，可自由选择 123 云盘或光鸭云盘及指定目录（记忆上次目标盘与目录）。
+ * - 资源库磁力按已保存的策略播放，手动转存仍可单独选盘和目录。
  */
 private const val ALL_SOURCES_ID = "__all__"
 
@@ -235,6 +235,7 @@ private fun Modifier.detailOverlaySurface(background: Color): Modifier = this
 fun ResourceLibraryScreen(
     bottomClearance: Dp = 0.dp,
     onOpenTransfer: (CloudProvider) -> Unit = {},
+    onMagnetPlayback: (ResourceSearchItem, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -285,6 +286,7 @@ fun ResourceLibraryScreen(
     }
     var menuOpen by remember { mutableStateOf(false) }
     var showSourceSettings by remember { mutableStateOf(false) }
+    var openPluginImportSignal by remember { mutableIntStateOf(0) }
     var detailBangumi by remember { mutableStateOf<MikanBangumi?>(null) }
     var detailHgeme by remember { mutableStateOf<HgemeItem?>(null) }
     var detailLumen by remember { mutableStateOf<LumenItem?>(null) }
@@ -330,6 +332,13 @@ fun ResourceLibraryScreen(
     var lastShownToast by remember { mutableStateOf("") }
     if (toast.isNotBlank()) lastShownToast = toast
     var pendingSaveItem by remember { mutableStateOf<ResourceSearchItem?>(null) }
+    fun pickMagnet(item: ResourceSearchItem) {
+        if (ResourceSourcePrefs.loadMagnetPlan()?.mode == com.cloud123.app.core.MagnetMode.MANUAL) {
+            pendingSaveItem = item
+        } else {
+            onMagnetPlayback(item) { pendingSaveItem = item }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose { searchJob?.cancel() }
@@ -599,6 +608,7 @@ fun ResourceLibraryScreen(
                             bottomClearance = bottomClearance,
                             isActive = hgemeOverlayActive,
                             openWebSignal = openHgemeWebSignal,
+                            // WebView 也会拦截页面自动跳转，保留手动确认，避免未经点击创建任务。
                             onPickItem = { pendingSaveItem = it },
                             onShowToast = { toast = it },
                             onOpenDetail = { detailHgeme = it },
@@ -611,7 +621,7 @@ fun ResourceLibraryScreen(
                             MikanSection(
                                 baseUrl = mikanBaseUrl,
                                 bottomClearance = bottomClearance,
-                                onPickItem = { pendingSaveItem = it },
+                                onPickItem = ::pickMagnet,
                                 onShowToast = { toast = it },
                                 onOpenDetail = { detailBangumi = it },
                                 headerContent = switcherBar,
@@ -752,14 +762,17 @@ fun ResourceLibraryScreen(
                                 toast = "请点击条目进入详情提取磁力"
                             }
                         },
-                        onPickItem = { pendingSaveItem = it },
+                        onPickItem = ::pickMagnet,
                     )
                         }
                     }
                     ResourceSectionTab.EXT_CATALOG -> {
                         Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+                            val activePluginName = remember(sourceRevision) {
+                                ExtSourcePluginEngine.activeOrNull()?.name?.takeIf { it.isNotBlank() }
+                            }
                             ExtCatalogSection(
-                                siteName = extCatalogName,
+                                siteName = activePluginName ?: extCatalogName,
                                 baseUrl = extCatalogBaseUrl,
                                 bottomClearance = bottomClearance,
                                 reloadSignal = extCatalogReloadSignal,
@@ -767,6 +780,10 @@ fun ResourceLibraryScreen(
                                 onConsumeExternalSearch = { extCatalogPendingSearch = "" },
                                 headerContent = switcherBar,
                                 onOpenSettings = { showSourceSettings = true },
+                                onOpenImportPlugin = {
+                                    openPluginImportSignal += 1
+                                    showSourceSettings = true
+                                },
                                 onOpenDetail = { extOverlayStack = listOf(ExtOverlayEntry.Detail(it)) },
                                 onOpenActor = { actor, ref -> extOverlayStack = listOf(ExtOverlayEntry.Actor(actor, ref)) },
                                 onOpenGlobalMagnetSearch = { kw ->
@@ -805,6 +822,7 @@ fun ResourceLibraryScreen(
                 ResourceSourcesScreen(
                     bottomClearance = bottomClearance,
                     onClose = { showSourceSettings = false },
+                    openPluginImportSignal = openPluginImportSignal,
                 )
             }
         }
@@ -820,7 +838,7 @@ fun ResourceLibraryScreen(
                         bangumi = mikan,
                         bottomClearance = bottomClearance,
                         onClose = { detailBangumi = null },
-                        onPickItem = { pendingSaveItem = it },
+                        onPickItem = ::pickMagnet,
                         onShowToast = { toast = it },
                     )
                 }
@@ -838,7 +856,7 @@ fun ResourceLibraryScreen(
                         item = hg,
                         bottomClearance = bottomClearance,
                         onClose = { detailHgeme = null },
-                        onPickItem = { pendingSaveItem = it },
+                        onPickItem = ::pickMagnet,
                         onShowToast = { toast = it },
                         onRequireLogin = {
                             detailHgeme = null
@@ -904,10 +922,16 @@ fun ResourceLibraryScreen(
                         },
                         label = "extOverlaySwitch",
                     ) { frame ->
+                        val overlayExtName = remember(sourceRevision) {
+                            ExtSourcePluginEngine.activeOrNull()?.name?.takeIf { it.isNotBlank() } ?: extCatalogName
+                        }
+                        val overlayExtBaseUrl = remember(sourceRevision) {
+                            ExtSourcePluginEngine.activeOrNull()?.baseUrl?.takeIf { it.isNotBlank() } ?: extCatalogBaseUrl
+                        }
                         when (val entry = frame.entry) {
                             is ExtOverlayEntry.Detail -> ExtCatalogDetailScreen(
-                                siteName = extCatalogName,
-                                baseUrl = extCatalogBaseUrl,
+                                siteName = overlayExtName,
+                                baseUrl = overlayExtBaseUrl,
                                 item = entry.item,
                                 bottomClearance = bottomClearance,
                                 reloadSignal = extCatalogReloadSignal,
@@ -918,7 +942,8 @@ fun ResourceLibraryScreen(
                                         emptyList()
                                     }
                                 },
-                                onPickItem = { pendingSaveItem = it },
+                                onPickItem = ::pickMagnet,
+                                onManualSave = { pendingSaveItem = it },
                                 onOpenRelated = { rel ->
                                     extOverlayStack = extOverlayStack + ExtOverlayEntry.Detail(rel)
                                 },
@@ -935,16 +960,16 @@ fun ResourceLibraryScreen(
                                 onVerifySite = { url ->
                                     verifyTarget = ResourceSource(
                                         id = "ext_catalog",
-                                        name = extCatalogName,
-                                        baseUrl = extCatalogBaseUrl,
+                                        name = overlayExtName,
+                                        baseUrl = overlayExtBaseUrl,
                                         parser = ResourceSiteParser.GENERIC_HTML,
                                     ) to url
                                 },
                                 onShowToast = { toast = it },
                             )
                             is ExtOverlayEntry.Actor -> ExtCatalogActorScreen(
-                                siteName = extCatalogName,
-                                baseUrl = extCatalogBaseUrl,
+                                siteName = overlayExtName,
+                                baseUrl = overlayExtBaseUrl,
                                 actor = entry.actor,
                                 initialReferer = entry.referer,
                                 bottomClearance = bottomClearance,
@@ -962,16 +987,16 @@ fun ResourceLibraryScreen(
                                 onVerifySite = { url ->
                                     verifyTarget = ResourceSource(
                                         id = "ext_catalog",
-                                        name = extCatalogName,
-                                        baseUrl = extCatalogBaseUrl,
+                                        name = overlayExtName,
+                                        baseUrl = overlayExtBaseUrl,
                                         parser = ResourceSiteParser.GENERIC_HTML,
                                     ) to url
                                 },
                                 onShowToast = { toast = it },
                             )
                             is ExtOverlayEntry.Collection -> ExtCatalogCollectionScreen(
-                                siteName = extCatalogName,
-                                baseUrl = extCatalogBaseUrl,
+                                siteName = overlayExtName,
+                                baseUrl = overlayExtBaseUrl,
                                 collection = entry.collection,
                                 bottomClearance = bottomClearance,
                                 reloadSignal = extCatalogReloadSignal,
@@ -988,8 +1013,8 @@ fun ResourceLibraryScreen(
                                 onVerifySite = { url ->
                                     verifyTarget = ResourceSource(
                                         id = "ext_catalog",
-                                        name = extCatalogName,
-                                        baseUrl = extCatalogBaseUrl,
+                                        name = overlayExtName,
+                                        baseUrl = overlayExtBaseUrl,
                                         parser = ResourceSiteParser.GENERIC_HTML,
                                     ) to url
                                 },
@@ -1720,7 +1745,7 @@ internal fun MagnetSearchListContent(
                                     Text(
                                         text = when {
                                             filteredOut -> "当前共抓到 $totalRawCount 条，可放宽时间或大小筛选"
-                                            !searchedOnce -> "请输入关键字并点击搜索；点击结果可直接选择保存云盘与目录"
+                                            !searchedOnce -> "输入关键字搜索，点击结果可播放或转存"
                                             else -> "可尝试切换站点、精简关键词或点击「站源设置」更换镜像域名"
                                         },
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -1747,9 +1772,9 @@ internal fun MagnetSearchListContent(
                                 }
                                 Text(
                                     text = when {
-                                        batchMode -> "批量结果 · 第 $page 页 · 去重$countLabel（点击选择保存位置）"
-                                        isAllSourcesSelected -> "全部站点 · 第 $page 页 · 去重$countLabel（点击选择保存位置）"
-                                        else -> "${activeSource.name} · 第 $page 页 · $countLabel（点击选择保存位置）"
+                                        batchMode -> "批量结果 · 第 $page 页 · 去重$countLabel（点击播放或转存）"
+                                        isAllSourcesSelected -> "全部站点 · 第 $page 页 · 去重$countLabel（点击播放或转存）"
+                                        else -> "${activeSource.name} · 第 $page 页 · $countLabel（点击播放或转存）"
                                     },
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     fontSize = 12.sp,
@@ -1953,6 +1978,7 @@ internal fun MetaPill(text: String, fg: Color, bg: Color) {
 internal fun ResourceSourcesScreen(
     bottomClearance: Dp = 0.dp,
     onClose: () -> Unit,
+    openPluginImportSignal: Int = 0,
 ) {
     BackHandler { onClose() }
     val context = LocalContext.current
@@ -1991,6 +2017,7 @@ internal fun ResourceSourcesScreen(
     var editingSource by remember { mutableStateOf<ResourceSource?>(null) }
     var editingPortal by remember { mutableStateOf<String?>(null) }
     var addingCustom by remember { mutableStateOf(false) }
+    var showMagnetSettings by remember { mutableStateOf(false) }
     var showEmbySettings by remember { mutableStateOf(false) }
     var showLumenAccountDialog by remember { mutableStateOf(false) }
     var lumenAccountBusy by remember { mutableStateOf(false) }
@@ -1998,8 +2025,10 @@ internal fun ResourceSourcesScreen(
     var showHgemeSpeedDialog by remember { mutableStateOf(false) }
     var showHgemeCredDialog by remember { mutableStateOf(false) }
     var showWhatsLinkDialog by remember { mutableStateOf(false) }
-    var showExtCatalogDialog by remember { mutableStateOf(false) }
     var showExtPluginDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(openPluginImportSignal) {
+        if (openPluginImportSignal > 0) showExtPluginDialog = true
+    }
     var lumenPickerSlotIndex by remember { mutableIntStateOf(-1) }
     var sourceToast by remember { mutableStateOf("") }
 
@@ -2010,6 +2039,15 @@ internal fun ResourceSourcesScreen(
         }
     }
 
+    if (showMagnetSettings) {
+        Box(Modifier.fillMaxSize().padding(bottom = bottomClearance)) {
+            MagnetSettingsScreen(forPlayback = false, onClose = { showMagnetSettings = false }) {
+                showMagnetSettings = false
+                sourceToast = "磁力设置已保存"
+            }
+        }
+        return
+    }
     if (showEmbySettings) {
         com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { showEmbySettings = false })
         return
@@ -2028,6 +2066,7 @@ internal fun ResourceSourcesScreen(
                 }
             },
         ) {
+            MagnetSettingsEntry { showMagnetSettings = true }
             PreferenceGroup("Emby 片库查重") {
                 Column(
                     modifier = Modifier
@@ -2221,7 +2260,6 @@ internal fun ResourceSourcesScreen(
             PreferenceGroup("扩展片库（默认关闭）") {
                 val extAutoTranslate = remember(revision) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
                 val extImageXorDecode = remember(revision) { ResourceSourcePrefs.isExtImageXorDecodeEnabled() }
-                val extImageMirrorPrefix = remember(revision) { ResourceSourcePrefs.loadExtImageMirrorPrefix() }
                 val extPluginRaw = remember(revision) { ResourceSourcePrefs.loadExtPluginJson() }
                 val extPluginEnabled = remember(revision) { ResourceSourcePrefs.isExtPluginEnabled() }
                 val extPlugin = remember(extPluginRaw) {
@@ -2230,7 +2268,7 @@ internal fun ResourceSourcesScreen(
                 }
                 SwitchPreference(
                     title = "启用扩展片库板块",
-                    summary = "开启后在资源库顶部显示自填站源板块，不内置任何站点域名",
+                    summary = "开启后在资源库顶部显示插件片库板块，站点参数全部由已导入插件提供",
                     checked = extCatalogEnabled,
                     onCheckedChange = {
                         ResourceSourcePrefs.saveExtCatalogEnabled(it)
@@ -2251,7 +2289,7 @@ internal fun ResourceSourcesScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "数据源插件（可选）",
+                            "数据源插件（站点参数由此导入）",
                             color = MiuixTheme.colorScheme.onSurface,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
@@ -2265,7 +2303,7 @@ internal fun ResourceSourcesScreen(
                     }
                     Text(
                         text = when {
-                            extPlugin == null -> "未导入 · 默认使用网页解析模式（支持 JSON/HTML 插件）"
+                            extPlugin == null -> "未导入 · 导入后自动接管站点域名、接口、图床与解码"
                             extPluginEnabled -> "已启用 · ${extPlugin.summaryText}"
                             else -> "已停用 · ${extPlugin.summaryText}"
                         },
@@ -2308,38 +2346,22 @@ internal fun ResourceSourcesScreen(
                     thickness = Control.hairline,
                     color = MiuixTheme.colorScheme.dividerLine,
                 )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showExtCatalogDialog = true }
-                        .padding(horizontal = Space.md, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "名称与站点地址",
-                            color = MiuixTheme.colorScheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            if (extCatalogBaseUrl.isBlank()) "去填写 ›" else "编辑 ›",
-                            color = MiuixTheme.colorScheme.primary,
-                            fontSize = 12.sp,
-                        )
-                    }
+                if (extPlugin != null) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = Space.md),
+                        thickness = Control.hairline,
+                        color = MiuixTheme.colorScheme.dividerLine,
+                    )
                     Text(
                         text = buildString {
-                            append(extCatalogName)
-                            append(" · ")
-                            append(if (extCatalogBaseUrl.isBlank()) "未填写站点域名" else extCatalogBaseUrl)
-                            if (extImageMirrorPrefix.isNotBlank()) append(" · 自定义图床")
+                            append("插件接口与图床已接管：")
+                            append(extPlugin.baseUrl)
                         },
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = Space.md, vertical = 6.dp),
                     )
                 }
             }
@@ -2628,91 +2650,6 @@ internal fun ResourceSourcesScreen(
                             ResourceSourcePrefs.saveWhatsLinkBaseUrl(trimmed)
                             showWhatsLinkDialog = false
                             sourceToast = "已保存 WhatsLink 接口"
-                        },
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-    }
-
-    if (showExtCatalogDialog) {
-        var label by remember { mutableStateOf(extCatalogName) }
-        var url by remember { mutableStateOf(extCatalogBaseUrl) }
-        var mirrorPrefix by remember { mutableStateOf(ResourceSourcePrefs.loadExtImageMirrorPrefix()) }
-        val trimmedUrl = url.trim()
-        val trimmedMirror = mirrorPrefix.trim()
-        val validUrlOrEmpty = trimmedUrl.isEmpty() ||
-            trimmedUrl.startsWith("http://", ignoreCase = true) ||
-            trimmedUrl.startsWith("https://", ignoreCase = true)
-        val validMirrorOrEmpty = trimmedMirror.isEmpty() ||
-            trimmedMirror.startsWith("http://", ignoreCase = true) ||
-            trimmedMirror.startsWith("https://", ignoreCase = true)
-        val validOrEmpty = validUrlOrEmpty && validMirrorOrEmpty
-        OverlayDialog(
-            show = true,
-            title = "扩展片库设置",
-            onDismissRequest = { showExtCatalogDialog = false },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("板块名称（最多 8 字）", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
-                    TextField(
-                        value = label,
-                        onValueChange = { label = it },
-                        label = ResourceSourcePrefs.DEFAULT_EXT_CATALOG_NAME,
-                        useLabelAsPlaceholder = true,
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("站点地址（留空则仅显示未配置提示）", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
-                    TextField(
-                        value = url,
-                        onValueChange = { url = it },
-                        label = "https://your-catalog.example",
-                        useLabelAsPlaceholder = true,
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("图片图床前缀（可选，失败自动回退原图）", color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp)
-                    TextField(
-                        value = mirrorPrefix,
-                        onValueChange = { mirrorPrefix = it },
-                        label = "https://your-img-mirror.example/prefix",
-                        useLabelAsPlaceholder = true,
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (extCatalogBaseUrl.isNotBlank() && ResourceSourcePrefs.hasSiteVerification(extCatalogBaseUrl)) {
-                    Text(
-                        text = "清除已保存的网页验证 Cookie",
-                        color = MiuixTheme.colorScheme.primary,
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .clickable {
-                                ResourceSourcePrefs.clearSiteVerification(extCatalogBaseUrl)
-                                sourceToast = "已清除验证缓存"
-                            }
-                            .padding(vertical = 2.dp),
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                    TextButton("取消", onClick = { showExtCatalogDialog = false }, colors = ButtonDefaults.textButtonColors(), modifier = Modifier.weight(1f))
-                    TextButton(
-                        "保存",
-                        enabled = validOrEmpty,
-                        onClick = {
-                            ResourceSourcePrefs.saveExtCatalogName(label)
-                            ResourceSourcePrefs.saveExtCatalogBaseUrl(trimmedUrl)
-                            ResourceSourcePrefs.saveExtImageMirrorPrefix(trimmedMirror)
-                            showExtCatalogDialog = false
-                            sourceToast = "已保存扩展片库设置"
                         },
                         colors = ButtonDefaults.textButtonColorsPrimary(),
                         modifier = Modifier.weight(1f),

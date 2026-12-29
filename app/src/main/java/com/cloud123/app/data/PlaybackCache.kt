@@ -67,8 +67,8 @@ object PlaybackCache {
     fun upstream(
         baiduHls: Boolean = false,
         baiduUserAgentOverride: String? = null,
+        provider: com.cloud123.app.core.CloudProvider = AppGraph.provider.current,
     ): OkHttpDataSource.Factory {
-        val provider = AppGraph.provider.current
         if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
             // 百度 /api/streaming（HLS M3U8 与其 .ts 分片）需统一使用浏览器 UA；普通 PCS/dlink 直链按候选策略选择 UA。
             val dynamicClient = AppGraph.http.newBuilder()
@@ -153,10 +153,12 @@ object PlaybackCache {
         forceBypassCache: Boolean = false,
         baiduHls: Boolean = false,
         baiduUserAgentOverride: String? = null,
+        provider: com.cloud123.app.core.CloudProvider = AppGraph.provider.current,
     ): DataSource.Factory {
         val upstreamFactory = upstream(
             baiduHls = baiduHls,
             baiduUserAgentOverride = baiduUserAgentOverride,
+            provider = provider,
         )
         if (transferListener != null) {
             upstreamFactory.setTransferListener(transferListener)
@@ -170,9 +172,12 @@ object PlaybackCache {
     }
 
     /** 只预取下一集开头 8MB，取消时立刻停止；按稳定 etag/fileId 复用缓存，不依赖临时签名 URL。 */
-    suspend fun preload(context: Context, url: String, key: String, level: PlayerCacheLevel) {
+    suspend fun preload(
+        context: Context, url: String, key: String, level: PlayerCacheLevel,
+        provider: com.cloud123.app.core.CloudProvider = AppGraph.provider.current,
+    ) {
         if (level == PlayerCacheLevel.DISABLED) return
-        val dataSource = cacheFactory(context, level).createDataSource()
+        val dataSource = cacheFactory(context, level, upstream(provider = provider)).createDataSource()
         val spec = DataSpec.Builder().setUri(url).setKey(key).setLength(8L * 1024 * 1024).build()
         val writer = CacheWriter(dataSource, spec, ByteArray(64 * 1024), null)
         suspendCancellableCoroutine<Unit> { continuation ->
