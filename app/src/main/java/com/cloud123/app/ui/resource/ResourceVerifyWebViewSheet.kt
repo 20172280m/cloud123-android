@@ -49,6 +49,21 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * - 用户在网页中亲自完成验证并看到正常结果后，将当前域名 Cookie 与 User-Agent 写回
  *   [ResourceSourcePrefs]，并触发返回后自动重试检索。
  */
+private fun mergeCookieHeaders(existing: String, incoming: String): String {
+    val map = LinkedHashMap<String, String>()
+    listOf(existing, incoming).forEach { raw ->
+        raw.split(';').forEach { part ->
+            val eq = part.indexOf('=')
+            if (eq > 0) {
+                val k = part.substring(0, eq).trim()
+                val v = part.substring(eq + 1).trim()
+                if (k.isNotEmpty()) map[k] = v
+            }
+        }
+    }
+    return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun ResourceVerifyWebViewOverlay(
@@ -75,19 +90,22 @@ internal fun ResourceVerifyWebViewOverlay(
         val currentHost = ResourceSourcePrefs.verificationHostOf(urlHint)
         val cookieForCurrent = cm.getCookie(urlHint).orEmpty().trim()
         val cookieForBase = cm.getCookie(source.baseUrl).orEmpty().trim()
-        val mergedCookie = cookieForBase.ifBlank { cookieForCurrent }
-        if (cookieForBase.isNotEmpty() && baseHost.isNotEmpty()) {
-            ResourceSourcePrefs.saveSiteVerification(source.baseUrl, cookieForBase, ua)
+
+        // 1) 始终按当前网页实际所在域名保存（确保用户登录/验证的是哪个域，哪个域立即可读）
+        if (cookieForCurrent.isNotEmpty() && currentHost.isNotEmpty()) {
+            val existingCur = ResourceSourcePrefs.loadSiteVerification(urlHint)?.cookie.orEmpty()
+            val mergedCur = mergeCookieHeaders(existingCur, cookieForCurrent)
+            ResourceSourcePrefs.saveSiteVerification(urlHint, mergedCur, ua)
             savedAnyCookie = true
         }
-        if (cookieForCurrent.isNotEmpty() && currentHost.isNotEmpty() && currentHost != baseHost) {
-            ResourceSourcePrefs.saveSiteVerification(urlHint, cookieForCurrent, ua)
+        // 2) baseUrl 域名若与当前不同，也保存一份（保留旧行为兼容）
+        if (cookieForBase.isNotEmpty() && baseHost.isNotEmpty() && baseHost != currentHost) {
+            val existingBase = ResourceSourcePrefs.loadSiteVerification(source.baseUrl)?.cookie.orEmpty()
+            val mergedBase = mergeCookieHeaders(existingBase, cookieForBase)
+            ResourceSourcePrefs.saveSiteVerification(source.baseUrl, mergedBase, ua)
             savedAnyCookie = true
         }
-        if (mergedCookie.isNotEmpty() && cookieForBase.isEmpty() && baseHost.isNotEmpty()) {
-            ResourceSourcePrefs.saveSiteVerification(source.baseUrl, mergedCookie, ua)
-            savedAnyCookie = true
-        }
+        // 3) 若 source.baseUrl 为扩展片库默认空值或不同，但 urlHint 与 baseHost 相同则已覆盖
         return savedAnyCookie
     }
 

@@ -163,4 +163,51 @@ class ExtImageDecoderTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun interceptorStripsConditionalHeadersAndReplacesStaleExpiryForDecodedImages() {
+        val rawJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x11, 0x22, 0x33)
+        val key: Byte = 0x5A
+        val obfuscated = ByteArray(rawJpeg.size + 1)
+        obfuscated[0] = key
+        for (i in rawJpeg.indices) obfuscated[i + 1] = (rawJpeg[i].toInt() xor key.toInt()).toByte()
+
+        val sawConditional = AtomicReference<String?>("UNSET")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/covers/a.jpg") { ex ->
+            val inm = ex.requestHeaders.getFirst("If-None-Match")
+            if (inm != null) {
+                sawConditional.set(inm)
+                ex.sendResponseHeaders(304, -1)
+                ex.close()
+                return@createContext
+            }
+            ex.responseHeaders.add("ETag", "\"abc123\"")
+            ex.responseHeaders.add("expires", "Mon, 01 Dec 2020 00:00:00 GMT")
+            ex.sendResponseHeaders(200, obfuscated.size.toLong())
+            ex.responseBody.use { it.write(obfuscated) }
+        }
+        server.start()
+        try {
+            val client = OkHttpClient.Builder()
+                .addInterceptor(ExtImageDecoder.singleByteXorInterceptor)
+                .build()
+            val port = server.address.port
+            client.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/covers/a.jpg")
+                    .header(ExtImageDecoder.HEADER_XOR_DECODE, "1")
+                    .header("If-None-Match", "\"abc123\"")
+                    .build(),
+            ).execute().use { res ->
+                assertEquals(200, res.code)
+                assertEquals("UNSET", sawConditional.get())
+                assertNull(res.header("expires"))
+                assertEquals("public, max-age=86400", res.header("Cache-Control"))
+                assertArrayEquals(rawJpeg, res.body?.bytes())
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
 }

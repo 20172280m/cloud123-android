@@ -52,6 +52,7 @@ import com.cloud123.app.data.ExtCatalogActor
 import com.cloud123.app.data.ExtCatalogActorPage
 import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.ExtCatalogService
+import com.cloud123.app.data.ExtLoginRequiredException
 import com.cloud123.app.data.ExtCatalogStore
 import com.cloud123.app.data.ExtImageLoader
 import com.cloud123.app.data.ExtTitleTranslator
@@ -114,6 +115,7 @@ internal fun ExtCatalogActorScreen(
     var loading by remember(cacheKey) { mutableStateOf(cachedFirstPage == null) }
     var loadingMore by remember(cacheKey) { mutableStateOf(false) }
     var errorText by remember(cacheKey) { mutableStateOf("") }
+    var loginRequiredUrl by remember(cacheKey) { mutableStateOf("") }
     var verifyUrl by remember(cacheKey) { mutableStateOf("") }
     var localReload by remember { mutableIntStateOf(0) }
     var filter by remember(cacheKey) { mutableStateOf(ExtActorWorksFilter.ALL) }
@@ -145,6 +147,7 @@ internal fun ExtCatalogActorScreen(
         }
         loading = true
         errorText = ""
+        loginRequiredUrl = ""
         verifyUrl = ""
         try {
             val fetched = ExtCatalogService.fetchActorPage(
@@ -164,6 +167,10 @@ internal fun ExtCatalogActorScreen(
         } catch (verify: ResourceVerificationRequiredException) {
             verifyUrl = verify.verifyUrl
             errorText = verify.message ?: "该站点需要完成人工验证"
+        } catch (login: ExtLoginRequiredException) {
+            items = emptyList()
+            loginRequiredUrl = login.loginUrl.ifBlank { baseUrl }
+            errorText = "请先登录"
         } catch (err: Exception) {
             errorText = err.message ?: "加载演员主页失败"
         } finally {
@@ -411,35 +418,35 @@ internal fun ExtCatalogActorScreen(
                             }
                         }
 
-                        // 若页面解析到社交链接，显示极简全宽描边按钮
-                        val socialUrl = pageData?.socialUrl.orEmpty()
-                        val socialLabel = pageData?.socialLabel.orEmpty()
-                        if (socialUrl.isNotBlank() && socialLabel.isNotBlank()) {
-                            Box(
+                        // 社交主页显示紧凑胶囊按钮（仅支持已确认的主流传社交域名）
+                        val socialUrl = pageData?.socialUrl.orEmpty().trim()
+                        val socialLabel = pageData?.socialLabel.orEmpty().trim()
+                        if (socialUrl.isNotBlank() && socialLabel.isNotBlank() &&
+                            listOf("twitter", "x.com", "instagram", "facebook", "tiktok").any { socialUrl.contains(it, ignoreCase = true) }
+                        ) {
+                            Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(42.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(Radius.pill))
                                     .border(
                                         width = 0.8.dp,
-                                        color = colors.onSurface.copy(alpha = if (isDark) 0.16f else 0.14f),
-                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.onSurface.copy(alpha = if (isDark) 0.18f else 0.16f),
+                                        shape = RoundedCornerShape(Radius.pill),
                                     )
                                     .clickable {
                                         runCatching { uriHandler.openUri(socialUrl) }
                                             .onFailure { onShowToast("无法打开链接") }
-                                    },
-                                contentAlignment = Alignment.Center,
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = socialLabel,
                                     color = accent.pink,
-                                    fontSize = 14.5.sp,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                             }
                         }
-
                         if (!currentActor.hasProfileUrl) {
                             Text(
                                 text = "未解析到演员主页地址，已按姓名搜索结果展示",
@@ -541,7 +548,7 @@ internal fun ExtCatalogActorScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = errorText,
+                                text = if (loginRequiredUrl.isNotBlank()) "请先登录" else errorText,
                                 color = colors.onSurfaceVariantSummary,
                                 fontSize = 13.sp,
                             )

@@ -85,7 +85,14 @@ data class ExtPluginImageConfig(
     val mirrorPrefix: String = "",
     val baseUrl: String = "",
     val xorDecode: Boolean = false,
+    val pathReplacements: Map<String, String> = emptyMap(),
 )
+
+/** HTML/JSON 插件请求遇到需要站点账号登录的页面时抛出（UI 保留骨架并提供「网页登录」入口）。 */
+class ExtLoginRequiredException(
+    val loginUrl: String,
+    message: String = "该分区或内容需要登录站点账号后查看",
+) : IOException(message)
 
 data class ExtPluginEndpoint(
     val path: String,
@@ -107,6 +114,9 @@ data class ExtPluginEndpoints(
     val reviews: ExtPluginEndpoint? = null,
     val actor: ExtPluginEndpoint? = null,
     val collection: ExtPluginEndpoint? = null,
+    val actorSearch: ExtPluginEndpoint? = null,
+    val actorRanking: ExtPluginEndpoint? = null,
+    val topRanking: ExtPluginEndpoint? = null,
 )
 
 data class ExtPluginFields(
@@ -160,10 +170,13 @@ object ExtSourcePluginEngine {
     private const val COLLECTION_URL_MARKER = "/__ext_plugin__/collection/"
     private const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    private const val MOBILE_BROWSER_UA =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
     private val SUPPORTED_SIG_TYPES = setOf("none", "static_header", "timestamp_md5_dot")
     private val PLACEHOLDER_REGEX = Regex("\\{([A-Za-z0-9_]+)\\}")
     private val MAGNET_SCHEME_REGEX = Regex("^magnet:\\?.*", RegexOption.IGNORE_CASE)
+    private val INFO_HASH_REGEX = Regex("^[A-Fa-f0-9]{40}$|^[A-Za-z2-7]{32}$")
 
     /** 空白通用插件模板（仅含 example.test 占位符，不含任何真实站点域名或密钥）。 */
     val TEMPLATE_JSON: String = """
@@ -292,6 +305,7 @@ object ExtSourcePluginEngine {
             baseUrl = imgObj?.optString("baseUrl", "")?.trim()?.trimEnd('/')
                 ?.takeIf { isHttpUrl(it) }.orEmpty(),
             xorDecode = imgObj?.optBoolean("xorDecode", false) ?: false,
+            pathReplacements = readStringMap(imgObj?.optJSONObject("pathReplacements")),
         )
 
         val sections = readOptionList(root.optJSONArray("sections"))
@@ -307,6 +321,9 @@ object ExtSourcePluginEngine {
             reviews = parseEndpoint(epObj?.optJSONObject("reviews")),
             actor = parseEndpoint(epObj?.optJSONObject("actor")),
             collection = parseEndpoint(epObj?.optJSONObject("collection")),
+            actorSearch = parseEndpoint(epObj?.optJSONObject("actorSearch")),
+            actorRanking = parseEndpoint(epObj?.optJSONObject("actorRanking")),
+            topRanking = parseEndpoint(epObj?.optJSONObject("topRanking")),
         )
         require(
             endpoints.latest != null || endpoints.rankings != null || endpoints.search != null || endpoints.detail != null,
@@ -481,15 +498,20 @@ object ExtSourcePluginEngine {
             put("page", safePage.toString())
             put("limit", endpoint.defaults["limit"] ?: endpoint.pageSize.toString())
         }
-        val (usedBase, payload) = executeWithFallback(plugin, endpoint, vars, client)
+        val res = executeWithFallback(plugin, endpoint, vars, client)
         if (plugin.mode == ExtPluginMode.HTML) {
-            val pageUrl = buildEndpointUrl(usedBase, endpoint, vars)
-            val parsed = ExtCatalogService.parseListHtml(payload, pageUrl, safePage)
+            val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, endpoint, vars) }
+            runCatching { android.util.Log.d("ExtPluginHttp", "fetchList tab=$tab code=${res.code} url=$pageUrl len=${res.body.length}") }
+            val parsed = ExtCatalogService.parseListHtml(res.body, pageUrl, safePage, forPlugin = true)
+            val normalizedItems = parsed.items.map { it.copy(coverUrl = ExtCatalogService.portraitCoverOf(it.coverUrl)) }
+            val normalizedLatest = parsed.latestItems.map { it.copy(coverUrl = ExtCatalogService.portraitCoverOf(it.coverUrl)) }
             return@withContext parsed.copy(
+                items = normalizedItems,
+                latestItems = normalizedLatest,
                 sectionLinks = buildSectionLinks(plugin).ifEmpty { parsed.sectionLinks },
             )
         }
-        parseListJson(plugin, endpoint, payload, usedBase, safePage)
+        parseListJson(plugin, endpoint, res.body, res.baseUrl, safePage)
     }
 
     suspend fun fetchDetail(
@@ -497,32 +519,32 @@ object ExtSourcePluginEngine {
         item: ExtCatalogItem,
         client: OkHttpClient = AppGraph.http,
     ): ExtCatalogDetail = withContext(Dispatchers.IO) {
-        val itemId = resolveItemId(item)
+        val itemId = resolveDetailId(plugin, item)
         require(itemId.isNotEmpty()) { "该条目缺少有效 ID，无法请求插件详情" }
         val detailEp = plugin.endpoints.detail
             ?: error("当前插件未配置 detail（详情）端点")
         val vars = mapOf("id" to itemId, "code" to item.code)
-        val (usedBase, detailBody) = executeWithFallback(plugin, detailEp, vars, client)
+        val res = executeWithFallback(plugin, detailEp, vars, client)
         if (plugin.mode == ExtPluginMode.HTML) {
-            val pageUrl = buildEndpointUrl(usedBase, detailEp, vars)
-            return@withContext ExtCatalogService.parseDetailHtml(detailBody, item, pageUrl)
+            val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, detailEp, vars) }
+            return@withContext ExtCatalogService.parseDetailHtml(res.body, item, pageUrl, forPlugin = true)
         }
-        val baseDetail = parseDetailJson(plugin, detailEp, detailBody, item, usedBase)
+        val baseDetail = parseDetailJson(plugin, detailEp, res.body, item, res.baseUrl)
         val magnets = plugin.endpoints.magnets?.let { magEp ->
             runCatching {
-                val (_, magBody) = executeWithFallback(plugin, magEp, vars, client)
-                parseMagnetsJson(plugin, magEp, magBody)
+                val mRes = executeWithFallback(plugin, magEp, vars, client)
+                parseMagnetsJson(plugin, magEp, mRes.body)
             }.getOrDefault(emptyList())
         }.orEmpty()
         val comments = plugin.endpoints.reviews?.let { revEp ->
             runCatching {
-                val (_, revBody) = executeWithFallback(
+                val rRes = executeWithFallback(
                     plugin,
                     revEp,
                     vars + mapOf("page" to "1", "limit" to revEp.pageSize.toString()),
                     client,
                 )
-                parseReviewsJson(plugin, revEp, revBody)
+                parseReviewsJson(plugin, revEp, rRes.body)
             }.getOrDefault(emptyList())
         }.orEmpty()
         baseDetail.copy(
@@ -537,16 +559,16 @@ object ExtSourcePluginEngine {
         item: ExtCatalogItem,
         client: OkHttpClient = AppGraph.http,
     ): List<String> = withContext(Dispatchers.IO) {
-        val itemId = resolveItemId(item)
+        val itemId = resolveDetailId(plugin, item)
         if (itemId.isEmpty()) return@withContext emptyList()
         val detailEp = plugin.endpoints.detail ?: return@withContext emptyList()
         val vars = mapOf("id" to itemId, "code" to item.code)
-        val (usedBase, body) = executeWithFallback(plugin, detailEp, vars, client)
+        val res = executeWithFallback(plugin, detailEp, vars, client)
         if (plugin.mode == ExtPluginMode.HTML) {
-            val pageUrl = buildEndpointUrl(usedBase, detailEp, vars)
-            return@withContext ExtCatalogService.parseDetailHtml(body, item, pageUrl).item.stillUrls
+            val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, detailEp, vars) }
+            return@withContext ExtCatalogService.parseDetailHtml(res.body, item, pageUrl, forPlugin = true).item.stillUrls
         }
-        parseDetailJson(plugin, detailEp, body, item, usedBase).item.stillUrls
+        parseDetailJson(plugin, detailEp, res.body, item, res.baseUrl).item.stillUrls
     }
 
     suspend fun fetchActorPage(
@@ -576,7 +598,10 @@ object ExtSourcePluginEngine {
             )
         }
         val actorId = extractMarkerId(actor.profileUrl, ACTOR_URL_MARKER)
-            .ifBlank { actor.profileUrl.substringAfterLast('/').substringBefore('?') }
+            .ifBlank {
+                if (actor.hasProfileUrl) actor.profileUrl.substringBefore('?').trimEnd('/').substringAfterLast('/')
+                else ""
+            }
             .ifBlank { actor.name }
         val vars = mapOf(
             "id" to actorId,
@@ -585,12 +610,16 @@ object ExtSourcePluginEngine {
             "page" to safePage.toString(),
             "limit" to actorEp.defaults["limit"].orEmpty().ifBlank { actorEp.pageSize.toString() },
         )
-        val (usedBase, body) = executeWithFallback(plugin, actorEp, vars, client)
-        if (plugin.mode == ExtPluginMode.HTML) {
-            val pageUrl = buildEndpointUrl(usedBase, actorEp, vars)
-            return@withContext ExtCatalogService.parseActorPageHtml(body, actor, pageUrl, safePage)
+        val directActorUrl = actor.profileUrl.trim().takeIf {
+            plugin.mode == ExtPluginMode.HTML && isHttpUrl(it) && !it.contains(ACTOR_URL_MARKER)
         }
-        val listPage = parseListJson(plugin, actorEp, body, usedBase, safePage)
+        val targetUrl = directActorUrl?.let { appendPageParamIfAbsent(it, safePage) }
+        val res = executeDirectOrEndpoint(plugin, actorEp, vars, targetUrl, client)
+        if (plugin.mode == ExtPluginMode.HTML) {
+            val pageUrl = res.finalUrl.ifBlank { targetUrl ?: buildEndpointUrl(res.baseUrl, actorEp, vars) }
+            return@withContext ExtCatalogService.parseActorPageHtml(res.body, actor, pageUrl, safePage, forPlugin = true)
+        }
+        val listPage = parseListJson(plugin, actorEp, res.body, res.baseUrl, safePage)
         ExtCatalogActorPage(
             actor = actor,
             pageUrl = listPage.pageUrl,
@@ -608,7 +637,21 @@ object ExtSourcePluginEngine {
     ): ExtCatalogCollectionPage = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
         val colEp = plugin.endpoints.collection
+        val directUrl = collection.url.trim().takeIf {
+            plugin.mode == ExtPluginMode.HTML && isHttpUrl(it) && !it.contains(COLLECTION_URL_MARKER)
+        }
+        // 优先使用详情页解析出的真实实体链接（如标签 /tags?c=...、片商 /makers/...），无需强配 collection 端点
         if (colEp == null) {
+            if (directUrl != null && plugin.mode == ExtPluginMode.HTML) {
+                val pageUrl = appendPageParamIfAbsent(directUrl, safePage)
+                val res = executeDirectOrEndpoint(plugin, fallbackHtmlListEndpoint(plugin), emptyMap(), pageUrl, client)
+                return@withContext ExtCatalogService.parseCollectionPageHtml(
+                    res.body,
+                    collection,
+                    res.finalUrl.ifBlank { pageUrl },
+                    safePage,
+                )
+            }
             val searchRes = fetchList(
                 plugin = plugin,
                 tab = ExtCatalogTab.SEARCH,
@@ -627,7 +670,10 @@ object ExtSourcePluginEngine {
             )
         }
         val colId = extractMarkerId(collection.url, COLLECTION_URL_MARKER)
-            .ifBlank { collection.url.substringAfterLast('/').substringBefore('?') }
+            .ifBlank {
+                if (collection.hasUrl) collection.url.substringBefore('?').trimEnd('/').substringAfterLast('/')
+                else ""
+            }
             .ifBlank { collection.name }
         val vars = mapOf(
             "id" to colId,
@@ -638,12 +684,13 @@ object ExtSourcePluginEngine {
             "page" to safePage.toString(),
             "limit" to colEp.defaults["limit"].orEmpty().ifBlank { colEp.pageSize.toString() },
         )
-        val (usedBase, body) = executeWithFallback(plugin, colEp, vars, client)
+        val targetUrl = directUrl?.let { appendPageParamIfAbsent(it, safePage) }
+        val res = executeDirectOrEndpoint(plugin, colEp, vars, targetUrl, client)
         if (plugin.mode == ExtPluginMode.HTML) {
-            val pageUrl = buildEndpointUrl(usedBase, colEp, vars)
-            return@withContext ExtCatalogService.parseCollectionPageHtml(body, collection, pageUrl, safePage)
+            val pageUrl = res.finalUrl.ifBlank { targetUrl ?: buildEndpointUrl(res.baseUrl, colEp, vars) }
+            return@withContext ExtCatalogService.parseCollectionPageHtml(res.body, collection, pageUrl, safePage, forPlugin = true)
         }
-        val listPage = parseListJson(plugin, colEp, body, usedBase, safePage)
+        val listPage = parseListJson(plugin, colEp, res.body, res.baseUrl, safePage)
         ExtCatalogCollectionPage(
             collection = collection,
             pageUrl = listPage.pageUrl,
@@ -651,6 +698,129 @@ object ExtSourcePluginEngine {
             hasNext = listPage.hasNext,
             items = listPage.items,
         )
+    }
+
+    /** 演员搜索（HTML 模式优先走插件 actorSearch 端点，支持 {query} 占位；否则回退影片详情提取）。 */
+    suspend fun searchActors(
+        plugin: ExtSourcePlugin,
+        query: String,
+        page: Int = 1,
+        client: OkHttpClient = AppGraph.http,
+    ): List<ExtCatalogActor> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return@withContext emptyList()
+        val ep = plugin.endpoints.actorSearch
+        if (ep != null) {
+            val vars = mapOf(
+                "query" to clean,
+                "q" to clean,
+                "name" to clean,
+                "page" to page.coerceAtLeast(1).toString(),
+            )
+            val res = executeWithFallback(plugin, ep, vars, client)
+            if (plugin.mode == ExtPluginMode.HTML) {
+                val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, ep, vars) }
+                val found = ExtCatalogService.extractSearchActorsFromHtml(res.body, pageUrl)
+                if (found.isNotEmpty()) return@withContext found
+            }
+            val arr = resolveArray(JSONObject(res.body), ep.itemsPath) ?: return@withContext emptyList()
+            val out = mutableListOf<ExtCatalogActor>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = readString(obj, plugin.fields.actorName).trim()
+                if (name.isNotEmpty()) {
+                    out += ExtCatalogActor(name = name, avatarUrl = readString(obj, plugin.fields.actorAvatar))
+                }
+            }
+            return@withContext out
+        }
+        // 未配置专用演员搜索端点时，回退取搜索结果前若干条详情的演员列表匹配
+        val listRes = fetchList(
+            plugin = plugin,
+            tab = ExtCatalogTab.SEARCH,
+            sort = ExtCatalogSort.DEFAULT,
+            period = ExtCatalogPeriod.WEEK,
+            query = clean,
+            page = 1,
+            client = client,
+        )
+        val found = linkedMapOf<String, ExtCatalogActor>()
+        listRes.items.take(4).forEach { itItem ->
+            val detail = runCatching { fetchDetail(plugin, itItem, client) }.getOrNull()
+            detail?.actors.orEmpty().forEach { actor ->
+                found.putIfAbsent(actor.storageKey, actor)
+            }
+        }
+        found.values.filter { it.name.contains(clean, ignoreCase = true) }
+            .ifEmpty { found.values.toList() }
+            .take(24)
+    }
+
+    /** 演员月榜/榜单（可选端点 actorRanking，支持 {section} 占位）。 */
+    suspend fun fetchActorRanking(
+        plugin: ExtSourcePlugin,
+        sectionValue: String,
+        client: OkHttpClient = AppGraph.http,
+    ): List<ExtCatalogActor> = withContext(Dispatchers.IO) {
+        val ep = plugin.endpoints.actorRanking ?: return@withContext emptyList()
+        val vars = mapOf(
+            "section" to sectionValue.ifBlank { ep.defaults["section"].orEmpty() },
+            "cat" to sectionValue.ifBlank { ep.defaults["section"].orEmpty() },
+            "period" to "monthly",
+            "page" to "1",
+        )
+        val res = executeWithFallback(plugin, ep, vars, client)
+        if (plugin.mode == ExtPluginMode.HTML) {
+            val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, ep, vars) }
+            return@withContext ExtCatalogService.parseActorRankingHtml(res.body, pageUrl)
+        }
+        emptyList()
+    }
+
+    /** Top250 等独立榜单端点（可选端点 topRanking，支持 {section} 等占位）。 */
+    suspend fun fetchTopRanking(
+        plugin: ExtSourcePlugin,
+        sectionValue: String = "",
+        page: Int = 1,
+        client: OkHttpClient = AppGraph.http,
+    ): ExtCatalogPage = withContext(Dispatchers.IO) {
+        val ep = plugin.endpoints.topRanking ?: error("当前插件未配置 topRanking 端点")
+        val vars = mapOf(
+            "section" to sectionValue,
+            "cat" to sectionValue,
+            "page" to page.coerceAtLeast(1).toString(),
+        )
+        val res = executeWithFallback(plugin, ep, vars, client)
+        if (plugin.mode == ExtPluginMode.HTML) {
+            val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, ep, vars) }
+            return@withContext ExtCatalogService.parseListHtml(res.body, pageUrl, page, forPlugin = true)
+        }
+        parseListJson(plugin, ep, res.body, res.baseUrl, page)
+    }
+
+    private fun fallbackHtmlListEndpoint(plugin: ExtSourcePlugin): ExtPluginEndpoint =
+        plugin.endpoints.latest ?: ExtPluginEndpoint(path = "/")
+
+    private suspend fun executeDirectOrEndpoint(
+        plugin: ExtSourcePlugin,
+        endpoint: ExtPluginEndpoint,
+        vars: Map<String, String>,
+        directUrl: String?,
+        client: OkHttpClient,
+    ): PluginHttpResult {
+        if (!directUrl.isNullOrBlank()) {
+            val base = runCatching { URI(directUrl).let { "${it.scheme}://${it.rawAuthority}" } }.getOrDefault(plugin.baseUrl)
+            return executeRequestWithSession(plugin, directUrl, client)
+        }
+        return executeWithFallback(plugin, endpoint, vars, client)
+    }
+
+    private fun appendPageParamIfAbsent(url: String, page: Int): String {
+        if (Regex("[?&]page=").containsMatchIn(url)) {
+            return url.replace(Regex("([?&]page=)\\d+"), "\$1$page")
+        }
+        val sep = if (url.contains('?')) "&" else "?"
+        return "$url${sep}page=$page"
     }
 
     internal fun parseListJson(
@@ -812,9 +982,13 @@ object ExtSourcePluginEngine {
         return buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val magnet = readString(obj, f.magnetUrl).trim()
-                if (!MAGNET_SCHEME_REGEX.matches(magnet)) continue
                 val title = readString(obj, f.magnetTitle).ifBlank { "磁力链接 ${i + 1}" }
+                val rawMagnet = readString(obj, f.magnetUrl).trim()
+                val magnet = when {
+                    MAGNET_SCHEME_REGEX.matches(rawMagnet) -> rawMagnet
+                    INFO_HASH_REGEX.matches(rawMagnet) -> ResourceSearchService.buildMagnet(rawMagnet, title)
+                    else -> continue
+                }
                 val isHd = readBooleanOrPositive(obj, f.magnetHd)
                 val hasSub = readBooleanOrPositive(obj, f.magnetSub)
                 val tags = buildList {
@@ -979,61 +1153,286 @@ object ExtSourcePluginEngine {
         return "" to ""
     }
 
+    internal data class PluginHttpResult(
+        val baseUrl: String,
+        val finalUrl: String,
+        val body: String,
+        val code: Int,
+    )
+
+    private val warmLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    private const val WARM_TTL_MS = 20 * 60 * 1000L
+
     private suspend fun executeWithFallback(
         plugin: ExtSourcePlugin,
         endpoint: ExtPluginEndpoint,
         vars: Map<String, String>,
         client: OkHttpClient,
-    ): Pair<String, String> {
+    ): PluginHttpResult {
         val bases = plugin.allBaseUrls
         var lastError: Exception? = null
         for ((index, base) in bases.withIndex()) {
             val target = buildEndpointUrl(base, endpoint, vars)
-            val reqBuilder = Request.Builder()
-                .url(target)
-                .header("User-Agent", BROWSER_UA)
-            if (plugin.mode == ExtPluginMode.JSON) {
-                reqBuilder.header("Accept", "application/json,text/plain,*/*")
-            } else {
-                reqBuilder.header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            }
-            extraRequestHeaders(plugin).forEach { (k, v) -> reqBuilder.header(k, v) }
             try {
-                val (code, body) = CancellableHttp.use(client.newCall(reqBuilder.build())) { res, job ->
-                    val text = res.body?.byteStream()?.use { input ->
-                        try {
-                            BoundedInput.read(input, MAX_RESPONSE_BYTES) { job.ensureActive() }
-                                .toString(Charsets.UTF_8)
-                        } catch (_: IllegalArgumentException) {
-                            error("响应内容超过 4 MB 上限")
-                        }
-                    }.orEmpty()
-                    res.code to text
-                }
-                if (ResourceSearchService.isAntiBotResponse(code, body)) {
-                    throw ResourceVerificationRequiredException(
-                        siteName = plugin.name,
-                        verifyUrl = plugin.webBaseUrl.ifBlank { target },
-                        message = ResourceSearchService.ANTI_BOT_MESSAGE,
-                    )
-                }
-                if (code == 429) error("请求过于频繁，请稍后重试")
-                if (code in 500..599 && index < bases.lastIndex) {
-                    lastError = IOException("HTTP $code")
-                    continue
-                }
-                if (code !in 200..299) error("HTTP $code（${target.substringBefore('?')}）")
-                return base to body
+                val res = executeRequestWithSession(plugin, target, client)
+                return res.copy(baseUrl = base)
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (verify: ResourceVerificationRequiredException) {
                 throw verify
-            } catch (io: IOException) {
+            } catch (login: ExtLoginRequiredException) {
+                // 需要登录的端点不静默切到备用站掩盖登录提示，直接上抛由 UI 展示登录入口
+                throw login
+            } catch (io: Exception) {
+                runCatching { android.util.Log.e("ExtPluginHttp", "executeWithFallback failed base=$base target=$target err=${io.javaClass.simpleName}: ${io.message}") }
                 lastError = io
                 if (index == bases.lastIndex) throw io
             }
         }
         throw lastError ?: IOException("插件请求失败")
+    }
+
+    /** 首次访问某个站点源时，先请求一次根路径换取站点下发的访客会话 Cookie（如搜索接口依赖会话）。 */
+    private suspend fun warmUpSession(plugin: ExtSourcePlugin, baseUrl: String, client: OkHttpClient, force: Boolean) {
+        val origin = ExtSessionCookieStore.originOf(baseUrl).ifBlank { baseUrl.trimEnd('/') }
+        if (origin.isBlank()) return
+        val lock = warmLocks.getOrPut(origin) { kotlinx.coroutines.sync.Mutex() }
+        if (!force && System.currentTimeMillis() - ExtSessionCookieStore.lastWarmAt(origin) < WARM_TTL_MS) return
+        lock.lock()
+        try {
+            val warmUrl = "$origin/"
+            val headers = buildHeadersFor(plugin, warmUrl, cookieOverride = null)
+            val req = Request.Builder().url(warmUrl)
+            headers.forEach { (k, v) -> req.header(k, v) }
+            val noRedirectClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            try {
+                val warmOutcome = CancellableHttp.use(noRedirectClient.newCall(req.build())) { res, job ->
+                    val setCookies = res.headers("Set-Cookie")
+                    val body = res.body?.byteStream()?.use { input ->
+                        BoundedInput.read(input, MAX_RESPONSE_BYTES) { job.ensureActive() }.toString(Charsets.UTF_8)
+                    }.orEmpty()
+                    val storeCookie = ExtSessionCookieStore.updateFromResponse(
+                        warmUrl,
+                        ExtSessionCookieStore.cookieHeaderFor(warmUrl),
+                        setCookies,
+                        markWarm = true,
+                    )
+                    val code = res.code
+                    val location = res.header("Location").orEmpty()
+                    Triple(code, location, body)
+                }
+                var nextWarmUrl = if (warmOutcome.first in listOf(301, 302, 303, 307, 308) && warmOutcome.second.isNotBlank()) {
+                    runCatching { URI(warmUrl).resolve(warmOutcome.second).toString() }.getOrDefault("")
+                } else ""
+                var confirmHref = if (plugin.mode == ExtPluginMode.HTML && isOver18ConfirmPage(warmOutcome.third)) {
+                    val doc = org.jsoup.Jsoup.parse(warmOutcome.third, warmUrl)
+                    doc.select("a[href*='respond=1'], a[href*='/over18']").firstOrNull()?.attr("href")?.trim().orEmpty()
+                } else ""
+                if (confirmHref.isNotEmpty()) {
+                    nextWarmUrl = runCatching { URI(warmUrl).resolve(confirmHref).toString() }.getOrDefault("")
+                }
+                // 跟随确认链接（含其 302 跳回首页）最多 4 跳，确保 over18 与刷新后的会话 Cookie 一并落库
+                var hops = 0
+                while (nextWarmUrl.isNotBlank() && hops < 4) {
+                    hops += 1
+                    val curUrl = nextWarmUrl
+                    val sessionCk = ExtSessionCookieStore.cookieHeaderFor(curUrl)
+                    val r2 = Request.Builder().url(curUrl)
+                        .header("User-Agent", headers["User-Agent"] ?: MOBILE_BROWSER_UA)
+                        .header("Accept-Language", headers["Accept-Language"] ?: "en-US,en;q=0.9")
+                    if (sessionCk.isNotEmpty()) r2.header("Cookie", sessionCk)
+                    val hop = runCatching {
+                        noRedirectClient.newCall(r2.build()).execute().use { res2 ->
+                            val body2 = res2.body?.string().orEmpty()
+                            ExtSessionCookieStore.updateFromResponse(
+                                curUrl,
+                                ExtSessionCookieStore.cookieHeaderFor(curUrl),
+                                res2.headers("Set-Cookie"),
+                                markWarm = true,
+                            )
+                            Triple(res2.code, res2.header("Location").orEmpty(), body2)
+                        }
+                    }.getOrNull() ?: break
+                    confirmHref = if (plugin.mode == ExtPluginMode.HTML && isOver18ConfirmPage(hop.third)) {
+                        org.jsoup.Jsoup.parse(hop.third, curUrl)
+                            .select("a[href*='respond=1'], a[href*='/over18']").firstOrNull()?.attr("href")?.trim().orEmpty()
+                    } else ""
+                    nextWarmUrl = when {
+                        confirmHref.isNotEmpty() -> runCatching { URI(curUrl).resolve(confirmHref).toString() }.getOrDefault("")
+                        hop.first in listOf(301, 302, 303, 307, 308) && hop.second.isNotBlank() ->
+                            runCatching { URI(curUrl).resolve(hop.second).toString() }.getOrDefault("")
+                        else -> ""
+                    }
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // 预热失败不阻断主请求（部分站点不需要预取会话）
+            }
+        } finally {
+            lock.unlock()
+        }
+        ExtSessionCookieStore.markWarm(origin)
+    }
+
+    private fun buildHeadersFor(plugin: ExtSourcePlugin, targetUrl: String, cookieOverride: String?): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        // 默认浏览器 UA 与语言（插件未显式声明时使用移动端 WebView 兼容 UA）
+        headers["User-Agent"] = MOBILE_BROWSER_UA
+        headers["Accept-Language"] = "en-US,en;q=0.9,zh;q=0.8"
+        extraRequestHeaders(plugin).forEach { (k, v) -> headers[k] = v }
+
+        val savedCreds = if (plugin.mode == ExtPluginMode.HTML) {
+            runCatching { ResourceSourcePrefs.loadSiteVerification(targetUrl) }.getOrNull()
+        } else null
+        if (savedCreds?.userAgent?.isNotBlank() == true) {
+            headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { headers.remove(it.key) }
+            headers["User-Agent"] = savedCreds.userAgent
+        }
+        // Cookie 合并优先级：插件静态 Cookie < 会话 Cookie < 用户网页验证 Cookie
+        var mergedCookie = headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty()
+        val sessionCookie = if (plugin.mode == ExtPluginMode.HTML) ExtSessionCookieStore.cookieHeaderFor(targetUrl) else ""
+        if (sessionCookie.isNotEmpty()) mergedCookie = mergeCookies(mergedCookie, sessionCookie)
+        val savedCookie = savedCreds?.cookie?.trim().orEmpty()
+        if (savedCookie.isNotEmpty()) mergedCookie = mergeCookies(mergedCookie, savedCookie)
+        if (cookieOverride != null) mergedCookie = mergeCookies(mergedCookie, cookieOverride)
+        headers.entries.filter { it.key.equals("Cookie", true) }.map { it.key }.forEach { headers.remove(it) }
+        if (mergedCookie.isNotEmpty()) headers["Cookie"] = mergedCookie
+        if (plugin.mode == ExtPluginMode.JSON) {
+            headers["Accept"] = "application/json,text/plain,*/*"
+        } else {
+            headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        }
+        headers["Referer"] = headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+            ?: (plugin.webBaseUrl.ifBlank { plugin.baseUrl }.trimEnd('/') + "/")
+        return headers
+    }
+
+    private suspend fun executeRequestWithSession(
+        plugin: ExtSourcePlugin,
+        targetUrl: String,
+        client: OkHttpClient,
+    ): PluginHttpResult {
+        if (plugin.mode == ExtPluginMode.HTML) {
+            warmUpSession(plugin, targetUrl, client, force = false)
+        }
+        var res = doFollowRequest(plugin, targetUrl, client, maxRedirects = 5)
+        if (plugin.mode == ExtPluginMode.HTML && isLoginRedirectResult(res)) {
+            // 可能是访客会话过期或被跳转登录：强制重取一次会话再试一次
+            warmUpSession(plugin, targetUrl, client, force = true)
+            val retry = doFollowRequest(plugin, targetUrl, client, maxRedirects = 5)
+            if (isLoginRedirectResult(retry)) {
+                throw ExtLoginRequiredException(
+                    loginUrl = retry.finalUrl.ifBlank { plugin.webBaseUrl.ifBlank { plugin.baseUrl } },
+                    message = "请先登录后查看该内容",
+                )
+            }
+            res = retry
+        }
+        if (plugin.mode == ExtPluginMode.HTML && isStandaloneLoginPage(res.body, res.finalUrl)) {
+            throw ExtLoginRequiredException(
+                loginUrl = res.finalUrl.ifBlank { plugin.webBaseUrl.ifBlank { plugin.baseUrl } },
+                message = "请先登录后查看该内容",
+            )
+        }
+        if (ResourceSearchService.isGeoBlockedResponse(res.body)) {
+            error(ResourceSearchService.GEO_BLOCKED_MESSAGE)
+        }
+        if (res.code == 429) error("请求过于频繁，请稍后重试")
+        if (res.code !in 200..299) error("HTTP ${res.code}（${targetUrl.substringBefore('?')}）")
+        return res
+    }
+
+    private fun isLoginRedirectResult(res: PluginHttpResult): Boolean {
+        val path = runCatching { URI(res.finalUrl).path.orEmpty() }.getOrDefault("")
+        if (path == "/login" || path == "/auth/signin" || path.startsWith("/login/")) return true
+        if (isHtmlLoginRedirectScript(res.body)) return true
+        return isStandaloneLoginPage(res.body, res.finalUrl)
+    }
+
+    internal fun isHtmlLoginRedirectScript(body: String): Boolean {
+        val head = body.take(12_000)
+        return (head.contains("window.location.href='/login'") ||
+            head.contains("window.location.href=\"/login\"") ||
+            head.contains("window.location='/login'") ||
+            head.contains("window.location=\"/login\"") ||
+            head.contains("window.location.href='/auth/signin'"))
+    }
+
+    internal fun isStandaloneLoginPage(body: String, pageUrl: String): Boolean {
+        val path = runCatching { URI(pageUrl).path.orEmpty() }.getOrDefault("")
+        if (path == "/login" || path.startsWith("/login?") || path == "/auth/signin") return true
+        val doc = runCatching { org.jsoup.Jsoup.parse(body.take(120_000)) }.getOrNull() ?: return false
+        val hasForm = doc.select(".auth-panel form[action*='signin'], .auth-panel form[action*='login'], .form-panel form[action*='/auth/'], form[action*='/auth/signin'], form[action*='/login']").isNotEmpty()
+        val title = doc.title().lowercase(Locale.ROOT)
+        val titleIsLogin = title.contains("登入") || title.contains("登录") || title.contains("log in") || title.contains("sign in")
+        return hasForm && titleIsLogin
+    }
+
+    private fun isOver18ConfirmPage(body: String): Boolean =
+        body.contains("over18-modal") && body.contains("modal is-active over18-modal")
+
+    private suspend fun doFollowRequest(
+        plugin: ExtSourcePlugin,
+        startUrl: String,
+        client: OkHttpClient,
+        maxRedirects: Int,
+    ): PluginHttpResult {
+        // 禁用自动跟随，手动记录每一跳 Set-Cookie 与合并 Cookie（OkHttp 默认 CookieJar 不持久化 Set-Cookie）
+        val noRedirectClient = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        var currentUrl = startUrl
+        var runningCookie = buildHeadersFor(plugin, currentUrl, cookieOverride = null)[
+            "Cookie"
+        ].orEmpty()
+        repeat(maxRedirects + 1) { hop ->
+            val headers = buildHeadersFor(plugin, currentUrl, cookieOverride = runningCookie)
+            val req = Request.Builder().url(currentUrl)
+            headers.forEach { (k, v) -> req.header(k, v) }
+            val hopResult = CancellableHttp.use(noRedirectClient.newCall(req.build())) { res, job ->
+                val setCookies = res.headers("Set-Cookie")
+                if (setCookies.isNotEmpty()) {
+                    runningCookie = ExtSessionCookieStore.mergeSetCookies(runningCookie, setCookies)
+                    ExtSessionCookieStore.updateFromResponse(currentUrl, runningCookie, setCookies)
+                }
+                val code = res.code
+                val location = res.header("Location")
+                if (code in listOf(301, 302, 303, 307, 308) && !location.isNullOrBlank()) {
+                    return@use Triple(code, location, "")
+                }
+                val text = res.body?.byteStream()?.use { input ->
+                    try {
+                        BoundedInput.read(input, MAX_RESPONSE_BYTES) { job.ensureActive() }.toString(Charsets.UTF_8)
+                    } catch (_: IllegalArgumentException) {
+                        error("响应内容超过 4 MB 上限")
+                    }
+                }.orEmpty()
+                Triple(code, location.orEmpty(), text)
+            }
+            val (code, location, body) = hopResult
+            if (ResourceSearchService.isAntiBotResponse(code, body)) {
+                throw ResourceVerificationRequiredException(
+                    siteName = plugin.name,
+                    verifyUrl = plugin.webBaseUrl.ifBlank { currentUrl },
+                    message = ResourceSearchService.ANTI_BOT_MESSAGE,
+                )
+            }
+            if (code in listOf(301, 302, 303, 307, 308) && location.isNotEmpty()) {
+                val nextUrl = runCatching { URI(currentUrl).resolve(location).toString() }.getOrDefault("")
+                if (nextUrl.isBlank()) error("跳转地址无效")
+                currentUrl = nextUrl
+                return@repeat
+            }
+            val baseUrl = plugin.allBaseUrls.firstOrNull { b ->
+                val hostB = runCatching { URI(b).host }.getOrNull()
+                val hostCur = runCatching { URI(currentUrl).host }.getOrNull()
+                !hostB.isNullOrBlank() && hostB.equals(hostCur, ignoreCase = true)
+            } ?: plugin.baseUrl
+            return PluginHttpResult(baseUrl = baseUrl, finalUrl = currentUrl, body = body, code = code)
+        }
+        error("请求跳转次数过多")
     }
 
     private fun ensureApiOk(root: JSONObject) {
@@ -1050,6 +1449,36 @@ object ExtSourcePluginEngine {
                 error(msg)
             }
         }
+    }
+
+    internal fun resolveDetailId(plugin: ExtSourcePlugin, item: ExtCatalogItem): String {
+        if (plugin.mode == ExtPluginMode.HTML) {
+            val detailUrl = item.detailUrl.trim()
+            if (isHttpUrl(detailUrl) && !detailUrl.contains(ITEM_URL_MARKER)) {
+                val isHashId = item.id.isBlank() || item.id.trim() == detailUrl.hashCode().toString()
+                if (isHashId) {
+                    val seg = detailUrl.substringBefore('?').substringBefore('#')
+                        .trimEnd('/').substringAfterLast('/').trim()
+                    if (seg.isNotEmpty()) return seg
+                }
+            }
+        }
+        return resolveItemId(item)
+    }
+
+    internal fun mergeCookies(baseCookie: String, overrideCookie: String): String {
+        val merged = LinkedHashMap<String, String>()
+        listOf(baseCookie, overrideCookie).forEach { raw ->
+            raw.split(';').forEach { part ->
+                val eq = part.indexOf('=')
+                if (eq > 0) {
+                    val key = part.substring(0, eq).trim()
+                    val value = part.substring(eq + 1).trim()
+                    if (key.isNotEmpty()) merged[key] = value
+                }
+            }
+        }
+        return merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     private fun resolveItemId(item: ExtCatalogItem): String =
@@ -1307,8 +1736,9 @@ object ExtSourcePluginEngine {
     }
 
     private fun mapValue(map: Map<String, String>, key: String, fallback: String): String {
+        if (map.isEmpty()) return if (key.isEmpty()) fallback else key
         if (key.isEmpty()) return fallback
-        return map[key] ?: map[key.lowercase(Locale.ROOT)] ?: key
+        return map[key] ?: map[key.lowercase(Locale.ROOT)] ?: fallback
     }
 
     private fun isHttpUrl(url: String): Boolean {

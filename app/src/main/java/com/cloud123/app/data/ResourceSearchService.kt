@@ -1224,6 +1224,13 @@ object ResourceSearchService {
         return isJsRedirectGate
     }
 
+    internal fun isGeoBlockedResponse(body: String): Boolean {
+        val lower = body.take(12_000).lowercase(Locale.ROOT)
+        return ("due to copyright restrictions" in lower && "prohibited in the country" in lower) ||
+            ("由於版權限制" in lower && ("禁止" in lower || "所在國家" in lower)) ||
+            ("由于版权限制" in lower && ("禁止" in lower || "所在国家" in lower))
+    }
+
     internal fun buildMagnet(hash: String, name: String): String {
         val clean = hash.trim().uppercase(Locale.ROOT)
         return if (name.isBlank()) "magnet:?xt=urn:btih:$clean"
@@ -1237,4 +1244,5 @@ object ResourceSearchService {
 
     private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
     internal const val ANTI_BOT_MESSAGE = "该站点需要人工验证，请点击「去网页验证」在内置网页完成后自动重试"
+    internal const val GEO_BLOCKED_MESSAGE = "由于版权限制，当前网络出口地区禁止访问，请切换到非日本节点后重试"
 }

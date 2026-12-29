@@ -317,4 +317,121 @@ class ExtSourcePluginTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun htmlPluginDetailUsesRealPathIdFromDetailUrlInsteadOfHashCode() = runBlocking {
+        val seenDetailPath = AtomicReference("")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        server.createContext("/list") { ex ->
+            val html = """
+                <html><body><div class="movie-list">
+                  <div class="item">
+                    <a href="/v/RealCode9">
+                      <img src="http://127.0.0.1:$port/c.png" alt="DEMO-901 详情ID测试" />
+                      <div class="video-title">DEMO-901 详情ID测试</div>
+                    </a>
+                  </div>
+                </div></body></html>
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+            ex.sendResponseHeaders(200, html.size.toLong())
+            ex.responseBody.use { it.write(html) }
+        }
+        server.createContext("/v/RealCode9") { ex ->
+            seenDetailPath.set(ex.requestURI.path)
+            val html = """
+                <html><body>
+                  <h2 class="title">DEMO-901 详情ID测试</h2>
+                  <div class="panel-block"><strong>日期:</strong><span class="value">2026-12-28</span></div>
+                </body></html>
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+            ex.sendResponseHeaders(200, html.size.toLong())
+            ex.responseBody.use { it.write(html) }
+        }
+        server.start()
+        try {
+            val plugin = ExtSourcePluginEngine.parse(
+                """
+                {
+                  "schemaVersion": 1,
+                  "name": "HTML详情测试",
+                  "baseUrl": "http://127.0.0.1:$port",
+                  "mode": "html",
+                  "endpoints": {
+                    "latest": { "path": "/list?page={page}" },
+                    "detail": { "path": "/v/{id}" }
+                  }
+                }
+                """.trimIndent(),
+            )
+            val listPage = ExtSourcePluginEngine.fetchList(
+                plugin = plugin,
+                tab = ExtCatalogTab.DISCOVER,
+                sort = ExtCatalogSort.DEFAULT,
+                period = ExtCatalogPeriod.WEEK,
+                query = "",
+                page = 1,
+                client = OkHttpClient(),
+            )
+            val item = listPage.items.single()
+            assertEquals(item.detailUrl.hashCode().toString(), item.id)
+            assertEquals("RealCode9", ExtSourcePluginEngine.resolveDetailId(plugin, item))
+            val detail = ExtSourcePluginEngine.fetchDetail(plugin, item, OkHttpClient())
+            assertEquals("/v/RealCode9", seenDetailPath.get())
+            assertTrue(detail.item.title.contains("DEMO-901"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun jsonPluginSynthesizesMagnetFromInfoHashAndMergesCookiesAndDetectsGeoBlock() {
+        val plugin = ExtSourcePluginEngine.parse(
+            """
+            {
+              "schemaVersion": 1,
+              "name": "哈希磁力测试",
+              "baseUrl": "https://api.example.test",
+              "mode": "json",
+              "endpoints": {
+                "latest": { "path": "/latest" },
+                "magnets": { "path": "/magnets/{id}", "itemsPath": "data.magnets" }
+              },
+              "fields": {
+                "magnetUrl": ["link", "hash"],
+                "magnetTitle": ["name"],
+                "magnetSize": ["size"],
+                "magnetDate": ["created_at"]
+              }
+            }
+            """.trimIndent(),
+        )
+        val raw = """
+            {
+              "success": 1,
+              "data": {
+                "magnets": [
+                  {
+                    "hash": "0123456789abcdef0123456789abcdef01234567",
+                    "name": "Sample HD",
+                    "size": "4.1 GB",
+                    "created_at": "2026-12-28T00:00:00Z",
+                    "hd": true,
+                    "cnsub": true
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = ExtSourcePluginEngine.parseMagnetsJson(plugin, plugin.endpoints.magnets!!, raw)
+        assertEquals(1, parsed.size)
+        assertTrue(parsed[0].magnet.startsWith("magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567"))
+        assertEquals("2026-12-28", parsed[0].dateText)
+        assertEquals("a=1; b=3; c=4", ExtSourcePluginEngine.mergeCookies("a=1; b=2", "b=3; c=4"))
+        assertTrue(ResourceSearchService.isGeoBlockedResponse("Due to copyright restrictions, access to this site is prohibited in the country where your internet is located."))
+        assertTrue(ResourceSearchService.isGeoBlockedResponse("由於版權限制，本站禁止了你的網路所在國家的訪問。"))
+        assertFalse(ResourceSearchService.isGeoBlockedResponse("<html><title>Normal Page</title></html>"))
+    }
 }

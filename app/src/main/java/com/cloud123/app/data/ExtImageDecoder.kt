@@ -6,6 +6,8 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.cloud123.app.core.Http
 import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.File
@@ -62,8 +64,16 @@ object ExtImageDecoder {
         return out.takeIf { isStandardImage(it) }
     }
 
-    /** 将 [rawUrl] 的 origin（scheme://host[:port]）替换为用户自填的 [mirrorPrefix]，保留路径与查询参数。 */
-    fun rewriteWithMirrorPrefix(rawUrl: String, mirrorPrefix: String): String {
+    /**
+     * 将 [rawUrl] 的 origin（scheme://host[:port]）替换为用户自填的 [mirrorPrefix]，
+     * 并可按插件声明的 [pathReplacements] 调整路径片段（例如某些图床不提供 /thumbs/，映射为 /small_covers/）。
+     * 保留路径其余部分、查询参数与锚点。
+     */
+    fun rewriteWithMirrorPrefix(
+        rawUrl: String,
+        mirrorPrefix: String,
+        pathReplacements: Map<String, String> = ExtSourcePluginEngine.activeOrNull()?.image?.pathReplacements.orEmpty(),
+    ): String {
         val cleanRaw = rawUrl.trim()
         val cleanPrefix = mirrorPrefix.trim().trimEnd('/')
         if (cleanRaw.isEmpty() || cleanPrefix.isEmpty()) return cleanRaw
@@ -75,7 +85,16 @@ object ExtImageDecoder {
         if ((rawScheme != "http" && rawScheme != "https") || rawUri.host.isNullOrBlank()) return cleanRaw
         if (cleanRaw.startsWith(cleanPrefix, ignoreCase = true)) return cleanRaw
 
-        val path = rawUri.rawPath.orEmpty().let { if (it.startsWith("/")) it else "/$it" }
+        var path = rawUri.rawPath.orEmpty().let { if (it.startsWith("/")) it else "/$it" }
+        if (pathReplacements.isNotEmpty()) {
+            // 先替换较长 key，避免短前缀抢先匹配
+            pathReplacements.entries.sortedByDescending { it.key.length }.forEach { (from, to) ->
+                if (from.isNotBlank() && path.startsWith(from)) {
+                    path = to + path.removePrefix(from)
+                    return@forEach
+                }
+            }
+        }
         val query = rawUri.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
         val fragment = rawUri.rawFragment?.takeIf { it.isNotEmpty() }?.let { "#$it" }.orEmpty()
         return "$cleanPrefix$path$query$fragment"
@@ -88,80 +107,81 @@ object ExtImageDecoder {
         val outgoing = incoming.newBuilder()
             .removeHeader(HEADER_XOR_DECODE)
             .removeHeader(HEADER_FALLBACK_URL)
+            .removeHeader("If-None-Match")
+            .removeHeader("If-Modified-Since")
+            .header("Cache-Control", "no-cache")
             .build()
-        var response = try {
-            chain.proceed(outgoing)
+        var lastError: Exception? = null
+        try {
+            val res = chain.proceed(outgoing)
+            val prepared = tryBuildImageResponse(res, shouldDecode)
+            if (prepared != null) return@Interceptor prepared
+            res.close()
+            lastError = java.io.IOException("非有效图片响应（HTTP ${res.code}）")
+        } catch (cancel: InterruptedException) {
+            throw cancel
         } catch (err: Exception) {
-            if (fallbackUrl.isNotEmpty() && fallbackUrl != outgoing.url.toString()) {
-                return@Interceptor proceedFallback(chain, outgoing, fallbackUrl, shouldDecode)
-            }
-            throw err
+            lastError = err
         }
-        if (!response.isSuccessful) {
-            if (fallbackUrl.isNotEmpty() && fallbackUrl != outgoing.url.toString()) {
-                response.close()
-                return@Interceptor proceedFallback(chain, outgoing, fallbackUrl, shouldDecode)
+        // 回退源站请求收紧超时，失败快速抛出，避免未解码密文或非 200 响应写入图片磁盘缓存
+        if (fallbackUrl.isNotEmpty() && fallbackUrl != outgoing.url.toString()) {
+            try {
+                val fbClient = OkHttpClient.Builder()
+                    .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                val fbReq = Request.Builder().url(fallbackUrl)
+                    .apply { outgoing.headers.forEach { (k, v) -> addHeader(k, v) } }
+                    .build()
+                fbClient.newCall(fbReq).execute().use { fbRes ->
+                    val preparedFb = tryBuildImageResponse(fbRes, shouldDecode)
+                    if (preparedFb != null) return@Interceptor preparedFb
+                }
+            } catch (err: Exception) {
+                lastError = err
             }
-            return@Interceptor response
         }
-        val body = response.body ?: return@Interceptor response
-        val declaredLen = body.contentLength()
-        if (declaredLen > MAX_DECODE_BYTES) return@Interceptor response
+        throw lastError ?: java.io.IOException("图片加载失败")
+    }
 
-        val rawBytes = body.bytes()
+    private fun tryBuildImageResponse(res: okhttp3.Response, shouldDecode: Boolean): okhttp3.Response? {
+        if (!res.isSuccessful) return null
+        val body = res.body ?: return null
+        val declaredLen = body.contentLength()
+        if (declaredLen > MAX_DECODE_BYTES || declaredLen < 0 && shouldDecode.not()) return null
+        val rawBytes = try {
+            body.bytes()
+        } catch (_: Exception) {
+            return null
+        }
+        if (rawBytes.isEmpty() || rawBytes.size > MAX_DECODE_BYTES) return null
         if (isStandardImage(rawBytes)) {
-            val contentType = body.contentType() ?: detectMimeType(rawBytes).toMediaType()
-            return@Interceptor response.newBuilder()
-                .body(rawBytes.toResponseBody(contentType))
+            val ct = detectMimeType(rawBytes).toMediaType()
+            return res.newBuilder()
+                .header("Content-Type", ct.toString())
+                .header("Cache-Control", "public, max-age=86400")
+                .removeHeader("Content-Length")
+                .removeHeader("expires")
+                .removeHeader("Expires")
+                .removeHeader("Pragma")
+                .body(rawBytes.toResponseBody(ct))
                 .build()
         }
         if (shouldDecode) {
-            val decoded = decodeSingleByteXor(rawBytes)
-            if (decoded != null) {
-                val mime = detectMimeType(decoded)
-                return@Interceptor response.newBuilder()
-                    .removeHeader("Content-Length")
-                    .header("Content-Type", mime)
-                    .body(decoded.toResponseBody(mime.toMediaType()))
-                    .build()
-            }
-        }
-        if (fallbackUrl.isNotEmpty() && fallbackUrl != outgoing.url.toString()) {
-            response.close()
-            return@Interceptor proceedFallback(chain, outgoing, fallbackUrl, shouldDecode)
-        }
-        val origType = body.contentType()
-        response.newBuilder()
-            .body(rawBytes.toResponseBody(origType))
-            .build()
-    }
-
-    private fun proceedFallback(
-        chain: Interceptor.Chain,
-        originalRequest: okhttp3.Request,
-        fallbackUrl: String,
-        shouldDecode: Boolean,
-    ): okhttp3.Response {
-        val fbReq = originalRequest.newBuilder().url(fallbackUrl).build()
-        val fbRes = chain.proceed(fbReq)
-        if (!shouldDecode || !fbRes.isSuccessful) return fbRes
-        val body = fbRes.body ?: return fbRes
-        if (body.contentLength() > MAX_DECODE_BYTES) return fbRes
-        val raw = body.bytes()
-        if (isStandardImage(raw)) {
-            return fbRes.newBuilder()
-                .body(raw.toResponseBody(body.contentType() ?: detectMimeType(raw).toMediaType()))
+            val decoded = decodeSingleByteXor(rawBytes) ?: return null
+            val mime = detectMimeType(decoded).toMediaType()
+            return res.newBuilder()
+                .header("Content-Type", mime.toString())
+                .header("Cache-Control", "public, max-age=86400")
+                .removeHeader("Content-Length")
+                .removeHeader("expires")
+                .removeHeader("Expires")
+                .removeHeader("Pragma")
+                .body(decoded.toResponseBody(mime))
                 .build()
         }
-        val decoded = decodeSingleByteXor(raw) ?: return fbRes.newBuilder()
-            .body(raw.toResponseBody(body.contentType()))
-            .build()
-        val mime = detectMimeType(decoded)
-        return fbRes.newBuilder()
-            .removeHeader("Content-Length")
-            .header("Content-Type", mime)
-            .body(decoded.toResponseBody(mime.toMediaType()))
-            .build()
+        return null
     }
 
     private fun startsWith(data: ByteArray, prefix: ByteArray): Boolean {
@@ -192,6 +212,9 @@ object ExtImageLoader {
             instance?.let { return it }
             val appCtx = context.applicationContext
             val okHttp = Http.client.newBuilder()
+                .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
                 .addInterceptor(ExtImageDecoder.singleByteXorInterceptor)
                 .build()
             return ImageLoader.Builder(appCtx)

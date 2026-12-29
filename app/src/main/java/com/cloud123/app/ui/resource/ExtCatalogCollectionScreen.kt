@@ -48,6 +48,7 @@ import com.cloud123.app.data.ExtCatalogCollection
 import com.cloud123.app.data.ExtCatalogCollectionPage
 import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.ExtCatalogService
+import com.cloud123.app.data.ExtLoginRequiredException
 import com.cloud123.app.data.ExtCatalogStore
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceVerificationRequiredException
@@ -117,6 +118,7 @@ internal fun ExtCatalogCollectionScreen(
     var loading by remember(cacheKey) { mutableStateOf(cachedFirstPage == null) }
     var loadingMore by remember(cacheKey) { mutableStateOf(false) }
     var errorText by remember(cacheKey) { mutableStateOf("") }
+    var loginRequiredUrl by remember(cacheKey) { mutableStateOf("") }
     var verifyUrl by remember(cacheKey) { mutableStateOf("") }
     var localReload by remember { mutableIntStateOf(0) }
     var filterTab by remember(cacheKey) { mutableStateOf(ExtCollectionFilterTab.ALL) }
@@ -154,6 +156,7 @@ internal fun ExtCatalogCollectionScreen(
         }
         loading = true
         errorText = ""
+        loginRequiredUrl = ""
         verifyUrl = ""
         try {
             val fetched = ExtCatalogService.fetchCollectionPage(
@@ -173,6 +176,10 @@ internal fun ExtCatalogCollectionScreen(
         } catch (verify: ResourceVerificationRequiredException) {
             verifyUrl = verify.verifyUrl
             errorText = verify.message ?: "该站点需要完成人工验证"
+        } catch (login: ExtLoginRequiredException) {
+            items = emptyList()
+            loginRequiredUrl = login.loginUrl.ifBlank { baseUrl }
+            errorText = "请先登录"
         } catch (err: Exception) {
             errorText = err.message ?: "加载列表失败"
         } finally {
@@ -530,7 +537,7 @@ internal fun ExtCatalogCollectionScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = errorText,
+                                text = if (loginRequiredUrl.isNotBlank()) "请先登录" else errorText,
                                 color = colors.onSurfaceVariantSummary,
                                 fontSize = 13.sp,
                             )

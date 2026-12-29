@@ -90,6 +90,7 @@ import com.cloud123.app.data.ExtCatalogService
 import com.cloud123.app.data.ExtCatalogStore
 import com.cloud123.app.data.ExtImageDecoder
 import com.cloud123.app.data.ExtImageLoader
+import com.cloud123.app.data.ExtSourcePluginEngine
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.ResourceSearchService
@@ -223,14 +224,22 @@ internal fun buildDetailImageRequest(
 /** 从封面图采样平均色并压暗为适合白字的沉浸底色（无额外依赖）。 */
 private suspend fun extractBackdropColor(
     context: android.content.Context,
-    url: String,
+    rawUrl: String,
     headers: Map<String, String>,
 ): Color = withContext(Dispatchers.IO) {
-    if (url.isBlank()) return@withContext DEFAULT_DETAIL_TINT
-    detailTintCache.get(url)?.let { return@withContext it }
+    if (rawUrl.isBlank()) return@withContext DEFAULT_DETAIL_TINT
+    val plugin = ExtSourcePluginEngine.activeOrNull()
+    val mirrorPrefix = plugin?.image?.mirrorPrefix?.takeIf { it.isNotBlank() }
+        ?: ResourceSourcePrefs.loadExtImageMirrorPrefix()
+    val mirrorUrl = ExtImageDecoder.rewriteWithMirrorPrefix(
+        rawUrl,
+        mirrorPrefix,
+        plugin?.image?.pathReplacements.orEmpty(),
+    )
+    detailTintCache.get(rawUrl)?.let { return@withContext it }
     val memCache = ExtImageLoader.get(context).memoryCache
-    val cachedBmp = memCache?.get(MemoryCache.Key(url))?.bitmap
-        ?: memCache?.keys?.firstOrNull { it.key == url }?.let { memCache[it]?.bitmap }
+    val cachedBmp = memCache?.get(MemoryCache.Key(mirrorUrl))?.bitmap
+        ?: memCache?.get(MemoryCache.Key(rawUrl))?.bitmap
     if (cachedBmp != null) {
         val readable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && cachedBmp.config == Bitmap.Config.HARDWARE) {
             runCatching { cachedBmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
@@ -240,12 +249,12 @@ private suspend fun extractBackdropColor(
         if (readable != null) {
             val tint = sampleAverageTint(readable)
             if (readable !== cachedBmp) readable.recycle()
-            detailTintCache.put(url, tint)
+            detailTintCache.put(rawUrl, tint)
             return@withContext tint
         }
     }
     val req = ImageRequest.Builder(context)
-        .data(url)
+        .data(mirrorUrl)
         .size(32, 32)
         .allowHardware(false)
         // 禁止写回内存缓存，防止 32x32 采样图覆盖同 URL 的高清封面缓存引发闪屏重解码
@@ -255,7 +264,7 @@ private suspend fun extractBackdropColor(
     val res = runCatching { ExtImageLoader.get(context).execute(req) }.getOrNull()
     val bmp = (res as? SuccessResult)?.drawable?.let { (it as? BitmapDrawable)?.bitmap }
         ?: return@withContext DEFAULT_DETAIL_TINT
-    sampleAverageTint(bmp).also { detailTintCache.put(url, it) }
+    sampleAverageTint(bmp).also { detailTintCache.put(rawUrl, it) }
 }
 
 private fun sampleAverageTint(bitmap: Bitmap): Color {
@@ -417,7 +426,7 @@ internal fun ExtCatalogDetailScreen(
     val itemPreviewSet = remember(item.detailUrl, item.coverUrl, item.sampleUrls) {
         item.previewImages.toSet()
     }
-    val coverUrl = item.coverUrl.ifBlank { currentItem.coverUrl }
+    val coverUrl = ExtCatalogService.wideCoverOf(detail?.item?.coverUrl?.ifBlank { item.coverUrl } ?: item.coverUrl.ifBlank { currentItem.coverUrl })
     val coverReferer = resolveDetailImageReferer(
         url = coverUrl,
         initialReferer = initialReferer,
@@ -726,9 +735,9 @@ internal fun ExtCatalogDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(1.48f)
+                                .aspectRatio(1.52f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color.Black.copy(alpha = 0.25f))
+                                .background(Color.Black.copy(alpha = 0.22f))
                                 .clickable {
                                     if (gallery.isNotEmpty()) {
                                         photoBrowserMode = ExtPhotoViewMode.GALLERY
@@ -743,7 +752,7 @@ internal fun ExtCatalogDetailScreen(
                                     },
                                     imageLoader = remember(context) { ExtImageLoader.get(context) },
                                     contentDescription = currentItem.title,
-                                    contentScale = ContentScale.Crop,
+                                    contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             } else {
@@ -799,12 +808,15 @@ internal fun ExtCatalogDetailScreen(
                                     onClick = { onSearchKeyword(currentItem.code) },
                                 )
                             }
-                            if (currentItem.date.isNotBlank() && metaPairs.none { it.first.contains("日期") }) {
+                            if (currentItem.date.isNotBlank() && metaPairs.none { it.first.contains("日期") || it.first == "发行日期" }) {
                                 ExtMetaRow(label = "发行日期", value = currentItem.date)
                             }
                             val shownMetaPairs = metaPairs.filterNot { (k, _) ->
-                                currentItem.code.isNotBlank() &&
-                                    (k.contains("番號") || k.contains("番号") || k.contains("編號") || k.contains("编号"))
+                                k in setOf("评分", "标签") ||
+                                    (currentItem.code.isNotBlank() && (
+                                        k.contains("番號") || k.contains("番号") || k.contains("編號") || k.contains("编号") ||
+                                            k.equals("ID", true)
+                                        ))
                             }
                             shownMetaPairs.forEach { (k, v) ->
                                 val isMulti = v.contains(',') || v.contains('，') || v.contains('、')
@@ -838,7 +850,12 @@ internal fun ExtCatalogDetailScreen(
                                                 k.contains("类别") || k.contains("類別") -> "类别"
                                                 else -> k
                                             }
-                                            val href = detail?.metaLinks?.get("$k|$v").orEmpty()
+                                            val rawLabel = when (k) {
+                                                "片商" -> listOf("Maker", "片商").firstOrNull { detail?.metaLinks?.containsKey("$it|$v") == true }
+                                                "导演" -> listOf("Director", "导演").firstOrNull { detail?.metaLinks?.containsKey("$it|$v") == true }
+                                                else -> null
+                                            } ?: k
+                                            val href = detail?.metaLinks?.get("$rawLabel|$v").orEmpty()
                                             onOpenCollection(
                                                 ExtCatalogCollection(
                                                     kindLabel = kindLabel,
@@ -850,7 +867,7 @@ internal fun ExtCatalogDetailScreen(
                                     },
                                 )
                             }
-                            if (displayRatingCount > 0 && shownMetaPairs.none { it.first.contains("評分") || it.first.contains("评分") }) {
+                            if (displayRatingCount > 0 && metaPairs.none { it.first == "评分" || it.first.contains("評分") || it.first.contains("评分") }) {
                                 ExtMetaRow(label = "评分", value = "共 ${displayRatingCount} 人评分")
                             }
                             if (metaPairs.isEmpty() && currentItem.code.isBlank() && detail?.description.orEmpty().isNotBlank()) {
@@ -1782,6 +1799,16 @@ private fun ExtInlineMagnetRow(
     onClick: () -> Unit,
     onPreview: () -> Unit = {},
 ) {
+    val cleanRowTitle = remember(magnet.title, magnet.sizeText) {
+        val noExt = magnet.title.removeSuffix(".torrent").trim()
+        if (magnet.sizeText.isNotBlank()) {
+            noExt.replace(magnet.sizeText, "")
+                .replace(Regex("\\s*,\\s*\\d+\\s*(?:files?|個文件|个文件)$", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s*[-–—,，]?\\s*\\d+(?:\\.\\d+)?\\s*(?:GB|MB|GiB|MiB|TB|TiB)$", RegexOption.IGNORE_CASE), "")
+                .trim(' ', '-', '–', '—', ',', '，')
+        } else noExt
+    }.let { it.ifBlank { magnet.title.removeSuffix(".torrent") } }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1792,14 +1819,14 @@ private fun ExtInlineMagnetRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = magnet.title,
+            text = cleanRowTitle,
             color = Color.White,
             fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (magnet.isHd) ExtOutlinedTag("高清", Color(0xFF86EFAC))
+        if (magnet.isHd) ExtOutlinedTag("HD", Color(0xFF86EFAC))
         if (magnet.hasSub) ExtOutlinedTag("字幕", Color(0xFFFDBA74))
         if (magnet.sizeText.isNotBlank()) {
             Text(
