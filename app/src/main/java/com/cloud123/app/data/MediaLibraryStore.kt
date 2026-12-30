@@ -54,10 +54,13 @@ data class LibraryItem(
  * 媒体库本地存档：整库单 JSON 文件，写入走临时文件 + rename，避免半截文件。
  * 与播放记录一样不引入数据库，几千条规模下读写都在几十毫秒内。
  */
-class MediaLibraryStore(context: Context) {
+class MediaLibraryStore(
+    context: Context,
+    account: String = com.cloud123.app.core.AccountStorage.namespace,
+) {
     private val app = context.applicationContext
-    private val file = com.cloud123.app.core.AccountStorage.mediaLibraryFile(app)
-    private val prefs = com.cloud123.app.core.AccountStorage.preferences(app, "cloud123_media_library")
+    private val file = com.cloud123.app.core.AccountStorage.mediaLibraryFile(app, account)
+    private val prefs = com.cloud123.app.core.AccountStorage.preferences(app, "cloud123_media_library", account)
 
     fun load(): List<LibraryItem> = synchronized(FILE_LOCK) {
         if (!file.exists() && !File(file.path + ".bak").exists()) return@synchronized emptyList()

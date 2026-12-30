@@ -694,7 +694,13 @@ private fun RecentRow(item: OpenedFile, removable: Boolean = false, onOpen: (Ope
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onOpen(item) }
         .padding(horizontal = 9.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(104.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(11.dp)).background(MiuixTheme.colorScheme.secondaryContainer)) {
-            HistoryCover(file, Modifier.fillMaxSize(), provider = coverProvider, owner = coverOwner)
+            HistoryCover(
+                file = file,
+                modifier = Modifier.fillMaxSize(),
+                provider = coverProvider,
+                owner = coverOwner,
+                legacyOwnerLookup = item.owner.isBlank(),
+            )
             if (fileCategoryOf(file.name) == FileCategory.VIDEO) {
                 Icon(S.play, null, Modifier.align(Alignment.BottomEnd).padding(4.dp).size(17.dp)
                     .background(Color.Black.copy(alpha = .45f), CircleShape).padding(3.dp), tint = Color.White)

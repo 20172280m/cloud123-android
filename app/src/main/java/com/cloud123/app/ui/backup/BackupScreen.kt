@@ -1,8 +1,18 @@
 package com.cloud123.app.ui.backup
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +23,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,8 +32,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,9 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +91,8 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
@@ -102,7 +119,6 @@ import java.util.Locale
 @Composable
 fun BackupScreen(
     onClose: () -> Unit,
-    onOpenMount: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -120,6 +136,8 @@ fun BackupScreen(
     var pending by remember { mutableStateOf<BackupStore.Document?>(null) }
     var pendingName by remember { mutableStateOf("") }
 
+    var showCloudSyncPage by remember { mutableStateOf(false) }
+    var showSetupChoiceSheet by remember { mutableStateOf(false) }
     var showCloud123Sheet by remember { mutableStateOf(false) }
     var showCustomSheet by remember { mutableStateOf(false) }
     var showOptionsSheet by remember { mutableStateOf(false) }
@@ -127,6 +145,10 @@ fun BackupScreen(
     var confirmCreate123 by remember { mutableStateOf(false) }
     var confirmUnlink by remember { mutableStateOf(false) }
     var remoteDeleting by remember { mutableStateOf<RemoteBackupEntry?>(null) }
+
+    BackHandler(enabled = showCloudSyncPage) {
+        if (!busy) showCloudSyncPage = false
+    }
 
     var remoteBackups by remember { mutableStateOf<List<RemoteBackupEntry>>(emptyList()) }
     var remoteLoading by remember { mutableStateOf(false) }
@@ -295,67 +317,153 @@ fun BackupScreen(
         }
     }
 
-    BackupContent(
-        config = webDavConfig,
-        meta = webDavMeta,
-        cloud123LoggedIn = cloud123LoggedIn,
-        busy = busy,
-        busyLabel = busyLabel,
-        status = status,
-        error = error,
-        onClose = { if (!busy) onClose() },
-        onUploadWebDav = { webDavConfig?.let(::uploadToWebDav) },
-        onOpenRemoteList = {
-            webDavConfig?.let {
-                showRemoteSheet = true
-                loadRemoteList(it)
-            }
+    AnimatedContent(
+        targetState = showCloudSyncPage,
+        modifier = Modifier.fillMaxSize().clipToBounds(),
+        transitionSpec = {
+            val entering = targetState
+            (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { width ->
+                    val offset = (width * 0.14f).roundToInt()
+                    if (entering) offset else -offset
+                })
+                .togetherWith(
+                    fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                        slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { width ->
+                            val offset = (width * 0.10f).roundToInt()
+                            if (entering) -offset else offset
+                        },
+                )
+                .using(SizeTransform(clip = false))
         },
-        onTestWebDav = { webDavConfig?.let(::testWebDav) },
-        onOpenSyncOptions = { showOptionsSheet = true },
-        onOpenCloud123Link = {
-            if (!cloud123LoggedIn) {
-                error = "请先登录 123 云盘后再联动其自带 WebDAV"
-            } else {
+        label = "backupCloudSyncTransition",
+    ) { inCloudSync ->
+        if (inCloudSync) {
+            CloudSyncContent(
+                config = webDavConfig,
+                meta = webDavMeta,
+                cloud123LoggedIn = cloud123LoggedIn,
+                busy = busy,
+                busyLabel = busyLabel,
+                status = status,
+                error = error,
+                onBack = { if (!busy) showCloudSyncPage = false },
+                onRefresh = {
+                    if (webDavConfig != null) testWebDav(webDavConfig)
+                    else showSetupChoiceSheet = true
+                },
+                onConfigure = {
+                    error = ""
+                    showSetupChoiceSheet = true
+                },
+                onUpload = {
+                    val cfg = webDavConfig
+                    if (cfg != null) uploadToWebDav(cfg)
+                    else showSetupChoiceSheet = true
+                },
+                onRestore = {
+                    val cfg = webDavConfig
+                    if (cfg != null) {
+                        showRemoteSheet = true
+                        loadRemoteList(cfg)
+                    } else {
+                        showSetupChoiceSheet = true
+                    }
+                },
+                onToggleAutoBackup = { enabled ->
+                    webDavConfig?.let {
+                        WebDavSyncConfigStore.updateSyncOptions(enabled, it.keepCount, it.remoteDir)
+                        status = if (enabled) "已开启启动时自动备份" else "已关闭自动备份"
+                        error = ""
+                    }
+                },
+                onOpenSyncOptions = { showOptionsSheet = true },
+                onOpenCloud123Link = {
+                    if (!cloud123LoggedIn) {
+                        error = "请先登录 123 云盘后再联动其自带 WebDAV"
+                    } else {
+                        error = ""
+                        showCloud123Sheet = true
+                    }
+                },
+                onOpenCustomWebDav = {
+                    error = ""
+                    showCustomSheet = true
+                },
+            )
+        } else {
+            BackupContent(
+                config = webDavConfig,
+                meta = webDavMeta,
+                busy = busy,
+                busyLabel = busyLabel,
+                status = status,
+                error = error,
+                onClose = { if (!busy) onClose() },
+                onOpenCloudSync = {
+                    error = ""
+                    showCloudSyncPage = true
+                },
+                onExport = {
+                    if (busy) return@BackupContent
+                    error = ""
+                    status = ""
+                    val name = "云合备份-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date()) + ".json"
+                    busy = true
+                    busyLabel = "等待选择保存位置…"
+                    try {
+                        exportLauncher.launch(name)
+                    } catch (failure: Exception) {
+                        busy = false
+                        busyLabel = ""
+                        error = failure.userMessage("无法打开文件选择器")
+                    }
+                },
+                onImport = {
+                    if (busy) return@BackupContent
+                    error = ""
+                    status = ""
+                    busy = true
+                    busyLabel = "等待选择备份文件…"
+                    try {
+                        importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    } catch (failure: Exception) {
+                        busy = false
+                        busyLabel = ""
+                        error = failure.userMessage("无法打开文件选择器")
+                    }
+                },
+            )
+        }
+    }
+
+    if (showSetupChoiceSheet) {
+        WebDavSetupChoiceSheet(
+            config = webDavConfig,
+            cloud123LoggedIn = cloud123LoggedIn,
+            onDismiss = { showSetupChoiceSheet = false },
+            onSelectCloud123 = {
+                showSetupChoiceSheet = false
+                if (!cloud123LoggedIn) {
+                    error = "请先登录 123 云盘后再联动其自带 WebDAV"
+                } else {
+                    error = ""
+                    showCloud123Sheet = true
+                }
+            },
+            onSelectCustom = {
+                showSetupChoiceSheet = false
                 error = ""
-                showCloud123Sheet = true
-            }
-        },
-        onOpenCustomWebDav = {
-            error = ""
-            showCustomSheet = true
-        },
-        onOpenMount = onOpenMount?.takeIf { cloud123LoggedIn },
-        onExport = {
-            if (busy) return@BackupContent
-            error = ""
-            status = ""
-            val name = "云合备份-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date()) + ".json"
-            busy = true
-            busyLabel = "等待选择保存位置…"
-            try {
-                exportLauncher.launch(name)
-            } catch (failure: Exception) {
-                busy = false
-                busyLabel = ""
-                error = failure.userMessage("无法打开文件选择器")
-            }
-        },
-        onImport = {
-            if (busy) return@BackupContent
-            error = ""
-            status = ""
-            busy = true
-            busyLabel = "等待选择备份文件…"
-            try {
-                importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-            } catch (failure: Exception) {
-                busy = false
-                busyLabel = ""
-                error = failure.userMessage("无法打开文件选择器")
-            }
-        },
-    )
+                showCustomSheet = true
+            },
+            onUnlink = if (webDavConfig != null) {
+                {
+                    showSetupChoiceSheet = false
+                    confirmUnlink = true
+                }
+            } else null,
+        )
+    }
 
     if (showCloud123Sheet) {
         Cloud123WebDavLinkSheet(
@@ -669,19 +777,12 @@ fun BackupScreen(
 internal fun BackupContent(
     config: WebDavSyncConfig? = null,
     meta: WebDavSyncMeta = WebDavSyncMeta(),
-    cloud123LoggedIn: Boolean = false,
     busy: Boolean = false,
     busyLabel: String = "",
     status: String,
     error: String,
     onClose: () -> Unit,
-    onUploadWebDav: () -> Unit = {},
-    onOpenRemoteList: () -> Unit = {},
-    onTestWebDav: () -> Unit = {},
-    onOpenSyncOptions: () -> Unit = {},
-    onOpenCloud123Link: () -> Unit = {},
-    onOpenCustomWebDav: () -> Unit = {},
-    onOpenMount: (() -> Unit)? = null,
+    onOpenCloudSync: () -> Unit = {},
     onExport: () -> Unit,
     onImport: () -> Unit,
 ) {
@@ -692,72 +793,18 @@ internal fun BackupContent(
         modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
     ) {
         PreferenceGroup("WebDAV 云同步") {
-            val statusSummary = buildString {
-                if (config == null) {
-                    append("未配置 · 可一键联动 123 云盘自带 WebDAV 或自定义 NAS")
-                } else {
-                    append(if (config.cloud123FolderPath.isNotBlank()) "目录：${config.cloud123FolderPath}" else "远端目录：${config.remoteDir}")
-                    if (config.autoBackup) append(" · 每 24 小时自动备份")
-                    if (meta.lastSyncAt > 0L) {
-                        append("\n上次同步：${formatShortDateTime(meta.lastSyncAt)}")
-                        if (meta.lastSyncStatus.isNotBlank()) append("（${meta.lastSyncStatus}）")
-                    }
-                    if (meta.lastSyncError.isNotBlank()) append("\n最近异常：${meta.lastSyncError}")
-                }
+            val syncSummary = when {
+                config == null -> "支持直接联动 123 云盘或自定义添加"
+                meta.lastSyncAt > 0L -> "${config.displayTitle} · 上次同步 ${formatShortDateTime(meta.lastSyncAt)}"
+                else -> config.displayTitle
             }
             PreferenceEntry(
                 symbol = MiuixIcons.Symbol.CloudFill,
-                title = config?.displayTitle ?: "WebDAV 未连接",
-                value = if (config != null) "已配置" else "",
-                summary = statusSummary,
-                onClick = if (config != null) onOpenSyncOptions else onOpenCloud123Link,
+                title = "云同步",
+                value = if (config != null) "已连接" else "未配置",
+                summary = syncSummary,
+                onClick = onOpenCloudSync,
             )
-            if (config != null) {
-                PreferenceEntry(
-                    symbol = MiuixIcons.Symbol.Backup,
-                    title = "立即上传到 WebDAV",
-                    summary = "备份全网盘配置与所有已初始化账号分区",
-                    onClick = onUploadWebDav,
-                )
-                PreferenceEntry(
-                    symbol = MiuixIcons.Symbol.Download,
-                    title = "从 WebDAV 恢复",
-                    summary = "浏览远端快照并选择版本覆盖还原",
-                    onClick = onOpenRemoteList,
-                )
-                PreferenceEntry(
-                    symbol = MiuixIcons.Symbol.Link,
-                    title = "测试连接",
-                    onClick = onTestWebDav,
-                )
-                PreferenceEntry(
-                    symbol = MiuixIcons.Symbol.Tune,
-                    title = "同步设置",
-                    value = if (config.autoBackup) "自动" else "手动",
-                    summary = "保留最近 ${config.keepCount} 份快照、远端目录与解除绑定",
-                    onClick = onOpenSyncOptions,
-                )
-            }
-            PreferenceEntry(
-                symbol = MiuixIcons.Symbol.Link,
-                title = "联动 123 云盘 WebDAV",
-                summary = if (cloud123LoggedIn) "一键复用或新建「云合备份」读写账号" else "请先登录 123 云盘后再使用一键联动",
-                onClick = onOpenCloud123Link,
-            )
-            PreferenceEntry(
-                symbol = MiuixIcons.Symbol.Tune,
-                title = "自定义 WebDAV",
-                summary = "飞牛 NAS、Alist、坚果云、群晖等",
-                onClick = onOpenCustomWebDav,
-            )
-            if (onOpenMount != null) {
-                PreferenceEntry(
-                    symbol = MiuixIcons.Symbol.CloudFill,
-                    title = "管理 123 WebDAV 挂载",
-                    summary = "查看或管理 123 官方 WebDAV 账号与目录权限",
-                    onClick = onOpenMount,
-                )
-            }
         }
         PreferenceGroup("本地备份") {
             PreferenceEntry(
@@ -780,27 +827,325 @@ internal fun BackupContent(
                 fontSize = FontSize.caption,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
-            if (busy && busyLabel.isNotBlank()) {
-                Spacer(Modifier.height(Space.md))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.primary),
-                        size = 16.dp,
-                    )
-                    Text(busyLabel, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            SyncFeedbackSection(busy = busy, busyLabel = busyLabel, status = status, error = error)
+        }
+    }
+}
+
+@Composable
+private fun CloudSyncContent(
+    config: WebDavSyncConfig?,
+    meta: WebDavSyncMeta,
+    cloud123LoggedIn: Boolean,
+    busy: Boolean,
+    busyLabel: String,
+    status: String,
+    error: String,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onConfigure: () -> Unit,
+    onUpload: () -> Unit,
+    onRestore: () -> Unit,
+    onToggleAutoBackup: (Boolean) -> Unit,
+    onOpenSyncOptions: () -> Unit,
+    onOpenCloud123Link: () -> Unit,
+    onOpenCustomWebDav: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    PageScaffold(
+        title = "云同步",
+        onBack = onBack,
+        scrollState = rememberScrollState(),
+        modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
+        actions = {
+            IconButton(
+                onClick = onRefresh,
+                enabled = !busy,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceContainer),
+            ) {
+                Icon(
+                    imageVector = MiuixSymbols.refresh,
+                    contentDescription = if (config != null) "测试连接" else "配置云同步",
+                    tint = colors.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Space.md),
+        ) {
+            Spacer(Modifier.height(Space.xs))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.defaultColors(color = colors.surfaceContainer),
+                cornerRadius = 22.dp,
+                insideMargin = PaddingValues(18.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.primary.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = MiuixSymbols.cloudFill,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (config != null) {
+                                config.username.ifBlank { config.displayTitle }
+                            } else {
+                                "未配置 WebDAV"
+                            },
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (config != null) {
+                                config.serverUrl.ifBlank { config.remoteDir }
+                            } else {
+                                "支持直接联动 123 云盘或自定义添加"
+                            },
+                            fontSize = 13.sp,
+                            color = colors.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.secondaryContainer)
+                            .clickable(enabled = !busy, onClick = onConfigure)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "配置",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(if (busy) colors.primary.copy(alpha = 0.5f) else colors.primary)
+                            .clickable(enabled = !busy, onClick = onUpload),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = MiuixSymbols.uploadCloud,
+                            contentDescription = null,
+                            tint = colors.onPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "上传到云端",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onPrimary,
+                            maxLines = 1,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(colors.secondaryContainer)
+                            .clickable(enabled = !busy, onClick = onRestore),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = MiuixSymbols.download,
+                            contentDescription = null,
+                            tint = if (busy) colors.onSurfaceVariantSummary else colors.onSurface,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "从云端恢复",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (busy) colors.onSurfaceVariantSummary else colors.onSurface,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
-            if (status.isNotEmpty()) {
-                Spacer(Modifier.height(Space.md))
-                Text(status, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.primary)
-            }
-            if (error.isNotEmpty()) {
-                Spacer(Modifier.height(Space.md))
-                Text(error, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.error)
+
+            if (busy || status.isNotEmpty() || error.isNotEmpty() || meta.lastSyncAt > 0L || meta.lastSyncError.isNotBlank()) {
+                Spacer(Modifier.height(Space.sm))
+                if (meta.lastSyncAt > 0L && status.isEmpty() && error.isEmpty() && !busy) {
+                    Text(
+                        text = buildString {
+                            append("上次同步：${formatShortDateTime(meta.lastSyncAt)}")
+                            if (meta.lastSyncStatus.isNotBlank()) append("（${meta.lastSyncStatus}）")
+                        },
+                        fontSize = FontSize.caption,
+                        color = colors.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+                if (meta.lastSyncError.isNotBlank() && error.isEmpty() && !busy) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "最近异常：${meta.lastSyncError}",
+                        fontSize = FontSize.caption,
+                        color = colors.error,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+                SyncFeedbackSection(busy = busy, busyLabel = busyLabel, status = status, error = error)
             }
         }
+
+        Spacer(Modifier.height(Space.sm))
+
+        if (config != null) {
+            PreferenceGroup("同步选项") {
+                SwitchPreference(
+                    title = "启动时自动备份",
+                    summary = "每 24 小时最多在后台静默上传一次",
+                    checked = config.autoBackup,
+                    onCheckedChange = onToggleAutoBackup,
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Tune,
+                    title = "目录与快照策略",
+                    value = "保留 ${config.keepCount} 份",
+                    summary = config.cloud123FolderPath.ifBlank { config.remoteDir },
+                    onClick = onOpenSyncOptions,
+                )
+            }
+        } else {
+            PreferenceGroup("添加方式") {
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Link,
+                    title = "直接联动 123 云盘",
+                    summary = if (cloud123LoggedIn) "一键复用或新建「云合备份」读写账号" else "请先登录 123 云盘后再使用一键联动",
+                    onClick = onOpenCloud123Link,
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Tune,
+                    title = "自定义添加 WebDAV",
+                    summary = "飞牛 NAS、Alist、坚果云、群晖等",
+                    onClick = onOpenCustomWebDav,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncFeedbackSection(
+    busy: Boolean,
+    busyLabel: String,
+    status: String,
+    error: String,
+) {
+    if (busy && busyLabel.isNotBlank()) {
+        Spacer(Modifier.height(Space.sm))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.primary),
+                size = 16.dp,
+            )
+            Text(busyLabel, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
+    }
+    if (status.isNotEmpty()) {
+        Spacer(Modifier.height(Space.sm))
+        Text(status, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.primary)
+    }
+    if (error.isNotEmpty()) {
+        Spacer(Modifier.height(Space.sm))
+        Text(error, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.error)
+    }
+}
+
+@Composable
+private fun WebDavSetupChoiceSheet(
+    config: WebDavSyncConfig?,
+    cloud123LoggedIn: Boolean,
+    onDismiss: () -> Unit,
+    onSelectCloud123: () -> Unit,
+    onSelectCustom: () -> Unit,
+    onUnlink: (() -> Unit)?,
+) {
+    AppSheet(onDismiss = onDismiss, scrollable = true) {
+        Text("配置云同步", fontSize = FontSize.title, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(Space.xs))
+        Text(
+            "选择直接使用 123 云盘自带 WebDAV，或自定义添加其他 WebDAV 服务。",
+            fontSize = FontSize.caption,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        Spacer(Modifier.height(Space.sm))
+        PreferenceEntry(
+            symbol = MiuixIcons.Symbol.Link,
+            title = "直接联动 123 云盘",
+            value = if (config?.mode == WebDavSyncMode.CLOUD123) "使用中" else "",
+            summary = if (cloud123LoggedIn) "一键复用或新建「云合备份」读写账号" else "请先登录 123 云盘",
+            onClick = onSelectCloud123,
+        )
+        PreferenceEntry(
+            symbol = MiuixIcons.Symbol.Tune,
+            title = "自定义 WebDAV",
+            value = if (config?.mode == WebDavSyncMode.CUSTOM) "使用中" else "",
+            summary = "飞牛 NAS、Alist、坚果云、群晖等",
+            onClick = onSelectCustom,
+        )
+        if (onUnlink != null) {
+            Spacer(Modifier.height(Space.xs))
+            TextButton(
+                modifier = Modifier.fillMaxWidth(),
+                text = "解除当前绑定",
+                onClick = onUnlink,
+                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.error),
+                insideMargin = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+        Spacer(Modifier.height(Space.sm))
     }
 }
 

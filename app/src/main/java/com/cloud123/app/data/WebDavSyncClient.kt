@@ -69,6 +69,26 @@ class WebDavSyncClient(
         listBackups(config).size
     }
 
+    private fun executeSameOrigin(request: Request): okhttp3.Response {
+        var current = request
+        repeat(3) { hop ->
+            val response = client.newCall(current).execute()
+            if (response.code !in setOf(301, 302, 307, 308) || hop == 2) return response
+            val location = response.header("Location")?.trim().orEmpty()
+            val target = if (location.isNotEmpty()) current.url.resolve(location) else null
+            if (target == null ||
+                !target.scheme.equals(current.url.scheme, ignoreCase = true) ||
+                !target.host.equals(current.url.host, ignoreCase = true) ||
+                target.port != current.url.port
+            ) {
+                return response
+            }
+            response.close()
+            current = current.newBuilder().url(target).build()
+        }
+        error("WebDAV 重定向次数过多")
+    }
+
     suspend fun ensureDirectory(config: WebDavSyncConfig) = withContext(Dispatchers.IO) {
         val base = requireBaseUrl(config)
         val segments = pathSegments(config.remoteDir)
@@ -84,7 +104,7 @@ class WebDavSyncClient(
                 .header("Depth", "0")
                 .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
                 .build()
-            val probeCode = client.newCall(probeReq).execute().use { it.code }
+            val probeCode = executeSameOrigin(probeReq).use { it.code }
             if (probeCode in setOf(200, 207)) continue
             if (probeCode == 401) throw ApiException("WebDAV 账号或密码错误（401）", 401)
             if (probeCode == 403) throw ApiException("无权限访问该目录，请检查 WebDAV 权限（403）", 403)
@@ -95,7 +115,7 @@ class WebDavSyncClient(
                 .header("User-Agent", USER_AGENT)
                 .method("MKCOL", null)
                 .build()
-            client.newCall(mkcolReq).execute().use { resp ->
+            executeSameOrigin(mkcolReq).use { resp ->
                 when (resp.code) {
                     in 200..299, 405 -> Unit // 405 通常表示目录已存在
                     401 -> throw ApiException("WebDAV 账号或密码错误（401）", 401)
@@ -117,7 +137,7 @@ class WebDavSyncClient(
             .header("Depth", "1")
             .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
             .build()
-        val xml = client.newCall(request).execute().use { resp ->
+        val xml = executeSameOrigin(request).use { resp ->
             when (resp.code) {
                 200, 207 -> resp.body?.string().orEmpty()
                 401 -> throw ApiException("WebDAV 账号或密码错误（401）", 401)
@@ -126,7 +146,15 @@ class WebDavSyncClient(
                 else -> throw ApiException("读取远端备份列表失败（HTTP ${resp.code}）", resp.code)
             }
         }
-        parsePropfindXml(xml, dirUrl.encodedPath)
+        try {
+            parsePropfindXml(xml, dirUrl.encodedPath)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: ApiException) {
+            throw err
+        } catch (err: Exception) {
+            throw ApiException("WebDAV 目录响应解析失败：${err.javaClass.simpleName}").apply { initCause(err) }
+        }
     }
 
     suspend fun uploadBackup(
@@ -145,7 +173,7 @@ class WebDavSyncClient(
             .header("User-Agent", USER_AGENT)
             .put(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        client.newCall(request).execute().use { resp ->
+        executeSameOrigin(request).use { resp ->
             when (resp.code) {
                 in 200..299 -> Unit
                 401 -> throw ApiException("WebDAV 账号或密码错误（401）", 401)
@@ -176,7 +204,7 @@ class WebDavSyncClient(
             .header("User-Agent", USER_AGENT)
             .get()
             .build()
-        client.newCall(request).execute().use { resp ->
+        executeSameOrigin(request).use { resp ->
             when (resp.code) {
                 200 -> {
                     val stream = resp.body?.byteStream() ?: throw ApiException("远端备份文件内容为空")
@@ -199,7 +227,7 @@ class WebDavSyncClient(
             .header("User-Agent", USER_AGENT)
             .delete()
             .build()
-        client.newCall(request).execute().use { resp ->
+        executeSameOrigin(request).use { resp ->
             when (resp.code) {
                 in 200..299, 404 -> Unit
                 401 -> throw ApiException("WebDAV 账号或密码错误（401）", 401)
@@ -247,6 +275,7 @@ class WebDavSyncClient(
 </D:propfind>"""
 
         internal val AUTO_BACKUP_FILE_REGEX = Regex("""^yunhe-backup-\d{8}-\d{6}\.json$""")
+        private val UNSAFE_XML_DECL_REGEX = Regex("""<!\s*(DOCTYPE|ENTITY)\b""", RegexOption.IGNORE_CASE)
 
         fun generateBackupFileName(nowMs: Long = System.currentTimeMillis()): String {
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(nowMs))
@@ -290,7 +319,9 @@ class WebDavSyncClient(
         }
 
         internal fun parsePropfindXml(xml: String, collectionEncodedPath: String): List<RemoteBackupEntry> {
-            if (xml.isBlank()) return emptyList()
+            val cleaned = xml.removePrefix("\uFEFF").trim()
+            if (cleaned.isEmpty()) return emptyList()
+            require(!UNSAFE_XML_DECL_REGEX.containsMatchIn(cleaned)) { "WebDAV 响应包含不安全的 XML 声明" }
             val factory = DocumentBuilderFactory.newInstance().apply {
                 isNamespaceAware = true
                 runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
@@ -298,11 +329,15 @@ class WebDavSyncClient(
                 runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
                 runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
                 runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
-                isXIncludeAware = false
-                isExpandEntityReferences = false
+                // Android libcore's DocumentBuilderFactoryImpl throws UnsupportedOperationException on setXIncludeAware.
+                runCatching { isXIncludeAware = false }
+                runCatching { isExpandEntityReferences = false }
             }
-            val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
-            val normCollection = collectionEncodedPath.trimEnd('/').ifEmpty { "/" }
+            val builder = factory.newDocumentBuilder().apply {
+                setEntityResolver { _, _ -> InputSource(StringReader("")) }
+            }
+            val doc = builder.parse(InputSource(StringReader(cleaned)))
+            val normCollection = decodeNormalizedPath(collectionEncodedPath)
             val nodes = doc.documentElement.childNodes
             val results = mutableListOf<RemoteBackupEntry>()
             val seen = mutableSetOf<String>()
@@ -316,17 +351,15 @@ class WebDavSyncClient(
                 } == true
                 if (isCollection) continue
 
-                val hrefPath = runCatching {
-                    val pathOnly = if (href.startsWith("http://", true) || href.startsWith("https://", true)) {
+                val rawHrefPath = runCatching {
+                    if (href.startsWith("http://", true) || href.startsWith("https://", true)) {
                         href.toHttpUrlOrNull()?.encodedPath.orEmpty()
                     } else href
-                    pathOnly.trimEnd('/')
-                }.getOrDefault(href.trimEnd('/'))
+                }.getOrDefault(href)
+                val hrefPath = decodeNormalizedPath(rawHrefPath)
                 if (hrefPath == normCollection) continue
 
-                val decodedHrefName = runCatching {
-                    URLDecoder.decode(hrefPath.substringAfterLast('/'), "UTF-8")
-                }.getOrDefault(hrefPath.substringAfterLast('/'))
+                val decodedHrefName = hrefPath.substringAfterLast('/')
                 val displayName = childText(prop, "displayname").trim()
                 val name = when {
                     validBackupFileName(decodedHrefName) -> decodedHrefName
@@ -343,6 +376,12 @@ class WebDavSyncClient(
                     .thenByDescending { it.name },
             )
         }
+
+        private fun decodeNormalizedPath(raw: String): String =
+            runCatching { URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8") }
+                .getOrDefault(raw)
+                .trimEnd('/')
+                .ifEmpty { "/" }
 
         private fun localNameEquals(node: Node, expected: String): Boolean {
             val local = node.localName ?: node.nodeName.substringAfter(':')

@@ -152,4 +152,31 @@ class WebDavSyncClientTest {
 <D:multistatus xmlns:D="DAV:"><D:response><D:href>/backup/a.json</D:href></D:response></D:multistatus>"""
         WebDavSyncClient.parsePropfindXml(xxe, "/backup/")
     }
+
+    @Test
+    fun handlesBomAndPercentEncodingCaseMismatchInPropfindXml() {
+        val xml = "\uFEFF" + """<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/webdav/%e4%ba%91%e5%90%88%e5%a4%87%e4%bb%bd/</D:href>
+    <D:propstat>
+      <D:prop><D:displayname>云合备份</D:displayname></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/webdav/%e4%ba%91%e5%90%88%e5%a4%87%e4%bb%bd/yunhe-backup-20261230-180000.json</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:getcontentlength>1024</D:getcontentlength>
+        <D:resourcetype/>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>"""
+
+        val entries = WebDavSyncClient.parsePropfindXml(xml, "/webdav/%E4%BA%91%E5%90%88%E5%A4%87%E4%BB%BD/")
+        assertEquals(listOf("yunhe-backup-20261230-180000.json"), entries.map { it.name })
+    }
 }

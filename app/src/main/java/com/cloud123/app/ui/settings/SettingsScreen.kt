@@ -16,14 +16,12 @@ import top.yukonga.miuix.kmp.icon.symbol.CloudFill
 import top.yukonga.miuix.kmp.icon.symbol.Download
 import top.yukonga.miuix.kmp.icon.symbol.Edit
 import top.yukonga.miuix.kmp.icon.symbol.GridView
-import top.yukonga.miuix.kmp.icon.symbol.IdCard
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Link
 import top.yukonga.miuix.kmp.icon.symbol.Lock
 import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.icon.symbol.PlaybackSpeed
 import top.yukonga.miuix.kmp.icon.symbol.Power
-import top.yukonga.miuix.kmp.icon.symbol.Rocket
 import top.yukonga.miuix.kmp.icon.symbol.Security2
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.icon.symbol.Tune
@@ -85,6 +83,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.imageLoader
@@ -106,6 +105,7 @@ import com.cloud123.app.core.HomeTab
 import com.cloud123.app.core.ThemeMode
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import com.cloud123.app.data.PublicDownloads
@@ -129,22 +129,17 @@ fun SettingsScreen(
     onOpenOrganize: () -> Unit = {},
     onOpenEmby: () -> Unit = {},
     onOpenRenamePresets: () -> Unit = {},
-    onOpenProvider: (CloudProvider) -> Unit = {},
+    onOpenCloudDrives: () -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
-    onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenBackup: () -> Unit,
+    onOpenAbout: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
-    val auth123 by AppGraph.cloud123Auth.state.collectAsStateWithLifecycle()
-    val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
-    val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
-    val authBaidu by AppGraph.baiduAuth.state.collectAsStateWithLifecycle()
-    val authPikPak by AppGraph.pikpakAuth.state.collectAsStateWithLifecycle()
-    val authQuark by AppGraph.quarkAuth.state.collectAsStateWithLifecycle()
+    val providerStatuses = rememberProviderStatuses()
+    val activeProvider = providerStatuses.activeProvider
     val tokenProfileList by AppGraph.tokenProfiles.profiles.collectAsStateWithLifecycle()
-    val presetCount = remember(activeProvider, auth123, authGuangya, authPan115, authBaidu, authPikPak, authQuark) {
+    val presetCount = remember(activeProvider, providerStatuses.statuses) {
         RenamePresetStore.presets(context, AccountStorage.namespace).size
     }
     var clearing by remember { mutableStateOf(false) }
@@ -152,7 +147,6 @@ fun SettingsScreen(
     var posterLimit by remember { mutableIntStateOf(PosterCache.limitMb) }
     var configuringPosters by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf("") }
-    var disclosure by remember { mutableStateOf<PublicDisclosureDocument?>(null) }
 
     val updateRepository = remember { UpdateRepository() }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -371,21 +365,6 @@ fun SettingsScreen(
             }
         }
     }
-    val providerStatus: (CloudProvider) -> String = { target ->
-        val loggedIn = when (target) {
-            CloudProvider.CLOUD123 -> auth123 is AuthState.LoggedIn
-            CloudProvider.GUANGYA -> authGuangya is AuthState.LoggedIn
-            CloudProvider.PAN115 -> authPan115 is AuthState.LoggedIn
-            CloudProvider.BAIDU -> authBaidu is AuthState.LoggedIn
-            CloudProvider.PIKPAK -> authPikPak is AuthState.LoggedIn
-            CloudProvider.QUARK -> authQuark is AuthState.LoggedIn
-        }
-        when {
-            target == activeProvider && loggedIn -> "当前使用"
-            loggedIn -> "已登录"
-            else -> "未登录"
-        }
-    }
     val embyRevision = EmbyCredentialStore.revision
     val embyStatus = remember(embyRevision) {
         val cfg = EmbyCredentialStore.loadConfig()
@@ -403,12 +382,7 @@ fun SettingsScreen(
         presetCount = presetCount,
         tokenProfileCount = tokenProfileList.size,
         embyStatus = embyStatus,
-        cloud123Status = providerStatus(CloudProvider.CLOUD123),
-        guangyaStatus = providerStatus(CloudProvider.GUANGYA),
-        pan115Status = providerStatus(CloudProvider.PAN115),
-        baiduStatus = providerStatus(CloudProvider.BAIDU),
-        pikpakStatus = providerStatus(CloudProvider.PIKPAK),
-        quarkStatus = providerStatus(CloudProvider.QUARK),
+        cloudDriveSummaryValue = "已登录 ${providerStatuses.loggedInCount}/${CloudProvider.entries.size}",
         onClose = onClose,
         onOpenTheme = onOpenTheme,
         onOpenHomeNav = onOpenHomeNav,
@@ -416,10 +390,10 @@ fun SettingsScreen(
         onOpenOrganize = onOpenOrganize,
         onOpenEmby = onOpenEmby,
         onOpenRenamePresets = onOpenRenamePresets,
-        onOpenProvider = onOpenProvider,
+        onOpenCloudDrives = onOpenCloudDrives,
         onOpenTokenManager = onOpenTokenManager,
-        onOpenGuangyaMultiTransfer = onOpenGuangyaMultiTransfer,
         onOpenBackup = onOpenBackup,
+        onOpenAbout = onOpenAbout,
         posterLimit = posterLimit,
         posterBytes = posterBytes,
         configurePosters = { if (!clearing) configuringPosters = true },
@@ -427,12 +401,7 @@ fun SettingsScreen(
         clearCache = { manageCache(allImages = true) },
         checkingUpdate = checkingUpdate,
         onCheckUpdate = checkForUpdate,
-        onOpenPrivacy = { disclosure = PublicDisclosureDocument.PRIVACY },
-        onOpenLicenses = { disclosure = PublicDisclosureDocument.LICENSES },
     )
-    disclosure?.let { document ->
-        PublicDisclosureDialog(document) { disclosure = null }
-    }
     availableUpdate?.let { update ->
         UpdateDialog(
             update = update,
@@ -476,12 +445,7 @@ internal fun SettingsContent(
     presetCount: Int = 0,
     tokenProfileCount: Int = 0,
     embyStatus: String = "未配置",
-    cloud123Status: String = "未登录",
-    guangyaStatus: String = "未登录",
-    pan115Status: String = "未登录",
-    baiduStatus: String = "未登录",
-    pikpakStatus: String = "未登录",
-    quarkStatus: String = "未登录",
+    cloudDriveSummaryValue: String = "",
     onClose: () -> Unit,
     onOpenTheme: () -> Unit,
     onOpenHomeNav: () -> Unit = {},
@@ -489,10 +453,10 @@ internal fun SettingsContent(
     onOpenOrganize: () -> Unit = {},
     onOpenEmby: () -> Unit = {},
     onOpenRenamePresets: () -> Unit = {},
-    onOpenProvider: (CloudProvider) -> Unit = {},
+    onOpenCloudDrives: () -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
-    onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenBackup: () -> Unit,
+    onOpenAbout: () -> Unit = {},
     posterLimit: Int = PosterCache.limitMb,
     posterBytes: Long? = null,
     configurePosters: () -> Unit = {},
@@ -500,8 +464,6 @@ internal fun SettingsContent(
     clearCache: () -> Unit,
     checkingUpdate: Boolean = false,
     onCheckUpdate: () -> Unit = {},
-    onOpenPrivacy: () -> Unit = {},
-    onOpenLicenses: () -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         PageScaffold(
@@ -623,7 +585,7 @@ internal fun SettingsContent(
                     startAction = { PreferenceIcon(MiuixIcons.Symbol.Clear) },
                 )
             }
-            PreferenceGroup("各云盘单独设置") {
+            PreferenceGroup("云盘与凭证") {
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Lock,
                     title = "登录凭证管理",
@@ -633,69 +595,205 @@ internal fun SettingsContent(
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,
+                    title = "云盘设置",
+                    value = cloudDriveSummaryValue,
+                    summary = "123、光鸭、115、百度、PikPak、夸克",
+                    onClick = onOpenCloudDrives,
+                )
+            }
+            PreferenceGroup("关于") {
+                BasicComponent(
+                    title = "检查更新",
+                    enabled = !checkingUpdate,
+                    onClick = onCheckUpdate,
+                    startAction = { PreferenceIcon(MiuixIcons.Symbol.Download) },
+                    endActions = {
+                        if (checkingUpdate) ClearingProgress()
+                        else Text("v${BuildConfig.VERSION_NAME}", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    },
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Info,
+                    title = "关于云合",
+                    onClick = onOpenAbout,
+                )
+            }
+            Text(
+                text = "云合 v${BuildConfig.VERSION_NAME} · 第三方聚合客户端，与各官方无关联",
+                fontSize = FontSize.caption,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md, vertical = Space.md),
+            )
+        }
+
+        if (toast.isNotEmpty()) {
+            PageMessage(toast, Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp))
+        }
+    }
+}
+
+private data class ProviderStatuses(
+    val activeProvider: CloudProvider,
+    val statuses: Map<CloudProvider, String>,
+    val loggedInCount: Int,
+)
+
+@Composable
+private fun rememberProviderStatuses(): ProviderStatuses {
+    val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
+    val auth123 by AppGraph.cloud123Auth.state.collectAsStateWithLifecycle()
+    val authGuangya by AppGraph.guangyaAuth.state.collectAsStateWithLifecycle()
+    val authPan115 by AppGraph.pan115Auth.state.collectAsStateWithLifecycle()
+    val authBaidu by AppGraph.baiduAuth.state.collectAsStateWithLifecycle()
+    val authPikPak by AppGraph.pikpakAuth.state.collectAsStateWithLifecycle()
+    val authQuark by AppGraph.quarkAuth.state.collectAsStateWithLifecycle()
+    val loggedInMap = mapOf(
+        CloudProvider.CLOUD123 to (auth123 is AuthState.LoggedIn),
+        CloudProvider.GUANGYA to (authGuangya is AuthState.LoggedIn),
+        CloudProvider.PAN115 to (authPan115 is AuthState.LoggedIn),
+        CloudProvider.BAIDU to (authBaidu is AuthState.LoggedIn),
+        CloudProvider.PIKPAK to (authPikPak is AuthState.LoggedIn),
+        CloudProvider.QUARK to (authQuark is AuthState.LoggedIn),
+    )
+    val statuses = CloudProvider.entries.associateWith { target ->
+        val loggedIn = loggedInMap[target] == true
+        when {
+            target == activeProvider && loggedIn -> "当前使用"
+            loggedIn -> "已登录"
+            else -> "未登录"
+        }
+    }
+    return ProviderStatuses(
+        activeProvider = activeProvider,
+        statuses = statuses,
+        loggedInCount = loggedInMap.values.count { it },
+    )
+}
+
+@Composable
+fun CloudDriveSettingsScreen(
+    onClose: () -> Unit,
+    onOpenProvider: (CloudProvider) -> Unit,
+) {
+    BackHandler { onClose() }
+    val providerStatuses = rememberProviderStatuses()
+    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+        PageScaffold(
+            title = "云盘设置",
+            onBack = onClose,
+            scrollState = rememberScrollState(),
+            modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
+        ) {
+            PreferenceGroup("各云盘") {
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.CloudFill,
                     title = "123云盘设置",
-                    value = cloud123Status,
+                    value = providerStatuses.statuses[CloudProvider.CLOUD123].orEmpty(),
                     summary = "账号安全、保险箱入口、上传冲突策略、媒体库目录与挂载",
                     onClick = { onOpenProvider(CloudProvider.CLOUD123) },
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,
                     title = "光鸭云盘设置",
-                    value = guangyaStatus,
-                    summary = "登录管理、TOKEN管理、GCID 秒传开关、媒体库目录与协议能力",
+                    value = providerStatuses.statuses[CloudProvider.GUANGYA].orEmpty(),
+                    summary = "登录管理、TOKEN管理、多号秒传、GCID 秒传开关与媒体库目录",
                     onClick = { onOpenProvider(CloudProvider.GUANGYA) },
-                )
-                PreferenceEntry(
-                    symbol = MiuixIcons.Symbol.Rocket,
-                    title = "光鸭多号秒传",
-                    summary = "用当前 VIP 开发者凭证直接把文件秒传到小号",
-                    onClick = onOpenGuangyaMultiTransfer,
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,
                     title = "115网盘设置",
-                    value = pan115Status,
+                    value = providerStatuses.statuses[CloudProvider.PAN115].orEmpty(),
                     summary = "扫码/Cookie 登录管理、媒体库目录与协议能力",
                     onClick = { onOpenProvider(CloudProvider.PAN115) },
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,
                     title = "百度网盘设置",
-                    value = baiduStatus,
+                    value = providerStatuses.statuses[CloudProvider.BAIDU].orEmpty(),
                     summary = "扫码/Cookie 登录管理、媒体库目录与协议能力",
                     onClick = { onOpenProvider(CloudProvider.BAIDU) },
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,
                     title = "PikPak 设置",
-                    value = pikpakStatus,
+                    value = providerStatuses.statuses[CloudProvider.PIKPAK].orEmpty(),
                     summary = "密码/浏览器授权/Token 登录、离线秒离、上传与媒体库目录",
                     onClick = { onOpenProvider(CloudProvider.PIKPAK) },
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,
                     title = "夸克网盘设置",
-                    value = quarkStatus,
+                    value = providerStatuses.statuses[CloudProvider.QUARK].orEmpty(),
                     summary = "扫码/网页/Cookie 登录管理、媒体库目录与协议能力",
                     onClick = { onOpenProvider(CloudProvider.QUARK) },
                 )
             }
-            PreferenceGroup("关于") {
-                PreferenceEntry(MiuixIcons.Symbol.GridView, "应用", "云合 · 多网盘聚合客户端")
+        }
+    }
+}
+
+@Composable
+fun AboutScreen(
+    onClose: () -> Unit,
+) {
+    BackHandler { onClose() }
+    val context = LocalContext.current
+    val colors = MiuixTheme.colorScheme
+    var disclosure by remember { mutableStateOf<PublicDisclosureDocument?>(null) }
+    Box(Modifier.fillMaxSize().background(colors.background)) {
+        PageScaffold(
+            title = "关于云合",
+            onBack = onClose,
+            scrollState = rememberScrollState(),
+            modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md, vertical = Space.lg),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.primary.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = MiuixSymbols.cloudFill,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+                Spacer(Modifier.height(Space.sm))
+                Text(
+                    text = "云合",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME} · 多网盘聚合客户端",
+                    fontSize = FontSize.sub,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
+            PreferenceGroup("信息与协议") {
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.CloudFill,
-                    title = "已支持",
-                    value = "6 个网盘",
+                    title = "已支持网盘",
+                    value = "${CloudProvider.entries.size} 个",
                     summary = "123 / 光鸭 / 115 / 百度 / PikPak / 夸克",
                 )
-                PreferenceEntry(MiuixIcons.Symbol.IdCard, "身份", "第三方聚合客户端，与各官方无关联")
-                PreferenceEntry(MiuixIcons.Symbol.Security2, "隐私说明", onClick = onOpenPrivacy)
-                PreferenceEntry(MiuixIcons.Symbol.BookCourseSchedule, "第三方许可", onClick = onOpenLicenses)
-                PreferenceEntry(MiuixIcons.Symbol.Info, "版本", BuildConfig.VERSION_NAME)
-                val context = LocalContext.current
                 PreferenceEntry(
-                    MiuixIcons.Symbol.Link,
-                    "GitHub 仓库",
+                    symbol = MiuixIcons.Symbol.Link,
+                    title = "GitHub 仓库",
                     onClick = {
                         runCatching {
                             context.startActivity(
@@ -707,21 +805,29 @@ internal fun SettingsContent(
                         }
                     },
                 )
-                BasicComponent(
-                    title = "检查更新",
-                    enabled = !checkingUpdate,
-                    onClick = onCheckUpdate,
-                    startAction = { PreferenceIcon(MiuixIcons.Symbol.Download) },
-                    endActions = {
-                        if (checkingUpdate) ClearingProgress()
-                        else Text("点击检查", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                    },
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.Security2,
+                    title = "隐私说明",
+                    onClick = { disclosure = PublicDisclosureDocument.PRIVACY },
+                )
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.BookCourseSchedule,
+                    title = "第三方许可",
+                    onClick = { disclosure = PublicDisclosureDocument.LICENSES },
                 )
             }
+            Text(
+                text = "第三方多网盘聚合客户端，与各网盘官方无关联。",
+                fontSize = FontSize.caption,
+                color = colors.onSurfaceVariantSummary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.md, vertical = Space.md),
+            )
         }
-
-        if (toast.isNotEmpty()) {
-            PageMessage(toast, Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp))
+        disclosure?.let { document ->
+            PublicDisclosureDialog(document) { disclosure = null }
         }
     }
 }

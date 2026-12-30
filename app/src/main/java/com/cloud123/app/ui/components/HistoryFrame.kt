@@ -42,16 +42,23 @@ private val previewClient by lazy {
 }
 
 /** 仅在可见且没有现成封面时按需读取，单个视频最多取 8 MiB。 */
-internal suspend fun loadSmallPreview(file: PanFile, owner: String, provider: CloudProvider,
-    output: File, image: Boolean): File? = frameSlot.withPermit {
-    if (file.size <= 0 || owner != AccountStorage.namespace || file.trashed) return@withPermit null
+internal suspend fun loadSmallPreview(
+    file: PanFile,
+    owner: String,
+    provider: CloudProvider,
+    output: File,
+    image: Boolean,
+    allowBackground: Boolean = false,
+): File? = frameSlot.withPermit {
+    val isAuthorized = { isHistoryOwnerAuthorized(owner, provider, allowBackground) }
+    if (file.size <= 0 || !isAuthorized() || file.trashed) return@withPermit null
     if (output.isFile) return@withPermit output
     if (image && file.size > MAX_CHUNKS * CHUNK) return@withPermit null
     val urls = if (provider == CloudProvider.PIKPAK) AppGraph.pikpakFiles.directOriginalDownloadUrls(file)
         else MediaSourceRepository.downloadCandidates(file, provider)
     val url = urls.firstNotNullOfOrNull { it.toHttpUrlOrNull()?.takeIf { value -> value.isHttps } } ?: return@withPermit null
-    if (owner != AccountStorage.namespace) return@withPermit null
-    val data = FrameSource(url, file.size, owner, provider, currentCoroutineContext().job)
+    if (!isAuthorized()) return@withPermit null
+    val data = FrameSource(url, file.size, owner, provider, currentCoroutineContext().job, allowBackground)
     val bitmap = data.use {
         if (image) {
             val bytes = ByteArray(file.size.toInt())
@@ -90,7 +97,7 @@ internal suspend fun loadSmallPreview(file: PanFile, owner: String, provider: Cl
     } ?: return@withPermit null
     try {
         currentCoroutineContext().ensureActive()
-        if (owner != AccountStorage.namespace) return@withPermit null
+        if (!isAuthorized()) return@withPermit null
         val dir = output.parentFile ?: return@withPermit null
         dir.mkdirs()
         val temp = File.createTempFile("cover", ".tmp", dir)
@@ -102,8 +109,14 @@ internal suspend fun loadSmallPreview(file: PanFile, owner: String, provider: Cl
     } finally { bitmap.recycle() }
 }
 
-private class FrameSource(private val url: HttpUrl, private val length: Long, private val owner: String,
-    provider: CloudProvider, private val job: Job) : MediaDataSource() {
+private class FrameSource(
+    private val url: HttpUrl,
+    private val length: Long,
+    private val owner: String,
+    private val provider: CloudProvider,
+    private val job: Job,
+    private val allowBackground: Boolean = false,
+) : MediaDataSource() {
     private val stopAt = SystemClock.elapsedRealtime() + 16_000
     private val chunks = mutableMapOf<Long,ByteArray>()
     private var requests = 0
@@ -118,7 +131,7 @@ private class FrameSource(private val url: HttpUrl, private val length: Long, pr
     override fun getSize() = length
     override fun close() { chunks.clear() }
     @Synchronized override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-        if (!job.isActive || owner != AccountStorage.namespace || position !in 0 until length || SystemClock.elapsedRealtime() > stopAt) return -1
+        if (!job.isActive || !isHistoryOwnerAuthorized(owner, provider, allowBackground) || position !in 0 until length || SystemClock.elapsedRealtime() > stopAt) return -1
         if (size == 0) return 0
         val start = position / CHUNK * CHUNK
         val bytes = chunks[start] ?: run {

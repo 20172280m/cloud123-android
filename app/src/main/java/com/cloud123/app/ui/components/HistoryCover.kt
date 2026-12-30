@@ -32,9 +32,33 @@ internal fun previewKey(account: String, file: PanFile): String {
     return MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
+internal fun isHistoryOwnerAuthorized(
+    owner: String,
+    provider: CloudProvider,
+    allowBackground: Boolean,
+): Boolean {
+    if (AccountStorage.namespace == owner) return true
+    return allowBackground && owner.isNotBlank() && AppGraph.verifiedNamespace(provider) == owner
+}
+
+internal fun canAdvanceHistoryStage(stage: Int, authorized: Boolean): Boolean =
+    stage < 2 || authorized
+
+internal fun findExistingFrameFile(
+    framesDir: File,
+    file: PanFile,
+    candidateOwners: List<String>,
+): File? = candidateOwners
+    .asSequence()
+    .filter { it.isNotBlank() }
+    .distinct()
+    .map { owner -> File(framesDir, "v2-${previewKey(owner, file)}.jpg") }
+    .firstOrNull { it.isFile }
+
 private val coverRequests = Semaphore(3)
 private val frameWrites = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
-private fun frameFile(context: Context, key: String) = File(context.cacheDir, "playback_frames/v2-$key.jpg")
+private fun framesDir(context: Context) = File(context.cacheDir, "playback_frames")
+private fun frameFile(context: Context, key: String) = File(framesDir(context), "v2-$key.jpg")
 
 // 只从播放器已经渲染的画面取一帧，不为列表重新下载视频。
 internal fun capturePlaybackCover(context: Context, owner: String, file: PanFile, surface: View?, done: (Boolean) -> Unit) {
@@ -85,14 +109,7 @@ internal suspend fun resolveHistoryFile(
     provider: CloudProvider,
     allowBackground: Boolean = false,
 ): PanFile? = coverRequests.withPermit {
-    val isActiveOwner = { AccountStorage.namespace == owner }
-    val isAuthorized = {
-        if (allowBackground && !isActiveOwner()) {
-            owner.isNotBlank() && AppGraph.verifiedNamespace(provider) == owner
-        } else {
-            isActiveOwner()
-        }
-    }
+    val isAuthorized = { isHistoryOwnerAuthorized(owner, provider, allowBackground) }
     if (!isAuthorized() || !validCloudFileId(file.id, provider)) return@withPermit null
     val api = AppGraph.filesFor(provider)
     val fresh = try { api.info(file.id) }
@@ -113,13 +130,12 @@ internal fun HistoryCover(
     modifier: Modifier = Modifier,
     provider: CloudProvider = AccountStorage.provider,
     owner: String = AccountStorage.namespace,
+    legacyOwnerLookup: Boolean = false,
 ) {
     val context = LocalContext.current
     val allowBackground = owner != AccountStorage.namespace
-    val isAuthorized = {
-        if (owner == AccountStorage.namespace) true
-        else allowBackground && owner.isNotBlank() && AppGraph.verifiedNamespace(provider) == owner
-    }
+    val isAuthorized = { isHistoryOwnerAuthorized(owner, provider, allowBackground) }
+    val validLibraryOwner = owner == "guest" || AccountStorage.NAMESPACE_HEX.matches(owner)
     val id = remember(owner, provider, file) { previewKey(owner, file) }
     val category = fileCategoryOf(file.name)
     val image = category == FileCategory.IMAGE
@@ -134,44 +150,67 @@ internal fun HistoryCover(
     var source by remember(id) { mutableStateOf<Any?>(null) }
     var stage by remember(id) { mutableIntStateOf(0) }
     var loaded by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(id, stage, provider, owner) {
+    LaunchedEffect(id, stage, provider, owner, legacyOwnerLookup) {
         if (stage >= 5 || (!image && category != FileCategory.VIDEO)) return@LaunchedEffect
         val candidate: Any? = try { withContext(Dispatchers.IO) {
             when (stage) {
                 0 -> frameFile(context, id).takeIf { it.isFile }
+                    ?: if (legacyOwnerLookup) {
+                        val candidates = listOf(AccountStorage.namespace) + AccountStorage.readyAccounts(context)
+                        findExistingFrameFile(framesDir(context), file, candidates)
+                    } else null
                 1 -> if (isAuthorized()) thumbnail(file) else null
-                2 -> if (owner == AccountStorage.namespace) {
-                    AppGraph.mediaLibraryStore.load().firstOrNull { item -> item.files.any { it.id == file.id } }
+                2 -> if (validLibraryOwner) {
+                    AppGraph.mediaLibraryStoreFor(owner).load().firstOrNull { item -> item.files.any { it.id == file.id } }
                         ?.let { it.backdropPath.ifBlank { it.posterPath } }?.takeIf { it.isNotBlank() }?.let { TmdbApi.posterUrl(it, "w780") }
                 } else null
-                3 -> resolveHistoryFile(file, owner, provider, allowBackground = allowBackground)?.let { fresh ->
+                3 -> if (isAuthorized()) resolveHistoryFile(file, owner, provider, allowBackground = allowBackground)?.let { fresh ->
                     resolved.set(fresh)
                     thumbnail(fresh)
-                }
+                } else null
                 else -> {
-                    if (owner != AccountStorage.namespace) return@withContext null
+                    if (!isAuthorized()) return@withContext null
                     val item = resolved.get() ?: return@withContext null
                     if (item.isFolder || !validCloudFileId(item.id, provider)) null
-                    else loadSmallPreview(item, owner, provider, frameFile(context, id), image)
+                    else loadSmallPreview(item, owner, provider, frameFile(context, id), image, allowBackground = allowBackground)
                 }
             }
         } } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
-        if (stage == 0 || isAuthorized()) {
-            if (candidate == null) stage++ else source = candidate
+        if (candidate != null) {
+            if (stage == 0 || stage == 2 || isAuthorized()) {
+                source = candidate
+            }
+        } else if (canAdvanceHistoryStage(stage, isAuthorized())) {
+            stage++
         }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         if (!loaded) FileTypeIcon(file = file, size = 36.dp)
         source?.let { data ->
-            val model = remember(id, data) {
+            val model = remember(id, data, provider, stage) {
                 ImageRequest.Builder(context).data(data).size(640, 360).apply {
-                    if (provider == CloudProvider.PAN115 && data is String && stage != 2) {
-                        addHeader("Referer", Pan115Config.REFERER)
-                        addHeader("User-Agent", Pan115Config.USER_AGENT)
-                    }
-                    if (provider == CloudProvider.CLOUD123 && data is String && stage != 2) {
-                        addHeader("Referer", "https://www.123pan.com/")
-                        addHeader("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
+                    if (data is String && stage != 2) {
+                        when (provider) {
+                            CloudProvider.PAN115 -> {
+                                addHeader("Referer", Pan115Config.REFERER)
+                                addHeader("User-Agent", Pan115Config.USER_AGENT)
+                            }
+                            CloudProvider.CLOUD123 -> {
+                                addHeader("Referer", "https://www.123pan.com/")
+                                addHeader("User-Agent", DeviceIdentity.headers()["user-agent"].orEmpty())
+                            }
+                            CloudProvider.BAIDU -> {
+                                AppGraph.baiduHttp.downloadHeaders()
+                                    .filterKeys { !it.equals("Cookie", true) || AppGraph.baiduHttp.isBaiduUrl(data) }
+                                    .forEach { (k, v) -> addHeader(k, v) }
+                            }
+                            CloudProvider.QUARK -> {
+                                AppGraph.quarkHttp.downloadHeaders()
+                                    .filterKeys { !it.equals("Cookie", true) || AppGraph.quarkHttp.isQuarkUrl(data) }
+                                    .forEach { (k, v) -> addHeader(k, v) }
+                            }
+                            else -> Unit
+                        }
                     }
                 }.build()
             }

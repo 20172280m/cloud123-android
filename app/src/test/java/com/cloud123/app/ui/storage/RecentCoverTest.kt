@@ -64,4 +64,26 @@ class RecentCoverTest {
         assertEquals(2400L, previewPositions(800000).first())
         assertTrue(previewPositions(50).all { it in 0L until 50L })
     }
+
+    @Test fun legacyRecentRowFindsCachedFrameAcrossReadyAccounts() {
+        val dir = kotlin.io.path.createTempDirectory("yunhe-frames").toFile()
+        try {
+            val saved = java.io.File(dir, "v2-${previewKey("account-123", file)}.jpg")
+            saved.writeBytes(byteArrayOf(1, 2, 3))
+            val hit = findExistingFrameFile(dir, file, listOf("account-quark", "account-123"))
+            assertEquals(saved.absolutePath, hit?.absolutePath)
+            assertNull(findExistingFrameFile(dir, file, listOf("account-quark")))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun coverStageFallbackContinuesLocalLibraryWhenBackgroundUnauthorized() {
+        assertTrue(canAdvanceHistoryStage(0, authorized = false))
+        assertTrue(canAdvanceHistoryStage(1, authorized = false))
+        assertFalse(canAdvanceHistoryStage(2, authorized = false))
+        assertTrue(canAdvanceHistoryStage(2, authorized = true))
+        assertTrue(canAdvanceHistoryStage(3, authorized = true))
+        assertFalse(canAdvanceHistoryStage(3, authorized = false))
+    }
 }

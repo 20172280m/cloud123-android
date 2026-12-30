@@ -441,7 +441,12 @@ object AppGraph {
         com.cloud123.app.data.MediaLibraryScanner(files, tmdb)
     }
     private val libraryStores = mutableMapOf<String, com.cloud123.app.data.MediaLibraryStore>()
-    val mediaLibraryStore: com.cloud123.app.data.MediaLibraryStore get() = synchronized(libraryStores) { libraryStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) { com.cloud123.app.data.MediaLibraryStore(appContext) } }
+    val mediaLibraryStore: com.cloud123.app.data.MediaLibraryStore
+        get() = mediaLibraryStoreFor(com.cloud123.app.core.AccountStorage.namespace)
+    fun mediaLibraryStoreFor(namespace: String): com.cloud123.app.data.MediaLibraryStore =
+        synchronized(libraryStores) {
+            libraryStores.getOrPut(namespace) { com.cloud123.app.data.MediaLibraryStore(appContext, namespace) }
+        }
     private val libraryScans = mutableMapOf<String, com.cloud123.app.data.MediaLibraryScanController>()
     val mediaLibraryScan: com.cloud123.app.data.MediaLibraryScanController get() = synchronized(libraryScans) { libraryScans.getOrPut(com.cloud123.app.core.AccountStorage.namespace) {
         com.cloud123.app.data.MediaLibraryScanController(appContext, mediaLibrary, mediaLibraryStore)

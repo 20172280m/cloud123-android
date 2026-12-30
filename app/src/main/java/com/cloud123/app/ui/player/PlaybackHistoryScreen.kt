@@ -252,7 +252,12 @@ private fun HistoryCard(record: PlaybackRecord, onPlay: () -> Unit, onLongPress:
                 .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Control.tileCoverRadius)),
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                HistoryCover(file = file, modifier = Modifier.fillMaxSize())
+                HistoryCover(
+                    file = file,
+                    modifier = Modifier.fillMaxSize(),
+                    provider = com.cloud123.app.core.AccountStorage.provider,
+                    owner = com.cloud123.app.core.AccountStorage.namespace,
+                )
             }
             Box(
                 Modifier

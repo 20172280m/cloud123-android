@@ -136,6 +136,8 @@ import com.cloud123.app.ui.resource.MagnetRequest
 import com.cloud123.app.ui.resource.ResourceLibraryScreen
 import com.cloud123.app.ui.safebox.SafeBoxScreen
 import com.cloud123.app.ui.search.SearchScreen
+import com.cloud123.app.ui.settings.AboutScreen
+import com.cloud123.app.ui.settings.CloudDriveSettingsScreen
 import com.cloud123.app.ui.settings.HomeNavSettingsScreen
 import com.cloud123.app.ui.settings.ProviderSettingsScreen
 import com.cloud123.app.ui.settings.RenamePresetsSettingsScreen
@@ -751,16 +753,26 @@ private fun MainScreen(
                 )
                 "settingsBackup" -> BackupScreen(
                     onClose = { overlay = "settings" },
-                    onOpenMount = {
-                        mountReturn = "settingsBackup"
-                        overlay = "mount"
-                    },
                 )
                 "renamePresets" -> RenamePresetsSettingsScreen(onClose = { overlay = "settings" })
                 "embySettings" -> com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { overlay = "settings" })
+                "about" -> AboutScreen(onClose = { overlay = "settings" })
+                "cloudDriveSettings" -> CloudDriveSettingsScreen(
+                    onClose = { overlay = "settings" },
+                    onOpenProvider = { provider ->
+                        overlay = when (provider) {
+                            com.cloud123.app.core.CloudProvider.GUANGYA -> "providerGuangyaSettings"
+                            com.cloud123.app.core.CloudProvider.PAN115 -> "providerPan115Settings"
+                            com.cloud123.app.core.CloudProvider.BAIDU -> "providerBaiduSettings"
+                            com.cloud123.app.core.CloudProvider.PIKPAK -> "providerPikPakSettings"
+                            com.cloud123.app.core.CloudProvider.QUARK -> "providerQuarkSettings"
+                            com.cloud123.app.core.CloudProvider.CLOUD123 -> "provider123Settings"
+                        }
+                    },
+                )
                 "provider123Settings" -> ProviderSettingsScreen(
                     provider = com.cloud123.app.core.CloudProvider.CLOUD123,
-                    onClose = { overlay = "settings" },
+                    onClose = { overlay = "cloudDriveSettings" },
                     onOpenAccount = {
                         accountReturn = "provider123Settings"
                         overlay = "account"
@@ -787,7 +799,7 @@ private fun MainScreen(
                 )
                 "providerGuangyaSettings" -> ProviderSettingsScreen(
                     provider = com.cloud123.app.core.CloudProvider.GUANGYA,
-                    onClose = { overlay = "settings" },
+                    onClose = { overlay = "cloudDriveSettings" },
                     onOpenAccount = {
                         tokenManagerProviderId = com.cloud123.app.core.CloudProvider.GUANGYA.id
                         tokenManagerReturn = "providerGuangyaSettings"
@@ -815,7 +827,7 @@ private fun MainScreen(
                 )
                 "providerPan115Settings" -> ProviderSettingsScreen(
                     provider = com.cloud123.app.core.CloudProvider.PAN115,
-                    onClose = { overlay = "settings" },
+                    onClose = { overlay = "cloudDriveSettings" },
                     onOpenAccount = {
                         tokenManagerProviderId = com.cloud123.app.core.CloudProvider.PAN115.id
                         tokenManagerReturn = "providerPan115Settings"
@@ -834,7 +846,7 @@ private fun MainScreen(
                 )
                 "providerBaiduSettings" -> ProviderSettingsScreen(
                     provider = com.cloud123.app.core.CloudProvider.BAIDU,
-                    onClose = { overlay = "settings" },
+                    onClose = { overlay = "cloudDriveSettings" },
                     onOpenAccount = {
                         tokenManagerProviderId = com.cloud123.app.core.CloudProvider.BAIDU.id
                         tokenManagerReturn = "providerBaiduSettings"
@@ -853,7 +865,7 @@ private fun MainScreen(
                 )
                 "providerPikPakSettings" -> ProviderSettingsScreen(
                     provider = com.cloud123.app.core.CloudProvider.PIKPAK,
-                    onClose = { overlay = "settings" },
+                    onClose = { overlay = "cloudDriveSettings" },
                     onOpenAccount = {
                         tokenManagerProviderId = com.cloud123.app.core.CloudProvider.PIKPAK.id
                         tokenManagerReturn = "providerPikPakSettings"
@@ -872,7 +884,7 @@ private fun MainScreen(
                 )
                 "providerQuarkSettings" -> ProviderSettingsScreen(
                     provider = com.cloud123.app.core.CloudProvider.QUARK,
-                    onClose = { overlay = "settings" },
+                    onClose = { overlay = "cloudDriveSettings" },
                     onOpenAccount = {
                         tokenManagerProviderId = com.cloud123.app.core.CloudProvider.QUARK.id
                         tokenManagerReturn = "providerQuarkSettings"
@@ -935,27 +947,14 @@ private fun MainScreen(
                     },
                     onOpenEmby = { overlay = "embySettings" },
                     onOpenRenamePresets = { overlay = "renamePresets" },
-                    onOpenProvider = { provider ->
-                        overlay = when (provider) {
-                            com.cloud123.app.core.CloudProvider.GUANGYA -> "providerGuangyaSettings"
-                            com.cloud123.app.core.CloudProvider.PAN115 -> "providerPan115Settings"
-                            com.cloud123.app.core.CloudProvider.BAIDU -> "providerBaiduSettings"
-                            com.cloud123.app.core.CloudProvider.PIKPAK -> "providerPikPakSettings"
-                            com.cloud123.app.core.CloudProvider.QUARK -> "providerQuarkSettings"
-                            com.cloud123.app.core.CloudProvider.CLOUD123 -> "provider123Settings"
-                        }
-                    },
+                    onOpenCloudDrives = { overlay = "cloudDriveSettings" },
                     onOpenTokenManager = {
                         tokenManagerProviderId = ""
                         tokenManagerReturn = "settings"
                         overlay = "tokenManager"
                     },
-                    onOpenGuangyaMultiTransfer = {
-                        guangyaMultiTransferReturn = "settings"
-                        guangyaMultiTransferInitialTab = 0
-                        overlay = "guangyaMultiTransfer"
-                    },
                     onOpenBackup = { overlay = "settingsBackup" },
+                    onOpenAbout = { overlay = "about" },
                     onClose = { overlay = "" },
                 )
                 "account" -> AccountSecurityScreen(
@@ -1023,13 +1022,7 @@ private fun MainScreen(
                     onFinished = { overlay = "organizeSettings" },
                 )
                 "safebox" -> SafeBoxScreen(onClose = { overlay = "" })
-                "backup" -> BackupScreen(
-                    onClose = { overlay = "" },
-                    onOpenMount = {
-                        mountReturn = "backup"
-                        overlay = "mount"
-                    },
-                )
+                "backup" -> BackupScreen(onClose = { overlay = "" })
                 "storageCleanup" -> StorageCleanupScreen(
                     onClose = { overlay = "" },
                     onFilesChanged = { filesRefresh++ },
@@ -1405,7 +1398,8 @@ private fun MainScreen(
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
                 "homeNavSettings" -> homeNavReturn
-                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings", "providerBaiduSettings", "providerPikPakSettings", "providerQuarkSettings" -> "settings"
+                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "cloudDriveSettings", "about" -> "settings"
+                "provider123Settings", "providerGuangyaSettings", "providerPan115Settings", "providerBaiduSettings", "providerPikPakSettings", "providerQuarkSettings" -> "cloudDriveSettings"
                 "playbackSettings" -> playbackReturn
                 "organizeSettings" -> {
                     mediaLibraryRefresh++
