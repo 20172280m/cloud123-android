@@ -30,12 +30,17 @@ import com.cloud123.app.AppGraph
 import com.cloud123.app.core.*
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.FileTypeFilter
+import com.cloud123.app.model.ProviderFileFilters
 import com.cloud123.app.model.UserProfile
+import com.cloud123.app.ui.components.FileTypeFilterChipGrid
+import com.cloud123.app.ui.components.StorageCategoryGrid
 import com.cloud123.app.ui.components.TopBarProviderSwitcher
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.mine.MineViewModel
 import com.cloud123.app.ui.theme.MiuixSymbols as S
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.cloud123.app.ui.components.HistoryCover
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -45,19 +50,57 @@ internal enum class StoragePage(val title: String) { HOME("网盘"), TRANSFER("�
 
 internal data class OpenedFile(val file: PanFile, val opened: Long)
 
-// 仅保留本次运行的最近记录，预览和下载地址不写入偏好设置。
 internal object RecentFiles {
-    private var owner by mutableStateOf("")
-    private var items by mutableStateOf<List<OpenedFile>>(emptyList())
-    fun list() = if (owner == AccountStorage.namespace) items else emptyList()
-    fun record(file: PanFile) {
-        if (file.isFolder || file.trashed) return
-        items = listOf(OpenedFile(file, System.currentTimeMillis())) + list().filterNot { it.file.id == file.id }.take(19)
-        owner = AccountStorage.namespace
+    private var version by mutableIntStateOf(0)
+    private val prefs get() = AccountStorage.preferences(AppGraph.appContext, "yunhe_recent_files")
+    private val inMemory = LinkedHashMap<String, PanFile>()
+    private var owner = ""
+    fun list(): List<OpenedFile> {
+        version
+        if (owner != AccountStorage.namespace) {
+            owner = AccountStorage.namespace
+            inMemory.clear()
+        }
+        return decodeRecentFiles(prefs.getString("list", null)).map { row ->
+            inMemory[row.file.id]?.let { row.copy(file = it) } ?: row
+        }
     }
-    fun remove(id: String) { items = items.filterNot { it.file.id == id } }
-    fun clear() { items = emptyList() }
+    private fun update(rows: List<OpenedFile>) {
+        inMemory.keys.retainAll(rows.map { it.file.id }.toSet())
+        prefs.edit().putString("list", encodeRecentFiles(rows)).apply()
+        version++
+    }
+    fun record(file: PanFile) {
+        if (file.isFolder || file.trashed || !validCloudFileId(file.id, AccountStorage.provider)) return
+        val rows = mergeRecentFile(list(), OpenedFile(file, System.currentTimeMillis()))
+        inMemory[file.id] = file
+        update(rows)
+    }
+    fun remove(id: String) = update(list().filterNot { it.file.id == id })
+    fun clear() = update(emptyList())
 }
+
+internal fun mergeRecentFile(rows: List<OpenedFile>, latest: OpenedFile) =
+    listOf(latest) + rows.filterNot { it.file.id == latest.file.id }.take(19)
+
+internal fun encodeRecentFiles(rows: List<OpenedFile>): String = org.json.JSONArray().apply {
+    rows.take(20).forEach { (file, opened) ->
+        put(org.json.JSONObject().put("id", file.id).put("name", file.name).put("size", file.size)
+            .put("parent", file.parentId).put("etag", file.etag).put("time", opened).put("modified", file.modifiedAt))
+    }
+}.toString()
+
+internal fun decodeRecentFiles(raw: String?): List<OpenedFile> = runCatching {
+    val rows = org.json.JSONArray(raw ?: "[]")
+    (0 until minOf(20, rows.length())).mapNotNull { i ->
+        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+        val id = row.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val size = row.optLong("size")
+        val file = PanFile(id, row.optString("name"), false, size, size, row.optLong("modified"), 0L,
+            false, row.optString("parent"), row.optString("etag"), "", "", "", 0, 0L, "")
+        OpenedFile(file, row.optLong("time"))
+    }
+}.getOrDefault(emptyList())
 
 private enum class Shortcut(val title: String, val symbol: ImageVector, val color: Color, val route: String) {
     OFFLINE("离线下载", S.cloudFill, Color(0xff377bff), "addOffline"),
@@ -82,7 +125,7 @@ private val cardShape = RoundedCornerShape(21.dp)
 
 @Composable
 internal fun StorageHome(
-    onPan115Filter: (FileTypeFilter) -> Unit,
+    onFileFilter: (FileTypeFilter) -> Unit,
     page: StoragePage, active: Boolean, bottom: Dp, safeBox: Boolean, topRequest: Int,
     onPage: (StoragePage) -> Unit, onRoute: (String) -> Unit, onOpen: (PanFile) -> Unit,
     content: @Composable () -> Unit,
@@ -93,6 +136,27 @@ internal fun StorageHome(
     var warm by remember { mutableStateOf(prefs.getBoolean("warm", false)) }
     var showRecent by remember { mutableStateOf(prefs.getBoolean("recent", true)) }
     var sheet by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val owner = AccountStorage.namespace
+    var opening by remember(owner) { mutableStateOf(false) }
+    fun openRecent(file: PanFile) {
+        if (opening) return
+        opening = true
+        scope.launch {
+            try {
+                val resolved = com.cloud123.app.ui.components.resolveHistoryFile(file, owner, provider)
+                if (owner == AccountStorage.namespace) {
+                    if (resolved != null) onOpen(resolved)
+                    else if (file.downloadUrl.isNotEmpty() || file.s3KeyFlag.isNotEmpty() || fileCategoryOf(file.name) == FileCategory.VIDEO) onOpen(file)
+                    else android.widget.Toast.makeText(context, "暂时无法读取这个文件，请在网盘中确认", 0).show()
+                }
+            } finally { opening = false }
+        }
+    }
+    fun toggleRecent() {
+        showRecent = !showRecent
+        prefs.edit().putBoolean("recent", showRecent).apply()
+    }
     var downloads by remember { mutableIntStateOf(0) }
     val uploads by remember { derivedStateOf { AppGraph.uploads.tasks.count { it.active } } }
     val currentDownloads = AppGraph.downloads
@@ -147,15 +211,22 @@ internal fun StorageHome(
             LaunchedEffect(uploads, active) { if (active && uploads == 0 && !vm.state.loading) vm.reload() }
             Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottom), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 if (provider == CloudProvider.PAN115) {
-                    Pan115SpaceCard(active, uploads, vm.state.profile, accent, onPan115Filter) { onPage(StoragePage.FILES) }
-                } else CapacityCard(vm.state.profile, vm.state.loading, accent) { onPage(StoragePage.FILES) }
+                    Pan115SpaceCard(active, uploads, vm.state.profile, accent, onFileFilter) { onPage(StoragePage.FILES) }
+                } else CapacityCard(
+                    provider = provider,
+                    profile = vm.state.profile,
+                    loading = vm.state.loading,
+                    accent = accent,
+                    onFilter = onFileFilter,
+                    onMoreCategories = { sheet = "categories" },
+                ) { onPage(StoragePage.FILES) }
                 Column(Modifier.fillMaxWidth().background(panel, cardShape).padding(horizontal = 11.dp, vertical = 12.dp)) {
                     SectionTitle("常用功能", "编辑", S.edit, true) { sheet = "edit" }
                     tools.chunked(4).forEach { row ->
                         Row(Modifier.fillMaxWidth()) {
                             row.forEach { tool ->
                                 Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable {
-                                    if (tool == Shortcut.STARRED) onPan115Filter(FileTypeFilter.STARRED) else onRoute(tool.route)
+                                    if (tool == Shortcut.STARRED) onFileFilter(FileTypeFilter.STARRED) else onRoute(tool.route)
                                 }.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                     ToolIcon(tool, if (warm) accent else tool.color)
                                     Spacer(Modifier.height(8.dp))
@@ -166,14 +237,18 @@ internal fun StorageHome(
                         }
                     }
                 }
-                if (showRecent) {
-                    val recent = RecentFiles.list()
-                    Column(Modifier.fillMaxWidth().background(panel, cardShape).padding(horizontal = 11.dp, vertical = 11.dp)) {
-                        SectionTitle("最近打开", "全部", S.chevronForward, false) { sheet = "recent" }
-                        if (recent.isEmpty()) Text("打开过的网盘文件会显示在这里", fontSize = 13.sp, color = muted,
-                            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 18.dp))
-                        recent.take(2).forEach { RecentRow(it, onOpen) }
+                Column(Modifier.fillMaxWidth().background(panel, cardShape).padding(horizontal = 11.dp, vertical = 10.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("最近打开", color = ink, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                        HeaderButton(if (showRecent) S.show else S.hide, if (showRecent) "隐藏最近打开" else "显示最近打开", ::toggleRecent)
+                        HeaderButton(S.chevronForward, "查看全部最近打开") { sheet = "recent" }
                     }
+                    val recent = if (showRecent) RecentFiles.list() else emptyList()
+                    if (recent.isEmpty()) Text(if (showRecent) "打开过的网盘文件会显示在这里" else "最近文件已隐藏",
+                        fontSize = 14.sp, color = muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp).fillMaxWidth()
+                            .background(ink.copy(alpha = .035f), RoundedCornerShape(12.dp)).padding(vertical = 12.dp))
+                    recent.take(3).forEach { item -> RecentRow(item, onOpen = ::openRecent) }
                 }
             }
         } else Box(Modifier.fillMaxSize()) { content() }
@@ -210,21 +285,36 @@ internal fun StorageHome(
                 entry("恢复默认", S.undo) { setTools(options.take(8)) }
                 entry("完成", S.ok) { close() }
             }
+            "categories" -> {
+                val allCategories = remember(provider) { ProviderFileFilters.categoriesFor(provider) }
+                Text(
+                    "${provider.displayName} · 筛选类型（${allCategories.size} 类）",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = ink,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                )
+                FileTypeFilterChipGrid(
+                    options = allCategories,
+                    selected = null,
+                    onSelect = { filter -> close(); onFileFilter(filter) },
+                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                )
+            }
             "recent" -> {
                 val list = RecentFiles.list()
                 if (list.isEmpty()) Text("还没有打开过文件", color = muted, modifier = Modifier.padding(16.dp))
                 else entry("清空最近记录", S.delete) { RecentFiles.clear(); close() }
-                list.forEach { RecentRow(it) { file -> close(); onOpen(file) } }
+                list.forEach { RecentRow(it, removable = true) { file -> close(); openRecent(file) } }
             }
             else -> {
                 if (provider == CloudProvider.PAN115) {
-                    entry("星标文件", S.starFill) { close(); onPan115Filter(FileTypeFilter.STARRED) }
+                    entry("星标文件", S.starFill) { close(); onFileFilter(FileTypeFilter.STARRED) }
                     entry("我的收藏", S.favorites) { close(); onRoute("favorites") }
                 }
                 entry("编辑常用功能", S.edit) { sheet = "edit" }
                 entry("显示最近打开", if (showRecent) S.show else S.hide, if (showRecent) "已开启" else "已关闭") {
-                    showRecent = !showRecent
-                    prefs.edit().putBoolean("recent", showRecent).apply()
+                    toggleRecent()
                     close()
                 }
                 entry("底栏设置", S.tune) { close(); onRoute("homeNav") }
@@ -254,30 +344,95 @@ private fun SectionTitle(title: String, action: String, symbol: ImageVector, ico
 }
 
 @Composable
-private fun CapacityCard(profile: UserProfile?, loading: Boolean, accent: Color, click: () -> Unit) {
+internal fun CapacitySubtitle(used: Long, total: Long, loading: Boolean) {
+    if (total > 0) {
+        val remaining = (total - used).coerceAtLeast(0L)
+        Text("已用 ${formatSize(used)} / ${formatSize(total)}", fontSize = 13.sp, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(2.dp))
+        Text("剩余 ${formatSize(remaining)}", fontSize = 12.sp, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    } else {
+        Text(if (loading) "正在读取容量…" else "查看网盘目录", fontSize = 13.sp, color = muted, maxLines = 1)
+    }
+}
+
+@Composable
+private fun CapacityCard(
+    provider: CloudProvider,
+    profile: UserProfile?,
+    loading: Boolean,
+    accent: Color,
+    onFilter: (FileTypeFilter) -> Unit,
+    onMoreCategories: () -> Unit,
+    click: () -> Unit,
+) {
     val base = panel
     val ratio by animateFloatAsState(profile?.usedRatio ?: 0f)
-    Row(Modifier.fillMaxWidth().clip(cardShape).background(Brush.horizontalGradient(listOf(base, lerp(base, accent, .10f))))
-        .clickable(onClick = click).heightIn(min = 134.dp).padding(horizontal = 21.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("全部文件", fontWeight = FontWeight.Bold, color = ink, fontSize = 21.sp)
-                Icon(S.chevronForward, null, Modifier.padding(start = 8.dp).size(15.dp), tint = ink)
-            }
-            Spacer(Modifier.height(9.dp))
-            if (profile != null && profile.spaceTotal > 0) {
-                Text("已用 ${formatSize(profile.spaceUsed)} / ${formatSize(profile.spaceTotal)}", fontSize = 13.sp, color = muted)
-                Spacer(Modifier.height(8.dp))
+    val homeCategories = remember(provider) { ProviderFileFilters.homeCategoriesFor(provider) }
+    val hasMore = remember(provider) { ProviderFileFilters.hasMoreHomeCategories(provider) }
+    val used = profile?.spaceUsed ?: 0L
+    val total = profile?.spaceTotal ?: 0L
+    if (homeCategories.isEmpty()) {
+        Row(Modifier.fillMaxWidth().clip(cardShape).background(Brush.horizontalGradient(listOf(base, lerp(base, accent, .10f))))
+            .clickable(onClick = click).heightIn(min = 134.dp).padding(horizontal = 21.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).height(6.dp).clip(CircleShape).background(accent.copy(alpha = .13f))) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth(ratio).background(Brush.horizontalGradient(listOf(lerp(accent, Color.White, .34f), accent)), CircleShape))
-                    }
-                    Text("${(ratio * 100).roundToInt()}%", modifier = Modifier.padding(start = 10.dp), color = accent, fontSize = 13.sp)
+                    Text("全部文件", fontWeight = FontWeight.Bold, color = ink, fontSize = 21.sp)
+                    Icon(S.chevronForward, null, Modifier.padding(start = 8.dp).size(15.dp), tint = ink)
                 }
-            } else Text(if (loading) "正在读取容量…" else "查看网盘目录", fontSize = 13.sp, color = muted)
+                Spacer(Modifier.height(7.dp))
+                CapacitySubtitle(used = used, total = total, loading = loading)
+                if (total > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f).height(6.dp).clip(CircleShape).background(accent.copy(alpha = .13f))) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(ratio).background(Brush.horizontalGradient(listOf(lerp(accent, Color.White, .34f), accent)), CircleShape))
+                        }
+                        Text("${(ratio * 100).roundToInt()}%", modifier = Modifier.padding(start = 10.dp), color = accent, fontSize = 13.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.width(18.dp))
+            CloudFolder(accent, Modifier.width(104.dp).height(88.dp))
         }
-        Spacer(Modifier.width(18.dp))
-        CloudFolder(accent, Modifier.width(104.dp).height(88.dp))
+        return
+    }
+    Column(
+        Modifier.fillMaxWidth().clip(cardShape)
+            .background(Brush.horizontalGradient(listOf(base, lerp(base, accent, .09f))))
+            .padding(top = 9.dp, bottom = 10.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = click).padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("全部文件", fontWeight = FontWeight.Bold, color = ink, fontSize = 21.sp)
+                    Icon(S.chevronForward, null, Modifier.padding(start = 8.dp).size(15.dp), tint = ink)
+                }
+                Spacer(Modifier.height(6.dp))
+                CapacitySubtitle(used = used, total = total, loading = loading)
+            }
+            CloudFolder(accent, Modifier.size(86.dp, 72.dp))
+        }
+        if (total > 0) {
+            Row(
+                Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f).height(7.dp).clip(CircleShape).background(accent.copy(alpha = .13f))) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(ratio).background(Brush.horizontalGradient(listOf(lerp(accent, Color.White, .34f), accent)), CircleShape))
+                }
+                Text("${(ratio * 100).roundToInt()}%", modifier = Modifier.padding(start = 10.dp), color = accent, fontSize = 13.sp)
+            }
+        }
+        StorageCategoryGrid(
+            options = homeCategories,
+            hasMore = hasMore,
+            accent = accent,
+            onSelect = onFilter,
+            onMore = onMoreCategories,
+        )
     }
 }
 
@@ -313,20 +468,22 @@ private fun ToolIcon(tool: Shortcut, tint: Color) {
 }
 
 @Composable
-private fun RecentRow(item: OpenedFile, onOpen: (PanFile) -> Unit) {
+private fun RecentRow(item: OpenedFile, removable: Boolean = false, onOpen: (PanFile) -> Unit) {
     val file = item.file
-    val symbol = when (file.name.substringAfterLast('.').lowercase()) {
-        "mp4", "mkv", "mov", "avi" -> S.movie
-        "png", "jpg", "webp", "jpeg" -> S.image
-        "mp3", "flac", "wav" -> S.music1
-        else -> S.document
-    }
-    Row(Modifier.fillMaxWidth().clickable { onOpen(file) }.padding(start = 10.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(symbol, null, Modifier.size(44.dp).background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(11.dp)).padding(9.dp), tint = MiuixTheme.colorScheme.primary)
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(file.name, color = ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onOpen(file) }
+        .padding(horizontal = 9.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(104.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(11.dp)).background(MiuixTheme.colorScheme.secondaryContainer)) {
+            HistoryCover(file, Modifier.fillMaxSize())
+            if (fileCategoryOf(file.name) == FileCategory.VIDEO) {
+                Icon(S.play, null, Modifier.align(Alignment.BottomEnd).padding(4.dp).size(17.dp)
+                    .background(Color.Black.copy(alpha = .45f), CircleShape).padding(3.dp), tint = Color.White)
+            }
+        }
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+            Text(file.name, color = ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
             Text("${formatShortDateTime(item.opened)}  ·  ${formatSize(file.size)}", fontSize = 12.sp, color = muted)
         }
-        HeaderButton(S.close1, "移除记录") { RecentFiles.remove(file.id) }
+        if (removable) HeaderButton(S.close1, "移除记录") { RecentFiles.remove(file.id) }
     }
 }

@@ -486,4 +486,83 @@ class BaiduBackendTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `baidu quota query includes web params and falls back to pcs quota schema`() {
+        val query = BaiduUserBackend.buildWebQuotaQuery("bds_token_123")
+        assertEquals("1", query["checkfree"])
+        assertEquals("1", query["checkexpire"])
+        assertEquals("chunlei", query["channel"])
+        assertEquals("1", query["web"])
+        assertEquals(BaiduConfig.APP_ID, query["app_id"])
+        assertEquals("0", query["clienttype"])
+        assertEquals("bds_token_123", query["bdstoken"])
+
+        val pcsProfile = BaiduMappers.toUserProfile(
+            obj("""{"uk": 1001, "netdisk_name": "测试", "vip_type": 2}"""),
+            obj("""{"quota": 5497558138880, "used": 2199023255552}"""),
+        )
+        assertEquals(5497558138880L, pcsProfile.spaceTotal)
+        assertEquals(2199023255552L, pcsProfile.spaceUsed)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        var webCalls = 0
+        var pcsCalls = 0
+        var pcsStatus = 200
+        var pcsBody = """{"quota":5497558138880,"used":1099511627776,"request_id":1}"""
+        var capturedPcsQuery = ""
+        var capturedWebQuery = ""
+        server.createContext("/api/quota") { ex ->
+            webCalls++
+            capturedWebQuery = ex.requestURI.rawQuery.orEmpty()
+            val bytes = """{"errno":0,"total":10995116277760,"used":3298534883328}""".toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/rest/2.0/pcs/quota") { ex ->
+            pcsCalls++
+            capturedPcsQuery = ex.requestURI.rawQuery.orEmpty()
+            val bytes = pcsBody.toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(pcsStatus, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val http = BaiduHttpClient().apply {
+                credentialProvider = { BaiduCredential(bduss = "bduss_quota_fallback_123456", stoken = "stoken_test") }
+            }
+            val backend = BaiduUserBackend(
+                http = http,
+                webQuotaUrl = "http://127.0.0.1:$port/api/quota",
+                pcsQuotaUrl = "http://127.0.0.1:$port/rest/2.0/pcs/quota",
+                bdsTokenProvider = { "mock_bds_token" },
+            )
+            // 1) 首选 PCS app_id=266719 一次命中，不触发冗余 Web 请求
+            val primary = runBlocking { backend.fetchQuota() }
+            assertNotNull(primary)
+            assertEquals(1, pcsCalls)
+            assertEquals(0, webCalls)
+            assertTrue(capturedPcsQuery.contains("method=info"))
+            assertTrue(capturedPcsQuery.contains("app_id=266719"))
+            assertEquals(5497558138880L, BaiduMappers.extractQuotaTotal(primary!!))
+            assertEquals(1099511627776L, BaiduMappers.extractQuotaUsed(primary))
+
+            // 2) PCS 不可用时自动回退到带完整参数的 Web /api/quota
+            pcsStatus = 400
+            pcsBody = """{"error_code":31023,"error_msg":"param error"}"""
+            val fallback = runBlocking { backend.fetchQuota() }
+            assertNotNull(fallback)
+            assertEquals(2, pcsCalls)
+            assertEquals(1, webCalls)
+            assertTrue(capturedWebQuery.contains("channel=chunlei"))
+            assertTrue(capturedWebQuery.contains("bdstoken=mock_bds_token"))
+            assertEquals(10995116277760L, BaiduMappers.extractQuotaTotal(fallback!!))
+            assertEquals(3298534883328L, BaiduMappers.extractQuotaUsed(fallback))
+        } finally {
+            server.stop(0)
+        }
+    }
 }

@@ -221,7 +221,12 @@ internal fun CapacitySection(profile: UserProfile, refreshing: Boolean, onRefres
                     color = MiuixTheme.colorScheme.onSurface,
                 )
                 Text(
-                    if (profile.spaceTotal > 0) "已用 · 共 ${formatSize(profile.spaceTotal)}" else "已用空间",
+                    if (profile.spaceTotal > 0) {
+                        val remaining = (profile.spaceTotal - profile.spaceUsed).coerceAtLeast(0L)
+                        "已用 · 共 ${formatSize(profile.spaceTotal)} · 剩余 ${formatSize(remaining)}"
+                    } else {
+                        "已用空间"
+                    },
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     fontSize = FontSize.caption,
                 )

@@ -74,8 +74,8 @@ class GuangyaFileBackend(private val http: GuangyaHttpClient) : CloudFileBackend
 
         val rows = GuangyaMappers.extractRows(resp)
         val mapped = rows.mapNotNull { GuangyaMappers.toPanFile(it) }
-        val filtered = if (filter != null && apiFileTypesFor(filter) == null) {
-            mapped.filter { matchesExtraFilter(it, filter) }
+        val filtered = if (filter != null && (keyword.isNotBlank() || apiFileTypesFor(filter) == null)) {
+            mapped.filter { matchesGuangyaFilter(it, filter) }
         } else {
             mapped
         }
@@ -365,12 +365,27 @@ class GuangyaFileBackend(private val http: GuangyaHttpClient) : CloudFileBackend
         else -> null
     }
 
-    private fun matchesExtraFilter(file: PanFile, filter: FileTypeFilter): Boolean = when (filter) {
-        FileTypeFilter.FOLDER -> file.isFolder
-        FileTypeFilter.ARCHIVE -> !file.isFolder && fileCategoryOf(file.name) == FileCategory.ARCHIVE
-        FileTypeFilter.APPLICATION -> !file.isFolder && file.name.substringAfterLast('.', "").lowercase() in setOf("apk", "exe", "dmg", "pkg", "deb", "msi")
-        FileTypeFilter.TORRENT -> !file.isFolder && file.name.substringAfterLast('.', "").lowercase() == "torrent"
-        FileTypeFilter.SUBTITLE -> !file.isFolder && fileCategoryOf(file.name) == FileCategory.SUBTITLE
-        else -> !file.isFolder
+    internal companion object {
+        private val GUANGYA_DOCUMENT_CATEGORIES = setOf(
+            FileCategory.DOC,
+            FileCategory.PDF,
+            FileCategory.SHEET,
+            FileCategory.SLIDE,
+            FileCategory.TEXT,
+            FileCategory.EBOOK,
+        )
+
+        internal fun matchesGuangyaFilter(file: PanFile, filter: FileTypeFilter): Boolean = when (filter) {
+            FileTypeFilter.FOLDER -> file.isFolder
+            FileTypeFilter.IMAGE -> !file.isFolder && fileCategoryOf(file.name) == FileCategory.IMAGE
+            FileTypeFilter.VIDEO -> !file.isFolder && fileCategoryOf(file.name) == FileCategory.VIDEO
+            FileTypeFilter.AUDIO -> !file.isFolder && fileCategoryOf(file.name) == FileCategory.AUDIO
+            FileTypeFilter.DOCUMENT -> !file.isFolder && fileCategoryOf(file.name) in GUANGYA_DOCUMENT_CATEGORIES
+            FileTypeFilter.ARCHIVE -> !file.isFolder && fileCategoryOf(file.name) == FileCategory.ARCHIVE
+            FileTypeFilter.APPLICATION -> !file.isFolder && file.name.substringAfterLast('.', "").lowercase() in setOf("apk", "exe", "dmg", "pkg", "deb", "msi")
+            FileTypeFilter.TORRENT -> !file.isFolder && file.name.substringAfterLast('.', "").lowercase() == "torrent"
+            FileTypeFilter.SUBTITLE -> !file.isFolder && fileCategoryOf(file.name) == FileCategory.SUBTITLE
+            else -> !file.isFolder
+        }
     }
 }

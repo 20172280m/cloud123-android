@@ -1469,7 +1469,7 @@ object ExtCatalogService {
         for (a in doc.select("a[href^=magnet:]")) {
             val href = a.attr("href").trim()
             if (!href.startsWith("magnet:", true)) continue
-            val key = ResourceSearchService.extractInfoHash(href) ?: href.lowercase(Locale.ROOT)
+            val key = ResourceLinkTools.extractInfoHash(href) ?: href.lowercase(Locale.ROOT)
             if (!seen.add(key)) continue
             val row = generateSequence(a.parent()) { it.parent() }
                 .take(6)
@@ -1535,7 +1535,7 @@ object ExtCatalogService {
         if (result.isEmpty()) {
             MAGNET_REGEX.findAll(rawHtml).forEach { match ->
                 val href = match.value.replace("&amp;", "&").trim()
-                val key = ResourceSearchService.extractInfoHash(href) ?: href.lowercase(Locale.ROOT)
+                val key = ResourceLinkTools.extractInfoHash(href) ?: href.lowercase(Locale.ROOT)
                 if (seen.add(key)) {
                     result += ExtCatalogMagnet(title = fallbackTitle, magnet = href)
                 }
@@ -2367,15 +2367,15 @@ object ExtCatalogService {
                     error("响应内容超过 4 MB 上限")
                 }
             }.orEmpty()
-            if (ResourceSearchService.isAntiBotResponse(res.code, body)) {
+            if (ResourceLinkTools.isAntiBotResponse(res.code, body)) {
                 throw ResourceVerificationRequiredException(
                     siteName = siteName,
                     verifyUrl = url,
-                    message = ResourceSearchService.ANTI_BOT_MESSAGE,
+                    message = ResourceLinkTools.ANTI_BOT_MESSAGE,
                 )
             }
-            if (ResourceSearchService.isGeoBlockedResponse(body)) {
-                error(ResourceSearchService.GEO_BLOCKED_MESSAGE)
+            if (ResourceLinkTools.isGeoBlockedResponse(body)) {
+                error(ResourceLinkTools.GEO_BLOCKED_MESSAGE)
             }
             if (ExtSourcePluginEngine.isHtmlLoginRedirectScript(body) ||
                 ExtSourcePluginEngine.isStandaloneLoginPage(body, res.request.url.toString())
@@ -2385,7 +2385,7 @@ object ExtCatalogService {
                     message = "请先登录后查看该内容",
                 )
             }
-            if (res.code == 429 || ResourceSearchService.isRateLimitedResponse(body)) {
+            if (res.code == 429 || ResourceLinkTools.isRateLimitedResponse(body)) {
                 error("请求过于频繁，请稍后重试")
             }
             if (!res.isSuccessful) error("HTTP ${res.code}（可检查站点地址或点击网页验证）")

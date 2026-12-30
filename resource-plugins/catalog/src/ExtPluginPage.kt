@@ -65,10 +65,10 @@ internal fun ExtPluginPage(
     val title = plugin?.name?.ifBlank { null } ?: "插件"
     val sourceKey = plugin?.let { ExtCatalogSessionCache.buildSourceKey(it.baseUrl, it.id, it.rawJson) }.orEmpty()
     var stack by remember(sourceKey) { mutableStateOf(
-        if (sourceKey.isNotEmpty() && ResourceLibrarySessionState.pluginKey == sourceKey)
-            ResourceLibrarySessionState.extOverlayStack else emptyList(),
+        if (sourceKey.isNotEmpty() && CatalogSession.pluginKey == sourceKey)
+            CatalogSession.extOverlayStack else emptyList(),
     ) }
-    var reload by remember { mutableIntStateOf(ResourceLibrarySessionState.extCatalogReloadSignal) }
+    var reload by remember { mutableIntStateOf(CatalogSession.extCatalogReloadSignal) }
     var search by remember(sourceKey) { mutableStateOf("") }
     var panel by remember(sourceKey) { mutableStateOf<PluginPanel?>(null) }
     var loginTarget by remember(sourceKey) { mutableStateOf<PluginLoginTarget?>(null) }
@@ -104,9 +104,9 @@ internal fun ExtPluginPage(
         accountFromGate = ""
     }
     SideEffect {
-        ResourceLibrarySessionState.extOverlayStack = stack
-        ResourceLibrarySessionState.pluginKey = sourceKey
-        ResourceLibrarySessionState.extCatalogReloadSignal = reload
+        CatalogSession.extOverlayStack = stack
+        CatalogSession.pluginKey = sourceKey
+        CatalogSession.extCatalogReloadSignal = reload
     }
     BackHandler { onExit() }
     Box(Modifier.fillMaxSize().background(colors.background).pointerInput(Unit) {

@@ -55,7 +55,7 @@ internal class MagnetPlayback(
         play: suspend (MagnetVideo) -> Boolean,
     ): Boolean = coroutineScope {
         val hash = magnet.substringAfter('?', "").split('&').firstNotNullOfOrNull { field ->
-            if (field.startsWith("xt=urn:btih:", true)) ResourceSearchService.extractInfoHash(field)
+            if (field.startsWith("xt=urn:btih:", true)) ResourceLinkTools.extractInfoHash(field)
                 ?.takeIf { it.length == field.substringAfterLast(':').length } else null
         }
         require(magnet.startsWith("magnet:?", true) && hash != null && OfflineBatchRules.validUrl(magnet)) {

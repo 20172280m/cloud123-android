@@ -168,7 +168,6 @@ object ResourceSourcePrefs {
         if (!::prefs.isInitialized) return
         val clean = url.trim().trimEnd('/').ifBlank { DEFAULT_MIKAN_URL }
         prefs.edit().putString(KEY_MIKAN_URL, clean).apply()
-        com.cloud123.app.data.MikanApi.clearPreferredBase()
         revision += 1
     }
 
@@ -243,11 +242,7 @@ object ResourceSourcePrefs {
         revision += 1
     }
 
-    @Volatile
-    private var cachedPluginRaw: String? = null
 
-    @Volatile
-    private var cachedPluginParsed: com.cloud123.app.data.ExtSourcePlugin? = null
 
     fun loadExtPluginJson(): String =
         if (!::prefs.isInitialized) ""
@@ -255,8 +250,6 @@ object ResourceSourcePrefs {
 
     fun saveExtPluginJson(json: String) {
         if (!::prefs.isInitialized) return
-        cachedPluginRaw = null
-        cachedPluginParsed = null
         prefs.edit().putString(KEY_EXT_PLUGIN_JSON, json.trim()).apply()
         revision += 1
     }
@@ -282,22 +275,12 @@ object ResourceSourcePrefs {
 
     fun clearExtPlugin() {
         if (!::prefs.isInitialized) return
-        cachedPluginRaw = null
-        cachedPluginParsed = null
         prefs.edit()
             .remove(KEY_EXT_PLUGIN_JSON)
             .remove(KEY_EXT_PLUGIN_URL)
             .putBoolean(KEY_EXT_PLUGIN_ENABLED, false)
             .apply()
         revision += 1
-    }
-
-    internal fun cachedExtPlugin(raw: String): com.cloud123.app.data.ExtSourcePlugin? {
-        if (cachedPluginRaw == raw) return cachedPluginParsed
-        val parsed = runCatching { com.cloud123.app.data.ExtSourcePluginEngine.parse(raw) }.getOrNull()
-        cachedPluginRaw = raw
-        cachedPluginParsed = parsed
-        return parsed
     }
 
     fun loadExtCatalogHistoryJson(): String =

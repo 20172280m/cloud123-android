@@ -23,6 +23,7 @@ object BaiduConfig {
     // 用户与容量
     const val API_USER_INFO = "https://pan.baidu.com/rest/2.0/xpan/nas"
     const val API_QUOTA = "https://pan.baidu.com/api/quota"
+    const val API_PCS_QUOTA = "https://pcs.baidu.com/rest/2.0/pcs/quota"
 
     // 文件与目录
     const val API_LIST = "https://pan.baidu.com/api/list"

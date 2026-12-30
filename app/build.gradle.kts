@@ -26,8 +26,8 @@ android {
         applicationId = "com.cloud123.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104058
-        versionName = "1.2.58"
+        versionCode = 104059
+        versionName = "1.2.59"
         // 内置 TMDB v3 Key（可在「我的 → 媒体整理」里覆盖）；官方域名不可达时 TmdbApi 会切到 api.tmdb.org。
         buildConfigField("String", "TMDB_API_KEY", "\"8265bd1679663a7ea12ac168da84d2e8\"")
     }
@@ -68,6 +68,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // 插件源码仅进入单测，正式 APK 只包含插件宿主和共享服务。
+    sourceSets.getByName("test").kotlin.srcDir(rootProject.file("resource-plugins"))
 
     buildFeatures {
         compose = true
@@ -137,3 +140,5 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")
 }
+
+apply(from = "resource-plugins.gradle")

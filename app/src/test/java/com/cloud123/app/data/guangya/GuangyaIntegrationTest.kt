@@ -216,7 +216,7 @@ class GuangyaIntegrationTest {
             """{"id":"3001","shareId":"s_3001","title":"待补充统计","downloadCount":2}""",
         ) as JsonObject
         val initial = GuangyaMappers.toShareRecord(listWithoutStats)!!
-        assertEquals(0, initial.saveCount)
+        org.junit.Assert.assertNull(initial.saveCount)
         assertEquals(2, initial.downloadCount)
         assertFalse(initial.statsResolved)
 

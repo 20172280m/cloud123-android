@@ -1,5 +1,7 @@
 package com.cloud123.app.data.baidu
 
+import com.cloud123.app.data.shareBytes
+import com.cloud123.app.data.shareCount
 import com.cloud123.app.core.BaiduConfig
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.data.ShareRecord
@@ -151,6 +153,16 @@ object BaiduMappers {
         )
     }
 
+    fun extractQuotaTotal(quota: JsonObject): Long =
+        (directLong(quota, "total", "quota")
+            ?: JsonDeep.findLong(quota, listOf("total", "quota"))
+            ?: 0L).coerceAtLeast(0L)
+
+    fun extractQuotaUsed(quota: JsonObject): Long =
+        (directLong(quota, "used")
+            ?: JsonDeep.findLong(quota, listOf("used"))
+            ?: 0L).coerceAtLeast(0L)
+
     fun toUserProfile(uinfo: JsonObject, quota: JsonObject?): UserProfile {
         val uk = directString(uinfo, "uk", "uid")
             ?: JsonDeep.findString(uinfo, listOf("uk", "uid")).orEmpty()
@@ -162,8 +174,8 @@ object BaiduMappers {
         val vipType = directInt(uinfo, "vip_type")
             ?: JsonDeep.findInt(uinfo, listOf("vip_type"))
             ?: 0
-        val spaceTotal = quota?.let { directLong(it, "total") } ?: 0L
-        val spaceUsed = quota?.let { directLong(it, "used") } ?: 0L
+        val spaceTotal = quota?.let(::extractQuotaTotal) ?: 0L
+        val spaceUsed = quota?.let(::extractQuotaUsed) ?: 0L
         val memberLabel = when (vipType) {
             2 -> "超级会员"
             1 -> "普通会员"
@@ -244,6 +256,7 @@ object BaiduMappers {
         val customUrlBase = shortLink.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             ?: BaiduConfig.sharePageUrl(shareKey)
         return ShareRecord(
+            provider = com.cloud123.app.core.CloudProvider.BAIDU,
             shareId = shareId,
             shareName = shareName,
             shareKey = shareKey,
@@ -252,9 +265,10 @@ object BaiduMappers {
             createdAt = ctime,
             expiration = expiration,
             expired = expired,
-            previewCount = directInt(obj, "vCnt", "view_count") ?: 0,
-            downloadCount = directInt(obj, "dCnt", "download_count") ?: 0,
-            saveCount = directInt(obj, "tCnt", "save_count") ?: 0,
+            previewCount = obj.shareCount("vCnt", "view_count"),
+            downloadCount = obj.shareCount("dCnt", "download_count"),
+            saveCount = obj.shareCount("tCnt", "save_count"),
+            sizeBytes = obj.shareBytes("file_size", "total_size", "size"),
             fileIds = fsIds,
             customUrlBase = customUrlBase,
             isFolder = isFolder,

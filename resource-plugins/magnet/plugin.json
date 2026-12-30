@@ -1,0 +1,8 @@
+{
+  "id": "magnet",
+  "name": "磁力搜索",
+  "description": "多站搜索、筛选和批量查询",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "api": 1
+}

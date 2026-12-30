@@ -1,5 +1,7 @@
 package com.cloud123.app.data.pan115
 
+import com.cloud123.app.data.shareBytes
+import com.cloud123.app.data.shareCount
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.data.OfflineTask
 import com.cloud123.app.data.ShareRecord
@@ -238,7 +240,9 @@ internal object Pan115Mappers {
             val ms = parseAnyTimestampMs(expireTime)
             if (ms > 0L) SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = shanghaiTz }.format(java.util.Date(ms)) else expireTime
         }
-        val fileNum = directInt(obj, "file_num") ?: 1
+        val files = obj.shareCount("file_count") ?: 0
+        val folders = obj.shareCount("folder_count") ?: 0
+        val fileNum = (obj.shareCount("file_num")?.takeIf { it > 0 } ?: (files + folders)).coerceAtLeast(1)
         val explicitIsDir = directInt(obj, "is_dir")
         val explicitCategory = directInt(obj, "file_category")
         val isFolder = when {
@@ -248,6 +252,7 @@ internal object Pan115Mappers {
             else -> null
         }
         return ShareRecord(
+            provider = com.cloud123.app.core.CloudProvider.PAN115,
             shareId = code,
             shareName = title,
             shareKey = code,
@@ -256,9 +261,11 @@ internal object Pan115Mappers {
             createdAt = createTime,
             expiration = expireText,
             expired = expired,
-            previewCount = directInt(obj, "have_vio_file") ?: 0,
-            downloadCount = directInt(obj, "total_down") ?: 0,
-            saveCount = directInt(obj, "receive_count") ?: 0,
+            // have_vio_file 是违规标识，不能用作浏览次数。
+            previewCount = obj.shareCount("view_count", "browse_count"),
+            downloadCount = obj.shareCount("total_down", "download_count"),
+            saveCount = obj.shareCount("receive_count"),
+            sizeBytes = obj.shareBytes("file_size"),
             customUrlBase = shareUrl,
             isFolder = isFolder,
         )

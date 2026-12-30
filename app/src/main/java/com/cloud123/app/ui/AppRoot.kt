@@ -1126,12 +1126,12 @@ private fun MainScreen(
                     page = storagePage, active = active, bottom = bottomClearance,
                     safeBox = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
                     topRequest = storageTopRequest,
-                    onPan115Filter = { filter ->
-                        filesVm.openPan115View(filter)
+                    onFileFilter = { filter ->
+                        filesVm.openFilteredView(filter)
                         storagePage = StoragePage.FILES
                     },
                     onPage = { dest ->
-                        if (dest == StoragePage.FILES) filesVm.openPan115View(null)
+                        if (dest == StoragePage.FILES) filesVm.openFilteredView(null)
                         if (dest == storagePage && dest == StoragePage.HOME) storageTopRequest++
                         storagePage = dest
                     },
@@ -1178,9 +1178,9 @@ private fun MainScreen(
                                     sharedLinkReturnOverlay = ""
                                     overlay = "sharedLink"
                                 },
-                                onOpenPan115Chat = if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PAN115) {
-                                    {
-                                        pan115ChatDraft = ""
+                                onSendToPan115Chat = if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PAN115) {
+                                    { draft ->
+                                        pan115ChatDraft = draft
                                         overlay = "pan115Chat"
                                     }
                                 } else null,

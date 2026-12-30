@@ -735,7 +735,7 @@ object EmbyApi {
         } else {
             ""
         }
-        val releaseGroup = LumenApi.extractReleaseGroup(fileName)
+        val releaseGroup = MediaReleaseGroup.extractReleaseGroup(fileName)
         return EmbyMediaVersion(
             label = sourceName.trim(),
             fileName = fileName,

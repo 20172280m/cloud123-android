@@ -1,5 +1,7 @@
 package com.cloud123.app.data.quark
 
+import com.cloud123.app.data.shareBytes
+import com.cloud123.app.data.shareCount
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.QuarkConfig
 import com.cloud123.app.data.ShareRecord
@@ -172,12 +174,11 @@ object QuarkMappers {
         val status = (obj["status"] as? JsonPrimitive)?.intOrNull ?: 1
         val now = System.currentTimeMillis()
         val expired = status != 1 || (expiredType != 1 && expiredMs in 1..now)
-        val clickPv = long(obj, "click_pv")?.takeIf { it >= 0L }
-        val viewCount = long(obj, "view_count")?.takeIf { it >= 0L }
-        val visitUsers = long(obj, "visit_user_count")?.takeIf { it >= 0L }
-        val views = (clickPv ?: viewCount ?: visitUsers ?: 0L).coerceAtLeast(0L).toInt()
-        val saves = (long(obj, "save_pv", "save_count") ?: 0L).coerceAtLeast(0L).toInt()
-        val downloads = (long(obj, "download_pv", "download_count") ?: 0L).coerceAtLeast(0L).toInt()
+        // 夸克「我的分享」不提供真实的转存与下载次数统计（接口 save_pv / download_pv 为占位 0），统一置空不展示。
+        // visit_user_count 是去重访客数，与浏览次数不同。
+        val views = obj.shareCount("click_pv", "view_count")
+        val saves: Int? = null
+        val downloads: Int? = null
         val expirationLabel = when {
             expired -> "已失效"
             expiredType == 1 -> "2099-12-31"
@@ -196,6 +197,7 @@ object QuarkMappers {
             else -> null
         }
         return ShareRecord(
+            provider = com.cloud123.app.core.CloudProvider.QUARK,
             shareId = shareId,
             shareName = title,
             shareKey = pwdId,
@@ -207,6 +209,7 @@ object QuarkMappers {
             previewCount = views,
             downloadCount = downloads,
             saveCount = saves,
+            sizeBytes = obj.shareBytes("size", "file_size"),
             fileIds = emptyList(),
             customUrlBase = rawUrl,
             isFolder = isFolder,

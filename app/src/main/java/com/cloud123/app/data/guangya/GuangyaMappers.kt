@@ -226,7 +226,7 @@ internal object GuangyaMappers {
             fileId = fileId,
             parentFileId = parentFileId,
             infoHash = JsonDeep.findString(json, listOf("infoHash", "info_hash", "btih"))
-                ?: com.cloud123.app.data.ResourceSearchService.extractInfoHash(
+                ?: com.cloud123.app.data.ResourceLinkTools.extractInfoHash(
                     JsonDeep.findString(json, listOf("url", "resUrl", "taskUrl", "sourceUrl", "magnetUrl", "magnet")).orEmpty(),
                 ).orEmpty(),
         )
@@ -270,7 +270,7 @@ internal object GuangyaMappers {
     )
 
     private fun nonNegInt(root: JsonObject, keys: List<String>): Int? =
-        JsonDeep.findInt(root, keys)?.coerceAtLeast(0)
+        JsonDeep.findInt(root, keys)?.takeIf { it >= 0 }
 
     fun toShareRecord(json: JsonObject): ShareRecord? {
         val rawUrl = JsonDeep.findString(json, listOf("shareUrl", "share_url", "link", "url")).orEmpty()
@@ -301,11 +301,12 @@ internal object GuangyaMappers {
             (JsonDeep.findBoolean(json, listOf("expired", "isExpired")) == true)
         val expiration = JsonDeep.findString(json, listOf("expiration", "expireTime", "expire_time", "expiredAt", "expireDate")).orEmpty()
         val explicitSave = nonNegInt(json, SHARE_SAVE_COUNT_KEYS)
-        val preview = nonNegInt(json, SHARE_PREVIEW_COUNT_KEYS) ?: 0
-        val download = nonNegInt(json, SHARE_DOWNLOAD_COUNT_KEYS) ?: 0
+        val preview = nonNegInt(json, SHARE_PREVIEW_COUNT_KEYS)
+        val download = nonNegInt(json, SHARE_DOWNLOAD_COUNT_KEYS)
         val maxSave = nonNegInt(json, SHARE_MAX_SAVE_COUNT_KEYS) ?: 0
         val customUrl = rawUrl.ifBlank { GuangyaConfig.shareUrl(publicShareId, "") }
         return ShareRecord(
+            provider = com.cloud123.app.core.CloudProvider.GUANGYA,
             shareId = recordId,
             shareName = name,
             shareKey = publicShareId,
@@ -316,7 +317,8 @@ internal object GuangyaMappers {
             expired = expired,
             previewCount = preview,
             downloadCount = download,
-            saveCount = explicitSave ?: 0,
+            saveCount = explicitSave,
+            sizeBytes = JsonDeep.findLong(json, listOf("fileSize", "totalSize", "file_size"))?.takeIf { it >= 0L },
             customUrlBase = customUrl.substringBefore('?'),
             maxSaveCount = maxSave,
             statsResolved = explicitSave != null,
@@ -344,6 +346,7 @@ internal object GuangyaMappers {
             downloadCount = summaryDownload ?: record.downloadCount,
             saveCount = summarySave ?: record.saveCount,
             maxSaveCount = summaryMaxSave ?: record.maxSaveCount,
+            sizeBytes = JsonDeep.findLong(summary, listOf("fileSize", "totalSize", "file_size"))?.takeIf { it >= 0L } ?: record.sizeBytes,
             statsResolved = true,
         )
     }

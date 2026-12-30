@@ -352,6 +352,20 @@ private fun PlayerRuntime(
     var playerView by remember(fileIdentity) { mutableStateOf<PlayerView?>(null) }
     var subtitleView by remember(fileIdentity) { mutableStateOf<SubtitleView?>(null) }
     var assHandler by remember(fileIdentity) { mutableStateOf<AssHandler?>(null) }
+    LaunchedEffect(fileIdentity, player, playerView, audioOnly, account) {
+        val engine = player ?: return@LaunchedEffect
+        val view = playerView ?: return@LaunchedEffect
+        if (audioOnly) return@LaunchedEffect
+        var attempts = 0
+        var saved = false
+        while (!saved && attempts < 4) {
+            kotlinx.coroutines.delay(1300)
+            if (engine.isPlaying && engine.videoSize.width > 0) {
+                attempts++
+                com.cloud123.app.ui.components.capturePlaybackCover(context.applicationContext, account, file, view.videoSurfaceView) { saved = it }
+            }
+        }
+    }
     val playbackStore = remember(account) { AppGraph.playbackFor(account) }
     var record by remember(fileIdentity) { mutableStateOf(playbackStore.load(file.etag.ifEmpty { file.id })) }
     val ss = remember { PlayerSessionState(initialInPipMode = activity?.isInPictureInPictureMode == true) }

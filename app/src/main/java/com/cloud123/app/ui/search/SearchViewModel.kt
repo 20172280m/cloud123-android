@@ -94,6 +94,8 @@ class SearchViewModel(
     /** 类型筛选：选中类型即按类型搜索，不填关键词也生效；再点同一类型取消。 */
     fun setFileTypeFilter(filter: FileTypeFilter?) {
         if (filter == state.fileTypeFilter) return
+        val provider = com.cloud123.app.core.AccountStorage.provider
+        if (filter != null && com.cloud123.app.model.ProviderFileFilters.categoriesFor(provider).none { it.filter == filter }) return
         state = state.copy(fileTypeFilter = filter)
         if (filter == null && state.query.isBlank()) {
             invalidateQuery()

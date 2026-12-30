@@ -430,9 +430,9 @@ class ExtSourcePluginTest {
         assertTrue(parsed[0].magnet.startsWith("magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567"))
         assertEquals("2026-12-28", parsed[0].dateText)
         assertEquals("a=1; b=3; c=4", ExtSourcePluginEngine.mergeCookies("a=1; b=2", "b=3; c=4"))
-        assertTrue(ResourceSearchService.isGeoBlockedResponse("Due to copyright restrictions, access to this site is prohibited in the country where your internet is located."))
-        assertTrue(ResourceSearchService.isGeoBlockedResponse("由於版權限制，本站禁止了你的網路所在國家的訪問。"))
-        assertFalse(ResourceSearchService.isGeoBlockedResponse("<html><title>Normal Page</title></html>"))
+        assertTrue(ResourceLinkTools.isGeoBlockedResponse("Due to copyright restrictions, access to this site is prohibited in the country where your internet is located."))
+        assertTrue(ResourceLinkTools.isGeoBlockedResponse("由於版權限制，本站禁止了你的網路所在國家的訪問。"))
+        assertFalse(ResourceLinkTools.isGeoBlockedResponse("<html><title>Normal Page</title></html>"))
     }
 
     @Test

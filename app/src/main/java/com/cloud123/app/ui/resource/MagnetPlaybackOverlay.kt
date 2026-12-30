@@ -25,7 +25,7 @@ import com.cloud123.app.data.CloudMagnetDrive
 import com.cloud123.app.data.MagnetPlayback
 import com.cloud123.app.data.MagnetVideo
 import com.cloud123.app.data.ResourceSearchItem
-import com.cloud123.app.data.ResourceSearchService
+import com.cloud123.app.data.ResourceLinkTools
 import com.cloud123.app.data.magnetAccount
 import com.cloud123.app.data.music.MusicDeck
 import com.cloud123.app.ui.player.PlayerScreen
@@ -78,7 +78,7 @@ internal fun MagnetPlaybackOverlay(request: MagnetRequest, onClose: () -> Unit) 
         states.clear()
         try {
             val start = SystemClock.elapsedRealtime()
-            val link = ResourceSearchService.resolveMagnetIfNeeded(request.item).trim()
+            val link = ResourceLinkTools.resolveMagnetIfNeeded(request.item).trim()
             val success = MagnetPlayback(::CloudMagnetDrive).run(currentPlan, link, report = { provider, msg ->
                 states[provider] = msg
             }) { candidate ->

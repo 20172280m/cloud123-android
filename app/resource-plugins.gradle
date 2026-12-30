@@ -1,0 +1,85 @@
+import java.security.KeyStore
+import java.security.Signature
+import groovy.json.JsonOutput
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+// 每个插件单独调用 Kotlin/Compose 编译器，编译时可见宿主，打包时不包含宿主类。
+def pluginsDir = rootProject.file('resource-plugins')
+def sdkRoot = androidComponents.sdkComponents.sdkDirectory.get().asFile
+def releaseConfig = android.signingConfigs.findByName('release')
+def allPlugins = tasks.register('assembleResourcePlugins')
+pluginsDir.listFiles()?.findAll { new File(it, 'plugin.json').isFile() }?.each { dir ->
+    def id = dir.name
+    def buildPlugin = tasks.register("bundleResource" + id.capitalize(), JavaExec) {
+        def host = tasks.named('compileReleaseKotlin').get()
+        dependsOn host
+        def classes = host.destinationDirectory.get().asFile
+        def sdk = new File(sdkRoot, 'build-tools/37.0.0')
+        def dest = layout.buildDirectory.dir("resource-plugins/$id").get().asFile
+        def output = new File(dest, 'classes')
+        def target = layout.buildDirectory.file("outputs/resource-plugins/${id}.yhp").get().asFile
+        def src = fileTree(dir).matching { include '**/*.kt' }
+        classpath = configurations.kotlinCompilerClasspath
+        mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
+        maxHeapSize = '2600m'
+        inputs.files(src, new File(dir, 'plugin.json'), host.libraries, classes)
+        inputs.file(project.file('resource-plugins.gradle'))
+        outputs.file(target)
+        def tools = configurations.kotlinCompilerPluginClasspathRelease
+        def execOps = project.objects.newInstance(ResourceExecOperations).execOperations
+        doFirst {
+            if (releaseConfig == null) throw new GradleException('打包原生插件需要与宿主一致的发布签名')
+            if (output.exists()) output.deleteDir()
+            output.mkdirs()
+            def opts = ['-no-stdlib','-no-reflect','-jvm-target','17','-module-name',"yunhe_$id".toString(),'-d',output.path,
+                '-classpath', classes.path + File.pathSeparator + host.libraries.asPath,
+                '-Xfriend-paths=' + classes.path]
+            tools.files.findAll { it.name.contains('compiler-plugin') }.each { opts.add('-Xplugin=' + it.path) }
+            opts.addAll(src.files.collect { it.path }.sort())
+            def argfile = new File(dest,'kotlinc.args')
+            argfile.setText(opts.collect { '"' + it.replace('\\','/') + '"' }.join('\n'), 'UTF-8')
+            args '@' + argfile.path
+        }
+        doLast {
+            def zip = new File(dest, 'input.jar')
+            zip.withOutputStream { stream ->
+                new ZipOutputStream(stream).withCloseable { z ->
+                    output.eachFileRecurse { f ->
+                        if (f.name.endsWith('.class')) {
+                            z.putNextEntry(new ZipEntry(output.toPath().relativize(f.toPath()).toString().replace('\\','/')))
+                            z.write(f.bytes); z.closeEntry()
+                        }
+                    }
+                }
+            }
+            def dexDir = new File(dest, 'dex')
+            if (dexDir.exists()) dexDir.deleteDir()
+            dexDir.mkdirs()
+            execOps.javaexec {
+                classpath = project.files(new File(sdk, 'lib/d8.jar'))
+                mainClass = 'com.android.tools.r8.D8'
+                args '--min-api','26','--output',dexDir.path,zip.path
+            }
+            if (new File(dexDir, 'classes2.dex').exists()) throw new GradleException('单个插件超过单 DEX 大小限制')
+            def dex = new File(dexDir,'classes.dex').bytes
+            def manifest = new File(dir,'plugin.json').bytes
+            def ks = KeyStore.getInstance(releaseConfig.storeFile, releaseConfig.storePassword.toCharArray())
+            def key = ks.getKey(releaseConfig.keyAlias, releaseConfig.keyPassword.toCharArray())
+            def signer = Signature.getInstance(key.algorithm == 'EC' ? 'SHA256withECDSA' : 'SHA256withRSA')
+            signer.initSign(key)
+            def bytes = new ByteArrayOutputStream()
+            new DataOutputStream(bytes).withCloseable { out ->
+                out.writeInt(0x59485031);out.writeInt(manifest.length);out.write(manifest);out.writeInt(dex.length);out.write(dex)
+            }
+            signer.update(bytes.toByteArray())
+            target.parentFile.mkdirs()
+            target.withOutputStream { out -> out.write(bytes.toByteArray());out.write(signer.sign()) }
+            println "插件已生成 ${id}.yhp"
+        }
+    }
+    allPlugins.configure { dependsOn buildPlugin }
+}
+abstract class ResourceExecOperations {
+    @javax.inject.Inject abstract org.gradle.process.ExecOperations getExecOperations()
+}

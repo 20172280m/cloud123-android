@@ -91,8 +91,10 @@ import com.cloud123.app.model.Crumb
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.FolderNavigationTarget
 import com.cloud123.app.model.PanFile
+import com.cloud123.app.model.ProviderFileFilters
 import com.cloud123.app.model.rootCrumb
 import com.cloud123.app.ui.components.FileListRow
+import com.cloud123.app.ui.components.symbol
 import com.cloud123.app.ui.community.CommunityScreen
 import com.cloud123.app.ui.files.BatchDeleteSheet
 import com.cloud123.app.ui.files.BatchMoreSheet
@@ -339,7 +341,7 @@ fun SearchScreen(
             historyError = vm.historyError,
             historyRecoveryAvailable = vm.historyRecoveryAvailable,
             showCloud123Portals = activeProvider == CloudProvider.CLOUD123,
-            pan115 = activeProvider == CloudProvider.PAN115,
+            provider = activeProvider,
             listState = listState,
             onClose = onClose,
             onOpenFolder = onOpenFolder,
@@ -885,7 +887,7 @@ fun SearchScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchHistory(
-    pan115: Boolean,
+    provider: CloudProvider,
     selectedType: FileTypeFilter?,
     onType: (FileTypeFilter?) -> Unit,
     history: List<String> = emptyList(),
@@ -1010,83 +1012,57 @@ private fun SearchHistory(
                 }
             }
         }
-        Spacer(Modifier.height(28.dp))
-        // 搜索指定内容：按文件类型直接搜（等同筛选，不填关键词也生效），五列三行。
-        Text(
-            text = "搜索指定内容",
-            fontSize = FontSize.sub,
-            fontWeight = FontWeight.Medium,
-            color = MiuixTheme.colorScheme.onSurface,
-        )
-        Spacer(Modifier.height(Space.sm))
-        val columns = if (pan115) 4 else 5
-        val choices = if (pan115) com.cloud123.app.data.pan115.Pan115Category.entries.map { category ->
-            val icon = SEARCH_TYPES.firstOrNull { it.filter == category.filter }?.icon ?: MiuixSymbols.bookmark
-            SearchTypeEntry(category.title, icon, category.filter)
-        } else SEARCH_TYPES
-        choices.chunked(columns).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                row.forEach { type ->
-                    val selected = selectedType == type.filter
-                    val color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface
-                    Button(
-                        onClick = { onType(if (selected) null else type.filter) },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(color = Color.Transparent, disabledColor = Color.Transparent),
-                        insideMargin = PaddingValues(vertical = 14.dp),
-                        minWidth = 0.dp,
-                        minHeight = 32.dp,
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
+        val choices = remember(provider) { ProviderFileFilters.categoriesFor(provider) }
+        if (choices.isNotEmpty()) {
+            Spacer(Modifier.height(28.dp))
+            // 搜索指定内容：按当前网盘支持的文件类型直接搜（不填关键词也生效）。
+            Text(
+                text = "搜索指定内容",
+                fontSize = FontSize.sub,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(Space.sm))
+            val columns = if (choices.size <= 8) 4 else 5
+            choices.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                    row.forEach { type ->
+                        val selected = selectedType == type.filter
+                        val color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface
+                        Button(
+                            onClick = { onType(if (selected) null else type.filter) },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(color = Color.Transparent, disabledColor = Color.Transparent),
+                            insideMargin = PaddingValues(vertical = 14.dp),
+                            minWidth = 0.dp,
+                            minHeight = 32.dp,
                         ) {
-                            Icon(
-                                imageVector = type.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(28.dp),
-                                tint = color,
-                            )
-                            Spacer(Modifier.height(Space.xs))
-                            Text(
-                                text = type.label,
-                                fontSize = 13.sp,
-                                color = color,
-                                maxLines = 1,
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = type.filter.symbol,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(28.dp),
+                                    tint = color,
+                                )
+                                Spacer(Modifier.height(Space.xs))
+                                Text(
+                                    text = type.label,
+                                    fontSize = 13.sp,
+                                    color = color,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
-                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-
     }
 }
-
-private data class SearchTypeEntry(
-    val label: String,
-    val icon: ImageVector,
-    val filter: FileTypeFilter,
-)
-
-private val SEARCH_TYPES = listOf(
-    SearchTypeEntry("图片", MiuixSymbols.image, FileTypeFilter.IMAGE),
-    SearchTypeEntry("视频", MiuixSymbols.play, FileTypeFilter.VIDEO),
-    SearchTypeEntry("音频", MiuixSymbols.music1, FileTypeFilter.AUDIO),
-    SearchTypeEntry("压缩包", MiuixSymbols.compress, FileTypeFilter.ARCHIVE),
-    SearchTypeEntry("文档", MiuixSymbols.document, FileTypeFilter.DOCUMENT),
-    SearchTypeEntry("文件夹", MiuixSymbols.folder, FileTypeFilter.FOLDER),
-    SearchTypeEntry("程序", MiuixSymbols.appData, FileTypeFilter.APPLICATION),
-    SearchTypeEntry("光盘", MiuixSymbols.album1, FileTypeFilter.DISC),
-    SearchTypeEntry("字幕", MiuixSymbols.editSubtitle, FileTypeFilter.SUBTITLE),
-    SearchTypeEntry("游戏", MiuixSymbols.gameConsole, FileTypeFilter.GAME),
-    SearchTypeEntry("设计", MiuixSymbols.doodlePen, FileTypeFilter.DESIGN),
-    SearchTypeEntry("系统", MiuixSymbols.settings, FileTypeFilter.SYSTEM),
-    SearchTypeEntry("代码", MiuixSymbols.htmlViewer, FileTypeFilter.CODE),
-    SearchTypeEntry("种子", MiuixSymbols.sort2, FileTypeFilter.TORRENT),
-    SearchTypeEntry("其他", MiuixSymbols.more, FileTypeFilter.OTHER),
-)
 
 @Composable
 internal fun SearchContent(
@@ -1097,7 +1073,7 @@ internal fun SearchContent(
     historyError: String = "",
     historyRecoveryAvailable: Boolean = false,
     showCloud123Portals: Boolean = true,
-    pan115: Boolean = false,
+    provider: CloudProvider = CloudProvider.CLOUD123,
     listState: LazyListState = rememberLazyListState(),
     onClose: () -> Unit,
     onOpenFolder: (PanFile) -> Unit,
@@ -1145,8 +1121,8 @@ internal fun SearchContent(
             )
         }
 
-        if (pan115 && state.fileTypeFilter != null && selectedIds.isEmpty()) {
-            val name = com.cloud123.app.data.pan115.Pan115Category.of(state.fileTypeFilter)?.title ?: state.fileTypeFilter.label
+        if (state.fileTypeFilter != null && selectedIds.isEmpty()) {
+            val name = ProviderFileFilters.labelFor(provider, state.fileTypeFilter)
             TextButton(text = "类型 · $name  ×", onClick = { onSetFileTypeFilter(null) }, modifier = Modifier.padding(start = Space.md))
         }
         if (showCloud123Portals) {
@@ -1175,7 +1151,7 @@ internal fun SearchContent(
         }
         if (state.query.isBlank() && state.fileTypeFilter == null) {
             SearchHistory(
-                pan115 = pan115,
+                provider = provider,
                 selectedType = state.fileTypeFilter,
                 onType = onSetFileTypeFilter,
                 history = history,

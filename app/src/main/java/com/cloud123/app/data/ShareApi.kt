@@ -31,23 +31,23 @@ data class ShareRecord(
     val createdAt: Long,
     val expiration: String = "",
     val expired: Boolean = false,
-    val previewCount: Int,
-    val downloadCount: Int,
-    val saveCount: Int,
+    // null 表示当前分享没有返回这项统计，0 是网盘明确返回的计数。
+    val previewCount: Int?,
+    val downloadCount: Int?,
+    val saveCount: Int?,
     val fileIds: List<String> = emptyList(),
     val customUrlBase: String = "",
     val maxSaveCount: Int = 0,
     val statsResolved: Boolean = true,
     /** 后端或批量详情确认的目录标识；null 表示接口未提供，交由 [isShareRecordFolder] 智能回退。 */
     val isFolder: Boolean? = null,
+    val sizeBytes: Long? = null,
+    val provider: com.cloud123.app.core.CloudProvider = com.cloud123.app.core.CloudProvider.CLOUD123,
 ) {
-    /** 不带提取码的规范链接，CSV 第一列同口径。 */
-    val plainUrl: String get() = customUrlBase.ifBlank { ShareApi.shareUrl(shareKey, "") }
-
-    /** 带提取码的链接。 */
-    val url: String get() = if (customUrlBase.isNotBlank()) {
-        if (sharePwd.isBlank()) customUrlBase else "$customUrlBase?code=$sharePwd"
-    } else ShareApi.shareUrl(shareKey, sharePwd)
+    val plainUrl: String get() = shareLink(this, includeCode = false)
+    val url: String get() = shareLink(this, includeCode = true)
+    val copyText: String get() = ShareApi.copyText(shareName, url) +
+        if (sharePwd.isNotBlank() && url == plainUrl) "\n提取码：$sharePwd" else ""
 
     /** 已失效 / 永久有效 / 限时有效。 */
     val typeLabel: String get() = when {
@@ -199,9 +199,10 @@ class ShareApi(private val client: OpenApiClient) : CloudShareBackend {
             createdAt = parseDateTime(item.stringAny("CreateAt", "createAt")),
             expiration = item.stringAny("Expiration", "expiration"),
             expired = expiredFlag,
-            previewCount = item.intAny("PreviewCount", "previewCount"),
-            downloadCount = item.intAny("DownloadCount", "downloadCount"),
-            saveCount = item.intAny("SaveCount", "saveCount"),
+            previewCount = item.shareCount("PreviewCount", "previewCount"),
+            downloadCount = item.shareCount("DownloadCount", "downloadCount"),
+            saveCount = item.shareCount("SaveCount", "saveCount"),
+            sizeBytes = item.shareBytes("FileSize", "fileSize", "TotalSize", "totalSize"),
             fileIds = fileIds,
             isFolder = if (fileCount > 1 || fileIds.size > 1) true else null,
         )
@@ -395,7 +396,7 @@ class ShareApi(private val client: OpenApiClient) : CloudShareBackend {
         private const val PASSWORD_LENGTH = 4
         private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         private val CSV_HEADERS = listOf(
-            "名称", "分享链接", "提取码", "带密码链接", "预览人数", "下载人数", "转存人数", "创建时间", "过期时间",
+            "名称", "分享链接", "提取码", "带密码链接", "浏览次数", "下载次数", "转存次数", "创建时间", "过期时间",
         )
 
         fun randomPassword(length: Int = PASSWORD_LENGTH): String {
@@ -427,9 +428,9 @@ class ShareApi(private val client: OpenApiClient) : CloudShareBackend {
                     link,
                     record.sharePwd,
                     record.url,
-                    record.previewCount.toString(),
-                    record.downloadCount.toString(),
-                    record.saveCount.toString(),
+                    record.previewCount?.toString().orEmpty(),
+                    record.downloadCount?.toString().orEmpty(),
+                    record.saveCount?.toString().orEmpty(),
                     if (record.createdAt > 0) formatDateTime(record.createdAt) else "",
                     record.expiration,
                 ).joinToString(",") { csvCell(it) }

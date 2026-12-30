@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.cloud123.app.AppGraph
 import com.cloud123.app.data.PlaybackRecord
 import com.cloud123.app.model.PanFile
-import com.cloud123.app.ui.components.FileCoverVisual
+import com.cloud123.app.ui.components.HistoryCover
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
@@ -252,7 +252,7 @@ private fun HistoryCard(record: PlaybackRecord, onPlay: () -> Unit, onLongPress:
                 .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(Control.tileCoverRadius)),
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                FileCoverVisual(file = file, iconSize = 40.dp, folderWidth = 80.dp)
+                HistoryCover(file = file, modifier = Modifier.fillMaxSize())
             }
             Box(
                 Modifier

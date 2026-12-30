@@ -84,11 +84,11 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest --no-daemon --console=plain
 
-      - name: Build APK
+      - name: Build APK and resource plugins
         run: |
           chmod +x gradlew
           if [ "$SIGN_MODE" = "release" ]; then
-            ./gradlew assembleRelease --no-daemon -x lintVitalRelease --console=plain
+            ./gradlew assembleRelease assembleResourcePlugins --no-daemon -x lintVitalRelease --console=plain
           else
             ./gradlew assembleDebug --no-daemon --console=plain
           fi
@@ -100,7 +100,7 @@ jobs:
           SHA256=$(sha256sum "dist/$APK_NAME" | cut -d' ' -f1)
           SIZE=$(stat -c '%s' "dist/$APK_NAME")
           python3 - <<'PY' "$VERSION_CODE" "$VERSION_NAME" "$RELEASE_TAG" "$APK_NAME" "$SHA256" "$SIZE"
-          import json, os, re, sys
+          import glob, json, os, re, sys, zipfile
 
           version_code, version_name, tag, asset, sha256, size = sys.argv[1:7]
           notes_lines = []
@@ -132,6 +132,11 @@ jobs:
               f.write("\n")
           with open("dist/changelog_section.md", "w", encoding="utf-8") as f:
               f.write(section_body)
+          yhp_files = sorted(glob.glob("app/build/outputs/resource-plugins/*.yhp"))
+          if yhp_files:
+              with zipfile.ZipFile("dist/Yunhe-Plugins-1.0.0.zip", "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for p in yhp_files:
+                      zf.write(p, arcname=os.path.basename(p))
           PY
           cat dist/update.json
           ls -lh dist/
@@ -181,3 +186,4 @@ jobs:
           files: |
             dist/${{ env.APK_NAME }}
             dist/update.json
+            dist/Yunhe-Plugins-*.zip

@@ -201,16 +201,16 @@ class QuarkBackendTest {
         assertEquals("8888", share.sharePwd)
         assertFalse(share.expired)
         assertEquals(12, share.previewCount)
-        assertEquals(5, share.downloadCount)
-        assertEquals(3, share.saveCount)
+        assertNull(share.downloadCount)
+        assertNull(share.saveCount)
         assertEquals(true, share.isFolder)
 
         val shareNegativeClick = QuarkMappers.toShareRecord(
-            obj("""{"share_id":"s2","pwd_id":"pw2","title":"单文件","click_pv":-1,"visit_user_count":7,"save_pv":2,"download_pv":1,"expired_type":1,"status":1,"file_num":1,"first_file":{"dir":false,"file_type":1}}"""),
+            obj("""{"share_id":"s2","pwd_id":"pw2","title":"单文件","click_pv":-1,"visit_user_count":7,"save_pv":0,"download_pv":0,"expired_type":1,"status":1,"file_num":1,"first_file":{"dir":false,"file_type":1}}"""),
         )!!
-        assertEquals(7, shareNegativeClick.previewCount)
-        assertEquals(1, shareNegativeClick.downloadCount)
-        assertEquals(2, shareNegativeClick.saveCount)
+        assertNull(shareNegativeClick.previewCount)
+        assertNull(shareNegativeClick.downloadCount)
+        assertNull(shareNegativeClick.saveCount)
         assertEquals(false, shareNegativeClick.isFolder)
 
         val (slFile, fidToken) = QuarkMappers.toSharedLinkFile(

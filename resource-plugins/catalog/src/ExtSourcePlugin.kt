@@ -251,11 +251,15 @@ object ExtSourcePluginEngine {
 }
 """.trimIndent()
 
+    private var cache: Pair<String, ExtSourcePlugin>? = null
+    @Synchronized private fun cachedPlugin(raw: String): ExtSourcePlugin =
+        cache?.takeIf { it.first == raw }?.second ?: parse(raw).also { cache = raw to it }
+
     fun activeOrNull(): ExtSourcePlugin? = runCatching {
         if (!ResourceSourcePrefs.isExtPluginEnabled()) return null
         val raw = ResourceSourcePrefs.loadExtPluginJson()
         if (raw.isBlank()) return null
-        ResourceSourcePrefs.cachedExtPlugin(raw)
+        cachedPlugin(raw)
     }.getOrNull()
 
     fun parse(rawJson: String): ExtSourcePlugin {
@@ -1093,7 +1097,7 @@ object ExtSourcePluginEngine {
                 val rawMagnet = readString(obj, f.magnetUrl).trim()
                 val magnet = when {
                     MAGNET_SCHEME_REGEX.matches(rawMagnet) -> rawMagnet
-                    INFO_HASH_REGEX.matches(rawMagnet) -> ResourceSearchService.buildMagnet(rawMagnet, title)
+                    INFO_HASH_REGEX.matches(rawMagnet) -> ResourceLinkTools.buildMagnet(rawMagnet, title)
                     else -> continue
                 }
                 val isHd = readBooleanOrPositive(obj, f.magnetHd)
@@ -1501,8 +1505,8 @@ object ExtSourcePluginEngine {
                 message = "请先登录后查看该内容",
             )
         }
-        if (ResourceSearchService.isGeoBlockedResponse(res.body)) {
-            error(ResourceSearchService.GEO_BLOCKED_MESSAGE)
+        if (ResourceLinkTools.isGeoBlockedResponse(res.body)) {
+            error(ResourceLinkTools.GEO_BLOCKED_MESSAGE)
         }
         if (res.code == 429) error("请求过于频繁，请稍后重试")
         if (res.code !in 200..299) error("HTTP ${res.code}（${targetUrl.substringBefore('?')}）")
@@ -1584,11 +1588,11 @@ object ExtSourcePluginEngine {
                 Triple(code, location.orEmpty(), text)
             }
             val (code, location, body) = hopResult
-            if (ResourceSearchService.isAntiBotResponse(code, body)) {
+            if (ResourceLinkTools.isAntiBotResponse(code, body)) {
                 throw ResourceVerificationRequiredException(
                     siteName = plugin.name,
                     verifyUrl = plugin.webBaseUrl.ifBlank { currentUrl },
-                    message = ResourceSearchService.ANTI_BOT_MESSAGE,
+                    message = ResourceLinkTools.ANTI_BOT_MESSAGE,
                 )
             }
             if (code in listOf(301, 302, 303, 307, 308) && location.isNotEmpty()) {

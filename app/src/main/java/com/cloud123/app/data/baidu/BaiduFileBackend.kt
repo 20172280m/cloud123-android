@@ -631,23 +631,8 @@ class BaiduFileBackend(
         else -> null
     }
 
-    private fun matchesFilter(file: PanFile, filter: FileTypeFilter): Boolean {
-        if (filter == FileTypeFilter.FOLDER) return file.isFolder
-        if (file.isFolder) return false
-        val cat = fileCategoryOf(file.name)
-        return when (filter) {
-            FileTypeFilter.IMAGE -> cat == FileCategory.IMAGE
-            FileTypeFilter.VIDEO -> cat == FileCategory.VIDEO
-            FileTypeFilter.AUDIO -> cat == FileCategory.AUDIO
-            FileTypeFilter.DOCUMENT -> cat in setOf(FileCategory.DOC, FileCategory.PDF, FileCategory.SHEET, FileCategory.SLIDE, FileCategory.TEXT, FileCategory.EBOOK)
-            FileTypeFilter.ARCHIVE -> cat == FileCategory.ARCHIVE
-            FileTypeFilter.APPLICATION -> cat == FileCategory.APP
-            FileTypeFilter.TORRENT -> file.name.endsWith(".torrent", ignoreCase = true)
-            FileTypeFilter.SUBTITLE -> file.name.substringAfterLast('.', "").lowercase() in setOf("srt", "ass", "ssa", "vtt", "sub")
-            FileTypeFilter.CODE -> cat == FileCategory.CODE
-            else -> true
-        }
-    }
+    private fun matchesFilter(file: PanFile, filter: FileTypeFilter): Boolean =
+        matchesBaiduFilter(file, filter)
 
     internal companion object {
         private const val PAGE_SIZE = 100
@@ -656,6 +641,36 @@ class BaiduFileBackend(
         private const val MAX_STATS_DIRS = 500
         private const val MAX_STATS_PAGES = 200
         private const val MAX_STATS_ENTRIES = 20_000L
+
+        private val BAIDU_DOCUMENT_CATEGORIES = setOf(
+            FileCategory.DOC,
+            FileCategory.PDF,
+            FileCategory.SHEET,
+            FileCategory.SLIDE,
+            FileCategory.TEXT,
+            FileCategory.EBOOK,
+        )
+
+        internal fun matchesBaiduFilter(file: PanFile, filter: FileTypeFilter): Boolean {
+            if (filter == FileTypeFilter.FOLDER) return file.isFolder
+            if (file.isFolder) return false
+            val cat = fileCategoryOf(file.name)
+            return when (filter) {
+                FileTypeFilter.IMAGE -> cat == FileCategory.IMAGE
+                FileTypeFilter.VIDEO -> cat == FileCategory.VIDEO
+                FileTypeFilter.AUDIO -> cat == FileCategory.AUDIO
+                FileTypeFilter.DOCUMENT -> cat in BAIDU_DOCUMENT_CATEGORIES
+                FileTypeFilter.ARCHIVE -> cat == FileCategory.ARCHIVE
+                FileTypeFilter.APPLICATION -> cat == FileCategory.APP
+                FileTypeFilter.TORRENT -> file.name.endsWith(".torrent", ignoreCase = true)
+                FileTypeFilter.SUBTITLE -> file.name.substringAfterLast('.', "").lowercase() in setOf("srt", "ass", "ssa", "vtt", "sub")
+                FileTypeFilter.CODE -> cat == FileCategory.CODE
+                FileTypeFilter.OTHER -> cat !in BAIDU_DOCUMENT_CATEGORIES &&
+                    cat !in setOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO, FileCategory.APP) &&
+                    !file.name.endsWith(".torrent", ignoreCase = true)
+                else -> true
+            }
+        }
 
         internal fun encodeQueryPath(path: String): String =
             URLEncoder.encode(path, "UTF-8").replace("+", "%20")

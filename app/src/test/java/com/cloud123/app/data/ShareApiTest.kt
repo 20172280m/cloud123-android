@@ -84,6 +84,7 @@ class ShareApiTest {
         assertTrue(csv.contains("https://www.123865.com/s/abcd,K9X2"))
         assertTrue(csv.contains("https://www.123865.com/s/abcd?pwd=K9X2"))
         assertTrue(csv.contains(",2,3,4,"))
+        assertEquals("https://www.123865.com/s/abcd?pwd=K9X2", record(name = "x").url)
     }
 
     @Test

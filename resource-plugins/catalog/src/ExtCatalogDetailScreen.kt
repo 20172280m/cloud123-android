@@ -98,7 +98,7 @@ import com.cloud123.app.data.ExtSourcePlugin
 import com.cloud123.app.data.ExtSourcePluginEngine
 import com.cloud123.app.data.ExtTitleTranslator
 import com.cloud123.app.data.ResourceSearchItem
-import com.cloud123.app.data.ResourceSearchService
+import com.cloud123.app.data.ResourceLinkTools
 import com.cloud123.app.data.ResourceVerificationRequiredException
 import com.cloud123.app.data.WhatsLinkPreview
 import com.cloud123.app.data.WhatsLinkService
@@ -144,7 +144,7 @@ internal fun filterAndSortExtMagnets(
     }
     return when (sort) {
         ExtMagnetSort.DEFAULT -> filtered
-        ExtMagnetSort.SIZE -> filtered.sortedByDescending { ResourceSearchService.parseSizeBytes(it.sizeText) }
+        ExtMagnetSort.SIZE -> filtered.sortedByDescending { ResourceLinkTools.parseSizeBytes(it.sizeText) }
         ExtMagnetSort.DATE -> filtered.sortedByDescending {
             it.dateText.replace("-", "").replace("/", "").filter(Char::isDigit).take(8).toLongOrNull() ?: 0L
         }
@@ -689,7 +689,7 @@ internal fun ExtCatalogDetailScreen(
     }
 
     fun pickMagnet(m: ExtCatalogMagnet, manual: Boolean = false) {
-        val hash = ResourceSearchService.extractInfoHash(m.magnet) ?: m.magnet.hashCode().toString()
+        val hash = ResourceLinkTools.extractInfoHash(m.magnet) ?: m.magnet.hashCode().toString()
         val action = if (manual) onManualSave else onPickItem
         action(
             ResourceSearchItem(

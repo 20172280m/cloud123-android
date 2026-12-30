@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Row
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.PullToRefresh
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -121,6 +122,30 @@ internal fun PageScaffold(
             content = content,
         )
     }
+}
+
+/** 各页负责请求与分页；下拉手势、状态提示和重复触发保护统一处理。 */
+@Composable
+internal fun PagePullToRefresh(
+    refreshing: Boolean,
+    failed: Boolean,
+    onRefresh: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    if (!enabled) {
+        content()
+        return
+    }
+    PullToRefresh(
+        modifier = Modifier.fillMaxSize(),
+        isRefreshing = refreshing,
+        onRefresh = { if (!refreshing) onRefresh() },
+        refreshTexts = remember(failed) {
+            listOf("下拉刷新", "松开刷新", "正在刷新…", if (failed) "刷新失败" else "刷新完成")
+        },
+        content = content,
+    )
 }
 
 /** GlassIconButton has no enabled argument in rc06. Use a non-clickable Miuix button when busy. */

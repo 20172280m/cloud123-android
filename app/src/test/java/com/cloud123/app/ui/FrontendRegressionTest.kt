@@ -107,9 +107,9 @@ class FrontendRegressionTest {
         val metrics = summarizeShares(records)
         assertEquals(3, metrics.totalCount)
         assertEquals(2, metrics.activeCount)
-        assertEquals(42, metrics.totalSaves)
-        assertEquals(11, metrics.totalDownloads)
-        assertEquals(45, metrics.totalPreviews)
+        assertEquals(42L, metrics.totalSaves)
+        assertEquals(11L, metrics.totalDownloads)
+        assertEquals(45L, metrics.totalPreviews)
 
         val activeMostSaved = filterAndSortShares(records, ShareStatusFilter.ACTIVE, ShareSortMode.MOST_SAVED)
         assertEquals(listOf("3", "1"), activeMostSaved.map { it.shareId })

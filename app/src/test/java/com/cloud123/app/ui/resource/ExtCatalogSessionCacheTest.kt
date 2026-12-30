@@ -18,13 +18,13 @@ class ExtCatalogSessionCacheTest {
     @Before
     fun setUp() {
         ExtCatalogSessionCache.clear()
-        ResourceLibrarySessionState.clear()
+        CatalogSession.clear(); MagnetSession.clear()
     }
 
     @After
     fun tearDown() {
         ExtCatalogSessionCache.clear()
-        ResourceLibrarySessionState.clear()
+        CatalogSession.clear(); MagnetSession.clear()
     }
 
     @Test
@@ -103,17 +103,17 @@ class ExtCatalogSessionCacheTest {
     @Test
     fun `resource library session state preserves overlay stack and resets on clear`() {
         val item = ExtCatalogItem(id = "v1", code = "ABC-123", title = "Title", detailUrl = "https://site.test/v/1")
-        ResourceLibrarySessionState.extOverlayStack = listOf(ExtOverlayEntry.Detail(item))
-        ResourceLibrarySessionState.query = "ABC-123"
-        ResourceLibrarySessionState.searchedOnce = true
+        CatalogSession.extOverlayStack = listOf(ExtOverlayEntry.Detail(item))
+        MagnetSession.query = "ABC-123"
+        MagnetSession.searchedOnce = true
 
-        assertEquals(1, ResourceLibrarySessionState.extOverlayStack.size)
-        assertEquals("ABC-123", ResourceLibrarySessionState.query)
+        assertEquals(1, CatalogSession.extOverlayStack.size)
+        assertEquals("ABC-123", MagnetSession.query)
 
-        ResourceLibrarySessionState.clear()
-        assertTrue(ResourceLibrarySessionState.extOverlayStack.isEmpty())
-        assertEquals("", ResourceLibrarySessionState.query)
-        assertEquals(false, ResourceLibrarySessionState.searchedOnce)
+        CatalogSession.clear(); MagnetSession.clear()
+        assertTrue(CatalogSession.extOverlayStack.isEmpty())
+        assertEquals("", MagnetSession.query)
+        assertEquals(false, MagnetSession.searchedOnce)
     }
 
     @Test

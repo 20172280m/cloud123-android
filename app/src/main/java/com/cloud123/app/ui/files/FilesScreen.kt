@@ -33,7 +33,7 @@ import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
-import top.yukonga.miuix.kmp.basic.PullToRefresh
+import com.cloud123.app.ui.components.PagePullToRefresh
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.components.PageIconButton
@@ -132,8 +132,10 @@ import com.cloud123.app.core.formatSize
 import com.cloud123.app.model.Crumb
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.PanFile
+import com.cloud123.app.model.ProviderFileFilters
 import com.cloud123.app.model.SortKey
 import com.cloud123.app.ui.components.BadgeChip
+import com.cloud123.app.ui.components.FileTypeFilterChipGrid
 import com.cloud123.app.ui.components.FileTypeIcon
 import com.cloud123.app.ui.components.FileCoverVisual
 import com.cloud123.app.ui.components.FileListRow
@@ -256,8 +258,7 @@ fun FilesScreen(
         LazyGridState(saved?.index ?: 0, saved?.offset ?: 0)
     }.also { while (gridStates.size > 16) gridStates.remove(gridStates.keys.first()) }
     // 星标、各分类和原目录分别恢复滚动位置，避免复用深层列表位置触发无关翻页。
-    val listingId = if (com.cloud123.app.core.AccountStorage.provider == CloudProvider.PAN115 && state.filter != null)
-        "$folderId#${state.filter.name}" else folderId
+    val listingId = if (state.filter != null) "$folderId#${state.filter.name}" else folderId
     val listState = listStateFor(listingId)
     val gridState = gridStateFor(listingId)
     val savedList = remember(browseAccount, listingId) { BrowseScrollStore.list(listingId, browseAccount) }
@@ -612,7 +613,7 @@ fun FilesScreen(
         FilesContent(
             state = state,
             contentState = contentState,
-            pan115 = activeProvider == CloudProvider.PAN115,
+            provider = activeProvider,
             bottomClearance = bottomClearance,
             showSafeBoxEntry = showSafeBoxEntry,
             onClose = onClose,
@@ -1591,6 +1592,7 @@ internal fun FileToolbar(
     sortKey: SortKey,
     ascending: Boolean,
     filter: FileTypeFilter?,
+    provider: CloudProvider = CloudProvider.CLOUD123,
     onSort: (SortKey, Boolean) -> Unit,
     onFilter: (FileTypeFilter?) -> Unit,
 ) {
@@ -1656,27 +1658,33 @@ internal fun FileToolbar(
                     onClick = { onFilter(null) },
                     insideMargin = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Text("类型 · ${filter.label}", color = MiuixTheme.colorScheme.primary, fontSize = FontSize.caption)
+                    Text(
+                        if (filter == FileTypeFilter.STARRED) "星标文件" else "类型 · ${ProviderFileFilters.labelFor(provider, filter)}",
+                        color = MiuixTheme.colorScheme.primary,
+                        fontSize = FontSize.caption,
+                    )
                     Spacer(Modifier.width(Space.xxs))
                     Icon(MiuixSymbols.close1, "清除类型筛选", Modifier.size(16.dp), tint = MiuixTheme.colorScheme.primary)
                 }
             }
         }
-        Box {
-            IconButton(onClick = { filterOpen = true }) {
-                Icon(
-                    MiuixSymbols.filter,
-                    "筛选类型",
-                    Modifier.size(21.dp),
-                    tint = if (filter != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                )
-            }
-            if (filterOpen) {
-                OverlayListPopup(show = true, onDismissRequest = { filterOpen = false }) {
-                    ListPopupColumn {
-                        FilterMenuPanel(filter) { type ->
-                            filterOpen = false
-                            onFilter(type.takeUnless { it == filter })
+        if (ProviderFileFilters.supportsFileTypeFilter(provider)) {
+            Box {
+                IconButton(onClick = { filterOpen = true }) {
+                    Icon(
+                        MiuixSymbols.filter,
+                        "筛选类型",
+                        Modifier.size(21.dp),
+                        tint = if (filter != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                    )
+                }
+                if (filterOpen) {
+                    OverlayListPopup(show = true, onDismissRequest = { filterOpen = false }) {
+                        ListPopupColumn {
+                            FilterMenuPanel(filter, provider) { type ->
+                                filterOpen = false
+                                onFilter(type.takeUnless { it == filter })
+                            }
                         }
                     }
                 }
@@ -1922,39 +1930,17 @@ private fun ErrorState(message: String, onRetry: () -> Unit) {
     }
 }
 
-/** 官方 15 类筛选（顺序与鸿蒙 FileFilterMenu 一致），不设「全部」项。 */
-private data class FilterOption(val value: FileTypeFilter, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
-
-private val FILTER_OPTIONS = listOf(
-    FilterOption(FileTypeFilter.FOLDER, "文件夹", MiuixSymbols.folder),
-    FilterOption(FileTypeFilter.DOCUMENT, "文档", MiuixSymbols.document),
-    FilterOption(FileTypeFilter.IMAGE, "图片", MiuixSymbols.image),
-    FilterOption(FileTypeFilter.VIDEO, "视频", MiuixSymbols.play),
-    FilterOption(FileTypeFilter.AUDIO, "音频", MiuixSymbols.music1),
-    FilterOption(FileTypeFilter.APPLICATION, "程序", MiuixSymbols.appData),
-    FilterOption(FileTypeFilter.ARCHIVE, "压缩包", MiuixSymbols.compress),
-    FilterOption(FileTypeFilter.DISC, "光盘", MiuixSymbols.album1),
-    FilterOption(FileTypeFilter.TORRENT, "种子", MiuixSymbols.sort2),
-    FilterOption(FileTypeFilter.SUBTITLE, "字幕", MiuixSymbols.editSubtitle),
-    FilterOption(FileTypeFilter.GAME, "游戏", MiuixSymbols.gameConsole),
-    FilterOption(FileTypeFilter.DESIGN, "设计", MiuixSymbols.doodlePen),
-    FilterOption(FileTypeFilter.SYSTEM, "系统", MiuixSymbols.settings),
-    FilterOption(FileTypeFilter.CODE, "代码", MiuixSymbols.htmlViewer),
-    FilterOption(FileTypeFilter.OTHER, "其他", MiuixSymbols.more),
-)
-
-private val PAN115_OPTIONS = com.cloud123.app.data.pan115.Pan115Category.entries.map { category ->
-    val icon = FILTER_OPTIONS.firstOrNull { it.value == category.filter }?.icon ?: MiuixSymbols.bookmark
-    FilterOption(category.filter, category.title, icon)
-} + FilterOption(FileTypeFilter.STARRED, "星标文件", MiuixSymbols.starFill)
-
-
 /**
- * 类型筛选弹窗：300dp 量级的浅色面板，标题 + 类型 chip 网格。
- * 三列排布给长标签和图标留出空间。
+ * 类型筛选弹窗：按当前网盘支持的类型列表渲染，与存储主页共用同一能力定义与芯片网格组件。
  */
 @Composable
-internal fun FilterMenuPanel(selected: FileTypeFilter?, pan115: Boolean = false, onSelect: (FileTypeFilter) -> Unit) {
+internal fun FilterMenuPanel(
+    selected: FileTypeFilter?,
+    provider: CloudProvider = CloudProvider.CLOUD123,
+    onSelect: (FileTypeFilter) -> Unit,
+) {
+    val options = remember(provider) { ProviderFileFilters.fileMenuOptionsFor(provider) }
+    if (options.isEmpty()) return
     Column(
         modifier = Modifier
             .width(340.dp)
@@ -1969,56 +1955,10 @@ internal fun FilterMenuPanel(selected: FileTypeFilter?, pan115: Boolean = false,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(Space.xs))
-        val rows = (if (pan115) PAN115_OPTIONS else FILTER_OPTIONS).chunked(3)
-        rows.forEachIndexed { rowIndex, row ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Space.xs),
-            ) {
-                row.forEach { option ->
-                    FilterChip(
-                        option = option,
-                        selected = selected == option.value,
-                        onClick = { onSelect(option.value) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-            if (rowIndex != rows.lastIndex) {
-                Spacer(Modifier.height(Space.xs))
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilterChip(
-    option: FilterOption,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Button(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = Control.touch),
-        colors = ButtonDefaults.buttonColors(color = if (selected) MiuixTheme.colorScheme.tertiaryContainer else MiuixTheme.colorScheme.secondaryContainer),
-        insideMargin = PaddingValues(horizontal = 6.dp),
-        minWidth = 0.dp,
-        minHeight = 32.dp,
-    ) {
-        Icon(
-            imageVector = option.icon,
-            contentDescription = null,
-            modifier = Modifier.size(14.dp),
-            tint = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        )
-        Spacer(Modifier.width(3.dp))
-        Text(
-            text = option.label,
-            fontSize = 12.sp,
-            maxLines = 2,
-            color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+        FileTypeFilterChipGrid(
+            options = options,
+            selected = selected,
+            onSelect = onSelect,
         )
     }
 }
@@ -2292,7 +2232,7 @@ private fun SafeBoxTile(onClick: () -> Unit) {
 internal fun BoxScope.FilesContent(
     state: FilesUiState,
     contentState: FilesUiState = state,
-    pan115: Boolean = false,
+    provider: CloudProvider = CloudProvider.CLOUD123,
     bottomClearance: Dp,
     showSafeBoxEntry: Boolean,
     onClose: (() -> Unit)? = null,
@@ -2379,24 +2319,26 @@ internal fun BoxScope.FilesContent(
                         }
                     }
                 }
-                Box {
-                    PageIconButton(
-                        onClick = { filterMenuOpen = true },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Icon(
-                            MiuixSymbols.filter,
-                            "筛选类型",
-                            Modifier.size(20.dp),
-                            tint = if (contentState.filter != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                        )
-                    }
-                    if (filterMenuOpen) {
-                        OverlayListPopup(show = true, onDismissRequest = { filterMenuOpen = false }) {
-                            ListPopupColumn {
-                                FilterMenuPanel(contentState.filter, pan115) { type ->
-                                    filterMenuOpen = false
-                                    onSetFilter(type.takeUnless { it == contentState.filter })
+                if (ProviderFileFilters.supportsFileTypeFilter(provider)) {
+                    Box {
+                        PageIconButton(
+                            onClick = { filterMenuOpen = true },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                MiuixSymbols.filter,
+                                "筛选类型",
+                                Modifier.size(20.dp),
+                                tint = if (contentState.filter != null) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                            )
+                        }
+                        if (filterMenuOpen) {
+                            OverlayListPopup(show = true, onDismissRequest = { filterMenuOpen = false }) {
+                                ListPopupColumn {
+                                    FilterMenuPanel(contentState.filter, provider) { type ->
+                                        filterMenuOpen = false
+                                        onSetFilter(type.takeUnless { it == contentState.filter })
+                                    }
                                 }
                             }
                         }
@@ -2441,7 +2383,7 @@ internal fun BoxScope.FilesContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(if (activeFilter == FileTypeFilter.STARRED) "星标文件" else "类型 · ${if (pan115 && activeFilter == FileTypeFilter.APPLICATION) "软件" else activeFilter.label}", color = MiuixTheme.colorScheme.primary, fontSize = FontSize.caption)
+                        Text(if (activeFilter == FileTypeFilter.STARRED) "星标文件" else "类型 · ${ProviderFileFilters.labelFor(provider, activeFilter)}", color = MiuixTheme.colorScheme.primary, fontSize = FontSize.caption)
                         Icon(MiuixSymbols.close1, "清除类型筛选", Modifier.size(14.dp), tint = MiuixTheme.colorScheme.primary)
                     }
                 }
@@ -2478,13 +2420,13 @@ internal fun BoxScope.FilesContent(
         ) {
             val page = contentState
             val baseId = page.crumbs.lastOrNull()?.id ?: "0"
-            val pageFolderId = if (pan115 && page.filter != null) "$baseId#${page.filter.name}" else baseId
+            val pageFolderId = if (page.filter != null) "$baseId#${page.filter.name}" else baseId
             val pageListState = folderListStates[pageFolderId] ?: listState
             val pageGridState = folderGridStates[pageFolderId] ?: gridState
-            PullToRefresh(
-                isRefreshing = page.refreshing,
+            PagePullToRefresh(
+                refreshing = page.refreshing,
+                failed = page.error.isNotEmpty(),
                 onRefresh = onRefresh,
-                modifier = Modifier.fillMaxSize(),
             ) {
                 when {
                     page.loading -> CenteredLoading()
@@ -2502,7 +2444,7 @@ internal fun BoxScope.FilesContent(
                             .then(listGesturesForFolder(pageFolderId, pageListState)),
                         contentPadding = PaddingValues(bottom = bottomClearance + 84.dp),
                     ) {
-                        if (page.crumbs.size == 1 && showSafeBoxEntry && !page.selectionMode) {
+                        if (page.crumbs.size == 1 && showSafeBoxEntry && !page.selectionMode && page.filter == null) {
                             item(key = "safe_box_entry", contentType = "safe_box_entry") {
                                 SafeBoxEntryRow(onClick = onOpenSafeBox)
                                 HorizontalDivider(
@@ -2551,7 +2493,7 @@ internal fun BoxScope.FilesContent(
                         horizontalArrangement = Arrangement.spacedBy(Space.xs),
                         verticalArrangement = Arrangement.spacedBy(Space.sm),
                     ) {
-                        if (page.crumbs.size == 1 && showSafeBoxEntry && !page.selectionMode) {
+                        if (page.crumbs.size == 1 && showSafeBoxEntry && !page.selectionMode && page.filter == null) {
                             item(key = "safe_box_entry", contentType = "safe_box_entry") { SafeBoxTile(onClick = onOpenSafeBox) }
                         }
                         items(page.files, key = { it.id }, contentType = { if (it.isFolder) "folder" else "file" }) { file ->

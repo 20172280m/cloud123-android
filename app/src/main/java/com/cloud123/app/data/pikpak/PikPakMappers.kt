@@ -137,6 +137,7 @@ object PikPakMappers {
         }
         val customBase = summary.shareUrl.ifBlank { PikPakConfig.shareUrl(summary.shareId) }
         return ShareRecord(
+            provider = com.cloud123.app.core.CloudProvider.PIKPAK,
             shareId = summary.shareId,
             shareName = summary.title.ifBlank { "PikPak 分享" },
             shareKey = summary.shareId,
@@ -145,9 +146,10 @@ object PikPakMappers {
             createdAt = PikPakConfig.parseIsoMillis(summary.createTime),
             expiration = expiration,
             expired = expired,
-            previewCount = summary.viewCount.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-            downloadCount = 0,
-            saveCount = summary.restoreCount.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+            previewCount = summary.viewCount.toIntOrNull()?.takeIf { it >= 0 },
+            downloadCount = null,
+            saveCount = summary.restoreCount.toIntOrNull()?.takeIf { it >= 0 },
+            sizeBytes = summary.fileSize.toLongOrNull()?.takeIf { it >= 0L },
             fileIds = listOfNotNull(summary.fileId.takeIf { it.isNotBlank() }),
             customUrlBase = customBase,
             statsResolved = true,
@@ -177,7 +179,7 @@ object PikPakMappers {
         val parentId = task.params["parent_id"].orEmpty()
         return OfflineTask(
             id = task.id,
-            infoHash = task.params["info_hash"] ?: com.cloud123.app.data.ResourceSearchService.extractInfoHash(
+            infoHash = task.params["info_hash"] ?: com.cloud123.app.data.ResourceLinkTools.extractInfoHash(
                 extractPikPakRetryUrl(task.params).orEmpty(),
             ).orEmpty(),
             name = task.name.ifBlank { task.fileName }.ifBlank { "离线任务" },

@@ -326,8 +326,10 @@ class FilesViewModel(
         state = state.copy(sortKey = saved.first, ascending = saved.second)
     }
 
-    fun openPan115View(filter: FileTypeFilter?) {
-        if (isolatedRoot != null || com.cloud123.app.core.AccountStorage.provider != com.cloud123.app.core.CloudProvider.PAN115) return
+    fun openFilteredView(filter: FileTypeFilter?) {
+        if (isolatedRoot != null) return
+        val provider = com.cloud123.app.core.AccountStorage.provider
+        if (filter != null && !com.cloud123.app.model.ProviderFileFilters.supports(provider, filter)) return
         if (filter == null && state.filter == null && starredParent == null) return
         resolveFolderJob?.cancel()
         starredParent = null
@@ -339,6 +341,8 @@ class FilesViewModel(
 
     fun setFilter(filter: FileTypeFilter?) {
         if (filter == state.filter) return
+        val provider = com.cloud123.app.core.AccountStorage.provider
+        if (filter != null && !com.cloud123.app.model.ProviderFileFilters.supports(provider, filter)) return
         if (state.filter == FileTypeFilter.STARRED) starredParent = null
         state = state.copy(filter = filter)
         FolderListingStore.cache.invalidate(listingKey(state))

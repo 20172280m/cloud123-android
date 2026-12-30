@@ -21,35 +21,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.AccountStorage
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.pan115.Pan115Category
 import com.cloud123.app.data.pan115.Pan115Summary
 import com.cloud123.app.model.FileTypeFilter
+import com.cloud123.app.model.ProviderFileFilters
 import com.cloud123.app.model.UserProfile
+import com.cloud123.app.ui.components.FileTypeCategoryDot
+import com.cloud123.app.ui.components.StorageCategoryGrid
+import com.cloud123.app.ui.components.dotTint
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.theme.MiuixSymbols
 import kotlinx.coroutines.CancellationException
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-
-private val Pan115Category.tint: Color get() = when (this) {
-    Pan115Category.AUDIO -> Color(0xfff0a750)
-    Pan115Category.BOOK -> Color(0xffec7354)
-    Pan115Category.DOCUMENT -> Color(0xff438afb)
-    Pan115Category.IMAGE -> Color(0xff1fb6a0)
-    Pan115Category.VIDEO -> Color(0xff8268f7)
-    Pan115Category.SOFTWARE -> Color(0xff50b3ee)
-    Pan115Category.ARCHIVE -> Color(0xff74b756)
-    Pan115Category.OTHER -> Color(0xff94a0b3)
-}
-
-@Composable
-private fun CategoryDot(type: Pan115Category) {
-    Box(Modifier.size(8.dp).background(type.tint, CircleShape))
-    Spacer(Modifier.width(6.dp))
-    Text(type.title, fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurface.copy(alpha = .85f))
-}
 
 @Composable
 internal fun Pan115SpaceCard(active: Boolean, uploads: Int, profile: UserProfile?, accent: Color,
@@ -90,9 +77,8 @@ internal fun Pan115SpaceCard(active: Boolean, uploads: Int, profile: UserProfile
                     Text("全部文件", fontWeight = FontWeight.Bold, color = ink, fontSize = 21.sp)
                     Icon(MiuixSymbols.chevronForward, null, Modifier.padding(start = 8.dp).size(15.dp), tint = ink)
                 }
-                Spacer(Modifier.height(7.dp))
-                Text(if (total > 0) "已用 ${formatSize(used)} / ${formatSize(total)}" else if (loading) "正在读取容量…" else "查看网盘目录",
-                    fontSize = 13.sp, color = muted)
+                Spacer(Modifier.height(6.dp))
+                CapacitySubtitle(used = used, total = total, loading = loading)
             }
             CloudFolder(accent, Modifier.size(86.dp, 72.dp))
         }
@@ -103,7 +89,7 @@ internal fun Pan115SpaceCard(active: Boolean, uploads: Int, profile: UserProfile
                     var x = 0f
                     Pan115Category.entries.forEach { type ->
                         val width = size.width * ratio * ((groups[type]?.bytes ?: 0L) / classified).toFloat()
-                        drawRect(type.tint, Offset(x, 0f), Size(width, size.height))
+                        drawRect(type.filter.dotTint, Offset(x, 0f), Size(width, size.height))
                         x += width
                     }
                 } else drawRect(accent, size = Size(size.width * ratio, size.height))
@@ -113,14 +99,12 @@ internal fun Pan115SpaceCard(active: Boolean, uploads: Int, profile: UserProfile
                 Icon(MiuixSymbols.chevronForward, null, Modifier.size(13.dp), tint = accent)
             }
         }
-        Pan115Category.entries.chunked(4).forEach { categories ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 11.dp)) {
-                categories.forEach { type ->
-                    Row(Modifier.weight(1f).clip(CircleShape).clickable { filter(type.filter) }.heightIn(min = 40.dp),
-                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) { CategoryDot(type) }
-                }
-            }
-        }
+        StorageCategoryGrid(
+            options = ProviderFileFilters.homeCategoriesFor(CloudProvider.PAN115),
+            hasMore = false,
+            accent = accent,
+            onSelect = filter,
+        )
     }
     if (detail && active) AppSheet(onDismiss = { detail = false }, scrollable = true) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -132,7 +116,7 @@ internal fun Pan115SpaceCard(active: Boolean, uploads: Int, profile: UserProfile
             val entry = groups[type]
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { detail = false; filter(type.filter) }
                 .padding(horizontal = 12.dp).heightIn(min = 50.dp), verticalAlignment = Alignment.CenterVertically) {
-                CategoryDot(type)
+                FileTypeCategoryDot(type.title, type.filter.dotTint)
                 Spacer(Modifier.weight(1f))
                 entry?.count?.let { Text("$it 项", color = muted, fontSize = 12.sp) }
                 Spacer(Modifier.width(14.dp))

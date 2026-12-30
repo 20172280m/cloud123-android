@@ -78,7 +78,7 @@ object WhatsLinkService {
                     error("预览响应过大")
                 }
             }.orEmpty()
-            if (ResourceSearchService.isAntiBotResponse(res.code, body)) {
+            if (ResourceLinkTools.isAntiBotResponse(res.code, body)) {
                 error("预览服务需要验证，请稍后重试或更换接口地址")
             }
             if (res.code == 429) {
@@ -136,7 +136,7 @@ object WhatsLinkService {
     }
 
     private fun buildCacheKey(baseUrl: String, magnet: String): String {
-        val hash = ResourceSearchService.extractInfoHash(magnet)
+        val hash = ResourceLinkTools.extractInfoHash(magnet)
         return "${baseUrl.lowercase(Locale.ROOT)}|${hash ?: magnet.lowercase(Locale.ROOT)}"
     }
 

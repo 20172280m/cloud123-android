@@ -47,7 +47,7 @@ class ResourceSearchServiceTest {
         assertEquals("263.6 MB", res.items[0].sizeText)
         assertEquals(3, res.items[0].fileCount)
         assertEquals("2 days ago", res.items[0].dateText)
-        assertTrue(ResourceSearchService.isRateLimitedResponse("<h1>Too Many Requests</h1>"))
+        assertTrue(ResourceLinkTools.isRateLimitedResponse("<h1>Too Many Requests</h1>"))
     }
 
     @Test
@@ -150,8 +150,8 @@ class ResourceSearchServiceTest {
         assertEquals("1.85 GB", gItems[0].sizeText)
         assertTrue(gItems[0].magnet.startsWith("magnet:?xt=urn:btih:CCCC"))
 
-        assertTrue(ResourceSearchService.isAntiBotResponse(403, "<html><title>Just a moment...</title><script src='https://challenges.cloudflare.com/turnstile'></script></html>"))
-        assertFalse(ResourceSearchService.isAntiBotResponse(200, "<html><body>Normal results</body></html>"))
+        assertTrue(ResourceLinkTools.isAntiBotResponse(403, "<html><title>Just a moment...</title><script src='https://challenges.cloudflare.com/turnstile'></script></html>"))
+        assertFalse(ResourceLinkTools.isAntiBotResponse(200, "<html><body>Normal results</body></html>"))
     }
 
     @Test
@@ -184,7 +184,7 @@ class ResourceSearchServiceTest {
             val res = ResourceSearchService.search(src, "anime", 1, OkHttpClient())
             assertEquals(1, res.items.size)
             assertEquals("", res.items[0].magnet)
-            val resolved = ResourceSearchService.resolveMagnetIfNeeded(res.items[0], OkHttpClient())
+            val resolved = ResourceLinkTools.resolveMagnetIfNeeded(res.items[0], OkHttpClient())
             assertEquals("magnet:?xt=urn:btih:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", resolved)
         } finally {
             server.stop(0)
@@ -227,7 +227,7 @@ class ResourceSearchServiceTest {
         assertEquals(12, dmhyRes.items[0].seeders)
         assertEquals(3, dmhyRes.items[0].leechers)
         assertEquals("2026/08/11 05:51", dmhyRes.items[0].dateText)
-        assertEquals("EIR4OPTTBSTGLD2KXK6TFTG2QRRZNKSI", ResourceSearchService.extractInfoHash(dmhyRes.items[0].magnet))
+        assertEquals("EIR4OPTTBSTGLD2KXK6TFTG2QRRZNKSI", ResourceLinkTools.extractInfoHash(dmhyRes.items[0].magnet))
 
         val nyaa = ResourceSource("nyaa", "Nyaa", "https://nyaa.si", ResourceSiteParser.NYAA_RSS)
         val nyaaHtml = """
@@ -258,7 +258,7 @@ class ResourceSearchServiceTest {
         assertEquals("70.2 GiB", nyaaRes.items[0].sizeText)
         assertEquals(6, nyaaRes.items[0].seeders)
         assertEquals(2, nyaaRes.items[0].leechers)
-        assertEquals("26D677D7163E1441F8F60BF365E0AC8DBEEDC237", ResourceSearchService.extractInfoHash(nyaaRes.items[0].magnet))
+        assertEquals("26D677D7163E1441F8F60BF365E0AC8DBEEDC237", ResourceLinkTools.extractInfoHash(nyaaRes.items[0].magnet))
 
         val cilimao = ResourceSource("cilimao", "磁力猫", "https://clmclm.com", ResourceSiteParser.CILIMAO_HTML)
         val cilimaoHtml = """
@@ -289,10 +289,10 @@ class ResourceSearchServiceTest {
     @Test
     fun detectsCloudflareRateLimitAndJsRedirectGates() {
         val btsowShell = "<html><head><title>Loading...</title></head><body><script>window.location.replace('https://btsow.lol/search/a/page/1?ch=1&js=eyJhbGciOi');</script></body></html>"
-        assertTrue(ResourceSearchService.isAntiBotResponse(200, btsowShell))
-        assertTrue(ResourceSearchService.isAntiBotResponse(429, "<html><body>请完成安全验证后继续</body></html>"))
-        assertTrue(ResourceSearchService.isAntiBotResponse(503, "<html><body>hCaptcha verification required</body></html>"))
-        assertFalse(ResourceSearchService.isAntiBotResponse(200, "<html><title>Normal Search</title><body><a href='magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567'>ok</a></body></html>"))
+        assertTrue(ResourceLinkTools.isAntiBotResponse(200, btsowShell))
+        assertTrue(ResourceLinkTools.isAntiBotResponse(429, "<html><body>请完成安全验证后继续</body></html>"))
+        assertTrue(ResourceLinkTools.isAntiBotResponse(503, "<html><body>hCaptcha verification required</body></html>"))
+        assertFalse(ResourceLinkTools.isAntiBotResponse(200, "<html><title>Normal Search</title><body><a href='magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567'>ok</a></body></html>"))
     }
 
     @Test
@@ -416,8 +416,8 @@ class ResourceSearchServiceTest {
         assertEquals("2026-12-20 08:44:52", parsed.items[0].dateText)
 
         // Size & date parsing
-        assertEquals((1.5 * 1024 * 1024 * 1024).toLong(), ResourceSearchService.parseSizeBytes("1.5 GiB"))
-        assertEquals(-1L, ResourceSearchService.parseSizeBytes("未知"))
+        assertEquals((1.5 * 1024 * 1024 * 1024).toLong(), ResourceLinkTools.parseSizeBytes("1.5 GiB"))
+        assertEquals(-1L, ResourceLinkTools.parseSizeBytes("未知"))
         assertTrue(ResourceSearchService.parseDateMillis("2026-12-26 20:00:00") > ResourceSearchService.parseDateMillis("2026-12-20 08:44:52"))
 
         val nowMs = ResourceSearchService.parseDateMillis("2026-12-27 12:00:00")

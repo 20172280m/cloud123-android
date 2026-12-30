@@ -249,6 +249,7 @@ class BaiduHttpClient {
         credentialOverride: BaiduCredential? = null,
         extraCookies: Map<String, String> = emptyMap(),
         followRedirects: Boolean = true,
+        allowNon2xx: Boolean = !followRedirects,
     ): BaiduRawResponse = withContext(Dispatchers.IO) {
         execute(
             builder = Request.Builder().url(appendQuery(url, query)).get(),
@@ -259,7 +260,7 @@ class BaiduHttpClient {
             credentialOverride = credentialOverride,
             extraCookies = extraCookies,
             followRedirects = followRedirects,
-            allowNon2xx = !followRedirects,
+            allowNon2xx = allowNon2xx,
         )
     }
 
@@ -283,8 +284,8 @@ class BaiduHttpClient {
         builder
             .header("User-Agent", userAgent)
             .header("Accept", "application/json, text/plain, */*")
-            .header("Referer", referer)
-            .header("Origin", origin)
+        if (referer.isNotBlank()) builder.header("Referer", referer)
+        if (origin.isNotBlank()) builder.header("Origin", origin)
         val cookieHeader = when {
             cred != null && cred.isValid -> cred.toCookieHeader(extraCookies)
             extraCookies.isNotEmpty() -> extraCookies.entries

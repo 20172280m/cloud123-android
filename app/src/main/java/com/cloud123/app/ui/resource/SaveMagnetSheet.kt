@@ -54,7 +54,7 @@ import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.OfflineApi
 import com.cloud123.app.data.OfflineSubmitPending
 import com.cloud123.app.data.ResourceSearchItem
-import com.cloud123.app.data.ResourceSearchService
+import com.cloud123.app.data.ResourceLinkTools
 import com.cloud123.app.data.WhatsLinkPreview
 import com.cloud123.app.data.WhatsLinkService
 import com.cloud123.app.data.pikpak.PikPakInstantItem
@@ -190,7 +190,7 @@ fun SaveMagnetSheet(
         resolvingMagnet = true
         errorText = ""
         try {
-            magnet = ResourceSearchService.resolveMagnetIfNeeded(item)
+            magnet = ResourceLinkTools.resolveMagnetIfNeeded(item)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (err: Exception) {
