@@ -2,15 +2,17 @@ package com.cloud123.app.data
 
 import com.cloud123.app.core.CancellableHttp
 import com.cloud123.app.core.Http
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -27,19 +29,22 @@ import kotlin.math.max
  * GitHub Release 更新源。
  *
  * 更新清单和 APK 都只通过这里列出的 GitHub 镜像请求。每次检查会并行请求清单，
- * 有新版本时再对 APK 做一个小范围测速，并按实测结果下载；某个镜像失败会自动换下一个。
+ * 拿到首个可用结果后仅再等待短宽限窗口用于比对最新版本，随即取消慢源避免长时间卡住；
+ * 下载时按实测清单延迟顺序发起，并支持 Range 断点续传与低速自动换源。
  * 清单由 CI 随 Release 一起发布，避免把版本号和 APK 的 SHA-256 分开维护。
  */
 class UpdateRepository(
     private val probeClient: OkHttpClient = Http.client.newBuilder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .build(),
     private val downloadClient: OkHttpClient = Http.client.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build(),
+    private val mirrors: List<Mirror> = MIRRORS,
+    private val manifestGraceMs: Long = MANIFEST_GRACE_MS,
 ) {
     data class Mirror(val name: String, val baseUrl: String) {
         fun proxy(target: String): String = "${baseUrl.trimEnd('/')}/$target"
@@ -89,17 +94,15 @@ class UpdateRepository(
     private class SlowMirrorException(message: String) : Exception(message)
 
     /**
-     * 从所有镜像取同一份 latest/update.json，取版本号最高的清单，避免某个镜像缓存旧版本。
-     * 有新版本时再对 release APK 做 64 KiB 探测，下载顺序以 APK 探测速度为准。
+     * 并行请求所有镜像的 latest/update.json：
+     * - 首个成功响应到达后，仅再等待 [manifestGraceMs] 收集其他较快镜像以取最高版本号（防单镜像缓存旧版）；
+     * - 其余慢源或卡死源会被立即取消，不再阻塞检查弹窗；
+     * - 发现新版本时直接按实测清单响应耗时排序，不再在弹窗前额外下载 512 KiB APK 探测包（下载阶段已有低速自动换源与手动续传兜底）。
      */
     suspend fun check(currentVersionCode: Int, currentVersionName: String): CheckResult =
         withContext(Dispatchers.IO) {
             val manifestUrl = "$MANIFEST_URL?ts=${System.currentTimeMillis() / CACHE_BUST_INTERVAL_MS}"
-            val probes = coroutineScope {
-                MIRRORS.map { mirror ->
-                    async { requestManifest(mirror, manifestUrl) }
-                }.awaitAll().filterNotNull()
-            }
+            val probes = collectManifestProbes(manifestUrl)
             if (probes.isEmpty()) {
                 throw UpdateException("所有更新镜像都无法连接")
             }
@@ -111,19 +114,51 @@ class UpdateRepository(
             }) ?: throw UpdateException("更新清单为空")
             val update = newest.update.takeIf { it.isNewerThan(currentVersionCode, currentVersionName) }
 
-            val manifestSources = MIRRORS.map { mirror ->
+            val sources = mirrors.map { mirror ->
                 probes.firstOrNull { it.mirror == mirror }?.let {
                     MirrorSource(mirror, it.latencyMs)
                 } ?: MirrorSource(mirror, Long.MAX_VALUE)
-            }
+            }.sortedWith(compareBy<MirrorSource> { it.manifestLatencyMs })
 
-            val sources = if (update == null) {
-                manifestSources.sortedWith(compareBy<MirrorSource> { it.manifestLatencyMs })
-            } else {
-                rankAssetSources(update, manifestSources)
-            }
             CheckResult(update, sources)
         }
+
+    private suspend fun collectManifestProbes(manifestUrl: String): List<ManifestProbe> = coroutineScope {
+        if (mirrors.isEmpty()) return@coroutineScope emptyList()
+        val channel = Channel<ManifestProbe?>(capacity = Channel.UNLIMITED)
+        val jobs = mirrors.map { mirror ->
+            async {
+                val probe = requestManifest(mirror, manifestUrl)
+                channel.trySend(probe)
+            }
+        }
+        val results = mutableListOf<ManifestProbe>()
+        var received = 0
+        var deadlineNs = 0L
+        try {
+            while (received < jobs.size) {
+                val item = if (deadlineNs == 0L) {
+                    channel.receive()
+                } else {
+                    val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+                    if (remainingMs <= 0L) break
+                    val got = withTimeoutOrNull(remainingMs) { channel.receive() } ?: break
+                    got
+                }
+                received++
+                if (item != null) {
+                    results += item
+                    if (deadlineNs == 0L) {
+                        deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(manifestGraceMs.coerceAtLeast(0L))
+                    }
+                }
+            }
+        } finally {
+            jobs.forEach { it.cancel() }
+            channel.close()
+        }
+        results
+    }
 
     /** 按测速后的顺序尝试下载，下载完成前不会替换正式文件。 */
     suspend fun download(
@@ -155,7 +190,7 @@ class UpdateRepository(
         val updateDir = destination.parentFile
         require(updateDir != null && (updateDir.isDirectory || updateDir.mkdirs())) { "无法创建更新目录" }
 
-        val baseMirrors = (sources.map { it.mirror } + MIRRORS)
+        val baseMirrors = (sources.map { it.mirror } + mirrors)
             .distinctBy { it.baseUrl }
         val rotated = rotateList(baseMirrors, startMirrorIndex)
         val part = File(destination.parentFile, ".${destination.name}.part")
@@ -257,82 +292,7 @@ class UpdateRepository(
                 parseManifest(text)
             }
             ManifestProbe(mirror, update, elapsedMillis(started))
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private suspend fun rankAssetSources(
-        update: AppUpdate,
-        manifestSources: List<MirrorSource>,
-    ): List<MirrorSource> {
-        val probes = coroutineScope {
-            MIRRORS.map { mirror ->
-                async { probeAsset(mirror, update) }
-            }.awaitAll().filterNotNull()
-        }
-        if (probes.isEmpty()) {
-            return manifestSources.sortedWith(compareBy<MirrorSource> { it.manifestLatencyMs })
-        }
-        val byMirror = probes.associateBy { it.mirror }
-        return MIRRORS.map { mirror ->
-            byMirror[mirror] ?: manifestSources.first { it.mirror == mirror }
-        }.sortedWith(
-            compareBy<MirrorSource> { it.assetProbeLatencyMs == null }
-                .thenByDescending { it.assetProbeBytesPerSecond ?: 0L }
-                .thenBy { it.assetProbeLatencyMs ?: Long.MAX_VALUE }
-                .thenBy { it.manifestLatencyMs },
-        )
-    }
-
-    private suspend fun probeAsset(mirror: Mirror, update: AppUpdate): MirrorSource? {
-        val started = System.nanoTime()
-        return try {
-            val request = Request.Builder()
-                .url(mirror.proxy(releaseAssetUrl(update)))
-                .header("Range", "bytes=0-${ASSET_PROBE_BYTES - 1}")
-                .header("Accept", "application/vnd.android.package-archive")
-                .header("Accept-Encoding", "identity")
-                .build()
-            val (bytes, speedBps) = CancellableHttp.use(probeClient.newCall(request)) { response, job ->
-                if (!response.isSuccessful) throw UpdateException("HTTP ${response.code}")
-                val body = response.body ?: throw UpdateException("APK 响应为空")
-                val input = body.byteStream()
-                val buffer = ByteArray(32 * 1024)
-                var count = 0
-                var firstChunkAt = 0L
-                var firstChunkBytes = 0
-                while (count < ASSET_PROBE_BYTES) {
-                    job.ensureActive()
-                    val read = input.read(buffer, 0, minOf(buffer.size, ASSET_PROBE_BYTES - count))
-                    if (read < 0) break
-                    if (read == 0) continue
-                    if (firstChunkAt == 0L) {
-                        firstChunkAt = System.nanoTime()
-                        firstChunkBytes = read
-                    }
-                    count += read
-                }
-                val bodyBytes = (count - firstChunkBytes).coerceAtLeast(0)
-                val bodyMs = if (firstChunkAt > 0L) elapsedMillis(firstChunkAt) else elapsedMillis(started)
-                val speed = if (bodyBytes > 0 && bodyMs >= 50L) {
-                    bodyBytes * 1000L / bodyMs
-                } else {
-                    count * 1000L / elapsedMillis(started).coerceAtLeast(1L)
-                }
-                count to speed
-            }
-            if (bytes <= 0) throw UpdateException("APK 没有数据")
-            val elapsed = elapsedMillis(started).coerceAtLeast(1L)
-            MirrorSource(
-                mirror = mirror,
-                manifestLatencyMs = Long.MAX_VALUE,
-                assetProbeLatencyMs = elapsed,
-                assetProbeBytesPerSecond = speedBps,
-            )
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
+        } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
             null
@@ -494,9 +454,9 @@ class UpdateRepository(
         )
 
         private const val CACHE_BUST_INTERVAL_MS = 60_000L
+        private const val MANIFEST_GRACE_MS = 700L
         private const val MAX_MANIFEST_BYTES = 512 * 1024L
         private const val MAX_APK_BYTES = 200L * 1024L * 1024L
-        private const val ASSET_PROBE_BYTES = 512 * 1024
         private const val IO_BUFFER_BYTES = 256 * 1024
         private const val PROGRESS_THROTTLE_MS = 180L
         private const val SPEED_WINDOW_MS = 1_500L

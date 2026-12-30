@@ -275,4 +275,72 @@ class UpdateRepositoryTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun checkReturnsQuicklyWithoutWaitingForSlowMirrorAndPrefersNewerVersionInGraceWindow() = runBlocking {
+        val manifestV61 = """
+            {"versionCode": 104061, "versionName": "1.2.61", "tag": "v1.2.61", "asset": "yunhe-1.2.61.apk", "size": 1024}
+        """.trimIndent()
+        val manifestV62 = """
+            {"versionCode": 104062, "versionName": "1.2.62", "tag": "v1.2.62", "asset": "yunhe-1.2.62.apk", "size": 1024}
+        """.trimIndent()
+        val assetRequests = AtomicInteger(0)
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.encodedPath.contains("/releases/download/")) {
+                    assetRequests.incrementAndGet()
+                }
+                when (req.url.host) {
+                    "fast-stale.example" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(manifestV61.toResponseBody("application/json".toMediaType()))
+                        .build()
+                    "fast-fresh.example" -> {
+                        Thread.sleep(100L)
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(manifestV62.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    "slow-hang.example" -> {
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                        while (!chain.call().isCanceled() && System.nanoTime() < deadline) {
+                            try {
+                                Thread.sleep(20L)
+                            } catch (_: InterruptedException) {
+                                throw IOException("cancelled")
+                            }
+                        }
+                        throw IOException("timeout")
+                    }
+                    else -> error("Unexpected host ${req.url.host}")
+                }
+            }
+            .build()
+
+        val repo = UpdateRepository(
+            probeClient = client,
+            mirrors = listOf(
+                UpdateRepository.Mirror("slow", "https://slow-hang.example"),
+                UpdateRepository.Mirror("stale", "https://fast-stale.example"),
+                UpdateRepository.Mirror("fresh", "https://fast-fresh.example"),
+            ),
+            manifestGraceMs = 400L,
+        )
+        val started = System.nanoTime()
+        val result = repo.check(104061, "1.2.61")
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+
+        assertEquals("1.2.62", result.update?.versionName)
+        assertEquals("check() 不应在弹窗前再额外探测 APK", 0, assetRequests.get())
+        assertTrue("check() 应在宽限窗口后提前返回，实际耗时 ${elapsedMs}ms", elapsedMs < 2_000L)
+        assertTrue("最快可用源应为 stale 或 fresh", result.fastestSource?.displayName in setOf("stale", "fresh"))
+    }
 }
