@@ -124,6 +124,10 @@ object ResourceSourcePrefs {
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     }
 
+    fun notifyChanged() {
+        revision += 1
+    }
+
     fun loadAll(): List<ResourceSource> {
         if (!::prefs.isInitialized) return DEFAULT_BUILT_INS
         val overrides = parseOverrides(prefs.getString(KEY_OVERRIDES, "").orEmpty())

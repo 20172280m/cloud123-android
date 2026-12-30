@@ -67,6 +67,10 @@ object AiSubtitlePrefs {
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     }
 
+    fun notifyChanged() {
+        revision += 1
+    }
+
     fun load(): AiSubtitleConfig {
         if (!::prefs.isInitialized) return AiSubtitleConfig()
         return AiSubtitleConfig(

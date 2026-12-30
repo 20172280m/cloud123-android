@@ -178,6 +178,12 @@ fun AppRoot() {
         val loggedIn = state as? AuthState.LoggedIn ?: return@LaunchedEffect
         auth.watchExpiry(loggedIn.session)
     }
+    LaunchedEffect(state is AuthState.LoggedIn) {
+        if (state is AuthState.LoggedIn) {
+            val ns = com.cloud123.app.core.AccountStorage.namespace
+            if (ns != "guest") AppGraph.webDavSync.tryAutoBackupIfDue(context, ns)
+        }
+    }
 
     // Android 13+ 通知是运行时权限：不请求时下载/上传的前台服务进度通知不可见。
     val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -672,7 +678,13 @@ private fun MainScreen(
                         overlay = "homeNavSettings"
                     },
                 )
-                "settingsBackup" -> BackupScreen(onClose = { overlay = "settings" })
+                "settingsBackup" -> BackupScreen(
+                    onClose = { overlay = "settings" },
+                    onOpenMount = {
+                        mountReturn = "settingsBackup"
+                        overlay = "mount"
+                    },
+                )
                 "renamePresets" -> RenamePresetsSettingsScreen(onClose = { overlay = "settings" })
                 "embySettings" -> com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { overlay = "settings" })
                 "provider123Settings" -> ProviderSettingsScreen(
@@ -867,10 +879,6 @@ private fun MainScreen(
                         tokenManagerReturn = "settings"
                         overlay = "tokenManager"
                     },
-                    onOpenGuangyaTokenManager = {
-                        guangyaTokenManagerReturn = "settings"
-                        overlay = "guangyaTokenManager"
-                    },
                     onOpenGuangyaMultiTransfer = {
                         guangyaMultiTransferReturn = "settings"
                         guangyaMultiTransferInitialTab = 0
@@ -944,7 +952,13 @@ private fun MainScreen(
                     onFinished = { overlay = "organizeSettings" },
                 )
                 "safebox" -> SafeBoxScreen(onClose = { overlay = "" })
-                "backup" -> BackupScreen(onClose = { overlay = "" })
+                "backup" -> BackupScreen(
+                    onClose = { overlay = "" },
+                    onOpenMount = {
+                        mountReturn = "backup"
+                        overlay = "mount"
+                    },
+                )
                 "storageCleanup" -> StorageCleanupScreen(
                     onClose = { overlay = "" },
                     onFilesChanged = { filesRefresh++ },
@@ -1158,8 +1172,8 @@ private fun MainScreen(
                             else -> overlay = route
                         }
                     },
-                ) {
-                    when (storagePage) {
+                ) { targetPage ->
+                    when (targetPage) {
                             StoragePage.TRANSFER -> TransferScreen(
                                 offlineRequest = offlineRequest,
                                 offlineAddRequest = offlineAddRequest,
@@ -1241,15 +1255,6 @@ private fun MainScreen(
                     onOpenAccount = {
                         accountReturn = ""
                         overlay = "account"
-                    },
-                    onOpenTokenManager = {
-                        tokenManagerProviderId = ""
-                        tokenManagerReturn = ""
-                        overlay = "tokenManager"
-                    },
-                    onOpenGuangyaTokenManager = {
-                        guangyaTokenManagerReturn = ""
-                        overlay = "guangyaTokenManager"
                     },
                     onOpenGuangyaMultiTransfer = {
                         guangyaMultiTransferReturn = ""

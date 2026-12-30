@@ -186,32 +186,45 @@ object RenamePresetStore {
         return entries
     }
 
-    internal fun snapshot(context: Context, account: String): Map<String, Any?> =
-        snapshot(sharedPrefs(context), prefs(context, account))
+    internal fun snapshot(context: Context, account: String, scopedOnly: Boolean = false): Map<String, Any?> =
+        snapshot(sharedPrefs(context), prefs(context, account), scopedOnly)
 
-    internal fun snapshot(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences): Map<String, Any?> {
+    internal fun snapshot(
+        shared: android.content.SharedPreferences,
+        scoped: android.content.SharedPreferences,
+        scopedOnly: Boolean = false,
+    ): Map<String, Any?> {
         ensurePresetsMigrated(shared, scoped)
         val merged = linkedMapOf<String, Any?>()
         val historyRaw = scoped.all[KEY_HISTORY]
         if (historyRaw != null) merged[KEY_HISTORY] = historyRaw
-        val presetsRaw = shared.all[KEY_PRESETS]
-        if (presetsRaw != null) merged[KEY_PRESETS] = presetsRaw
+        if (!scopedOnly) {
+            val presetsRaw = shared.all[KEY_PRESETS]
+            if (presetsRaw != null) merged[KEY_PRESETS] = presetsRaw
+        }
         return merged
     }
 
-    internal fun restoreBackup(context: Context, values: Map<String, Any?>, account: String) =
-        restoreBackup(sharedPrefs(context), prefs(context, account), values)
+    internal fun restoreBackup(context: Context, values: Map<String, Any?>, account: String, scopedOnly: Boolean = false) =
+        restoreBackup(sharedPrefs(context), prefs(context, account), values, scopedOnly)
 
-    internal fun restoreBackup(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences, values: Map<String, Any?>) {
+    internal fun restoreBackup(
+        shared: android.content.SharedPreferences,
+        scoped: android.content.SharedPreferences,
+        values: Map<String, Any?>,
+        scopedOnly: Boolean = false,
+    ) {
         val scopedEditor = scoped.edit().clear()
         val history = values[KEY_HISTORY] as? String
         if (history != null) scopedEditor.putString(KEY_HISTORY, history)
         check(scopedEditor.commit()) { "写入 $PREFS 失败，请检查可用空间" }
 
-        val sharedEditor = shared.edit().clear()
-        val presets = values[KEY_PRESETS] as? String
-        if (presets != null) sharedEditor.putString(KEY_PRESETS, presets)
-        check(sharedEditor.commit()) { "写入共享重命名预设失败，请检查可用空间" }
+        if (!scopedOnly) {
+            val sharedEditor = shared.edit().clear()
+            val presets = values[KEY_PRESETS] as? String
+            if (presets != null) sharedEditor.putString(KEY_PRESETS, presets)
+            check(sharedEditor.commit()) { "写入共享重命名预设失败，请检查可用空间" }
+        }
     }
 
     private fun sharedPrefs(context: Context) =

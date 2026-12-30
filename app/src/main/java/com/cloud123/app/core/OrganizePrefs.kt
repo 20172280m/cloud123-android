@@ -164,14 +164,20 @@ object OrganizePrefs {
         check(savedShared) { "整理设置保存失败，请检查设备存储" }
     }
 
-    internal fun snapshot(context: Context, account: String): Map<String, Any?> =
-        snapshot(sharedPrefs(context), accountPrefs(context, account))
+    internal fun snapshot(context: Context, account: String, scopedOnly: Boolean = false): Map<String, Any?> =
+        snapshot(sharedPrefs(context), accountPrefs(context, account), scopedOnly)
 
-    internal fun snapshot(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences): Map<String, Any?> {
+    internal fun snapshot(
+        shared: android.content.SharedPreferences,
+        scoped: android.content.SharedPreferences,
+        scopedOnly: Boolean = false,
+    ): Map<String, Any?> {
         ensureSharedMigrated(shared, scoped)
         val merged = linkedMapOf<String, Any?>()
-        shared.all.forEach { (key, value) ->
-            if (key != KEY_SHARED_MIGRATED) merged[key] = if (value is Set<*>) value.toSet() else value
+        if (!scopedOnly) {
+            shared.all.forEach { (key, value) ->
+                if (key != KEY_SHARED_MIGRATED) merged[key] = if (value is Set<*>) value.toSet() else value
+            }
         }
         scoped.all.forEach { (key, value) ->
             if (key in ACCOUNT_KEYS) merged[key] = if (value is Set<*>) value.toSet() else value
@@ -179,14 +185,20 @@ object OrganizePrefs {
         return merged
     }
 
-    internal fun restoreBackup(context: Context, values: Map<String, Any?>, account: String) =
-        restoreBackup(sharedPrefs(context), accountPrefs(context, account), values)
+    internal fun restoreBackup(context: Context, values: Map<String, Any?>, account: String, scopedOnly: Boolean = false) =
+        restoreBackup(sharedPrefs(context), accountPrefs(context, account), values, scopedOnly)
 
-    internal fun restoreBackup(shared: android.content.SharedPreferences, scoped: android.content.SharedPreferences, values: Map<String, Any?>) {
+    internal fun restoreBackup(
+        shared: android.content.SharedPreferences,
+        scoped: android.content.SharedPreferences,
+        values: Map<String, Any?>,
+        scopedOnly: Boolean = false,
+    ) {
         val scopedEditor = scoped.edit().clear()
-        val sharedEditor = shared.edit().clear()
+        val hasSharedValues = !scopedOnly && values.keys.any { it !in ACCOUNT_KEYS }
+        val sharedEditor = if (!scopedOnly) shared.edit().clear() else null
         for ((key, value) in values) {
-            val target = if (key in ACCOUNT_KEYS) scopedEditor else sharedEditor
+            val target = if (key in ACCOUNT_KEYS) scopedEditor else (sharedEditor ?: continue)
             when (value) {
                 null -> target.remove(key)
                 is String -> target.putString(key, value)
@@ -199,11 +211,12 @@ object OrganizePrefs {
                 else -> error("不允许的备份数据类型")
             }
         }
-        val hasShared = values.keys.any { it !in ACCOUNT_KEYS }
-        if (hasShared) sharedEditor.putBoolean(KEY_SHARED_MIGRATED, true)
         check(scopedEditor.commit()) { "写入 $PREFS 失败，请检查可用空间" }
-        check(sharedEditor.commit()) { "写入共享整理设置失败，请检查可用空间" }
-        com.cloud123.app.data.TmdbApi.customBase = (values[KEY_TMDB_BASE] as? String).orEmpty()
+        if (sharedEditor != null) {
+            if (hasSharedValues) sharedEditor.putBoolean(KEY_SHARED_MIGRATED, true)
+            check(sharedEditor.commit()) { "写入共享整理设置失败，请检查可用空间" }
+            com.cloud123.app.data.TmdbApi.customBase = (values[KEY_TMDB_BASE] as? String).orEmpty()
+        }
     }
 
     private fun splitList(raw: String?): List<String> =

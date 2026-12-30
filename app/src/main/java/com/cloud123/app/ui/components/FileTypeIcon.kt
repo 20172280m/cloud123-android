@@ -112,10 +112,20 @@ fun FileMetaText(text: String) {
 /** 系统文件等行内标记。 */
 @Composable
 fun BadgeChip(text: String) {
-    Badge(
-        containerColor = MiuixTheme.colorScheme.tertiaryContainer,
-        contentColor = MiuixTheme.colorScheme.onTertiaryContainer,
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(MiuixTheme.colorScheme.tertiaryContainer)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = MiuixTheme.colorScheme.onTertiaryContainer, maxLines = 1, fontSize = 10.sp)
+        Text(
+            text = text,
+            color = MiuixTheme.colorScheme.onTertiaryContainer,
+            maxLines = 1,
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }

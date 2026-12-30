@@ -49,6 +49,10 @@ object OnlineSubtitlePrefs {
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     }
 
+    fun notifyChanged() {
+        revision += 1
+    }
+
     fun load(): OnlineSubtitleConfig {
         if (!::prefs.isInitialized) return OnlineSubtitleConfig()
         val rawDomain = prefs.getString(KEY_SUBHD_DOMAIN, OnlineSubtitleConfig.DEFAULT_SUBHD_DOMAIN).orEmpty()

@@ -1,10 +1,24 @@
 package com.cloud123.app.ui.storage
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -14,6 +28,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -128,7 +143,7 @@ internal fun StorageHome(
     onFileFilter: (FileTypeFilter) -> Unit,
     page: StoragePage, active: Boolean, bottom: Dp, safeBox: Boolean, topRequest: Int,
     onPage: (StoragePage) -> Unit, onRoute: (String) -> Unit, onOpen: (PanFile) -> Unit,
-    content: @Composable () -> Unit,
+    content: @Composable (StoragePage) -> Unit,
 ) {
     val context = LocalContext.current
     val provider = AppGraph.provider.current
@@ -189,69 +204,82 @@ internal fun StorageHome(
             HeaderButton(S.theme, "存储配色") { sheet = "color" }
             HeaderButton(S.more, "更多选项") { sheet = "more" }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp)) {
-            @Composable fun RowScope.section(label: String, selected: Boolean, count: Int = 0, click: () -> Unit) {
-                val emphasis by animateFloatAsState(if (selected) 1f else 0f)
-                Column(Modifier.weight(1f).clickable(onClick = click), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(Modifier.heightIn(min = 45.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, color = if (selected) ink else muted, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
-                        if (count > 0) Text(if (count > 99) "99+" else count.toString(), color = accent, fontSize = 11.sp,
-                            modifier = Modifier.padding(start = 4.dp).background(accent.copy(alpha = .11f), CircleShape).padding(horizontal = 5.dp, vertical = 1.dp))
-                    }
-                    Box(Modifier.size((22 * emphasis).dp, 3.dp).background(accent, CircleShape))
-                }
-            }
-            StoragePage.entries.filter { it != StoragePage.FILES }.forEach { item ->
-                section(item.title, page == item, if (item == StoragePage.TRANSFER) uploads + downloads else 0) { onPage(item) }
-            }
-            if (safeBox) section("保险箱", false) { onRoute("safebox") }
-        }
-        if (page == StoragePage.HOME) {
-            val vm: MineViewModel = viewModel(factory = viewModelFactory { initializer { MineViewModel(AppGraph.users) } })
-            LaunchedEffect(uploads, active) { if (active && uploads == 0 && !vm.state.loading) vm.reload() }
-            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottom), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (provider == CloudProvider.PAN115) {
-                    Pan115SpaceCard(active, uploads, vm.state.profile, accent, onFileFilter) { onPage(StoragePage.FILES) }
-                } else CapacityCard(
-                    provider = provider,
-                    profile = vm.state.profile,
-                    loading = vm.state.loading,
-                    accent = accent,
-                    onFilter = onFileFilter,
-                    onMoreCategories = { sheet = "categories" },
-                ) { onPage(StoragePage.FILES) }
-                Column(Modifier.fillMaxWidth().background(panel, cardShape).padding(horizontal = 11.dp, vertical = 12.dp)) {
-                    SectionTitle("常用功能", "编辑", S.edit, true) { sheet = "edit" }
-                    tools.chunked(4).forEach { row ->
-                        Row(Modifier.fillMaxWidth()) {
-                            row.forEach { tool ->
-                                Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable {
-                                    if (tool == Shortcut.STARRED) onFileFilter(FileTypeFilter.STARRED) else onRoute(tool.route)
-                                }.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    ToolIcon(tool, if (warm) accent else tool.color)
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(tool.title, fontSize = 13.sp, color = ink.copy(alpha = .82f), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        StorageSectionBar(
+            page = page,
+            safeBox = safeBox,
+            transferCount = uploads + downloads,
+            accent = accent,
+            onPage = onPage,
+            onSafeBox = { onRoute("safebox") },
+        )
+        val vm: MineViewModel = viewModel(factory = viewModelFactory { initializer { MineViewModel(AppGraph.users) } })
+        AnimatedContent(
+            targetState = page,
+            modifier = Modifier.fillMaxSize().clipToBounds(),
+            transitionSpec = {
+                val forward = targetState.ordinal >= initialState.ordinal
+                (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                    slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { width ->
+                        val offset = (width * 0.14f).roundToInt()
+                        if (forward) offset else -offset
+                    })
+                    .togetherWith(
+                        fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                            slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { width ->
+                                val offset = (width * 0.10f).roundToInt()
+                                if (forward) -offset else offset
+                            },
+                    )
+                    .using(SizeTransform(clip = false))
+            },
+            label = "storagePageTransition",
+        ) { targetPage ->
+            if (targetPage == StoragePage.HOME) {
+                LaunchedEffect(uploads, active) { if (active && uploads == 0 && !vm.state.loading) vm.reload() }
+                Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottom), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (provider == CloudProvider.PAN115) {
+                        Pan115SpaceCard(active, uploads, vm.state.profile, accent, onFileFilter) { onPage(StoragePage.FILES) }
+                    } else CapacityCard(
+                        provider = provider,
+                        profile = vm.state.profile,
+                        loading = vm.state.loading,
+                        accent = accent,
+                        onFilter = onFileFilter,
+                        onMoreCategories = { sheet = "categories" },
+                    ) { onPage(StoragePage.FILES) }
+                    Column(Modifier.fillMaxWidth().background(panel, cardShape).padding(horizontal = 11.dp, vertical = 12.dp)) {
+                        SectionTitle("常用功能", "编辑", S.edit, true) { sheet = "edit" }
+                        tools.chunked(4).forEach { row ->
+                            Row(Modifier.fillMaxWidth()) {
+                                row.forEach { tool ->
+                                    Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable {
+                                        if (tool == Shortcut.STARRED) onFileFilter(FileTypeFilter.STARRED) else onRoute(tool.route)
+                                    }.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        ToolIcon(tool, if (warm) accent else tool.color)
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(tool.title, fontSize = 13.sp, color = ink.copy(alpha = .82f), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
+                                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                             }
-                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
-                }
-                Column(Modifier.fillMaxWidth().background(panel, cardShape).padding(horizontal = 11.dp, vertical = 10.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("最近打开", color = ink, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-                        HeaderButton(if (showRecent) S.show else S.hide, if (showRecent) "隐藏最近打开" else "显示最近打开", ::toggleRecent)
-                        HeaderButton(S.chevronForward, "查看全部最近打开") { sheet = "recent" }
+                    Column(Modifier.fillMaxWidth().background(panel, cardShape).padding(horizontal = 11.dp, vertical = 10.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("最近打开", color = ink, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                            HeaderButton(if (showRecent) S.show else S.hide, if (showRecent) "隐藏最近打开" else "显示最近打开", ::toggleRecent)
+                            HeaderButton(S.chevronForward, "查看全部最近打开") { sheet = "recent" }
+                        }
+                        val recent = if (showRecent) RecentFiles.list() else emptyList()
+                        if (recent.isEmpty()) Text(if (showRecent) "打开过的网盘文件会显示在这里" else "最近文件已隐藏",
+                            fontSize = 14.sp, color = muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp).fillMaxWidth()
+                                .background(ink.copy(alpha = .035f), RoundedCornerShape(12.dp)).padding(vertical = 12.dp))
+                        recent.take(3).forEach { item -> RecentRow(item, onOpen = ::openRecent) }
                     }
-                    val recent = if (showRecent) RecentFiles.list() else emptyList()
-                    if (recent.isEmpty()) Text(if (showRecent) "打开过的网盘文件会显示在这里" else "最近文件已隐藏",
-                        fontSize = 14.sp, color = muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp).fillMaxWidth()
-                            .background(ink.copy(alpha = .035f), RoundedCornerShape(12.dp)).padding(vertical = 12.dp))
-                    recent.take(3).forEach { item -> RecentRow(item, onOpen = ::openRecent) }
                 }
-            }
-        } else Box(Modifier.fillMaxSize()) { content() }
+            } else Box(Modifier.fillMaxSize()) { content(targetPage) }
+        }
     }
     if (sheet.isNotBlank() && active) AppSheet(onDismiss = { sheet = "" }, scrollable = true) {
         fun close() { sheet = "" }
@@ -320,6 +348,133 @@ internal fun StorageHome(
                 entry("底栏设置", S.tune) { close(); onRoute("homeNav") }
                 entry("设置", S.settings) { close(); onRoute("settings") }
             }
+        }
+    }
+}
+
+@Composable
+private fun StorageSectionBar(
+    page: StoragePage,
+    safeBox: Boolean,
+    transferCount: Int,
+    accent: Color,
+    onPage: (StoragePage) -> Unit,
+    onSafeBox: () -> Unit,
+) {
+    val tabPages = remember { StoragePage.entries.filter { it != StoragePage.FILES } }
+    val totalSlots = tabPages.size + if (safeBox) 1 else 0
+    val selectedIndex = tabPages.indexOf(page).coerceAtLeast(0)
+    val indicatorColor = if (ink.luminance() > 0.45f) {
+        Color.White.copy(alpha = 0.13f)
+    } else {
+        ink.copy(alpha = 0.07f)
+    }
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp)
+            .height(44.dp),
+    ) {
+        val tabWidth = maxWidth / totalSlots
+        val indicatorOffset by animateDpAsState(
+            targetValue = tabWidth * selectedIndex,
+            animationSpec = spring(
+                dampingRatio = 0.82f,
+                stiffness = 380f,
+            ),
+            label = "storageSectionOffset",
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = indicatorOffset)
+                .width(tabWidth)
+                .fillMaxHeight()
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .background(indicatorColor, CircleShape),
+        )
+        Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            tabPages.forEach { item ->
+                StorageSectionItem(
+                    label = item.title,
+                    selected = page == item,
+                    count = if (item == StoragePage.TRANSFER) transferCount else 0,
+                    accent = accent,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    onClick = { onPage(item) },
+                )
+            }
+            if (safeBox) {
+                StorageSectionItem(
+                    label = "保险箱",
+                    selected = false,
+                    count = 0,
+                    accent = accent,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    onClick = onSafeBox,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageSectionItem(
+    label: String,
+    selected: Boolean,
+    count: Int,
+    accent: Color,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.93f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "storageSectionScale",
+    )
+    val labelColor by animateColorAsState(
+        targetValue = when {
+            selected -> ink
+            pressed -> ink.copy(alpha = 0.78f)
+            else -> muted
+        },
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "storageSectionColor",
+    )
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = labelColor,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
+        if (count > 0) {
+            Text(
+                text = if (count > 99) "99+" else count.toString(),
+                color = accent,
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .background(accent.copy(alpha = 0.11f), CircleShape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                maxLines = 1,
+            )
         }
     }
 }

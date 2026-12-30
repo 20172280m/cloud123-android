@@ -76,24 +76,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.FAVORITE_FILTER_ALL
 import com.cloud123.app.data.FAVORITE_GROUP_MAX_DEPTH
 import com.cloud123.app.data.FAVORITE_GROUP_NAME_MAX_LENGTH
 import com.cloud123.app.data.FAVORITE_NOTE_MAX_LENGTH
 import com.cloud123.app.data.FAVORITE_RECENT_LIMIT
+import com.cloud123.app.data.FavoriteDisplayStats
 import com.cloud123.app.data.FavoriteEntry
+import com.cloud123.app.data.FavoriteFolderStats
 import com.cloud123.app.data.FavoriteGroup
 import com.cloud123.app.data.FavoriteGroupNode
 import com.cloud123.app.data.FavoriteSort
 import com.cloud123.app.data.FavoriteSortKey
+import com.cloud123.app.data.FolderSizeStore
 import com.cloud123.app.data.LocalLibraryStore
 import com.cloud123.app.data.UNGROUPED_GROUP_ID
+import com.cloud123.app.data.favoriteDisplayStats
 import com.cloud123.app.data.favoriteGroupScope
 import com.cloud123.app.data.favoriteGroupUsage
 import com.cloud123.app.data.favoriteMatches
 import com.cloud123.app.data.favoriteSnapshotFile
-import com.cloud123.app.data.favoriteStats
 import com.cloud123.app.data.recentFavorites
 import com.cloud123.app.data.sortFavorites
 import com.cloud123.app.model.PanFile
@@ -104,12 +108,20 @@ import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private data class SortDimension(val key: FavoriteSortKey, val label: String, val defaultAscending: Boolean)
 
@@ -144,7 +156,10 @@ fun FavoritesScreen(
     val selectionMode = selectedIds.isNotEmpty()
     BackHandler(enabled = selectionMode) { selectedIds = emptySet() }
 
+    val account = AccountStorage.namespace
     var fileIndex by remember { mutableStateOf<Map<String, PanFile>>(emptyMap()) }
+    var folderStats by remember(account) { mutableStateOf<Map<String, FavoriteFolderStats>>(emptyMap()) }
+    var loadingFolderIds by remember(account) { mutableStateOf<Set<String>>(emptySet()) }
     var missingCount by remember { mutableStateOf(0) }
     var refreshError by remember { mutableStateOf("") }
 
@@ -182,16 +197,68 @@ fun FavoritesScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    val folderIds = remember(allItems) {
+        allItems.filter { it.isFolder }.map { it.fileId }
+    }
+
+    LaunchedEffect(allItems.size, folderIds, account) {
         if (allItems.isEmpty()) return@LaunchedEffect
+        val cached = buildMap {
+            for (id in folderIds) {
+                val size = FolderSizeStore.get(id, account) ?: continue
+                val counts = FolderSizeStore.counts(id, account)
+                put(id, FavoriteFolderStats(size, counts?.first, counts?.second))
+            }
+        }
+        if (cached.isNotEmpty()) {
+            folderStats = folderStats + cached
+        }
+
+        var existingFolderIds = folderIds
         refreshError = ""
         try {
             val files = AppGraph.files.filesByIds(allItems.map { it.fileId })
+            if (account != AccountStorage.namespace) return@LaunchedEffect
             LocalLibraryStore.refreshFavoriteMetadata(files)
             fileIndex = files.associateBy { it.id }
-            missingCount = allItems.size - files.size
+            missingCount = (allItems.size - files.size).coerceAtLeast(0)
+            existingFolderIds = files.filter { it.isFolder }.map { it.id }
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (error: Exception) {
             refreshError = error.userMessage("刷新收藏信息失败")
+        }
+
+        val toFetch = existingFolderIds.filter { id ->
+            val current = folderStats[id]
+            current == null || current.fileCount == null || current.dirCount == null
+        }
+        if (toFetch.isEmpty()) return@LaunchedEffect
+        loadingFolderIds = loadingFolderIds + toFetch
+        val semaphore = Semaphore(3)
+        try {
+            coroutineScope {
+                toFetch.map { id ->
+                    async {
+                        semaphore.withPermit {
+                            try {
+                                val stats = AppGraph.files.folderStats(id)
+                                if (account != AccountStorage.namespace) return@withPermit
+                                FolderSizeStore.put(id, stats.size, stats.files, stats.dirs, account)
+                                folderStats = folderStats + (id to FavoriteFolderStats(stats.size, stats.files, stats.dirs))
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (_: Exception) {
+                                // 单目录统计失败时保留缓存或回退显示「文件夹」，不阻塞整体列表。
+                            } finally {
+                                loadingFolderIds = loadingFolderIds - id
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        } finally {
+            loadingFolderIds = loadingFolderIds - toFetch.toSet()
         }
     }
 
@@ -267,6 +334,8 @@ fun FavoritesScreen(
         showFilters = showFilters,
         selectedIds = selectedIds,
         fileIndex = fileIndex,
+        folderStats = folderStats,
+        loadingFolderIds = loadingFolderIds,
         missingCount = missingCount,
         refreshError = refreshError,
         menuFor = menuFor,
@@ -478,14 +547,48 @@ private fun FavoriteSearchBar(value: String, onChange: (String) -> Unit) {
     CloudSearch(value, onChange, "搜索收藏名称或备注")
 }
 
+private fun formatFavoriteCount(value: Long): String =
+    if (value >= 100_000L) String.format(Locale.CHINA, "%.1f万", value / 10_000.0)
+    else NumberFormat.getIntegerInstance().format(value)
+
 @Composable
 private fun SummaryCard(
-    stats: com.cloud123.app.data.FavoriteStats,
+    stats: FavoriteDisplayStats,
+    loadingFolderCount: Int,
     recent: List<FavoriteEntry>,
     missingCount: Int,
     refreshError: String,
     onRecentClick: (FavoriteEntry) -> Unit,
 ) {
+    val (thirdValue, thirdLabel) = when {
+        stats.folderCount > 0 && stats.directFileCount == 0 -> {
+            if (stats.hasFolderCounts) formatFavoriteCount(stats.containedFileCount) to "内含文件"
+            else formatFavoriteCount(stats.folderCount.toLong()) to "文件夹"
+        }
+        stats.folderCount == 0 -> formatFavoriteCount(stats.directFileCount.toLong()) to "文件"
+        stats.hasFolderCounts -> formatFavoriteCount(stats.totalFileCount) to "文件总数"
+        else -> "${stats.folderCount} / ${stats.directFileCount}" to "文件夹 / 文件"
+    }
+    val summaryDetail = buildList {
+        when {
+            stats.folderCount > 0 && stats.directFileCount > 0 ->
+                add("${stats.folderCount} 个文件夹 · ${stats.directFileCount} 个单文件")
+            stats.folderCount > 0 && stats.hasFolderCounts -> {
+                if (stats.containedDirCount > 0L) {
+                    add("${stats.folderCount} 个文件夹（含 ${formatFavoriteCount(stats.containedDirCount)} 个子文件夹）")
+                } else {
+                    add("${stats.folderCount} 个文件夹")
+                }
+            }
+        }
+        if (stats.totalBytes > 0L) {
+            add(if (stats.folderCount > 0) "共 ${formatSize(stats.totalBytes)}" else "文件总大小 ${formatSize(stats.totalBytes)}")
+        }
+        when {
+            loadingFolderCount > 0 -> add("统计目录中…")
+            stats.folderCount > 0 && !stats.hasFolderCounts -> add("目录内文件数暂不可用")
+        }
+    }.joinToString(" · ")
     Column(
         Modifier
             .padding(horizontal = Space.md, vertical = Space.sm)
@@ -496,13 +599,13 @@ private fun SummaryCard(
             .padding(Space.md),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xl)) {
-            StatBlock("${stats.total}", "收藏总数")
-            StatBlock("${stats.groupCount}", "分组")
-            StatBlock("${stats.folderCount} / ${stats.fileCount}", "文件夹 / 文件", small = true)
+            StatBlock(formatFavoriteCount(stats.total.toLong()), "收藏总数")
+            StatBlock(formatFavoriteCount(stats.groupCount.toLong()), "分组")
+            StatBlock(thirdValue, thirdLabel)
         }
-        if (stats.fileCount > 0) {
+        if (summaryDetail.isNotEmpty()) {
             Spacer(Modifier.height(Space.xxs))
-            Text("文件总大小 ${formatSize(stats.totalBytes)}", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Text(summaryDetail, fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
         if (missingCount > 0) {
             Spacer(Modifier.height(Space.xs))
@@ -580,6 +683,8 @@ private fun FavoriteFilterChip(label: String, count: Int, selected: Boolean, onC
 private fun FavoriteRow(
     item: FavoriteEntry,
     file: PanFile,
+    stats: FavoriteFolderStats?,
+    loadingStats: Boolean,
     groupPath: String,
     selected: Boolean,
     selectionMode: Boolean,
@@ -592,6 +697,32 @@ private fun FavoriteRow(
     onMove: () -> Unit,
     onUnstar: () -> Unit,
 ) {
+    val primaryMeta = if (item.isFolder) {
+        when {
+            stats != null && stats.fileCount != null -> {
+                val fCount = stats.fileCount
+                val dCount = stats.dirCount ?: 0L
+                if (fCount == 0L && dCount == 0L) {
+                    if (stats.size > 0L) "文件夹 · ${formatSize(stats.size)}" else "空文件夹"
+                } else {
+                    buildList {
+                        if (fCount > 0L || dCount == 0L) add("${formatFavoriteCount(fCount)} 个文件")
+                        if (dCount > 0L) add("${formatFavoriteCount(dCount)} 个子文件夹")
+                        if (stats.size > 0L) add(formatSize(stats.size))
+                    }.joinToString(" · ")
+                }
+            }
+            stats != null && stats.size > 0L -> "文件夹 · ${formatSize(stats.size)}"
+            loadingStats -> "文件夹 · 统计中…"
+            else -> "文件夹"
+        }
+    } else {
+        if (item.size > 0L) formatSize(item.size) else ""
+    }
+    val secondaryMeta = buildList {
+        add("收藏于 ${formatFavoriteTime(item.favoritedAt)}")
+        if (groupPath.isNotEmpty()) add(groupPath)
+    }.joinToString(" · ")
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.defaultColors(color = if (selectionMode && selected) MiuixTheme.colorScheme.tertiaryContainer else Color.Transparent),
@@ -609,21 +740,33 @@ private fun FavoriteRow(
             Column(Modifier.weight(1f)) {
                 Text(item.name, fontSize = FontSize.body, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    buildList {
-                        if (item.isFolder) {
-                            add("文件夹")
-                        } else if (item.size > 0) {
-                            add(formatSize(item.size))
-                        }
-                        add("收藏于 ${formatFavoriteTime(item.favoritedAt)}")
-                        if (groupPath.isNotEmpty()) add(groupPath)
-                    }.joinToString(" · "),
-                    fontSize = FontSize.sub,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (item.isFolder) {
+                    Text(
+                        primaryMeta,
+                        fontSize = FontSize.sub,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        secondaryMeta,
+                        fontSize = FontSize.caption,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        buildList {
+                            if (primaryMeta.isNotEmpty()) add(primaryMeta)
+                            add(secondaryMeta)
+                        }.joinToString(" · "),
+                        fontSize = FontSize.sub,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (item.note.isNotEmpty()) {
                     Spacer(Modifier.height(2.dp))
                     Text(item.note, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantActions, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -922,6 +1065,8 @@ internal fun FavoritesContent(
     showFilters: Boolean,
     selectedIds: Set<String>,
     fileIndex: Map<String, PanFile>,
+    folderStats: Map<String, FavoriteFolderStats> = emptyMap(),
+    loadingFolderIds: Set<String> = emptySet(),
     missingCount: Int,
     refreshError: String,
     menuFor: String?,
@@ -948,15 +1093,18 @@ internal fun FavoritesContent(
     val scope = remember(groups, activeGroupId) {
         if (activeGroupId == FAVORITE_FILTER_ALL) null else favoriteGroupScope(groups, activeGroupId)
     }
-    val visible = remember(allItems, scope, query, sortKey, ascending) {
+    val visible = remember(allItems, scope, query, sortKey, ascending, folderStats) {
         sortFavorites(
             allItems.filter { item ->
                 (scope == null || item.groupId in scope) && favoriteMatches(item, query)
             },
             FavoriteSort(sortKey, ascending),
+            folderStats,
         )
     }
-    val stats = remember(allItems, groups.size) { favoriteStats(allItems, groups.size) }
+    val stats = remember(allItems, groups.size, folderStats) {
+        favoriteDisplayStats(allItems, groups.size, folderStats)
+    }
     val recent = remember(allItems) { recentFavorites(allItems, FAVORITE_RECENT_LIMIT) }
     val ungroupedCount = remember(allItems) { favoriteGroupUsage(allItems, UNGROUPED_GROUP_ID) }
     val groupCounts = remember(allItems, groups, groupTree) {
@@ -1071,6 +1219,7 @@ internal fun FavoritesContent(
                     item {
                         SummaryCard(
                             stats = stats,
+                            loadingFolderCount = loadingFolderIds.size,
                             recent = recent,
                             missingCount = missingCount,
                             refreshError = refreshError,
@@ -1148,6 +1297,8 @@ internal fun FavoritesContent(
                             FavoriteRow(
                                 item = item,
                                 file = fileOf(item),
+                                stats = if (item.isFolder) folderStats[item.fileId] else null,
+                                loadingStats = item.isFolder && item.fileId in loadingFolderIds,
                                 groupPath = if (item.groupId.isEmpty()) "" else groupPath(item.groupId),
                                 selected = item.fileId in selectedIds,
                                 selectionMode = selectionMode,

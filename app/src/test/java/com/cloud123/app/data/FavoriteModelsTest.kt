@@ -148,4 +148,48 @@ class FavoriteModelsTest {
         assertEquals("Movie.mkv", file.name)
         assertEquals(123L, file.size)
     }
+
+    @Test
+    fun displayStatsAggregatesFolderFileCountsAndBytes() {
+        val items = listOf(
+            favorite("d1", "Webdav", isFolder = true, size = 0),
+            favorite("d2", "万界独尊", isFolder = true, size = 0),
+            favorite("f1", "Sample.mkv", isFolder = false, size = 200),
+        )
+        val folderStats = mapOf(
+            "d1" to FavoriteFolderStats(size = 1000, fileCount = 164, dirCount = 22),
+            "d2" to FavoriteFolderStats(size = 5000, fileCount = 512, dirCount = 1),
+        )
+
+        val display = favoriteDisplayStats(items, groupCount = 1, folderStats = folderStats)
+        assertEquals(3, display.total)
+        assertEquals(2, display.folderCount)
+        assertEquals(1, display.directFileCount)
+        assertEquals(676L, display.containedFileCount)
+        assertEquals(23L, display.containedDirCount)
+        assertEquals(677L, display.totalFileCount)
+        assertEquals(6200L, display.totalBytes)
+        assertEquals(0, display.pendingFolderCount)
+        assertTrue(display.hasFolderCounts)
+
+        val sortedBySize = sortFavorites(items.take(2), FavoriteSort(FavoriteSortKey.SIZE, false), folderStats)
+        assertEquals(listOf("d2", "d1"), sortedBySize.map { it.fileId })
+    }
+
+    @Test
+    fun displayStatsHandlesLegacySizeOnlyAndPendingFolders() {
+        val items = listOf(
+            favorite("d1", "LegacyCached", isFolder = true, size = 0),
+            favorite("d2", "Pending", isFolder = true, size = 0),
+        )
+        val folderStats = mapOf(
+            "d1" to FavoriteFolderStats(size = 800, fileCount = null, dirCount = null),
+        )
+        val display = favoriteDisplayStats(items, groupCount = 0, folderStats = folderStats)
+        assertEquals(2, display.folderCount)
+        assertEquals(0, display.directFileCount)
+        assertEquals(800L, display.totalBytes)
+        assertEquals(1, display.pendingFolderCount)
+        assertEquals(false, display.hasFolderCounts)
+    }
 }

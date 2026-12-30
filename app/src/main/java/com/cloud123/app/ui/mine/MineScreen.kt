@@ -12,7 +12,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Computer
 import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.icon.symbol.Favorites
 import top.yukonga.miuix.kmp.icon.symbol.Folder
-import top.yukonga.miuix.kmp.icon.symbol.Lock
 import top.yukonga.miuix.kmp.icon.symbol.MoreConnections
 import top.yukonga.miuix.kmp.icon.symbol.Music2
 import top.yukonga.miuix.kmp.icon.symbol.Play
@@ -73,7 +72,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import top.yukonga.miuix.kmp.icon.symbol.Edit
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
@@ -112,8 +110,6 @@ fun MineScreen(
     onOpenTrash: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit = {},
-    onOpenTokenManager: () -> Unit = {},
-    onOpenGuangyaTokenManager: () -> Unit = {},
     onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenStorageCleanup: () -> Unit = {},
     onOpenShares: () -> Unit = {},
@@ -168,8 +164,6 @@ fun MineScreen(
         onOpenTrash = onOpenTrash,
         onOpenSettings = onOpenSettings,
         onOpenAccount = onOpenAccount,
-        onOpenTokenManager = onOpenTokenManager,
-        onOpenGuangyaTokenManager = onOpenGuangyaTokenManager,
         onOpenGuangyaMultiTransfer = onOpenGuangyaMultiTransfer,
         onOpenStorageCleanup = onOpenStorageCleanup,
         onOpenShares = onOpenShares,
@@ -316,8 +310,6 @@ internal fun MineContent(
     onOpenTrash: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit,
-    onOpenTokenManager: () -> Unit = {},
-    onOpenGuangyaTokenManager: () -> Unit = {},
     onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenStorageCleanup: () -> Unit = {},
     onOpenShares: () -> Unit,
@@ -602,10 +594,8 @@ internal fun MineContent(
                 PreferenceEntry(MiuixIcons.Symbol.Clear, "存储清理", summary = "盘内重复文件查重与空文件夹清理", onClick = onOpenStorageCleanup)
                 PreferenceEntry(MiuixIcons.Symbol.Rocket, "秒传与转存", onClick = onOpenSharedLink)
                 if (isGuangya) {
-                    PreferenceEntry(MiuixIcons.Symbol.Edit, "TOKEN管理", summary = "开发者同步与写入授权 TOKEN", onClick = onOpenGuangyaTokenManager)
                     PreferenceEntry(MiuixIcons.Symbol.Rocket, "多号秒传", summary = "用开发者凭证将文件直传到已授权小号", onClick = onOpenGuangyaMultiTransfer)
                 }
-                PreferenceEntry(MiuixIcons.Symbol.Lock, "登录凭证管理", summary = "访问令牌、Cookie 导入与多账号切换", onClick = onOpenTokenManager)
                 PreferenceEntry(MiuixIcons.Symbol.Ai, "整理设置", onClick = onOpenOrganize)
                 PreferenceEntry(MiuixIcons.Symbol.Folder, "整理还原", onClick = onOpenOrganizeRestore)
                 PreferenceEntry(MiuixIcons.Symbol.Backup, "备份与还原", onClick = onOpenBackup)

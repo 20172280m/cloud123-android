@@ -244,4 +244,26 @@ internal object AccountStorage {
         namespace = key
         MediaLibraryStore.externalWrite()
     }
+
+    /** 列出本机所有已初始化的账号分区（供多账号全量备份使用）。 */
+    @Synchronized fun readyAccounts(context: Context): List<String> {
+        val registry = context.applicationContext.getSharedPreferences(REGISTRY, Context.MODE_PRIVATE)
+        return registry.all.entries
+            .filter { (key, value) -> key.startsWith("ready:") && value == true }
+            .map { (key, _) -> key.removePrefix("ready:") }
+            .filter { it.matches(NAMESPACE_HEX) }
+            .distinct()
+            .sorted()
+    }
+
+    /** 标记指定命名空间分区已完成初始化（还原多账号备份时使用）。 */
+    @Synchronized fun markAccountReady(context: Context, account: String) {
+        require(account.matches(NAMESPACE_HEX)) { "账号分区标识无效" }
+        val registry = context.applicationContext.getSharedPreferences(REGISTRY, Context.MODE_PRIVATE)
+        if (!registry.getBoolean("ready:$account", false)) {
+            check(registry.edit().putBoolean("ready:$account", true).commit()) { "无法登记已还原账号分区" }
+        }
+    }
+
+    internal val NAMESPACE_HEX = Regex("^[0-9a-f]{64}$")
 }

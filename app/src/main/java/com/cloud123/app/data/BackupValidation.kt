@@ -7,11 +7,22 @@ import org.json.JSONObject
 
 /** 导入前验证存储类型与嵌套业务结构，禁止把坏 JSON 写入后被各页面悄悄当成空库。 */
 internal object BackupValidation {
-    private val booleanPlayer = setOf("hwdec", "ffmpegAudioPrefer", "stereoDownmix", "preciseSeek", "timeRemaining", "subBackdrop", "rememberAudio", "rememberSubtitle", "progressAlways", "autoSkipIntro", "autoSkipOutro", "immediateSkipIntro", "immediateSkipOutro", "aiSubtitleEnabled", "aiSubtitleBilingual", "aiSubtitleRemoveFillers", "aiSubtitleRemoveSdh")
+    private val booleanPlayer = setOf("hwdec", "ffmpegAudioPrefer", "stereoDownmix", "preciseSeek", "showCenterSeekButtons", "timeRemaining", "subBackdrop", "rememberAudio", "rememberSubtitle", "progressAlways", "autoSkipIntro", "autoSkipOutro", "immediateSkipIntro", "immediateSkipOutro", "aiSubtitleEnabled", "aiSubtitleBilingual", "aiSubtitleRemoveFillers", "aiSubtitleRemoveSdh")
     private val integerPlayer = setOf("seekBack", "seekForward", "autoHide", "audioBoost", "preloadNext", "completionPercent", "subFontSize", "subPosition", "subDelay")
     private val stringPlayer = setOf("cacheLevel", "audioLang", "subtitleLang", "fillMode", "aspectRatio", "playMode", "orientation", "introSource", "aiSubtitleTargetLang")
     private val booleanOrganize = setOf("tmdb_api_key_explicit", "archive_mode", "collection_folder", "season_folder", "clean_cleanup_source")
-    private val stringOrganize = setOf("tmdb_api_key", "library_root_id", "library_root_name", "clean_exclude_words", "clean_drop_suffixes", "recognition_word_rules", "recognition_word_mode", "recognition_special_groups", "recognition_special_kinds", "recognition_fixed_mappings", "naming_rules", "naming_customization", "recognition_category_rules")
+    private val stringOrganize = setOf("tmdb_api_key", "tmdb_base_url", "library_root_id", "library_root_name", "clean_exclude_words", "clean_drop_suffixes", "recognition_word_rules", "recognition_word_mode", "recognition_special_groups", "recognition_special_kinds", "recognition_fixed_mappings", "naming_rules", "naming_customization", "recognition_category_rules")
+    private val booleanMiuixUi = setOf("blur", "landscape_rail", "pure_black", "monet")
+    private val stringMiuixUi = setOf("header", "dock", "feedback", "palette", "spec")
+    private val booleanOnlineSub = setOf("thunder_enabled", "assrt_enabled", "subhd_enabled")
+    private val booleanResourceSources = setOf("ext_catalog_enabled", "ext_image_xor_decode", "ext_plugin_enabled", "ext_title_auto_translate", "ext_catalog_grid_mode")
+    private val stringResourceSources = setOf(
+        "overrides_json", "custom_sources_json", "selected_source_id", "selected_section_id",
+        "mikan_base_url", "hgeme_base_url", "last_save_provider", "last_save_folders_json",
+        "whatslink_base_url", "ext_catalog_name", "ext_catalog_base_url", "ext_image_mirror_prefix",
+        "ext_plugin_json", "ext_plugin_url", "ext_catalog_history_json", "ext_catalog_search_history_json",
+        "ext_catalog_favorites_json", "ext_catalog_followed_actors_json", "ext_catalog_followed_collections_json",
+    )
 
     fun depth(text: String, maximum: Int = 48) {
         var depth = 0; var quoted = false; var escaped = false
@@ -69,6 +80,27 @@ internal object BackupValidation {
             "cloud123_organize_prefs" -> when (key) { in booleanOrganize -> "boolean"; in stringOrganize -> "string"; else -> null }
             "cloud123_media_library" -> when (key) { "library_items" -> "string"; "last_scan_at" -> "long"; "auto_scan_attempted" -> "boolean"; else -> null }
             "cloud123_browser" -> when { key == "tiled" -> "boolean"; key.startsWith("sort:") || key == "crumbs" -> "string"; else -> null }
+            "miuix_ui" -> when (key) { in booleanMiuixUi -> "boolean"; in stringMiuixUi -> "string"; "scale" -> "int"; else -> null }
+            "cloud123_ai_subtitle" -> if (key in setOf("base_url", "model")) "string" else null
+            "cloud123_online_subtitle" -> when (key) { in booleanOnlineSub -> "boolean"; "subhd_domain" -> "string"; else -> null }
+            "cloud123_resource_sources" -> when (key) { in booleanResourceSources -> "boolean"; in stringResourceSources -> "string"; else -> null }
+            "yunhe_resource_modules" -> when { key == "order" -> "string"; key.startsWith("enabled_") -> "boolean"; else -> null }
+            "yunhe_storage_home" -> when { key in setOf("warm", "recent") -> "boolean"; key.startsWith("tools_") -> "string"; else -> null }
+            "yunhe_recent_files" -> if (key == "list") "string" else null
+            "cloud_provider_individual_prefs" -> when {
+                key.endsWith(":upload_conflict_policy") -> "string"
+                key.endsWith(":guangya_flash_upload_enabled") -> "boolean"
+                else -> null
+            }
+            "cloud123_offline_target" -> if (key in setOf("folder", "label")) "string" else null
+            "pan115_local_groups" -> if (key == "groups_v1") "string" else null
+            "cloud123_music" -> if (key in setOf("playMode", "id", "name")) "string" else null
+            "cloud123_zy" -> when (key) {
+                "points" -> "int"
+                "semi" -> "boolean"
+                "folder", "name", "status", "note" -> "string"
+                else -> null
+            }
             else -> null
         }
         require(when (expected) { "string" -> value is String; "boolean" -> value is Boolean; "int" -> value is Int; "long" -> value is Long || value is Int; "float" -> value is Float || value is Double; else -> true }) { "备份字段类型无效：$name/$key" }

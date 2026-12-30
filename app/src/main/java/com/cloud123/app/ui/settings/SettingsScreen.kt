@@ -124,7 +124,6 @@ fun SettingsScreen(
     onOpenRenamePresets: () -> Unit = {},
     onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
-    onOpenGuangyaTokenManager: () -> Unit = {},
     onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenBackup: () -> Unit,
 ) {
@@ -359,7 +358,6 @@ fun SettingsScreen(
         onOpenRenamePresets = onOpenRenamePresets,
         onOpenProvider = onOpenProvider,
         onOpenTokenManager = onOpenTokenManager,
-        onOpenGuangyaTokenManager = onOpenGuangyaTokenManager,
         onOpenGuangyaMultiTransfer = onOpenGuangyaMultiTransfer,
         onOpenBackup = onOpenBackup,
         clearCache = clearCache,
@@ -429,7 +427,6 @@ internal fun SettingsContent(
     onOpenRenamePresets: () -> Unit = {},
     onOpenProvider: (CloudProvider) -> Unit = {},
     onOpenTokenManager: () -> Unit = {},
-    onOpenGuangyaTokenManager: () -> Unit = {},
     onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenBackup: () -> Unit,
     clearCache: () -> Unit,
@@ -520,7 +517,7 @@ internal fun SettingsContent(
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Backup,
                     title = "备份与还原",
-                    summary = "导出或导入通用配置与当前账号数据",
+                    summary = "本地导出/导入、WebDAV 同步与 123 联动",
                     onClick = onOpenBackup,
                 )
                 BasicComponent(
@@ -550,14 +547,8 @@ internal fun SettingsContent(
                     symbol = MiuixIcons.Symbol.CloudFill,
                     title = "光鸭云盘设置",
                     value = guangyaStatus,
-                    summary = "登录管理、GCID 秒传开关、媒体库目录与协议能力",
+                    summary = "登录管理、TOKEN管理、GCID 秒传开关、媒体库目录与协议能力",
                     onClick = { onOpenProvider(CloudProvider.GUANGYA) },
-                )
-                PreferenceEntry(
-                    symbol = MiuixIcons.Symbol.Edit,
-                    title = "光鸭 TOKEN管理",
-                    summary = "新建、复制与删除光鸭写入授权 TOKEN 及开发者凭证",
-                    onClick = onOpenGuangyaTokenManager,
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Rocket,

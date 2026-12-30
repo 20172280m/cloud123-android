@@ -299,7 +299,7 @@ fun GuangyaMultiTransferScreen(
             )
             Spacer(Modifier.height(Space.xs))
             Text(
-                text = "请先在小号的「TOKEN管理」新建写入授权 TOKEN，再粘贴到这里。",
+                text = "请先在小号的「光鸭云盘设置 → TOKEN管理」新建写入授权 TOKEN，再粘贴到这里。",
                 fontSize = FontSize.caption,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 lineHeight = 18.sp,
@@ -835,7 +835,7 @@ private fun ConfigTabList(
                                 color = colors.onSurface,
                             )
                             Text(
-                                text = "在小号的「TOKEN管理」新建写入授权 TOKEN 后添加",
+                                text = "在小号的「光鸭云盘设置 → TOKEN管理」新建写入授权 TOKEN 后添加",
                                 fontSize = FontSize.caption,
                                 color = colors.onSurfaceVariantSummary,
                             )

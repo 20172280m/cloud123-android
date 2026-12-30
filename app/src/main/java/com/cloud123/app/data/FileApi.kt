@@ -214,7 +214,7 @@ class FileApi(private val client: OpenApiClient) : CloudFileBackend {
             "operateType" to "4",
         )
         val data = client.get("/file/list/new", query) ?: throw ApiException("回收站接口未返回数据")
-        val files = FileResponse.rows(data).map { toPanFile(it) }
+        val files = FileResponse.rows(data).map { toPanFile(it, inTrashList = true) }
         val hasMore = FileResponse.hasMore(data, files.size, 100)
         return FilePage(files, hasMore, if (hasMore) page + 1 else 1)
     }
@@ -481,7 +481,7 @@ class FileApi(private val client: OpenApiClient) : CloudFileBackend {
     }
 }
 
-internal fun toPanFile(dto: JsonObject): PanFile {
+internal fun toPanFile(dto: JsonObject, inTrashList: Boolean = false): PanFile {
     val name = FileResponse.name(dto)
     val isFolder = FileResponse.integer(dto, "Type", "type") == 1L
     val size = dto.longAny("Size")
@@ -489,6 +489,17 @@ internal fun toPanFile(dto: JsonObject): PanFile {
     val updated = parseDateTime(dto.stringAny("UpdateAt"))
     val created = parseDateTime(dto.stringAny("CreateAt"))
     val trashState = FileResponse.trashState(dto)
+    // 123 回收站列表实测会返回 Trashed=false 但带真实 TrashedAt；仅在回收站接口保留该时间并标记 trashed=true，
+    // 避免影响普通目录中已还原文件残留 TrashAt 的防误判逻辑。
+    val trashed = if (inTrashList) true else trashState.trashed
+    val trashedAt = if (inTrashList) {
+        parseDateTime(dto.stringAny("TrashedAt")).takeIf { it > 0L }
+            ?: parseDateTime(dto.stringAny("TrashAt")).takeIf { it > 0L }
+            ?: updated.takeIf { it > 0L }
+            ?: created
+    } else {
+        trashState.trashedAt
+    }
     return PanFile(
         id = FileResponse.integer(dto, "FileId", "FileID", "fileId").toString(),
         name = name,
@@ -506,7 +517,7 @@ internal fun toPanFile(dto: JsonObject): PanFile {
         directLink = dto.intAny("DirectLink"),
         liveSize = dto.longAny("LiveSize"),
         liveLink = dto.stringAny("LiveLink"),
-        trashedAt = trashState.trashedAt,
-        trashed = trashState.trashed,
+        trashedAt = trashedAt,
+        trashed = trashed,
     )
 }

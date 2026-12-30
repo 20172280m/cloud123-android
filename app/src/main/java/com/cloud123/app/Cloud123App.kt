@@ -366,6 +366,7 @@ object AppGraph {
     val devices: DeviceApi by lazy { DeviceApi(api) }
     val verify: VerifyApi by lazy { VerifyApi(api) }
     val mounts: MountApi by lazy { MountApi(if (AppConfig.USE_WEB_API_BACKUP) webApi else api) }
+    val webDavSync: com.cloud123.app.data.WebDavSyncClient by lazy { com.cloud123.app.data.WebDavSyncClient() }
     val guangyaUploads: GuangyaUploadBackend by lazy { GuangyaUploadBackend(guangyaHttp) }
     val guangyaUploadTokens: com.cloud123.app.data.guangya.GuangyaUploadTokenBackend by lazy {
         com.cloud123.app.data.guangya.GuangyaUploadTokenBackend(guangyaHttp)
@@ -472,5 +473,6 @@ class Cloud123App : Application() {
         com.cloud123.app.core.HgemeCredentialStore.init(this)
         com.cloud123.app.core.LumenCredentialStore.init(this)
         com.cloud123.app.core.EmbyCredentialStore.init(this)
+        com.cloud123.app.core.WebDavSyncConfigStore.init(this)
     }
 }

@@ -25,6 +25,30 @@ data class FavoriteStats(
     val groupCount: Int,
 )
 
+/** 已收藏文件夹的目录统计快照（来自 FolderSizeStore 缓存或云端 folderStats 接口）。 */
+data class FavoriteFolderStats(
+    val size: Long,
+    val fileCount: Long?,
+    val dirCount: Long?,
+)
+
+/** 收藏夹汇总展示模型：合并文件夹内含文件数与体积，避免仅收藏文件夹时文件数总显示 0。 */
+data class FavoriteDisplayStats(
+    val total: Int,
+    val groupCount: Int,
+    val folderCount: Int,
+    val directFileCount: Int,
+    val containedFileCount: Long,
+    val containedDirCount: Long,
+    val totalBytes: Long,
+    val foldersWithStats: Int,
+    val foldersWithCounts: Int,
+) {
+    val pendingFolderCount: Int get() = (folderCount - foldersWithStats).coerceAtLeast(0)
+    val totalFileCount: Long get() = directFileCount.toLong() + containedFileCount
+    val hasFolderCounts: Boolean get() = foldersWithCounts > 0
+}
+
 data class FavoriteAddResult(
     val added: Int,
     val moved: Int,
@@ -148,14 +172,65 @@ fun favoriteStats(items: List<FavoriteEntry>, groupCount: Int): FavoriteStats {
 fun favoriteGroupUsage(items: List<FavoriteEntry>, groupId: String): Int =
     items.count { it.groupId == groupId }
 
-fun sortFavorites(items: List<FavoriteEntry>, sort: FavoriteSort): List<FavoriteEntry> {
+fun favoriteDisplayStats(
+    items: List<FavoriteEntry>,
+    groupCount: Int,
+    folderStats: Map<String, FavoriteFolderStats>,
+): FavoriteDisplayStats {
+    var folders = 0
+    var directFiles = 0
+    var containedFiles = 0L
+    var containedDirs = 0L
+    var bytes = 0L
+    var withStats = 0
+    var withCounts = 0
+    for (item in items) {
+        if (item.isFolder) {
+            folders++
+            val stats = folderStats[item.fileId]
+            if (stats != null) {
+                withStats++
+                if (stats.size > 0L) bytes += stats.size
+                if (stats.fileCount != null) {
+                    withCounts++
+                    containedFiles += stats.fileCount.coerceAtLeast(0L)
+                }
+                if (stats.dirCount != null) {
+                    containedDirs += stats.dirCount.coerceAtLeast(0L)
+                }
+            }
+        } else {
+            directFiles++
+            if (item.size > 0L) bytes += item.size
+        }
+    }
+    return FavoriteDisplayStats(
+        total = items.size,
+        groupCount = groupCount,
+        folderCount = folders,
+        directFileCount = directFiles,
+        containedFileCount = containedFiles,
+        containedDirCount = containedDirs,
+        totalBytes = bytes,
+        foldersWithStats = withStats,
+        foldersWithCounts = withCounts,
+    )
+}
+
+fun sortFavorites(
+    items: List<FavoriteEntry>,
+    sort: FavoriteSort,
+    folderStats: Map<String, FavoriteFolderStats> = emptyMap(),
+): List<FavoriteEntry> {
+    fun sizeOf(entry: FavoriteEntry): Long =
+        if (entry.isFolder) folderStats[entry.fileId]?.size ?: entry.size else entry.size
     return items.sortedWith { left, right ->
         if (left.isFolder != right.isFolder) {
             return@sortedWith if (left.isFolder) -1 else 1
         }
         var result = when (sort.key) {
             FavoriteSortKey.NAME -> left.name.compareTo(right.name, ignoreCase = true)
-            FavoriteSortKey.SIZE -> left.size.compareTo(right.size)
+            FavoriteSortKey.SIZE -> sizeOf(left).compareTo(sizeOf(right))
             FavoriteSortKey.TIME -> left.favoritedAt.compareTo(right.favoritedAt)
         }
         if (result == 0) result = left.name.compareTo(right.name, ignoreCase = true)

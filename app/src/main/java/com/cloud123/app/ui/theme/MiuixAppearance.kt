@@ -3,6 +3,7 @@ package com.cloud123.app.ui.theme
 import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -18,7 +19,7 @@ internal enum class TouchFeedback(val label: String) { STANDARD("标准"), LIGHT
 internal class MiuixAppearance(context: Context?) {
     // The IDE preview uses the same defaults, with no preference file.
     private val prefs = context?.applicationContext?.getSharedPreferences("miuix_ui", Context.MODE_PRIVATE)
-    private val saved: Map<String, *> = prefs?.all ?: emptyMap<String, Any>()
+    private var saved: Map<String, *> = prefs?.all ?: emptyMap<String, Any>()
     private inline fun <reified T : Enum<T>> read(key: String, fallback: T): T =
         enumValues<T>().firstOrNull { it.name == saved[key] } ?: fallback
 
@@ -82,6 +83,29 @@ internal class MiuixAppearance(context: Context?) {
     fun selectScale(value: Int) {
         scale = value.coerceIn(80, 120)
         prefs?.edit()?.putInt("scale", scale)?.apply()
+    }
+
+    fun reload() {
+        saved = prefs?.all ?: emptyMap<String, Any>()
+        header = read("header", HeaderStyle.GLASS)
+        dock = read("dock", DockStyle.LIQUID)
+        feedback = read("feedback", TouchFeedback.STANDARD)
+        blur = saved["blur"] as? Boolean ?: true
+        landscapeRail = saved["landscape_rail"] as? Boolean ?: false
+        pureBlack = saved["pure_black"] as? Boolean ?: false
+        monet = saved["monet"] as? Boolean ?: false
+        palette = ThemePaletteStyle.entries.firstOrNull { it.name == saved["palette"] }
+        spec = read("spec", ThemeColorSpec.Spec2021)
+        scale = (saved["scale"] as? Int ?: 100).coerceIn(80, 120)
+    }
+
+    companion object {
+        var revision by mutableIntStateOf(0)
+            private set
+
+        fun notifyReload() {
+            revision += 1
+        }
     }
 }
 

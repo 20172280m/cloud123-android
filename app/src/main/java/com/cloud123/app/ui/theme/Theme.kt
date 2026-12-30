@@ -38,6 +38,10 @@ fun Cloud123Theme(
 ) {
     val context = if (LocalInspectionMode.current) null else LocalContext.current
     val appearance = remember(context) { MiuixAppearance(context) }
+    val appearanceRevision = MiuixAppearance.revision
+    androidx.compose.runtime.LaunchedEffect(appearance, appearanceRevision) {
+        if (appearanceRevision > 0) appearance.reload()
+    }
     val density = LocalDensity.current
     val scale = appearance.scale / 100f
     val scaledDensity = remember(density, scale) { Density(density.density * scale, density.fontScale) }
