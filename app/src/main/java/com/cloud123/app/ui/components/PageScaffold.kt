@@ -23,13 +23,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
+import com.cloud123.app.ui.resource.DetailEasePush
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Icon
@@ -175,10 +183,27 @@ private fun rememberPopupVisibility(): MutableState<Boolean> {
 @Composable
 internal fun FullScreenLayer(onClose: (() -> Unit)?, content: @Composable () -> Unit) {
     val visible = rememberPopupVisibility()
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val alpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "fullScreenLayerAlpha",
+    )
+    val offsetY by animateFloatAsState(
+        targetValue = if (entered) 0f else 36f,
+        animationSpec = tween(durationMillis = 240, easing = DetailEasePush),
+        label = "fullScreenLayerOffset",
+    )
     DialogLayout(visible = visible, enableWindowDim = false) {
         BackHandler(enabled = visible.value) { onClose?.invoke() }
         top.yukonga.miuix.kmp.basic.Surface(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    this.alpha = alpha
+                    this.translationY = offsetY
+                },
             color = MiuixTheme.colorScheme.background,
             content = content,
         )

@@ -557,7 +557,9 @@ fun FilesScreen(
     }
 
     fun openFile(file: PanFile) {
-        if (!file.isFolder && (fileCategoryOf(file.name) == FileCategory.VIDEO || previewKindOf(file) != PreviewKind.NONE)) com.cloud123.app.ui.storage.RecentFiles.record(file)
+        if (!file.isFolder && (fileCategoryOf(file.name) == FileCategory.VIDEO || previewKindOf(file) != PreviewKind.NONE)) {
+            com.cloud123.app.ui.storage.RecentFiles.record(file, activeProvider, com.cloud123.app.core.AccountStorage.namespace)
+        }
         when {
             file.isFolder -> vm.open(file)
             fileCategoryOf(file.name) == FileCategory.IMAGE -> previewFile = file

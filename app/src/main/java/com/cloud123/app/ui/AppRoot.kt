@@ -50,11 +50,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import com.cloud123.app.ui.resource.DetailEasePush
+import com.cloud123.app.ui.resource.detailEnterTransition
+import com.cloud123.app.ui.resource.detailExitTransition
+import com.cloud123.app.ui.resource.detailOverlaySurface
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -152,6 +172,8 @@ fun AppRoot() {
     var resumeTokenManagerProviderId by remember { mutableStateOf("") }
     var resumeSharedLink by remember { mutableStateOf<String?>(null) }
     var resumeSharedLinkReturnOverlay by remember { mutableStateOf("") }
+    var resumeOpenFile by remember { mutableStateOf<PanFile?>(null) }
+    var resumeOpenFileOwner by remember { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(state is AuthState.LoggedOut) {
         if (state is AuthState.LoggedOut) {
@@ -159,6 +181,8 @@ fun AppRoot() {
             resumeTokenManagerProviderId = ""
             resumeSharedLink = null
             resumeSharedLinkReturnOverlay = ""
+            resumeOpenFile = null
+            resumeOpenFileOwner = ""
             cleaningSession = true
             val failures = AppGraph.clearSessionWork(discardCurrentTransfers = false)
             auth.takeStorageWarning()?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }
@@ -200,8 +224,21 @@ fun AppRoot() {
         }
     }
 
-    when (state) {
-        AuthState.Loading -> {
+    val authPhaseKey = when (state) {
+        AuthState.Loading -> "loading"
+        AuthState.LoggedOut -> if (cleaningSession) "cleaning" else "loggedOut"
+        is AuthState.LoggedIn -> if (loggingOut) "loggingOut" else "loggedIn:${activeProvider.id}:${(state as AuthState.LoggedIn).session.token}"
+    }
+    AnimatedContent(
+        targetState = authPhaseKey,
+        transitionSpec = {
+            fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith
+                fadeOut(tween(150, easing = FastOutSlowInEasing))
+        },
+        label = "rootAuthPhase",
+    ) { phase ->
+    when {
+        phase == "loading" -> {
             // 加载画面吞返回，防误触退出。
             androidx.activity.compose.BackHandler { }
             Box(
@@ -217,26 +254,30 @@ fun AppRoot() {
             }
         }
 
-        AuthState.LoggedOut -> if (cleaningSession) {
+        phase == "cleaning" -> {
             // 清理画面吞返回。
             androidx.activity.compose.BackHandler { }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else {
+        }
+
+        phase == "loggedOut" -> {
             // 登录页与主页一致：二次返回才退出。注册在 LoginScreen 之前，
             // 页内弹窗的返回处理优先级更高，不会被这里抢走。
             ExitOnDoubleBack()
             LoginScreen()
         }
 
-        is AuthState.LoggedIn -> if (loggingOut) {
+        phase == "loggingOut" -> {
             // 退出中画面吞返回。
             androidx.activity.compose.BackHandler { }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else AccountDataGate(activeProvider, (state as AuthState.LoggedIn).session.token) {
+        }
+
+        else -> (state as? AuthState.LoggedIn)?.let { loggedIn -> AccountDataGate(activeProvider, loggedIn.session.token) {
             MainScreen(
                 tabId = activeTabId,
                 onTabIdChange = { activeTabId = it },
@@ -244,11 +285,30 @@ fun AppRoot() {
                 initialTokenManagerProviderId = resumeTokenManagerProviderId,
                 initialSharedLink = resumeSharedLink,
                 initialSharedLinkReturnOverlay = resumeSharedLinkReturnOverlay,
+                initialOpenFile = resumeOpenFile,
+                initialOpenFileOwner = resumeOpenFileOwner,
                 onConsumeResumeOverlay = {
                     resumeOverlayAfterSwitch = ""
                     resumeTokenManagerProviderId = ""
                     resumeSharedLink = null
                     resumeSharedLinkReturnOverlay = ""
+                },
+                onConsumeResumeOpenFile = {
+                    resumeOpenFile = null
+                    resumeOpenFileOwner = ""
+                },
+                onSwitchProviderAndOpenFile = { targetProvider, targetOwner, file ->
+                    if (AppGraph.authFor(targetProvider).currentTokenOrNull() != null) {
+                        resumeOpenFile = file
+                        resumeOpenFileOwner = targetOwner
+                        scope.launch { AppGraph.switchProvider(targetProvider) }
+                    } else {
+                        android.widget.Toast.makeText(
+                            context,
+                            "该文件来自${targetProvider.displayName}，请先切换到${targetProvider.displayName}登录",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 },
                 onPrepareProviderSwitchOverlay = { targetProvider, overlayName, tmProviderId ->
                     if (AppGraph.authFor(targetProvider).currentTokenOrNull() != null) {
@@ -292,7 +352,8 @@ fun AppRoot() {
                     }
                 },
             )
-        }
+        } }
+    }
     }
 }
 
@@ -304,7 +365,11 @@ private fun MainScreen(
     initialTokenManagerProviderId: String = "",
     initialSharedLink: String? = null,
     initialSharedLinkReturnOverlay: String = "",
+    initialOpenFile: PanFile? = null,
+    initialOpenFileOwner: String = "",
     onConsumeResumeOverlay: () -> Unit = {},
+    onConsumeResumeOpenFile: () -> Unit = {},
+    onSwitchProviderAndOpenFile: (com.cloud123.app.core.CloudProvider, String, PanFile) -> Unit = { _, _, _ -> },
     onPrepareProviderSwitchOverlay: (com.cloud123.app.core.CloudProvider, String, String) -> Unit = { _, _, _ -> },
     onPrepareProviderSwitchSharedLink: (com.cloud123.app.core.CloudProvider, String?, String) -> Unit = { _, _, _ -> },
     onSwitchProviderWithLink: (com.cloud123.app.core.CloudProvider, String, String) -> Unit = { _, _, _ -> },
@@ -493,6 +558,29 @@ private fun MainScreen(
     var sharedPlaylist by remember { mutableStateOf<com.cloud123.app.data.SharedPlaybackPlaylist?>(null) }
     var pluginOpen by remember { mutableStateOf(com.cloud123.app.ui.resource.ResourceLibrarySessionState.pluginOpen) }
     var mediaImmersive by remember { mutableStateOf(false) }
+    val lastNonFilesStoragePage = remember { mutableStateOf(StoragePage.HOME) }
+    if (storagePage != StoragePage.FILES) lastNonFilesStoragePage.value = storagePage
+    LaunchedEffect(initialOpenFile?.id, initialOpenFileOwner) {
+        val file = initialOpenFile ?: return@LaunchedEffect
+        val currentOwner = com.cloud123.app.core.AccountStorage.namespace
+        val currentProvider = AppGraph.provider.current
+        if (initialOpenFileOwner.isNotBlank() && initialOpenFileOwner != currentOwner) {
+            android.widget.Toast.makeText(
+                mainContext,
+                "该记录属于${currentProvider.displayName}的其他账号",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        } else if (fileCategoryOf(file.name) == FileCategory.VIDEO) {
+            com.cloud123.app.ui.storage.RecentFiles.record(file, currentProvider, currentOwner)
+            playerParent = file.parentId.ifBlank { "0" }
+            playerAudio = false
+            playerFile = file
+        } else {
+            pendingOpenFile = file
+            storagePage = StoragePage.FILES
+        }
+        onConsumeResumeOpenFile()
+    }
 
     LaunchedEffect(offlineLinkVersion) {
         val incoming = com.cloud123.app.core.OfflineLinkInbox.consumeAll()
@@ -543,87 +631,57 @@ private fun MainScreen(
         }
     }
 
-    com.cloud123.app.ui.music.MusicPlayer()
-    sharedPlaylist?.let { playlist ->
-        LaunchedEffect(playlist) { com.cloud123.app.data.music.MusicDeck.pause() }
-        PlayerScreen(
-            initial = playlist.initial,
-            parentId = "",
-            audioOnly = false,
-            sharedPlaylist = playlist,
-            onClose = { sharedPlaylist = null },
-        )
-        return
-    }
-
-    playerFile?.let { file ->
-        LaunchedEffect(file.id) { com.cloud123.app.data.music.MusicDeck.pause() }
-        PlayerScreen(
-            initial = file,
-            parentId = playerParent,
-            audioOnly = playerAudio,
-            onClose = { playerFile = null },
-        )
-        return
-    }
-
-    archiveFile?.let { file ->
-        Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
-            ArchiveScreen(file = file, onClose = {
-                archiveFile = null
-                filesRefresh++
-            })
-        }
-        return
-    }
-
-    // 保险箱入口默认开启，长按底部「文件」页签切换显隐（鸿蒙版 同款交互）。
+    // 只采样页面内容。底栏、迷你播放器及弹窗不参与背景采样。
     val context = LocalContext.current
     var safeBoxEntryVisible by remember { mutableStateOf(DisplayPrefs.safeBoxEntryVisible(context)) }
+    val overlayVisible = overlay.isNotEmpty()
+    var renderedOverlay by remember { mutableStateOf("") }
+    if (overlayVisible) renderedOverlay = overlay
+    var lastArchiveFile by remember { mutableStateOf<PanFile?>(null) }
+    if (archiveFile != null) lastArchiveFile = archiveFile
+    val playerActive = sharedPlaylist != null || playerFile != null
+    val appearance = LocalAppearance.current
+    val filesVm = filesViewModel()
+    LaunchedEffect(filesRefresh) { if (filesRefresh > 0) filesVm.refreshSilently() }
+    LaunchedEffect(tab) { if (tab != HomeTab.FILES) filesVm.exitSelection() }
+    val selecting by remember(filesVm, tab) { derivedStateOf { tab == HomeTab.FILES && filesVm.state.selectionMode } }
+    val showDock = !(tab == HomeTab.MEDIA_LIBRARY && mediaImmersive) && !(tab == HomeTab.RESOURCES && pluginOpen) && !selecting
+    val backdrop = if (showDock && appearance.dock != DockStyle.STANDARD && appearance.blur && isRuntimeShaderSupported()) {
+        rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
+    } else null
+    val density = LocalDensity.current
 
-    androidx.activity.compose.BackHandler(enabled = overlay.isNotEmpty()) {
-        if (overlay == "sharedLink") {
-            overlay = sharedLinkReturnOverlay
-            sharedLinkReturnOverlay = ""
-            pendingSharedLink = null
-        } else if (overlay == "tokenManager") {
-            overlay = tokenManagerReturn
-            tokenManagerReturn = ""
-            tokenManagerProviderId = ""
-        } else if (overlay == "guangyaTokenManager") {
-            overlay = guangyaTokenManagerReturn
-            guangyaTokenManagerReturn = ""
-        } else if (overlay == "guangyaMultiTransfer") {
-            overlay = guangyaMultiTransferReturn
-            guangyaMultiTransferReturn = ""
-            guangyaMultiTransferInitialTab = 0
-        } else {
-            if (overlay == "community") pendingCommunityQuery = ""
-            overlay = when (overlay) {
-                "password", "changePhone" -> "account"
-                "homeNavSettings" -> homeNavReturn
-                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings", "providerBaiduSettings", "providerPikPakSettings", "providerQuarkSettings" -> "settings"
-                "playbackSettings" -> playbackReturn
-                "organizeSettings" -> {
-                    mediaLibraryRefresh++
-                    organizeSettingsReturn
-                }
-                "account" -> accountReturn
-                "devices" -> devicesReturn
-                "mount" -> mountReturn
-                "zy" -> zyReturn
-                else -> ""
-            }
-        }
-    }
+    com.cloud123.app.ui.music.MusicPlayer()
 
-    if (overlay.isNotEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MiuixTheme.colorScheme.background),
+    val overlayContent: @Composable () -> Unit = {
+        AnimatedVisibility(
+            visible = overlayVisible,
+            enter = slideInHorizontally(
+                animationSpec = tween(260, easing = DetailEasePush),
+                initialOffsetX = { (it * 0.24f).roundToInt() },
+            ) + fadeIn(tween(200, easing = FastOutSlowInEasing)),
+            exit = slideOutHorizontally(
+                animationSpec = tween(220, easing = DetailEasePush),
+                targetOffsetX = { (it * 0.20f).roundToInt() },
+            ) + fadeOut(tween(160, easing = FastOutSlowInEasing)),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            when (overlay) {
+            Box(
+                modifier = Modifier
+                    .detailOverlaySurface(MiuixTheme.colorScheme.background)
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+            ) {
+                AnimatedContent(
+                    targetState = renderedOverlay,
+                    transitionSpec = {
+                        (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(tween(220, easing = DetailEasePush)) { (it * 0.08f).roundToInt() })
+                            .togetherWith(fadeOut(tween(130, easing = FastOutSlowInEasing)))
+                            .using(SizeTransform(clip = false))
+                    },
+                    label = "globalOverlayContent",
+                ) { currentOverlay ->
+                when (currentOverlay) {
                 "zy" -> com.cloud123.app.ui.zy.ZyScreen(
                     onClose = { overlay = zyReturn },
                     useFullScreenLayer = false,
@@ -1011,70 +1069,10 @@ private fun MainScreen(
                     },
                 )
             }
+            }
+            }
         }
-        return
     }
-    // 只采样页面内容。底栏、迷你播放器及弹窗不参与背景采样。
-    val appearance = LocalAppearance.current
-    val filesVm = filesViewModel()
-    if (overlay == "files") {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MiuixTheme.colorScheme.background),
-        ) {
-            FilesScreen(
-                vm = checkNotNull(filesVm),
-                bottomClearance = 0.dp,
-                onOpenSearch = { overlay = "search" },
-                onOpenSafeBox = { overlay = "safebox" },
-                onOpenArchive = { archiveFile = it },
-                onOpenOrganize = { entries ->
-                    organizeFromSettings = false
-                    organizeEntries = entries
-                    overlay = "organize"
-                },
-                onOpenOffline = {
-                    offlineRequest++
-                    navigateTo(HomeTab.TRANSFER, "transfer")
-                },
-                onOpenDownloads = {
-                    downloadRequest++
-                    navigateTo(HomeTab.TRANSFER, "transfer")
-                },
-                onOpenGuangyaMultiTransfer = { initialTab ->
-                    guangyaMultiTransferReturn = "files"
-                    guangyaMultiTransferInitialTab = initialTab
-                    overlay = "guangyaMultiTransfer"
-                },
-                pendingFolder = pendingFolder,
-                onPendingFolderConsumed = { pendingFolder = null },
-                pendingFolderTarget = pendingFolderTarget,
-                onPendingFolderTargetConsumed = { pendingFolderTarget = null },
-                pendingOpenFile = pendingOpenFile,
-                onPendingOpenFileConsumed = { pendingOpenFile = null },
-                topRequest = filesTopRequest,
-                organizeDoneSignal = organizeDoneSignal,
-                onPlayMedia = { file, parent ->
-                    playerParent = parent
-                    playerAudio = fileCategoryOf(file.name) == FileCategory.AUDIO
-                    playerFile = file
-                },
-                showSafeBoxEntry = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
-                onClose = { overlay = "" },
-                active = true,
-            )
-        }
-        return
-    }
-    LaunchedEffect(filesRefresh) { if (filesRefresh > 0) filesVm.refreshSilently() }
-    LaunchedEffect(tab) { if (tab != HomeTab.FILES) filesVm.exitSelection() }
-    val selecting by remember(filesVm, tab) { derivedStateOf { tab == HomeTab.FILES && filesVm.state.selectionMode } }
-    val showDock = !(tab == HomeTab.MEDIA_LIBRARY && mediaImmersive) && !(tab == HomeTab.RESOURCES && pluginOpen) && !selecting
-    val backdrop = if (showDock && appearance.dock != DockStyle.STANDARD && appearance.blur && isRuntimeShaderSupported()) {
-        rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
-    } else null
-    val density = LocalDensity.current
     Box(Modifier.fillMaxSize()) {
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface),
@@ -1105,88 +1103,115 @@ private fun MainScreen(
             ) { page, active ->
                 HomePageScope(active = page == tab) {
             when (page) {
-                HomeTab.FILES -> if (storagePage == StoragePage.FILES) FilesScreen(
-                    onClose = { storagePage = StoragePage.HOME },
-                    vm = checkNotNull(filesVm),
-                    bottomClearance = bottomClearance,
-                    onOpenSearch = { overlay = "search" },
-                    onOpenSafeBox = { overlay = "safebox" },
-                    onOpenArchive = { archiveFile = it },
-                    onOpenOrganize = { entries ->
-                        organizeFromSettings = false
-                        organizeEntries = entries
-                        overlay = "organize"
+                HomeTab.FILES -> AnimatedContent(
+                    targetState = storagePage == StoragePage.FILES,
+                    modifier = Modifier.fillMaxSize().clipToBounds(),
+                    transitionSpec = {
+                        val enteringFiles = targetState
+                        (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { width ->
+                                val offset = (width * 0.14f).roundToInt()
+                                if (enteringFiles) offset else -offset
+                            })
+                            .togetherWith(
+                                fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                                    slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { width ->
+                                        val offset = (width * 0.10f).roundToInt()
+                                        if (enteringFiles) -offset else offset
+                                    },
+                            )
+                            .using(SizeTransform(clip = false))
                     },
-                    onOpenOffline = {
-                        offlineRequest++
-                        navigateTo(HomeTab.TRANSFER, "transfer")
-                    },
-                    onOpenDownloads = {
-                        downloadRequest++
-                        navigateTo(HomeTab.TRANSFER, "transfer")
-                    },
-                    onOpenPan115Chat = { draft ->
-                        pan115ChatDraft = draft
-                        overlay = "pan115Chat"
-                    },
-                    onOpenGuangyaMultiTransfer = { initialTab ->
-                        guangyaMultiTransferReturn = ""
-                        guangyaMultiTransferInitialTab = initialTab
-                        overlay = "guangyaMultiTransfer"
-                    },
-                    pendingFolder = pendingFolder,
-                    onPendingFolderConsumed = { pendingFolder = null },
-                    pendingFolderTarget = pendingFolderTarget,
-                    onPendingFolderTargetConsumed = { pendingFolderTarget = null },
-                    pendingOpenFile = pendingOpenFile,
-                    onPendingOpenFileConsumed = { pendingOpenFile = null },
-                    topRequest = filesTopRequest,
-                    organizeDoneSignal = organizeDoneSignal,
-                    onPlayMedia = { file, parent ->
-                        playerParent = parent
-                        playerAudio = fileCategoryOf(file.name) == FileCategory.AUDIO
-                        playerFile = file
-                    },
-                    showSafeBoxEntry = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
-                    active = active,
-                ) else StorageHome(
-                    page = storagePage, active = active, bottom = bottomClearance,
-                    safeBox = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
-                    topRequest = storageTopRequest,
-                    onFileFilter = { filter ->
-                        filesVm.openFilteredView(filter)
-                        storagePage = StoragePage.FILES
-                    },
-                    onPage = { dest ->
-                        if (dest == StoragePage.FILES) filesVm.openFilteredView(null)
-                        if (dest == storagePage && dest == StoragePage.HOME) storageTopRequest++
-                        storagePage = dest
-                    },
-                    onOpen = { file ->
-                        pendingOpenFile = file
-                        storagePage = StoragePage.FILES
-                    },
-                    onRoute = { route ->
-                        when (route) {
-                            "addOffline", "addUpload", "downloads" -> {
-                                clearTransferRequests()
-                                uploadRequest = 0
-                                when (route) {
-                                    "addOffline" -> offlineAddRequest++
-                                    "addUpload" -> addUploadRequest++
-                                    else -> downloadRequest++
+                    label = "storageFilesTransition",
+                ) { showFiles ->
+                    if (showFiles) FilesScreen(
+                        onClose = { storagePage = StoragePage.HOME },
+                        vm = checkNotNull(filesVm),
+                        bottomClearance = bottomClearance,
+                        onOpenSearch = { overlay = "search" },
+                        onOpenSafeBox = { overlay = "safebox" },
+                        onOpenArchive = { archiveFile = it },
+                        onOpenOrganize = { entries ->
+                            organizeFromSettings = false
+                            organizeEntries = entries
+                            overlay = "organize"
+                        },
+                        onOpenOffline = {
+                            offlineRequest++
+                            navigateTo(HomeTab.TRANSFER, "transfer")
+                        },
+                        onOpenDownloads = {
+                            downloadRequest++
+                            navigateTo(HomeTab.TRANSFER, "transfer")
+                        },
+                        onOpenPan115Chat = { draft ->
+                            pan115ChatDraft = draft
+                            overlay = "pan115Chat"
+                        },
+                        onOpenGuangyaMultiTransfer = { initialTab ->
+                            guangyaMultiTransferReturn = ""
+                            guangyaMultiTransferInitialTab = initialTab
+                            overlay = "guangyaMultiTransfer"
+                        },
+                        pendingFolder = pendingFolder,
+                        onPendingFolderConsumed = { pendingFolder = null },
+                        pendingFolderTarget = pendingFolderTarget,
+                        onPendingFolderTargetConsumed = { pendingFolderTarget = null },
+                        pendingOpenFile = pendingOpenFile,
+                        onPendingOpenFileConsumed = { pendingOpenFile = null },
+                        topRequest = filesTopRequest,
+                        organizeDoneSignal = organizeDoneSignal,
+                        onPlayMedia = { file, parent ->
+                            playerParent = parent
+                            playerAudio = fileCategoryOf(file.name) == FileCategory.AUDIO
+                            playerFile = file
+                        },
+                        showSafeBoxEntry = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
+                        active = active && storagePage == StoragePage.FILES,
+                    ) else StorageHome(
+                        page = lastNonFilesStoragePage.value, active = active && storagePage != StoragePage.FILES, bottom = bottomClearance,
+                        safeBox = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
+                        topRequest = storageTopRequest,
+                        onFileFilter = { filter ->
+                            filesVm.openFilteredView(filter)
+                            storagePage = StoragePage.FILES
+                        },
+                        onPage = { dest ->
+                            if (dest == StoragePage.FILES) filesVm.openFilteredView(null)
+                            if (dest == storagePage && dest == StoragePage.HOME) storageTopRequest++
+                            storagePage = dest
+                        },
+                        onOpen = { file ->
+                            pendingOpenFile = file
+                            storagePage = StoragePage.FILES
+                        },
+                        onPlayDirect = { file ->
+                            playerParent = file.parentId.ifBlank { "0" }
+                            playerAudio = false
+                            playerFile = file
+                        },
+                        onSwitchProviderAndOpen = onSwitchProviderAndOpenFile,
+                        onRoute = { route ->
+                            when (route) {
+                                "addOffline", "addUpload", "downloads" -> {
+                                    clearTransferRequests()
+                                    uploadRequest = 0
+                                    when (route) {
+                                        "addOffline" -> offlineAddRequest++
+                                        "addUpload" -> addUploadRequest++
+                                        else -> downloadRequest++
+                                    }
+                                    storagePage = StoragePage.TRANSFER
                                 }
-                                storagePage = StoragePage.TRANSFER
+                                "shares" -> storagePage = StoragePage.SHARES
+                                "homeNav" -> { homeNavReturn = ""; overlay = "homeNavSettings" }
+                                "organizeSettings" -> { organizeSettingsReturn = ""; overlay = route }
+                                "sharedLink" -> { pendingSharedLink = null; sharedLinkReturnOverlay = ""; overlay = route }
+                                else -> overlay = route
                             }
-                            "shares" -> storagePage = StoragePage.SHARES
-                            "homeNav" -> { homeNavReturn = ""; overlay = "homeNavSettings" }
-                            "organizeSettings" -> { organizeSettingsReturn = ""; overlay = route }
-                            "sharedLink" -> { pendingSharedLink = null; sharedLinkReturnOverlay = ""; overlay = route }
-                            else -> overlay = route
-                        }
-                    },
-                ) { targetPage ->
-                    when (targetPage) {
+                        },
+                    ) { targetPage ->
+                        when (targetPage) {
                             StoragePage.TRANSFER -> TransferScreen(
                                 offlineRequest = offlineRequest,
                                 offlineAddRequest = offlineAddRequest,
@@ -1195,7 +1220,7 @@ private fun MainScreen(
                                 addUploadRequest = addUploadRequest,
                                 onRequestConsumed = { clearTransferRequests(); uploadRequest = 0 },
                                 bottomClearance = bottomClearance,
-                                active = page == tab,
+                                active = page == tab && storagePage == StoragePage.TRANSFER,
                             )
                             StoragePage.SHARES -> ShareListScreen(
                                 onClose = null,
@@ -1211,9 +1236,10 @@ private fun MainScreen(
                                         overlay = "pan115Chat"
                                     }
                                 } else null,
-                                active = page == tab,
+                                active = page == tab && storagePage == StoragePage.SHARES,
                             )
                             else -> Unit
+                        }
                     }
                 }
                 HomeTab.SHARES, HomeTab.TRANSFER -> Unit // legacy preferences resolve to storage
@@ -1318,25 +1344,33 @@ private fun MainScreen(
             }
         }
 
-        if (showDock) {
-            val selectTab: (HomeTab) -> Unit = { next ->
-                if (next == tab) {
-                    if (next == HomeTab.FILES) {
-                        if (storagePage == StoragePage.HOME) storageTopRequest++ else storagePage = StoragePage.HOME
-                    }
-                } else {
-                    onTabIdChange(next.id)
+        val selectTab: (HomeTab) -> Unit = { next ->
+            if (next == tab) {
+                if (next == HomeTab.FILES) {
+                    if (storagePage == StoragePage.HOME) storageTopRequest++ else storagePage = StoragePage.HOME
                 }
+            } else {
+                onTabIdChange(next.id)
             }
-            val toggleFiles: () -> Unit = {
-                safeBoxEntryVisible = DisplayPrefs.setSafeBoxEntryVisible(context, !safeBoxEntryVisible)
-            }
-            if (side) {
-                HomeNavigationBar(visibleTabs, tab, selectTab, toggleFiles, backdrop, railWidth = railWidth)
-            }
+        }
+        val toggleFiles: () -> Unit = {
+            safeBoxEntryVisible = DisplayPrefs.setSafeBoxEntryVisible(context, !safeBoxEntryVisible)
+        }
+        AnimatedVisibility(
+            visible = showDock && side,
+            enter = slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -it } + fadeOut(tween(140)),
+        ) {
+            HomeNavigationBar(visibleTabs, tab, selectTab, toggleFiles, backdrop, railWidth = railWidth)
+        }
+        AnimatedVisibility(
+            visible = showDock,
+            enter = slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)),
+            modifier = Modifier.align(Alignment.BottomCenter).then(pageInset),
+        ) {
             Column(
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .then(pageInset)
+                modifier = Modifier
                     .dockScrim()
                     .onSizeChanged { dockHeight = with(density) { it.height.toDp() } }
                     .then(if (side) Modifier.navigationBarsPadding() else Modifier),
@@ -1349,46 +1383,148 @@ private fun MainScreen(
             }
         }
     }
-    magnetRequest?.let { request ->
-        MagnetPlaybackOverlay(request, onClose = { magnetRequest = null })
+
+    androidx.activity.compose.BackHandler(enabled = overlayVisible && !playerActive && archiveFile == null) {
+        if (overlay == "sharedLink") {
+            overlay = sharedLinkReturnOverlay
+            sharedLinkReturnOverlay = ""
+            pendingSharedLink = null
+        } else if (overlay == "tokenManager") {
+            overlay = tokenManagerReturn
+            tokenManagerReturn = ""
+            tokenManagerProviderId = ""
+        } else if (overlay == "guangyaTokenManager") {
+            overlay = guangyaTokenManagerReturn
+            guangyaTokenManagerReturn = ""
+        } else if (overlay == "guangyaMultiTransfer") {
+            overlay = guangyaMultiTransferReturn
+            guangyaMultiTransferReturn = ""
+            guangyaMultiTransferInitialTab = 0
+        } else {
+            if (overlay == "community") pendingCommunityQuery = ""
+            overlay = when (overlay) {
+                "password", "changePhone" -> "account"
+                "homeNavSettings" -> homeNavReturn
+                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "provider123Settings", "providerGuangyaSettings", "providerPan115Settings", "providerBaiduSettings", "providerPikPakSettings", "providerQuarkSettings" -> "settings"
+                "playbackSettings" -> playbackReturn
+                "organizeSettings" -> {
+                    mediaLibraryRefresh++
+                    organizeSettingsReturn
+                }
+                "account" -> accountReturn
+                "devices" -> devicesReturn
+                "mount" -> mountReturn
+                "zy" -> zyReturn
+                else -> ""
+            }
+        }
+    }
+    overlayContent()
+
+    AnimatedVisibility(
+        visible = archiveFile != null,
+        enter = detailEnterTransition,
+        exit = detailExitTransition,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        val targetArchive = archiveFile ?: lastArchiveFile
+        if (targetArchive != null) {
+            Box(
+                Modifier
+                    .detailOverlaySurface(MiuixTheme.colorScheme.background)
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+            ) {
+                ArchiveScreen(file = targetArchive, onClose = {
+                    archiveFile = null
+                    filesRefresh++
+                })
+            }
+        }
+    }
+
+    val playerBackdropAlpha by animateFloatAsState(
+        targetValue = if (playerActive) 1f else 0f,
+        animationSpec = tween(durationMillis = if (playerActive) 200 else 160, easing = FastOutSlowInEasing),
+        label = "playerBackdropAlpha",
+    )
+    if (playerActive || playerBackdropAlpha > 0.01f) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = playerBackdropAlpha }
+                .background(androidx.compose.ui.graphics.Color.Black)
+                .then(if (playerActive) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } } else Modifier),
+        ) {
+            val playlist = sharedPlaylist
+            val currentFile = playerFile
+            if (playlist != null) {
+                LaunchedEffect(playlist) { com.cloud123.app.data.music.MusicDeck.pause() }
+                PlayerScreen(
+                    initial = playlist.initial,
+                    parentId = "",
+                    audioOnly = false,
+                    sharedPlaylist = playlist,
+                    onClose = { sharedPlaylist = null },
+                )
+            } else if (currentFile != null) {
+                LaunchedEffect(currentFile.id) { com.cloud123.app.data.music.MusicDeck.pause() }
+                PlayerScreen(
+                    initial = currentFile,
+                    parentId = playerParent,
+                    audioOnly = playerAudio,
+                    onClose = { playerFile = null },
+                )
+            }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = magnetRequest != null,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(140)),
+    ) {
+        magnetRequest?.let { request ->
+            MagnetPlaybackOverlay(request, onClose = { magnetRequest = null })
+        }
     }
     }
 
-    if (sharedUploadUris.isNotEmpty()) {
-        top.yukonga.miuix.kmp.overlay.OverlayDialog(
-            show = true,
-            title = "上传其他应用分享的文件？",
-            onDismissRequest = ::dismissSharedUploads,
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                Text(
-                    "收到 ${sharedUploadUris.size} 个文件 URI。确认后会将文件上传到 ${AppGraph.provider.current.displayName}根目录；临时分享授权可能无法在应用重启后续传。",
-                    color = MiuixTheme.colorScheme.onSurface,
+    var cachedSharedUploadCount by remember { mutableIntStateOf(0) }
+    if (sharedUploadUris.isNotEmpty()) cachedSharedUploadCount = sharedUploadUris.size
+    top.yukonga.miuix.kmp.overlay.OverlayDialog(
+        show = sharedUploadUris.isNotEmpty(),
+        title = "上传其他应用分享的文件？",
+        onDismissRequest = ::dismissSharedUploads,
+    ) {
+        val displayCount = if (sharedUploadUris.isNotEmpty()) sharedUploadUris.size else cachedSharedUploadCount
+        Column(Modifier.fillMaxWidth()) {
+            Text(
+                "收到 $displayCount 个文件 URI。确认后会将文件上传到 ${AppGraph.provider.current.displayName}根目录；临时分享授权可能无法在应用重启后续传。",
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            if (sharedUploadMessage.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(sharedUploadMessage, color = MiuixTheme.colorScheme.error)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                top.yukonga.miuix.kmp.basic.TextButton(
+                    modifier = Modifier.weight(1f),
+                    text = "取消上传",
+                    onClick = ::dismissSharedUploads,
+                    enabled = !sharedUploadBusy,
+                    colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(),
+                    insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    minWidth = 0.dp,
                 )
-                if (sharedUploadMessage.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(sharedUploadMessage, color = MiuixTheme.colorScheme.error)
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    top.yukonga.miuix.kmp.basic.TextButton(
-                        modifier = Modifier.weight(1f),
-                        text = "取消上传",
-                        onClick = ::dismissSharedUploads,
-                        enabled = !sharedUploadBusy,
-                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(),
-                        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        minWidth = 0.dp,
-                    )
-                    top.yukonga.miuix.kmp.basic.TextButton(
-                        modifier = Modifier.weight(1f),
-                        text = if (sharedUploadBusy) "提交中…" else "确认上传",
-                        onClick = ::acceptSharedUploads,
-                        enabled = !sharedUploadBusy,
-                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
-                        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        minWidth = 0.dp,
-                    )
-                }
+                top.yukonga.miuix.kmp.basic.TextButton(
+                    modifier = Modifier.weight(1f),
+                    text = if (sharedUploadBusy) "提交中…" else "确认上传",
+                    onClick = ::acceptSharedUploads,
+                    enabled = !sharedUploadBusy,
+                    colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
+                    insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    minWidth = 0.dp,
+                )
             }
         }
     }

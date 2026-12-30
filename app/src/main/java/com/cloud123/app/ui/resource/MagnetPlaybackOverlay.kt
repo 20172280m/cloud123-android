@@ -2,6 +2,11 @@ package com.cloud123.app.ui.resource
 
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -103,25 +108,31 @@ internal fun MagnetPlaybackOverlay(request: MagnetRequest, onClose: () -> Unit) 
         }
     }
     val active = video
-    if (active != null) {
-        val signal = startup
-        key(active.provider, active.namespace, active.file.id) {
-            Box(fullScreen.background(Color.Black)) {
-                PlayerScreen(
-                    initial = active.file,
-                    parentId = active.file.parentId,
-                    provider = active.provider,
-                    account = active.namespace,
-                    prepared = active.source,
-                    onStartup = { signal?.complete(it) },
-                    onClose = onClose,
-                )
+    AnimatedVisibility(
+        visible = active != null,
+        enter = fadeIn(animationSpec = tween(220)) +
+            scaleIn(initialScale = 0.96f, animationSpec = tween(220)),
+        exit = fadeOut(animationSpec = tween(160)),
+    ) {
+        if (active != null) {
+            val signal = startup
+            key(active.provider, active.namespace, active.file.id) {
+                Box(fullScreen.background(Color.Black)) {
+                    PlayerScreen(
+                        initial = active.file,
+                        parentId = active.file.parentId,
+                        provider = active.provider,
+                        account = active.namespace,
+                        prepared = active.source,
+                        onStartup = { signal?.complete(it) },
+                        onClose = onClose,
+                    )
+                }
             }
         }
-        return
     }
-    BackHandler(onBack = onClose)
-    OverlayDialog(show = true, title = failure.ifBlank { "正在准备播放" }, onDismissRequest = onClose) {
+    BackHandler(enabled = active == null, onBack = onClose)
+    OverlayDialog(show = active == null, title = failure.ifBlank { "正在准备播放" }, onDismissRequest = onClose) {
         val colors = MiuixTheme.colorScheme
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(request.item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)

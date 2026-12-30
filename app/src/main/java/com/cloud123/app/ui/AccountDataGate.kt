@@ -35,6 +35,13 @@ import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.AccountVerificationCache
 import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.auth.AuthState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import com.cloud123.app.data.LocalLibraryStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -189,77 +196,103 @@ internal fun AccountDataGate(
         // 账号确认/加载画面吞返回（旧数据归属弹窗自带处理，优先级更高）；
         // 失败时页面上有重试/退出登录按钮可用。
         androidx.activity.compose.BackHandler(enabled = !ready) { }
-        if (ready) {
-            val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
-            DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
-            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-                Box(Modifier.fillMaxSize()) {
-                    content()
-                    val libraryError = LocalLibraryStore.storageError
-                    if (libraryError.isNotBlank()) Surface(Modifier.align(Alignment.TopCenter).statusBarsPadding().fillMaxWidth(), color = MiuixTheme.colorScheme.error.copy(alpha = 0.12f)) {
-                        Text(libraryError, Modifier.padding(12.dp), color = MiuixTheme.colorScheme.error)
+        Crossfade(
+            targetState = ready,
+            animationSpec = tween(220),
+            label = "accountGateReady",
+        ) { isReady ->
+            if (isReady) {
+                val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
+                DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+                CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                    Box(Modifier.fillMaxSize()) {
+                        content()
+                        val libraryError = LocalLibraryStore.storageError
+                        AnimatedVisibility(
+                            visible = libraryError.isNotBlank(),
+                            enter = fadeIn(tween(180)) + expandVertically(),
+                            exit = fadeOut(tween(150)) + shrinkVertically(),
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        ) {
+                            Surface(Modifier.statusBarsPadding().fillMaxWidth(), color = MiuixTheme.colorScheme.error.copy(alpha = 0.12f)) {
+                                Text(libraryError, Modifier.padding(12.dp), color = MiuixTheme.colorScheme.error)
+                            }
+                        }
                     }
                 }
-            }
-        } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (busy) {
-                    CircularProgressIndicator()
-                    if (showConfirmation) { Spacer(Modifier.height(16.dp)); Text("正在确认账号与本地库…") }
-                }
-                if (error.isNotBlank()) {
-                    Text(error)
-                    TextButton(
-                        text = "重试",
-                        onClick = { attempt++ },
-                        enabled = !busy,
+            } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (busy) {
+                        CircularProgressIndicator()
+                        AnimatedVisibility(
+                            visible = showConfirmation,
+                            enter = fadeIn(tween(180)) + expandVertically(),
+                            exit = fadeOut(tween(140)) + shrinkVertically(),
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Spacer(Modifier.height(16.dp))
+                                Text("正在确认账号与本地库…")
+                            }
+                        }
+                    }
+                    if (error.isNotBlank()) {
+                        Text(error)
+                        TextButton(
+                            text = "重试",
+                            onClick = { attempt++ },
+                            enabled = !busy,
+                            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
+                            insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            minWidth = 0.dp,
+                        )
+                    }
+                    if (!busy) TextButton(
+                        text = "退出登录",
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    val failures = AppGraph.logout(accountVerified = false)
+                                    if (failures.isNotEmpty()) android.widget.Toast.makeText(context, failures.joinToString("；"), android.widget.Toast.LENGTH_LONG).show()
+                                }
+                                catch (cancel: CancellationException) { throw cancel }
+                                catch (failure: Exception) { error = failure.message ?: "退出失败" }
+                                finally { busy = false }
+                            }
+                        },
                         colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
                         insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         minWidth = 0.dp,
                     )
                 }
-                if (!busy) TextButton(
-                    text = "退出登录",
-                    onClick = {
-                    busy = true
-                    scope.launch {
-                        try {
-                            val failures = AppGraph.logout(accountVerified = false)
-                            if (failures.isNotEmpty()) android.widget.Toast.makeText(context, failures.joinToString("；"), android.widget.Toast.LENGTH_LONG).show()
-                        }
-                        catch (cancel: CancellationException) { throw cancel }
-                        catch (failure: Exception) { error = failure.message ?: "退出失败" }
-                        finally { busy = false }
-                    }
-                },
-                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
-                    insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    minWidth = 0.dp,
-                )
             }
         }
         val legacyUid = uid
-        if (legacyUid != null && !ready) OverlayDialog(show = true, title = "确认旧本机数据归属", onDismissRequest = {}) {
+        val showLegacyDialog = legacyUid != null && !ready
+        var cachedLegacyUid by remember { mutableStateOf("") }
+        if (legacyUid != null) cachedLegacyUid = legacyUid
+        OverlayDialog(show = showLegacyDialog, title = "确认旧本机数据归属", onDismissRequest = {}) {
+            val displayUid = legacyUid ?: cachedLegacyUid
             Column(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    Text("发现尚未标明账号的旧收藏、备注、媒体库和整理记录。当前账号 UID：$legacyUid。只有确认这些数据属于此账号时才关联；也可使用空库。两种选择都保留旧文件，可关联旧系统下载记录，但不迁移上传会话或临时下载链接。旧库跨存储复制不是断电级原子操作。${if (error.isBlank()) "" else "\n$error"}")
+                    Text("发现尚未标明账号的旧收藏、备注、媒体库和整理记录。当前账号 UID：$displayUid。只有确认这些数据属于此账号时才关联；也可使用空库。两种选择都保留旧文件，可关联旧系统下载记录，但不迁移上传会话或临时下载链接。旧库跨存储复制不是断电级原子操作。${if (error.isBlank()) "" else "\n$error"}")
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
+                        TextButton(modifier = Modifier.fillMaxWidth(),
                             text = "使用独立空库",
                             enabled = !busy,
-                            onClick = { scope.launch { activate(legacyUid, false) } },
+                            onClick = { if (legacyUid != null) scope.launch { activate(legacyUid, false) } },
                             colors = ButtonDefaults.textButtonColors(),
                             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             minWidth = 0.dp,
                         )
                     }
                     Box(Modifier.weight(1f)) {
-                        TextButton(modifier = Modifier.fillMaxWidth(), 
+                        TextButton(modifier = Modifier.fillMaxWidth(),
                             text = "确认属于此账号",
                             enabled = !busy,
-                            onClick = { scope.launch { activate(legacyUid, true) } },
+                            onClick = { if (legacyUid != null) scope.launch { activate(legacyUid, true) } },
                             colors = ButtonDefaults.textButtonColorsPrimary(),
                             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             minWidth = 0.dp,

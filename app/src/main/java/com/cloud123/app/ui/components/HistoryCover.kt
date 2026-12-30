@@ -79,27 +79,48 @@ internal fun matchesHistoryFile(file: PanFile, fresh: PanFile): Boolean =
         (file.size <= 0L || fresh.size <= 0L || file.size == fresh.size) &&
         (file.etag.isBlank() || file.etag == file.id || fresh.etag.isBlank() || file.etag.equals(fresh.etag, true))
 
-internal suspend fun resolveHistoryFile(file: PanFile, owner: String, provider: CloudProvider): PanFile? = coverRequests.withPermit {
-    if (owner != AccountStorage.namespace || !validCloudFileId(file.id, provider)) return@withPermit null
+internal suspend fun resolveHistoryFile(
+    file: PanFile,
+    owner: String,
+    provider: CloudProvider,
+    allowBackground: Boolean = false,
+): PanFile? = coverRequests.withPermit {
+    val isActiveOwner = { AccountStorage.namespace == owner }
+    val isAuthorized = {
+        if (allowBackground && !isActiveOwner()) {
+            owner.isNotBlank() && AppGraph.verifiedNamespace(provider) == owner
+        } else {
+            isActiveOwner()
+        }
+    }
+    if (!isAuthorized() || !validCloudFileId(file.id, provider)) return@withPermit null
     val api = AppGraph.filesFor(provider)
     val fresh = try { api.info(file.id) }
         catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
-    if (AccountStorage.namespace != owner) return@withPermit null
+    if (!isAuthorized()) return@withPermit null
     if (fresh != null && !matchesHistoryFile(file, fresh)) return@withPermit null
     if (fresh != null && fresh.thumbnail.startsWith("https://")) return@withPermit fresh
     // 部分网盘的单文件详情没有缩略图，目录接口才会返回。只读一页，避免遍历大目录。
     val sibling = if (validCloudFileId(file.parentId, provider, rootAllowed = true)) try {
         api.list(parentId = file.parentId, page = 1).files.firstOrNull { matchesHistoryFile(file, it) }
     } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null } else null
-    if (owner == AccountStorage.namespace) sibling ?: fresh else null
+    if (isAuthorized()) sibling ?: fresh else null
 }
 
 @Composable
-internal fun HistoryCover(file: PanFile, modifier: Modifier = Modifier) {
-    val owner = AccountStorage.namespace
-    val provider = AccountStorage.provider
+internal fun HistoryCover(
+    file: PanFile,
+    modifier: Modifier = Modifier,
+    provider: CloudProvider = AccountStorage.provider,
+    owner: String = AccountStorage.namespace,
+) {
     val context = LocalContext.current
-    val id = remember(owner, file) { previewKey(owner, file) }
+    val allowBackground = owner != AccountStorage.namespace
+    val isAuthorized = {
+        if (owner == AccountStorage.namespace) true
+        else allowBackground && owner.isNotBlank() && AppGraph.verifiedNamespace(provider) == owner
+    }
+    val id = remember(owner, provider, file) { previewKey(owner, file) }
     val category = fileCategoryOf(file.name)
     val image = category == FileCategory.IMAGE
     fun thumbnail(item: PanFile): String? = when {
@@ -113,27 +134,29 @@ internal fun HistoryCover(file: PanFile, modifier: Modifier = Modifier) {
     var source by remember(id) { mutableStateOf<Any?>(null) }
     var stage by remember(id) { mutableIntStateOf(0) }
     var loaded by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(id, stage) {
+    LaunchedEffect(id, stage, provider, owner) {
         if (stage >= 5 || (!image && category != FileCategory.VIDEO)) return@LaunchedEffect
         val candidate: Any? = try { withContext(Dispatchers.IO) {
-            if (owner != AccountStorage.namespace) return@withContext null
             when (stage) {
                 0 -> frameFile(context, id).takeIf { it.isFile }
-                1 -> thumbnail(file)
-                2 -> AppGraph.mediaLibraryStore.load().firstOrNull { item -> item.files.any { it.id == file.id } }
-                    ?.let { it.backdropPath.ifBlank { it.posterPath } }?.takeIf { it.isNotBlank() }?.let { TmdbApi.posterUrl(it, "w780") }
-                3 -> resolveHistoryFile(file, owner, provider)?.let { fresh ->
+                1 -> if (isAuthorized()) thumbnail(file) else null
+                2 -> if (owner == AccountStorage.namespace) {
+                    AppGraph.mediaLibraryStore.load().firstOrNull { item -> item.files.any { it.id == file.id } }
+                        ?.let { it.backdropPath.ifBlank { it.posterPath } }?.takeIf { it.isNotBlank() }?.let { TmdbApi.posterUrl(it, "w780") }
+                } else null
+                3 -> resolveHistoryFile(file, owner, provider, allowBackground = allowBackground)?.let { fresh ->
                     resolved.set(fresh)
                     thumbnail(fresh)
                 }
                 else -> {
+                    if (owner != AccountStorage.namespace) return@withContext null
                     val item = resolved.get() ?: return@withContext null
                     if (item.isFolder || !validCloudFileId(item.id, provider)) null
                     else loadSmallPreview(item, owner, provider, frameFile(context, id), image)
                 }
             }
         } } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
-        if (owner == AccountStorage.namespace) {
+        if (stage == 0 || isAuthorized()) {
             if (candidate == null) stage++ else source = candidate
         }
     }

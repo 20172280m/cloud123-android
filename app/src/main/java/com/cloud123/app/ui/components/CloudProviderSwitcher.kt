@@ -1,6 +1,10 @@
 package com.cloud123.app.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -93,12 +97,22 @@ internal fun CompactProviderTabBar(
     ) {
         providers.forEach { item ->
             val selected = item == selectedProvider
+            val bgColor by animateColorAsState(
+                targetValue = if (selected) colors.surface else Color.Transparent,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                label = "providerTabBg",
+            )
+            val labelColor by animateColorAsState(
+                targetValue = if (selected) colors.onSurface else colors.onSurfaceVariantSummary,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                label = "providerTabText",
+            )
             Box(
                 modifier = Modifier
                     .weight(if (item == CloudProvider.PIKPAK) 1.24f else 0.95f)
                     .height(34.dp)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(if (selected) colors.surface else Color.Transparent)
+                    .background(bgColor)
                     .clickable(onClick = { if (!selected) onSelectProvider(item) }),
                 contentAlignment = Alignment.Center,
             ) {
@@ -106,7 +120,7 @@ internal fun CompactProviderTabBar(
                     text = item.shortLabel,
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) colors.onSurface else colors.onSurfaceVariantSummary,
+                    color = labelColor,
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -161,12 +175,17 @@ internal fun TopBarProviderSwitcher(
                     maxLines = 1,
                 )
                 Spacer(Modifier.width(2.dp))
+                val arrowRotation by animateFloatAsState(
+                    targetValue = if (expanded) -90f else 90f,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    label = "providerArrowRotation",
+                )
                 Icon(
                     imageVector = MiuixSymbols.chevronForward,
                     contentDescription = null,
                     modifier = Modifier
                         .size(13.dp)
-                        .rotate(if (expanded) -90f else 90f),
+                        .rotate(arrowRotation),
                     tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                 )
             }

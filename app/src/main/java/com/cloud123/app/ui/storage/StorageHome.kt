@@ -63,45 +63,58 @@ import kotlin.math.roundToInt
 
 internal enum class StoragePage(val title: String) { HOME("网盘"), TRANSFER("传输"), SHARES("分享"), FILES("全部文件") }
 
-internal data class OpenedFile(val file: PanFile, val opened: Long)
+internal data class OpenedFile(
+    val file: PanFile,
+    val opened: Long,
+    val providerId: String = "",
+    val owner: String = "",
+) {
+    val provider: CloudProvider?
+        get() = providerId.takeIf { it.isNotBlank() }?.let { raw ->
+            CloudProvider.entries.firstOrNull { it.id.equals(raw.trim(), ignoreCase = true) }
+        }
+    val key: String get() = "$providerId:$owner:${file.id}"
+}
 
 internal object RecentFiles {
     private var version by mutableIntStateOf(0)
     private val prefs get() = AccountStorage.preferences(AppGraph.appContext, "yunhe_recent_files")
     private val inMemory = LinkedHashMap<String, PanFile>()
-    private var owner = ""
     fun list(): List<OpenedFile> {
         version
-        if (owner != AccountStorage.namespace) {
-            owner = AccountStorage.namespace
-            inMemory.clear()
-        }
         return decodeRecentFiles(prefs.getString("list", null)).map { row ->
-            inMemory[row.file.id]?.let { row.copy(file = it) } ?: row
+            inMemory[row.key]?.let { row.copy(file = it) } ?: row
         }
     }
     private fun update(rows: List<OpenedFile>) {
-        inMemory.keys.retainAll(rows.map { it.file.id }.toSet())
+        inMemory.keys.retainAll(rows.map { it.key }.toSet())
         prefs.edit().putString("list", encodeRecentFiles(rows)).apply()
         version++
     }
-    fun record(file: PanFile) {
-        if (file.isFolder || file.trashed || !validCloudFileId(file.id, AccountStorage.provider)) return
-        val rows = mergeRecentFile(list(), OpenedFile(file, System.currentTimeMillis()))
-        inMemory[file.id] = file
+    fun record(
+        file: PanFile,
+        provider: CloudProvider = AccountStorage.provider,
+        owner: String = AccountStorage.namespace,
+    ) {
+        if (file.isFolder || file.trashed || !validCloudFileId(file.id, provider)) return
+        val entry = OpenedFile(file, System.currentTimeMillis(), provider.id, owner)
+        val rows = mergeRecentFile(list(), entry)
+        inMemory[entry.key] = file
         update(rows)
     }
-    fun remove(id: String) = update(list().filterNot { it.file.id == id })
+    fun remove(key: String) = update(list().filterNot { it.key == key })
     fun clear() = update(emptyList())
 }
 
 internal fun mergeRecentFile(rows: List<OpenedFile>, latest: OpenedFile) =
-    listOf(latest) + rows.filterNot { it.file.id == latest.file.id }.take(19)
+    listOf(latest) + rows.filterNot { it.key == latest.key }.take(19)
 
 internal fun encodeRecentFiles(rows: List<OpenedFile>): String = org.json.JSONArray().apply {
-    rows.take(20).forEach { (file, opened) ->
+    rows.take(20).forEach { row ->
+        val file = row.file
         put(org.json.JSONObject().put("id", file.id).put("name", file.name).put("size", file.size)
-            .put("parent", file.parentId).put("etag", file.etag).put("time", opened).put("modified", file.modifiedAt))
+            .put("parent", file.parentId).put("etag", file.etag).put("time", row.opened).put("modified", file.modifiedAt)
+            .put("provider", row.providerId).put("owner", row.owner))
     }
 }.toString()
 
@@ -113,7 +126,7 @@ internal fun decodeRecentFiles(raw: String?): List<OpenedFile> = runCatching {
         val size = row.optLong("size")
         val file = PanFile(id, row.optString("name"), false, size, size, row.optLong("modified"), 0L,
             false, row.optString("parent"), row.optString("etag"), "", "", "", 0, 0L, "")
-        OpenedFile(file, row.optLong("time"))
+        OpenedFile(file, row.optLong("time"), row.optString("provider"), row.optString("owner"))
     }
 }.getOrDefault(emptyList())
 
@@ -143,6 +156,8 @@ internal fun StorageHome(
     onFileFilter: (FileTypeFilter) -> Unit,
     page: StoragePage, active: Boolean, bottom: Dp, safeBox: Boolean, topRequest: Int,
     onPage: (StoragePage) -> Unit, onRoute: (String) -> Unit, onOpen: (PanFile) -> Unit,
+    onPlayDirect: (PanFile) -> Unit = onOpen,
+    onSwitchProviderAndOpen: (CloudProvider, String, PanFile) -> Unit = { _, _, file -> onOpen(file) },
     content: @Composable (StoragePage) -> Unit,
 ) {
     val context = LocalContext.current
@@ -154,16 +169,59 @@ internal fun StorageHome(
     val scope = rememberCoroutineScope()
     val owner = AccountStorage.namespace
     var opening by remember(owner) { mutableStateOf(false) }
-    fun openRecent(file: PanFile) {
+    fun openRecent(item: OpenedFile) {
         if (opening) return
+        val file = item.file
+        val targetProvider = item.provider ?: provider
+        val targetOwner = item.owner
+        if (targetProvider != provider) {
+            val hasSession = AppGraph.authFor(targetProvider).currentTokenOrNull() != null
+            if (!hasSession) {
+                android.widget.Toast.makeText(
+                    context,
+                    "该文件来自${targetProvider.displayName}，请先切换到${targetProvider.displayName}登录",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+                return
+            }
+            val verifiedNs = AppGraph.verifiedNamespace(targetProvider)
+            if (targetOwner.isNotBlank() && verifiedNs != null && verifiedNs != targetOwner) {
+                android.widget.Toast.makeText(
+                    context,
+                    "该记录属于${targetProvider.displayName}的其他账号",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+                return
+            }
+            onSwitchProviderAndOpen(targetProvider, targetOwner, file)
+            return
+        }
+        if (targetOwner.isNotBlank() && targetOwner != owner) {
+            android.widget.Toast.makeText(
+                context,
+                "该记录属于${provider.displayName}的其他账号",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
         opening = true
         scope.launch {
             try {
                 val resolved = com.cloud123.app.ui.components.resolveHistoryFile(file, owner, provider)
                 if (owner == AccountStorage.namespace) {
-                    if (resolved != null) onOpen(resolved)
-                    else if (file.downloadUrl.isNotEmpty() || file.s3KeyFlag.isNotEmpty() || fileCategoryOf(file.name) == FileCategory.VIDEO) onOpen(file)
-                    else android.widget.Toast.makeText(context, "暂时无法读取这个文件，请在网盘中确认", 0).show()
+                    val target = resolved ?: file
+                    val canOpen = resolved != null || file.downloadUrl.isNotEmpty() ||
+                        file.s3KeyFlag.isNotEmpty() || fileCategoryOf(file.name) == FileCategory.VIDEO
+                    if (canOpen) {
+                        if (fileCategoryOf(target.name) == FileCategory.VIDEO) {
+                            RecentFiles.record(target, provider, owner)
+                            onPlayDirect(target)
+                        } else {
+                            onOpen(target)
+                        }
+                    } else {
+                        android.widget.Toast.makeText(context, "暂时无法读取这个文件，请在网盘中确认", 0).show()
+                    }
                 }
             } finally { opening = false }
         }
@@ -333,7 +391,7 @@ internal fun StorageHome(
                 val list = RecentFiles.list()
                 if (list.isEmpty()) Text("还没有打开过文件", color = muted, modifier = Modifier.padding(16.dp))
                 else entry("清空最近记录", S.delete) { RecentFiles.clear(); close() }
-                list.forEach { RecentRow(it, removable = true) { file -> close(); openRecent(file) } }
+                list.forEach { item -> RecentRow(item, removable = true) { close(); openRecent(it) } }
             }
             else -> {
                 if (provider == CloudProvider.PAN115) {
@@ -623,12 +681,20 @@ private fun ToolIcon(tool: Shortcut, tint: Color) {
 }
 
 @Composable
-private fun RecentRow(item: OpenedFile, removable: Boolean = false, onOpen: (PanFile) -> Unit) {
+private fun RecentRow(item: OpenedFile, removable: Boolean = false, onOpen: (OpenedFile) -> Unit) {
     val file = item.file
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onOpen(file) }
+    val coverProvider = item.provider ?: AccountStorage.provider
+    val coverOwner = item.owner.ifBlank { AccountStorage.namespace }
+    val meta = buildString {
+        item.provider?.let { append(it.shortLabel).append("  ·  ") }
+        append(formatShortDateTime(item.opened))
+        append("  ·  ")
+        append(formatSize(file.size))
+    }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onOpen(item) }
         .padding(horizontal = 9.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(104.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(11.dp)).background(MiuixTheme.colorScheme.secondaryContainer)) {
-            HistoryCover(file, Modifier.fillMaxSize())
+            HistoryCover(file, Modifier.fillMaxSize(), provider = coverProvider, owner = coverOwner)
             if (fileCategoryOf(file.name) == FileCategory.VIDEO) {
                 Icon(S.play, null, Modifier.align(Alignment.BottomEnd).padding(4.dp).size(17.dp)
                     .background(Color.Black.copy(alpha = .45f), CircleShape).padding(3.dp), tint = Color.White)
@@ -637,8 +703,8 @@ private fun RecentRow(item: OpenedFile, removable: Boolean = false, onOpen: (Pan
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(file.name, color = ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
-            Text("${formatShortDateTime(item.opened)}  ·  ${formatSize(file.size)}", fontSize = 12.sp, color = muted)
+            Text(meta, fontSize = 12.sp, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (removable) HeaderButton(S.close1, "移除记录") { RecentFiles.remove(file.id) }
+        if (removable) HeaderButton(S.close1, "移除记录") { RecentFiles.remove(item.key) }
     }
 }

@@ -65,6 +65,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -122,12 +128,33 @@ fun AppSheet(
     onDismiss: () -> Unit,
     scrollable: Boolean = false,
     allowDismiss: Boolean = true,
+    show: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var visible by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+    LaunchedEffect(show) {
+        if (show) {
+            closing = false
+            visible = true
+        } else {
+            visible = false
+        }
+    }
+    fun dismissAnimated() {
+        if (!allowDismiss || closing) return
+        closing = true
+        visible = false
+        scope.launch {
+            delay(220)
+            onDismiss()
+        }
+    }
     OverlayBottomSheet(
-        show = true,
+        show = visible,
         allowDismiss = allowDismiss,
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismissAnimated,
         insideMargin = DpSize(16.dp, 16.dp),
     ) {
         Column(

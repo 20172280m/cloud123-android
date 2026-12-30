@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.storage
 
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.components.*
 import org.junit.Assert.*
@@ -11,22 +12,38 @@ class RecentCoverTest {
 
     @Test fun recentReopenMovesToFrontAndLimitsToTwenty() {
         val items = (1..24).fold(emptyList<OpenedFile>()) { list, i ->
-            mergeRecentFile(list, OpenedFile(file.copy(id = i.toString()), i.toLong()))
+            mergeRecentFile(list, OpenedFile(file.copy(id = i.toString()), i.toLong(), "cloud123", "acc-a"))
         }
-        val newer = mergeRecentFile(items, OpenedFile(file, 123L))
+        val newer = mergeRecentFile(items, OpenedFile(file, 123L, "cloud123", "acc-a"))
         assertEquals(20, newer.size)
-        assertEquals(20, newer.distinctBy { it.file.id }.size)
+        assertEquals(20, newer.distinctBy { it.key }.size)
         assertEquals("20", newer.first().file.id)
         assertEquals(123L, newer.first().opened)
     }
 
+    @Test fun recentKeepsSameFileIdAcrossDifferentProviders() {
+        val from123 = OpenedFile(file, 100L, CloudProvider.CLOUD123.id, "ns-123")
+        val from115 = OpenedFile(file.copy(name = "other.mp4"), 200L, CloudProvider.PAN115.id, "ns-115")
+        val merged = mergeRecentFile(listOf(from123), from115)
+        assertEquals(2, merged.size)
+        assertEquals(CloudProvider.PAN115, merged.first().provider)
+        assertEquals(CloudProvider.CLOUD123, merged.last().provider)
+        assertEquals("ns-115", merged.first().owner)
+        assertEquals("ns-123", merged.last().owner)
+    }
+
     @Test fun persistedRowsExcludeTransientLinksAndRecoverFromBadInput() {
-        val raw = encodeRecentFiles(listOf(OpenedFile(file, 123L)))
+        val raw = encodeRecentFiles(listOf(OpenedFile(file, 123L, CloudProvider.QUARK.id, "ns-q")))
         assertFalse(raw.contains("privateKey"))
         assertFalse(raw.contains("example.org"))
         val item = decodeRecentFiles(raw).single()
         assertTrue(matchesHistoryFile(file, item.file))
         assertEquals(123L, item.opened)
+        assertEquals(CloudProvider.QUARK, item.provider)
+        assertEquals("ns-q", item.owner)
+        val legacy = decodeRecentFiles("""[{"id":"20","name":"demo.mp4","size":90,"parent":"4","etag":"etag","time":55,"modified":34}]""").single()
+        assertNull(legacy.provider)
+        assertEquals("", legacy.owner)
         assertTrue(decodeRecentFiles("broken").isEmpty())
     }
 
