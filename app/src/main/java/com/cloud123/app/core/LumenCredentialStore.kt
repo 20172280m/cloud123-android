@@ -37,6 +37,8 @@ object LumenCredentialStore {
     private const val KEY_BASE_URL = "base_url"
     private const val KEY_PASSCODE = "passcode_v1"
     private const val KEY_COOKIE = "cookie_v1"
+    private const val KEY_GUEST_TOKEN = "guest_token_v1"
+    private const val KEY_GUEST_EXPIRES = "guest_expires_v1"
     private const val KEY_ALIAS = "lumen_credential_alias_v1"
     private const val KEY_TARGET_FOLDER_ID = "target_folder_id"
     private const val KEY_TARGET_FOLDER_NAME = "target_folder_name"
@@ -182,7 +184,50 @@ object LumenCredentialStore {
     fun clearSecondaryTargetFolder() = clearTargetFolderAt(1)
 
     fun hasCredentials(): Boolean =
-        !loadPasscode().isNullOrBlank() || !loadCookie().isNullOrBlank()
+        !loadPasscode().isNullOrBlank() || !loadCookie().isNullOrBlank() || isGuestSessionValid()
+
+    fun isGuestMode(): Boolean =
+        loadPasscode().isNullOrBlank() && loadCookie().isNullOrBlank() && isGuestSessionValid()
+
+    fun isGuestSessionValid(nowSeconds: Long = System.currentTimeMillis() / 1000L): Boolean {
+        val expires = loadGuestExpiresAt()
+        if (expires <= nowSeconds) return false
+        val token = loadGuestToken() ?: return false
+        return token.startsWith("g1.") && token.length > 3 && token.all { it.code in 33..126 }
+    }
+
+    fun loadGuestToken(): String? {
+        val enc = prefsOrNull()?.getString(KEY_GUEST_TOKEN, "").orEmpty()
+        if (enc.isBlank()) return null
+        return runCatching { decrypt(enc) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    fun loadGuestExpiresAt(): Long = prefsOrNull()?.getLong(KEY_GUEST_EXPIRES, 0L) ?: 0L
+
+    fun saveGuestSession(token: String, expiresAtSeconds: Long): Boolean {
+        val p = prefsOrNull() ?: return false
+        val clean = token.trim()
+        if (clean.isBlank() || expiresAtSeconds <= System.currentTimeMillis() / 1000L) return false
+        return runCatching {
+            p.edit()
+                .remove(KEY_PASSCODE)
+                .remove(KEY_COOKIE)
+                .putString(KEY_GUEST_TOKEN, encrypt(clean))
+                .putLong(KEY_GUEST_EXPIRES, expiresAtSeconds)
+                .apply()
+            revision += 1
+            authRevision += 1
+            true
+        }.getOrDefault(false)
+    }
+
+    fun clearGuestSession() {
+        val p = prefsOrNull() ?: return
+        if (!p.contains(KEY_GUEST_TOKEN) && !p.contains(KEY_GUEST_EXPIRES)) return
+        p.edit().remove(KEY_GUEST_TOKEN).remove(KEY_GUEST_EXPIRES).apply()
+        revision += 1
+        authRevision += 1
+    }
 
     fun loadPasscode(): String? {
         val enc = prefsOrNull()?.getString(KEY_PASSCODE, "").orEmpty()
@@ -200,6 +245,8 @@ object LumenCredentialStore {
         val p = prefsOrNull() ?: return false
         return runCatching {
             val editor = p.edit()
+                .remove(KEY_GUEST_TOKEN)
+                .remove(KEY_GUEST_EXPIRES)
             if (!passcode.isNullOrBlank()) {
                 editor.putString(KEY_PASSCODE, encrypt(passcode.trim()))
             }
@@ -220,7 +267,12 @@ object LumenCredentialStore {
     }
 
     fun clearAll() {
-        prefsOrNull()?.edit()?.remove(KEY_PASSCODE)?.remove(KEY_COOKIE)?.apply()
+        prefsOrNull()?.edit()
+            ?.remove(KEY_PASSCODE)
+            ?.remove(KEY_COOKIE)
+            ?.remove(KEY_GUEST_TOKEN)
+            ?.remove(KEY_GUEST_EXPIRES)
+            ?.apply()
         revision += 1
         authRevision += 1
     }

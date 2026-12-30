@@ -42,6 +42,8 @@ internal object BusinessRequestPolicy {
 
     /** A share-password rejection is a business error, not evidence that the account token expired. */
     fun isSharePasswordRejection(path: String, code: Int, message: String): Boolean =
-        code == 401 && path in setOf("/share/get", "/search/link") &&
+        code == 401 && path in setOf(
+            "/share/get", "/search/link", "/share/download/info", "/v2/share/download/info", "/v2/video/play/info",
+        ) &&
             (message.contains("提取码") || message.contains("密码") || message.contains("password", ignoreCase = true))
 }

@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.EmbyCredentialStore
@@ -66,16 +67,22 @@ import com.cloud123.app.core.LumenTransferMode
 import com.cloud123.app.data.EmbyLibraryManager
 import com.cloud123.app.data.EmbyLookupResult
 import com.cloud123.app.data.EmbyQuery
+import com.cloud123.app.data.LibraryFile
 import com.cloud123.app.data.LumenApi
 import com.cloud123.app.data.LumenAuthRequiredException
 import com.cloud123.app.data.LumenCategory
 import com.cloud123.app.data.LumenDetail
+import com.cloud123.app.data.LumenDirectPlayback
+import com.cloud123.app.data.LumenDirectSelection
+import com.cloud123.app.data.LumenGuestQuota
 import com.cloud123.app.data.LumenHighlightKind
 import com.cloud123.app.data.LumenItem
 import com.cloud123.app.data.LumenSort
 import com.cloud123.app.data.LumenSubtitleTrack
 import com.cloud123.app.data.LumenTransferManager
 import com.cloud123.app.data.LumenTransferState
+import com.cloud123.app.data.PosterCache
+import com.cloud123.app.data.SharedPlaybackPlaylist
 import com.cloud123.app.ui.components.AnchoredActionMenu
 import com.cloud123.app.ui.components.AnchoredActionMenuItem
 import com.cloud123.app.ui.components.FullScreenLayer
@@ -145,6 +152,22 @@ internal fun LumenSection(
     var category by remember { mutableStateOf(if (cacheHit) LumenTabCache.category else LumenCategory.ALL) }
     var sort by remember { mutableStateOf(if (cacheHit) LumenTabCache.sort else LumenSort.NEWEST) }
     var lastHandledAuthRevision by remember { mutableIntStateOf(authRevision) }
+    val isGuestMode = remember(authRevision, hasCreds) { hasCreds && LumenCredentialStore.isGuestMode() }
+    var guestQuota by remember(authRevision, isGuestMode) { mutableStateOf(if (isGuestMode) LumenApi.guestQuota else null) }
+
+    LaunchedEffect(isGuestMode) {
+        if (isGuestMode) {
+            runCatching { LumenApi.fetchGuestQuota() }.onSuccess { q -> if (q != null) guestQuota = q }
+        } else {
+            guestQuota = null
+        }
+    }
+
+    LaunchedEffect(allItems) {
+        if (allItems.isNotEmpty()) {
+            PosterCache.warmFromDisk(allItems.take(24).map { it.cardPosterUrl })
+        }
+    }
 
     LaunchedEffect(authRevision, hasCreds, allItems, query, category, sort) {
         if (hasCreds && allItems.isNotEmpty()) {
@@ -225,6 +248,7 @@ internal fun LumenSection(
                 busy = loggingIn,
                 errorText = authError,
                 bottomClearance = bottomClearance,
+                has123Login = AppGraph.cloud123Auth.currentTokenOrNull() != null,
                 onLogin = { url, code ->
                     loggingIn = true
                     authError = ""
@@ -244,6 +268,31 @@ internal fun LumenSection(
                             }
                     }
                 },
+                onGuestLogin = { url ->
+                    val token = AppGraph.cloud123Auth.currentTokenOrNull()
+                    if (token.isNullOrBlank()) {
+                        authError = "请先登录 123 云盘后再使用游客免口令登录"
+                    } else {
+                        loggingIn = true
+                        authError = ""
+                        scope.launch {
+                            runCatching { LumenApi.loginGuest(token, url) }
+                                .onSuccess {
+                                    loggingIn = false
+                                    lastHandledAuthRevision = LumenCredentialStore.authRevision
+                                    hasCreds = true
+                                    guestQuota = LumenApi.guestQuota
+                                    allItems = emptyList()
+                                    fetchCatalog(forceRefresh = false)
+                                }
+                                .onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    loggingIn = false
+                                    authError = err.message ?: "游客登录失败，请稍后重试"
+                                }
+                        }
+                    }
+                },
             )
         } else {
             LumenCatalogContent(
@@ -258,6 +307,8 @@ internal fun LumenSection(
                 loading = loading,
                 errorText = errorText,
                 activeJobs = activeJobs,
+                isGuestMode = isGuestMode,
+                guestQuota = guestQuota,
                 baseReferer = baseReferer,
                 bottomClearance = bottomClearance,
                 transferStates = LumenTransferManager.states,
@@ -283,6 +334,8 @@ internal fun LumenCatalogContent(
     loading: Boolean,
     errorText: String,
     activeJobs: Int,
+    isGuestMode: Boolean = false,
+    guestQuota: LumenGuestQuota? = null,
     baseReferer: String,
     bottomClearance: Dp,
     transferStates: Map<String, LumenTransferState>,
@@ -394,6 +447,17 @@ internal fun LumenCatalogContent(
         }
     }
 
+    if (isGuestMode) {
+        val quotaLine = guestQuota?.let { "游客模式 · 今日剩余 ${it.remaining} 次（公共池 ${it.poolRemaining}）" }
+            ?: "游客模式（使用 123 账号自动登录）"
+        Text(
+            text = quotaLine,
+            fontSize = FontSize.caption,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(horizontal = Space.md, vertical = 2.dp),
+        )
+    }
+
     if (activeJobs > 0) {
         Row(
             modifier = Modifier
@@ -483,11 +547,14 @@ private fun LumenLoginPane(
     busy: Boolean,
     errorText: String,
     bottomClearance: Dp,
+    has123Login: Boolean = false,
     onLogin: (String, String) -> Unit,
+    onGuestLogin: (String) -> Unit = {},
 ) {
     var passcode by remember { mutableStateOf("") }
     var baseUrl by remember { mutableStateOf(LumenCredentialStore.loadBaseUrl()) }
     var showUrl by remember { mutableStateOf(false) }
+    var confirmGuest by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -510,7 +577,7 @@ private fun LumenLoginPane(
             ) {
                 Text("光影阁 · LUMEN", fontSize = FontSize.title, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
                 Text(
-                    "私人影库，点击即后台转存 123 云盘（口令仅加密保存在本机）",
+                    "支持输入访问口令，或使用 123 云盘游客免口令登录；选集支持免转存直播与转存",
                     fontSize = FontSize.caption,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
@@ -542,8 +609,19 @@ private fun LumenLoginPane(
                     colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.primary),
                 ) {
                     Text(
-                        if (busy) "登录中…" else "进入影库",
+                        if (busy) "登录中…" else "口令登录",
                         color = if (canSubmit) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                Button(
+                    onClick = { confirmGuest = true },
+                    enabled = !busy && has123Login,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.secondaryContainer),
+                ) {
+                    Text(
+                        if (has123Login) "123 账号游客免口令登录" else "123 账号游客登录（请先登录 123 云盘）",
+                        color = if (has123Login) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
                 TextButton(
@@ -555,6 +633,36 @@ private fun LumenLoginPane(
                     ),
                     insideMargin = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     minWidth = 0.dp,
+                )
+            }
+        }
+    }
+
+    if (confirmGuest) {
+        OverlayDialog(
+            show = true,
+            title = "游客模式授权说明",
+            onDismissRequest = { confirmGuest = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                Text(
+                    "游客登录会将当前 123 云盘登录令牌发送至光影阁站点（$baseUrl）以换取临时游客会话，并受每日游客额度限制。确认继续？",
+                    fontSize = FontSize.sub,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                TextButton(
+                    text = "确认使用游客登录",
+                    onClick = {
+                        confirmGuest = false
+                        onGuestLogin(baseUrl)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
+                TextButton(
+                    text = "取消",
+                    onClick = { confirmGuest = false },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -590,8 +698,11 @@ private fun LumenPosterCard(
                     model = ImageRequest.Builder(context)
                         .data(modelUrl)
                         .addHeader("Referer", baseReferer)
+                        .memoryCacheKey(modelUrl)
+                        .diskCachePolicy(CachePolicy.DISABLED)
                         .crossfade(true)
                         .build(),
+                    imageLoader = PosterCache.loader,
                     contentDescription = item.displayTitle,
                     contentScale = ContentScale.Crop,
                     onError = {
@@ -703,15 +814,20 @@ internal fun LumenDetailScreen(
     bottomClearance: Dp,
     onClose: () -> Unit,
     onOpenShareLink: (String) -> Unit,
+    onPlayShared: (SharedPlaybackPlaylist) -> Unit = {},
     onShowToast: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
 
     var detail by remember(item.id) { mutableStateOf<LumenDetail?>(null) }
     var loadingDetail by remember(item.id) { mutableStateOf(true) }
     var folderPickerSlotIndex by remember { mutableIntStateOf(-1) }
     var embyRefreshSeq by remember(item.id) { mutableIntStateOf(0) }
+    var directSelection by remember(item.id) { mutableStateOf<LumenDirectSelection?>(null) }
+    var cachedEpisodes by remember(item.id) { mutableStateOf<List<LibraryFile>>(emptyList()) }
+    var playingDirect by remember(item.id) { mutableStateOf(false) }
     var embyResult by remember(item.id) {
         mutableStateOf<EmbyLookupResult>(
             if (EmbyCredentialStore.isConfigured()) EmbyLookupResult.Loading else EmbyLookupResult.NotConfigured,
@@ -748,8 +864,16 @@ internal fun LumenDetailScreen(
     }
 
     LaunchedEffect(item.id) {
-        loadingDetail = true
-        runCatching { LumenApi.fetchDetail(item.id) }
+        val localEpisodes = LumenDirectPlayback.loadCachedEpisodes(context, item.id)
+        if (localEpisodes.isNotEmpty()) cachedEpisodes = localEpisodes
+        val localDetail = LumenApi.loadCachedDetail(context, item.id)
+        if (localDetail != null) {
+            detail = localDetail
+            loadingDetail = false
+        } else {
+            loadingDetail = true
+        }
+        runCatching { LumenApi.fetchDetail(context, item.id) }
             .onSuccess {
                 detail = it
                 loadingDetail = false
@@ -757,6 +881,37 @@ internal fun LumenDetailScreen(
             .onFailure {
                 loadingDetail = false
             }
+    }
+
+    fun launchDirectPlay(chosen: LibraryFile? = null) {
+        if (playingDirect) return
+        if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
+            onShowToast("请先登录 123 云盘后再直接播放")
+            return
+        }
+        val existing = directSelection
+        if (existing != null) {
+            onPlayShared(LumenDirectPlayback.buildPlaylist(existing, chosen))
+            return
+        }
+        playingDirect = true
+        scope.launch {
+            try {
+                val selection = LumenDirectPlayback.resolveSelection(context, item)
+                directSelection = selection
+                cachedEpisodes = selection.videos
+                val matched = chosen?.let { target ->
+                    selection.videos.firstOrNull { it.id == target.id || (it.season == target.season && it.episode == target.episode && target.episode > 0) }
+                }
+                onPlayShared(LumenDirectPlayback.buildPlaylist(selection, matched))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                onShowToast(err.message ?: "无法获取分享播放直链")
+            } finally {
+                playingDirect = false
+            }
+        }
     }
 
     FullScreenLayer(onClose = onClose) {
@@ -771,6 +926,8 @@ internal fun LumenDetailScreen(
             baseReferer = baseReferer,
             bottomClearance = bottomClearance,
             embyResult = embyResult,
+            directEpisodes = directSelection?.videos ?: cachedEpisodes,
+            playingDirect = playingDirect,
             onRefreshEmby = { embyRefreshSeq += 1 },
             onClose = onClose,
             onActiveFolderCountChange = { next ->
@@ -799,6 +956,7 @@ internal fun LumenDetailScreen(
                     LumenTransferManager.startTransfer(item, targetCountOverride = activeFolderCount)
                 }
             },
+            onDirectPlay = { chosen -> launchDirectPlay(chosen) },
             onOpenShareLink = onOpenShareLink,
             onCopyLink = { url ->
                 clipboard.setText(AnnotatedString(url))
@@ -839,11 +997,14 @@ internal fun LumenDetailContent(
     baseReferer: String,
     bottomClearance: Dp,
     embyResult: EmbyLookupResult = EmbyLookupResult.NotConfigured,
+    directEpisodes: List<LibraryFile> = emptyList(),
+    playingDirect: Boolean = false,
     onRefreshEmby: () -> Unit = {},
     onClose: () -> Unit,
     onActiveFolderCountChange: (Int) -> Unit = {},
     onPickFolderAt: (Int) -> Unit = {},
     onStartTransfer: () -> Unit,
+    onDirectPlay: (LibraryFile?) -> Unit = {},
     onOpenShareLink: (String) -> Unit,
     onCopyLink: (String) -> Unit,
     onOpenBrowser: (String) -> Unit,
@@ -852,7 +1013,12 @@ internal fun LumenDetailContent(
     var showMediaInfo by remember(item.id) { mutableStateOf(true) }
     var expandOverview by remember(item.id) { mutableStateOf(false) }
     var posterFallback by remember(item.id) { mutableStateOf(false) }
-    var backdropFallback by remember(item.id) { mutableStateOf(false) }
+    val backdropCandidates = remember(item.id, item.backdropRaw, item.posterRaw) {
+        listOf(item.backdropUrl, item.backdropFallback, item.detailPosterUrl, item.cardPosterUrl)
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    var backdropIndex by remember(item.id, backdropCandidates) { mutableIntStateOf(0) }
 
     val overview = detail?.overview?.ifBlank { item.overview } ?: item.overview
     val directors = detail?.directors?.ifBlank { item.directors } ?: item.directors
@@ -886,7 +1052,7 @@ internal fun LumenDetailContent(
                     .fillMaxWidth()
                     .heightIn(min = 172.dp),
             ) {
-                val bdUrl = if (backdropFallback) item.backdropFallback else item.backdropUrl
+                val bdUrl = backdropCandidates.getOrNull(backdropIndex).orEmpty()
                 if (bdUrl.isNotBlank()) {
                     val bdModel = remember(bdUrl, baseReferer) {
                         ImageRequest.Builder(context)
@@ -894,14 +1060,16 @@ internal fun LumenDetailContent(
                             .addHeader("Referer", baseReferer)
                             .memoryCacheKey(bdUrl)
                             .placeholderMemoryCacheKey(bdUrl)
+                            .diskCachePolicy(CachePolicy.DISABLED)
                             .crossfade(false)
                             .build()
                     }
                     AsyncImage(
                         model = bdModel,
+                        imageLoader = PosterCache.loader,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        onError = { if (!backdropFallback && item.backdropFallback != item.backdropUrl) backdropFallback = true },
+                        onError = { if (backdropIndex + 1 < backdropCandidates.size) backdropIndex += 1 },
                         modifier = Modifier.matchParentSize(),
                     )
                 }
@@ -940,11 +1108,13 @@ internal fun LumenDetailContent(
                                     .addHeader("Referer", baseReferer)
                                     .memoryCacheKey(psUrl)
                                     .placeholderMemoryCacheKey(psPlaceholderKey.ifBlank { null })
+                                    .diskCachePolicy(CachePolicy.DISABLED)
                                     .crossfade(false)
                                     .build()
                             }
                             AsyncImage(
                                 model = psModel,
+                                imageLoader = PosterCache.loader,
                                 contentDescription = item.displayTitle,
                                 contentScale = ContentScale.Crop,
                                 onError = { if (!posterFallback && item.cardPosterFallback != item.detailPosterUrl) posterFallback = true },
@@ -1279,46 +1449,109 @@ internal fun LumenDetailContent(
                     }
                 }
 
-                Button(
-                    onClick = onStartTransfer,
-                    enabled = !isRunning,
-                    modifier = Modifier.fillMaxWidth().height(Control.buttonHeight),
-                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 0.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        color = MiuixTheme.colorScheme.primary,
-                        disabledColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.78f),
-                    ),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                        if (isRunning) {
-                            CircularProgressIndicator(
-                                size = 14.dp,
-                                strokeWidth = 2.dp,
-                                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.onPrimary),
+                    Button(
+                        onClick = onStartTransfer,
+                        enabled = !isRunning,
+                        modifier = Modifier.weight(1.35f).height(Control.buttonHeight),
+                        insideMargin = PaddingValues(horizontal = Space.sm, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            color = MiuixTheme.colorScheme.primary,
+                            disabledColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.78f),
+                        ),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                            if (isRunning) {
+                                CircularProgressIndicator(
+                                    size = 14.dp,
+                                    strokeWidth = 2.dp,
+                                    colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.onPrimary),
+                                )
+                            }
+                            Text(
+                                text = when (transferState) {
+                                    LumenTransferState.Idle -> if (safeActiveCount > 1) {
+                                        "转存至 $safeActiveCount 目录"
+                                    } else {
+                                        "一键转存 123"
+                                    }
+                                    is LumenTransferState.Running -> "后台转存中…"
+                                    is LumenTransferState.Succeeded -> if (safeActiveCount > 1) {
+                                        "已存（再存 $safeActiveCount 目录）"
+                                    } else {
+                                        "已存（点此再存）"
+                                    }
+                                    is LumenTransferState.Pending -> "刷新转存状态"
+                                    is LumenTransferState.Failed -> "重试转存"
+                                },
+                                fontSize = FontSize.sub,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MiuixTheme.colorScheme.onPrimary,
                             )
                         }
+                    }
+                    Button(
+                        onClick = { onDirectPlay(null) },
+                        enabled = !playingDirect,
+                        modifier = Modifier.weight(1f).height(Control.buttonHeight),
+                        insideMargin = PaddingValues(horizontal = Space.sm, vertical = 0.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            color = MiuixTheme.colorScheme.secondaryContainer,
+                            disabledColor = MiuixTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        ),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (playingDirect) {
+                                CircularProgressIndicator(size = 14.dp, strokeWidth = 2.dp)
+                            } else {
+                                Icon(MiuixSymbols.play, null, Modifier.size(16.dp), tint = MiuixTheme.colorScheme.onSurface)
+                            }
+                            Text(
+                                text = if (playingDirect) "解析中…" else "直接播放",
+                                fontSize = FontSize.sub,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+
+                if (directEpisodes.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = when (transferState) {
-                                LumenTransferState.Idle -> if (safeActiveCount > 1) {
-                                    "一键同时转存到 $safeActiveCount 个目录"
-                                } else {
-                                    "一键转存到 123 云盘"
-                                }
-                                is LumenTransferState.Running -> "后台转存中…"
-                                is LumenTransferState.Succeeded -> if (safeActiveCount > 1) {
-                                    "已后台转存（点此再存 $safeActiveCount 个目录）"
-                                } else {
-                                    "已后台转存（点此再存）"
-                                }
-                                is LumenTransferState.Pending -> "立即刷新转存状态"
-                                is LumenTransferState.Failed -> "重试后台转存"
-                            },
-                            fontSize = FontSize.sub,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MiuixTheme.colorScheme.onPrimary,
+                            "选集直链放映（共 ${directEpisodes.size} 集 · 免转存）",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            directEpisodes.forEachIndexed { idx, ep ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MiuixTheme.colorScheme.surfaceContainer)
+                                        .clickable(enabled = !playingDirect) { onDirectPlay(ep) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = LumenDirectPlayback.friendlyEpisodeLabel(ep, idx),
+                                        fontSize = FontSize.caption,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 

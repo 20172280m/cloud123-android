@@ -120,7 +120,11 @@ internal fun LumenOptions(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = if (lumenHasCreds) "已登录 ›" else "未登录 ›",
+                            text = when {
+                                LumenCredentialStore.isGuestMode() -> "游客模式 ›"
+                                lumenHasCreds -> "已登录 ›"
+                                else -> "未登录 ›"
+                            },
                             color = if (lumenHasCreds) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             fontSize = 12.sp,
                         )

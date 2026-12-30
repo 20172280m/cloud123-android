@@ -490,6 +490,7 @@ private fun MainScreen(
     var playerFile by remember { mutableStateOf<PanFile?>(null) }
     var playerParent by remember { mutableStateOf("0") }
     var playerAudio by remember { mutableStateOf(false) }
+    var sharedPlaylist by remember { mutableStateOf<com.cloud123.app.data.SharedPlaybackPlaylist?>(null) }
     var pluginOpen by remember { mutableStateOf(com.cloud123.app.ui.resource.ResourceLibrarySessionState.pluginOpen) }
     var mediaImmersive by remember { mutableStateOf(false) }
 
@@ -543,6 +544,18 @@ private fun MainScreen(
     }
 
     com.cloud123.app.ui.music.MusicPlayer()
+    sharedPlaylist?.let { playlist ->
+        LaunchedEffect(playlist) { com.cloud123.app.data.music.MusicDeck.pause() }
+        PlayerScreen(
+            initial = playlist.initial,
+            parentId = "",
+            audioOnly = false,
+            sharedPlaylist = playlist,
+            onClose = { sharedPlaylist = null },
+        )
+        return
+    }
+
     playerFile?.let { file ->
         LaunchedEffect(file.id) { com.cloud123.app.data.music.MusicDeck.pause() }
         PlayerScreen(
@@ -1233,6 +1246,9 @@ private fun MainScreen(
                     bottomClearance = bottomClearance,
                     onMagnetPlayback = { item, manual ->
                         if (tab == HomeTab.RESOURCES && magnetRequest == null) magnetRequest = MagnetRequest(item, manual)
+                    },
+                    onPlayShared = { playlist ->
+                        sharedPlaylist = playlist
                     },
                     onOpenTransfer = { target ->
                         if (target == AppGraph.provider.current) {

@@ -27,8 +27,14 @@ class LumenResourcePlugin : ResourcePlugin {
             }
             LumenSection(bottomClearance = host.bottom, headerContent = {}, onOpenDetail = { detail = it }, onShowToast = host.message)
             if (current != null) Box(Modifier.detailOverlaySurface(MiuixTheme.colorScheme.background)) {
-                LumenDetailScreen(item = current, bottomClearance = host.bottom, onClose = { detail = null },
-                    onOpenShareLink = { link -> detail = null; SharedLinkInbox.offer(link) }, onShowToast = host.message)
+                LumenDetailScreen(
+                    item = current,
+                    bottomClearance = host.bottom,
+                    onClose = { detail = null },
+                    onOpenShareLink = { link -> detail = null; SharedLinkInbox.offer(link) },
+                    onPlayShared = { playlist -> host.playShared(playlist) },
+                    onShowToast = host.message,
+                )
             }
         }
     }

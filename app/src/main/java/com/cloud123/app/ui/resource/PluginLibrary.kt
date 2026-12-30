@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import com.cloud123.app.core.*
 import com.cloud123.app.data.ResourceSearchItem
+import com.cloud123.app.data.SharedPlaybackPlaylist
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.theme.MiuixSymbols as S
 import kotlinx.coroutines.*
@@ -90,8 +91,14 @@ private fun SmallAction(symbol: ImageVector, label: String, click: () -> Unit) {
 }
 
 @Composable
-internal fun PluginLibrary(bottom: Dp, transfer: (CloudProvider)->Unit, play: (ResourceSearchItem, () -> Unit)->Unit,
-    open: Boolean, show: (Boolean)->Unit) {
+internal fun PluginLibrary(
+    bottom: Dp,
+    transfer: (CloudProvider) -> Unit,
+    play: (ResourceSearchItem, () -> Unit) -> Unit,
+    open: Boolean,
+    show: (Boolean) -> Unit,
+    playShared: (SharedPlaybackPlaylist) -> Unit = {},
+) {
     val context = LocalContext.current
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
@@ -169,7 +176,7 @@ internal fun PluginLibrary(bottom: Dp, transfer: (CloudProvider)->Unit, play: (R
             search = { query ->
                 if (enabled.any { it.id == "magnet" }) { search = query; enter("magnet") }
                 else notice("请先导入并启用磁力搜索插件")
-            }, searchQuery = search, consumeQuery = { search = "" })
+            }, searchQuery = search, consumeQuery = { search = "" }, playShared = playShared)
         key(active.id, active.code) {
             if (module == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             else if (configuring) module.Settings { configuring = false }

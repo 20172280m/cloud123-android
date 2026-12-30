@@ -7,6 +7,7 @@ import java.io.File
 import android.util.AtomicFile
 
 /** 媒体库中的一个可播放文件（电影本体或剧集单集）。 */
+@kotlinx.serialization.Serializable
 data class LibraryFile(
     val id: String,
     val name: String,
@@ -21,6 +22,7 @@ data class LibraryFile(
  * 媒体库条目：一次 TMDB 匹配的产物。
  * `key` 为稳定身份（文件夹 f: / 单文件 m:），重扫时沿用；`files` 存电影本体或整季剧集。
  */
+@kotlinx.serialization.Serializable
 data class LibraryItem(
     val key: String,
     val tmdbId: Int,

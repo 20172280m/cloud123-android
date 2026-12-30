@@ -1,6 +1,7 @@
 package com.cloud123.app.data
 
 import android.content.Context
+import com.cloud123.app.core.AccountStorageKeys
 import com.cloud123.app.core.CancellableHttp
 import com.cloud123.app.core.Http
 import com.cloud123.app.core.LumenCredentialStore
@@ -10,11 +11,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
@@ -164,10 +168,28 @@ data class LumenDetail(
     val stills: List<String> = emptyList(),
 )
 
+data class LumenGuestQuota(
+    val remaining: Int,
+    val poolRemaining: Int,
+    val day: String,
+)
+
 data class LumenTransferResult(
     val url: String,
     val reused: Boolean = false,
-)
+    val shareKey: String = "",
+    val sharePwd: String = "",
+) {
+    val shareRef: SharedLinkRef?
+        get() {
+            val parsed = parseSharedLinkForProvider(url, com.cloud123.app.core.CloudProvider.CLOUD123)
+                ?: parseSharedLink(url)
+            val key = shareKey.ifBlank { parsed?.shareKey.orEmpty() }
+            if (key.isBlank()) return null
+            val pwd = sharePwd.ifBlank { parsed?.sharePwd.orEmpty() }
+            return SharedLinkRef(key, pwd)
+        }
+}
 
 class LumenAuthRequiredException(message: String = "请先输入光影阁访问口令") : Exception(message)
 
@@ -224,15 +246,23 @@ object LumenUrls {
  */
 object LumenApi {
     private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
+    private const val APP_UA = "Cloud123/1.1 (Android)"
+    private const val GUEST_PREFIX = "/api/app/guest"
     private const val CACHE_DATA_FILE = "lumen_data_v1.json"
     private const val CACHE_VER_FILE = "lumen_ver_v1.txt"
-    private const val MAX_JSON_BYTES = 16L * 1024 * 1024
+    private const val CACHE_GUEST_DATA_FILE = "lumen_guest_data_v1.json"
+    private const val CACHE_GUEST_ETAG_FILE = "lumen_guest_etag_v1.txt"
+    private const val DETAIL_CACHE_DIR = "lumen_details"
+    private const val FRESH_WINDOW_MS = 300_000L
+    private const val MAX_JSON_BYTES = 32L * 1024 * 1024
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val noRedirectClient by lazy {
         Http.client.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .build()
@@ -247,12 +277,126 @@ object LumenApi {
     @Volatile
     private var memoryItems: List<LumenItem>? = null
 
+    @Volatile
+    private var memoryGuestMode: Boolean? = null
+
+    @Volatile
+    var guestQuota: LumenGuestQuota? = null
+        private set
+
     fun clearMemoryCache(context: Context? = null) {
         memoryItems = null
+        memoryGuestMode = null
+        guestQuota = null
         if (context != null) {
             runCatching { File(context.cacheDir, CACHE_DATA_FILE).delete() }
             runCatching { File(context.cacheDir, CACHE_VER_FILE).delete() }
+            runCatching { File(context.cacheDir, CACHE_GUEST_DATA_FILE).delete() }
+            runCatching { File(context.cacheDir, CACHE_GUEST_ETAG_FILE).delete() }
+            runCatching { File(context.cacheDir, DETAIL_CACHE_DIR).deleteRecursively() }
         }
+    }
+
+    /** 使用已登录的 123 云盘令牌换取光影阁游客会话（免输入口令）。 */
+    suspend fun loginGuest(
+        panToken: String,
+        baseUrl: String = LumenCredentialStore.loadBaseUrl(),
+    ): String = withContext(Dispatchers.IO) {
+        val cleanToken = panToken.trim()
+        if (cleanToken.isEmpty()) throw LumenAuthRequiredException("123 云盘登录已失效，请先登录 123 云盘")
+        val base = LumenCredentialStore.normalizeBaseUrl(baseUrl)
+        val payload = buildJsonObject { put("token", cleanToken) }.toString().toRequestBody(jsonMediaType)
+        val req = Request.Builder()
+            .url("$base$GUEST_PREFIX/session")
+            .header("Accept", "application/json")
+            .header("User-Agent", APP_UA)
+            .post(payload)
+            .build()
+        val (code, text) = CancellableHttp.use(noRedirectClient.newCall(req)) { res, _ ->
+            val bodyText = res.body?.byteStream()?.use { BoundedInput.read(it, 256L * 1024) }
+                ?.toString(Charsets.UTF_8).orEmpty()
+            res.code to bodyText
+        }
+        val obj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        updateGuestQuotaFrom(obj)
+        if (code !in 200..299 || (obj != null && "ok" in obj && !obj.boolAny("ok"))) {
+            throw guestFailure(code, obj)
+        }
+        val token = obj?.str("guestToken").orEmpty()
+        val expiresAt = parseExpirySeconds(obj)
+        if (!token.startsWith("g1.") || token.length <= 3 || expiresAt <= System.currentTimeMillis() / 1000L) {
+            throw LumenAuthRequiredException("游客登录未成功，请稍后重试")
+        }
+        LumenCredentialStore.saveBaseUrl(base)
+        LumenCredentialStore.saveGuestSession(token, expiresAt)
+        memoryItems = null
+        memoryGuestMode = true
+        token
+    }
+
+    suspend fun fetchGuestQuota(): LumenGuestQuota? = withContext(Dispatchers.IO) {
+        if (!LumenCredentialStore.isGuestMode()) return@withContext null
+        val token = LumenCredentialStore.loadGuestToken() ?: return@withContext null
+        val base = LumenCredentialStore.loadBaseUrl()
+        val req = Request.Builder()
+            .url("$base$GUEST_PREFIX/quota")
+            .header("Accept", "application/json")
+            .header("User-Agent", APP_UA)
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        val (code, text) = CancellableHttp.use(noRedirectClient.newCall(req)) { res, _ ->
+            val bodyText = res.body?.byteStream()?.use { BoundedInput.read(it, 128L * 1024) }
+                ?.toString(Charsets.UTF_8).orEmpty()
+            res.code to bodyText
+        }
+        val obj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        updateGuestQuotaFrom(obj)
+        if (code == 401) {
+            LumenCredentialStore.clearGuestSession()
+            throw LumenAuthRequiredException("光影阁游客会话已过期，请重新登录")
+        }
+        guestQuota
+    }
+
+    internal fun parseExpirySeconds(obj: JsonObject?, nowSeconds: Long = System.currentTimeMillis() / 1000L): Long {
+        if (obj == null) return 0L
+        val absolute = obj.str("expiresAt")
+        if (absolute.isNotBlank()) {
+            val ms = parseDateTime(absolute)
+            if (ms > 0L) return ms / 1000L
+        }
+        val seconds = obj.long("expiresIn")
+        return if (seconds > 0L) nowSeconds + seconds.coerceAtMost(31L * 86_400L) else 0L
+    }
+
+    internal fun parseGuestQuota(obj: JsonObject?): LumenGuestQuota? {
+        val q = obj?.get("quota") as? JsonObject ?: return null
+        return LumenGuestQuota(
+            remaining = q.int("remaining"),
+            poolRemaining = q.int("poolRemaining"),
+            day = q.str("day"),
+        )
+    }
+
+    private fun updateGuestQuotaFrom(obj: JsonObject?) {
+        parseGuestQuota(obj)?.let { guestQuota = it }
+    }
+
+    private fun guestFailure(status: Int, obj: JsonObject?): Exception {
+        updateGuestQuotaFrom(obj)
+        val reason = when (obj?.str("code")) {
+            "QUOTA_EXCEEDED" -> "今日个人转存额度已用完，上海时间零点重置"
+            "POOL_EXCEEDED" -> "今日游客总额度已用完，上海时间零点重置"
+            else -> when (status) {
+                401 -> "光影阁游客会话已失效，请重新登录"
+                404 -> "该资源已下架，请刷新海报墙"
+                429 -> "请求过于频繁，请稍后再试"
+                503 -> "光影阁暂时不可用，请稍后再试"
+                else -> "光影阁请求失败（HTTP $status）"
+            }
+        }
+        return if (status == 401) LumenAuthRequiredException(reason) else IllegalStateException(reason)
     }
 
     suspend fun login(passcode: String, baseUrl: String = LumenCredentialStore.loadBaseUrl()): String =
@@ -306,18 +450,33 @@ object LumenApi {
         }
         LumenCredentialStore.clearAll()
         memoryItems = null
+        memoryGuestMode = null
+        guestQuota = null
     }
 
     suspend fun loadCatalog(context: Context, forceRefresh: Boolean = false): List<LumenItem> =
         withContext(Dispatchers.IO) {
-            if (!forceRefresh) {
+            val isGuest = LumenCredentialStore.isGuestMode()
+            if (!forceRefresh && memoryGuestMode == isGuest) {
                 memoryItems?.let { if (it.isNotEmpty()) return@withContext it }
+            }
+            if (!LumenCredentialStore.hasCredentials()) {
+                throw LumenAuthRequiredException()
+            }
+            if (isGuest) {
+                return@withContext loadGuestCatalog(context, forceRefresh)
             }
             val dataFile = File(context.cacheDir, CACHE_DATA_FILE)
             val verFile = File(context.cacheDir, CACHE_VER_FILE)
 
-            if (!LumenCredentialStore.hasCredentials()) {
-                throw LumenAuthRequiredException()
+            // 5 分钟内复用本地已校验片单，重开页面秒开。
+            if (!forceRefresh && dataFile.isFile && (System.currentTimeMillis() - dataFile.lastModified()) in 0L..FRESH_WINDOW_MS) {
+                val cached = runCatching { parseCatalogJson(dataFile.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+                if (cached.isNotEmpty()) {
+                    memoryItems = cached
+                    memoryGuestMode = false
+                    return@withContext cached
+                }
             }
 
             val remoteVer = runCatching {
@@ -333,7 +492,9 @@ object LumenApi {
                 if (cachedVer == remoteVer) {
                     val cached = runCatching { parseCatalogJson(dataFile.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
                     if (cached.isNotEmpty()) {
+                        runCatching { dataFile.setLastModified(System.currentTimeMillis()) }
                         memoryItems = cached
+                        memoryGuestMode = false
                         return@withContext cached
                     }
                 }
@@ -348,6 +509,7 @@ object LumenApi {
                     val cached = runCatching { parseCatalogJson(dataFile.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
                     if (cached.isNotEmpty()) {
                         memoryItems = cached
+                        memoryGuestMode = false
                         return@withContext cached
                     }
                 }
@@ -359,23 +521,165 @@ object LumenApi {
                 throw IllegalStateException("光影阁片库返回为空")
             }
             memoryItems = parsed
+            memoryGuestMode = false
             runCatching {
                 dataFile.writeText(rawJson, Charsets.UTF_8)
+                dataFile.setLastModified(System.currentTimeMillis())
                 if (remoteVer.isNotEmpty()) verFile.writeText(remoteVer, Charsets.UTF_8)
             }
             parsed
         }
 
-    suspend fun fetchDetail(id: String): LumenDetail = withContext(Dispatchers.IO) {
+    private suspend fun loadGuestCatalog(context: Context, forceRefresh: Boolean): List<LumenItem> {
+        val dataFile = File(context.cacheDir, CACHE_GUEST_DATA_FILE)
+        val etagFile = File(context.cacheDir, CACHE_GUEST_ETAG_FILE)
+        if (!forceRefresh && dataFile.isFile && (System.currentTimeMillis() - dataFile.lastModified()) in 0L..FRESH_WINDOW_MS) {
+            val cached = runCatching { parseCatalogJson(dataFile.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) {
+                memoryItems = cached
+                memoryGuestMode = true
+                return cached
+            }
+        }
+        val token = LumenCredentialStore.loadGuestToken()
+            ?: throw LumenAuthRequiredException("光影阁游客会话已失效，请重新登录")
+        val base = LumenCredentialStore.loadBaseUrl()
+        val cachedEtag = if (!forceRefresh && etagFile.isFile && dataFile.isFile) {
+            runCatching { etagFile.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+        } else {
+            ""
+        }
+        val req = Request.Builder()
+            .url("$base$GUEST_PREFIX/data")
+            .header("Accept", "application/json")
+            .header("User-Agent", APP_UA)
+            .header("Authorization", "Bearer $token")
+            .apply { if (cachedEtag.isNotBlank()) header("If-None-Match", cachedEtag) }
+            .get()
+            .build()
+        val (code, etag, text) = try {
+            CancellableHttp.use(noRedirectClient.newCall(req)) { res, _ ->
+                if (res.code == 304) return@use Triple(304, cachedEtag, "")
+                val bodyText = res.body?.byteStream()?.use { BoundedInput.read(it, MAX_JSON_BYTES) }
+                    ?.toString(Charsets.UTF_8).orEmpty()
+                Triple(res.code, res.header("ETag").orEmpty(), bodyText)
+            }
+        } catch (err: Exception) {
+            if (dataFile.isFile) {
+                val cached = runCatching { parseCatalogJson(dataFile.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+                if (cached.isNotEmpty()) {
+                    memoryItems = cached
+                    memoryGuestMode = true
+                    return cached
+                }
+            }
+            throw err
+        }
+        if (code == 304 && dataFile.isFile) {
+            val cached = runCatching { parseCatalogJson(dataFile.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) {
+                runCatching { dataFile.setLastModified(System.currentTimeMillis()) }
+                memoryItems = cached
+                memoryGuestMode = true
+                return cached
+            }
+        }
+        if (code !in 200..299) {
+            val errObj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            if (code == 401) LumenCredentialStore.clearGuestSession()
+            throw guestFailure(code, errObj)
+        }
+        val parsed = parseCatalogJson(text)
+        if (parsed.isEmpty()) throw IllegalStateException("光影阁片库返回为空")
+        memoryItems = parsed
+        memoryGuestMode = true
+        runCatching {
+            dataFile.writeText(text, Charsets.UTF_8)
+            dataFile.setLastModified(System.currentTimeMillis())
+            if (etag.isNotBlank()) etagFile.writeText(etag, Charsets.UTF_8)
+        }
+        return parsed
+    }
+
+    private fun detailCacheFile(context: Context, id: String): File {
+        val dir = File(context.cacheDir, DETAIL_CACHE_DIR)
+        return File(dir, "${AccountStorageKeys.sessionFingerprint(id)}.json")
+    }
+
+    suspend fun loadCachedDetail(context: Context, id: String): LumenDetail? = withContext(Dispatchers.IO) {
+        val file = detailCacheFile(context, id)
+        if (!file.isFile || file.length() !in 1..(2L * 1024 * 1024)) return@withContext null
+        runCatching {
+            file.setLastModified(System.currentTimeMillis())
+            parseDetailJson(file.readText(Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    private fun saveCachedDetail(context: Context, id: String, raw: String) {
+        runCatching {
+            val file = detailCacheFile(context, id)
+            file.parentFile?.mkdirs()
+            file.writeText(raw, Charsets.UTF_8)
+            val all = file.parentFile?.listFiles().orEmpty()
+            if (all.size > 256) {
+                all.sortedBy { it.lastModified() }.take(all.size - 256).forEach { it.delete() }
+            }
+        }
+    }
+
+    suspend fun fetchDetail(id: String): LumenDetail = fetchDetail(null, id)
+
+    suspend fun fetchDetail(context: Context?, id: String): LumenDetail = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode(id, "UTF-8")
-        val raw = authedGet("/api/detail?id=$encoded")
-        parseDetailJson(raw)
+        val raw = if (LumenCredentialStore.isGuestMode()) {
+            guestRequest("$GUEST_PREFIX/detail?id=$encoded", postBody = null)
+        } else {
+            authedGet("/api/detail?id=$encoded")
+        }
+        val parsed = parseDetailJson(raw)
+        if (context != null && raw.isNotBlank()) {
+            saveCachedDetail(context, id, raw)
+        }
+        parsed
     }
 
     suspend fun requestTransfer(id: String): LumenTransferResult = withContext(Dispatchers.IO) {
-        val encoded = URLEncoder.encode(id, "UTF-8")
-        val raw = authedPost("/api/transfer?id=$encoded")
+        val raw = if (LumenCredentialStore.isGuestMode()) {
+            val body = buildJsonObject { put("id", id) }.toString()
+            guestRequest("$GUEST_PREFIX/transfer", postBody = body)
+        } else {
+            val encoded = URLEncoder.encode(id, "UTF-8")
+            authedPost("/api/transfer?id=$encoded")
+        }
         parseTransferJson(raw)
+    }
+
+    private suspend fun guestRequest(path: String, postBody: String?): String {
+        val token = LumenCredentialStore.loadGuestToken()
+            ?: throw LumenAuthRequiredException("光影阁游客会话已失效，请重新登录")
+        val base = LumenCredentialStore.loadBaseUrl()
+        val builder = Request.Builder()
+            .url("$base$path")
+            .header("Accept", "application/json")
+            .header("User-Agent", APP_UA)
+            .header("Authorization", "Bearer $token")
+        if (postBody != null) {
+            builder.post(postBody.toRequestBody(jsonMediaType))
+        } else {
+            builder.get()
+        }
+        val (code, text) = CancellableHttp.use(noRedirectClient.newCall(builder.build())) { res, _ ->
+            val bodyText = res.body?.byteStream()?.use { BoundedInput.read(it, 4L * 1024 * 1024) }
+                ?.toString(Charsets.UTF_8).orEmpty()
+            res.code to bodyText
+        }
+        val obj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        updateGuestQuotaFrom(obj)
+        if (code !in 200..299 || (obj != null && "ok" in obj && !obj.boolAny("ok"))) {
+            if (code == 401) LumenCredentialStore.clearGuestSession()
+            throw guestFailure(code, obj)
+        }
+        return text
     }
 
     private suspend fun authedGet(path: String): String = authedRequest(path, isPost = false)
@@ -479,7 +783,8 @@ object LumenApi {
     }
 
     internal fun parseDetailJson(raw: String): LumenDetail {
-        val obj = json.parseToJsonElement(raw) as? JsonObject ?: return LumenDetail()
+        val root = json.parseToJsonElement(raw) as? JsonObject ?: return LumenDetail()
+        val obj = root["detail"] as? JsonObject ?: root
         val mi = obj["mediaInfo"] as? JsonObject
         val mediaInfo = mi?.let {
             val rows = (it["rows"] as? JsonArray).orEmpty().mapNotNull { r ->
@@ -725,13 +1030,23 @@ object LumenApi {
     internal fun parseTransferJson(raw: String): LumenTransferResult {
         val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
             ?: throw IllegalStateException("转存接口返回异常")
-        val url = obj.str("url")
+        updateGuestQuotaFrom(obj)
+        val shareObj = obj["share"] as? JsonObject ?: obj
+        var url = shareObj.str("url").ifBlank { obj.str("url") }
+        val shareKey = shareObj.str("shareKey").ifBlank { shareObj.str("ShareKey") }
+        val sharePwd = shareObj.str("pwd")
+            .ifBlank { shareObj.str("sharePwd") }
+            .ifBlank { shareObj.str("SharePwd") }
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
-            val msg = obj.str("error").ifBlank { obj.str("message") }.ifBlank { "未能获取 123 云盘转存链接" }
-            throw IllegalStateException(msg)
+            if (shareKey.isNotBlank()) {
+                url = "https://www.123pan.com/s/$shareKey" + if (sharePwd.isNotBlank()) "?pwd=$sharePwd" else ""
+            } else {
+                val msg = obj.str("error").ifBlank { obj.str("message") }.ifBlank { "未能获取 123 云盘转存链接" }
+                throw IllegalStateException(msg)
+            }
         }
         val reused = (obj["reused"] as? JsonPrimitive)?.contentOrNull.equals("true", ignoreCase = true)
-        return LumenTransferResult(url = url, reused = reused)
+        return LumenTransferResult(url = url, reused = reused, shareKey = shareKey, sharePwd = sharePwd)
     }
 
     fun filterAndSort(

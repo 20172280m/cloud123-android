@@ -11,6 +11,13 @@ import org.junit.Test
 class BusinessRequestPolicyTest {
     @Test fun sharePasswordBusiness401DoesNotMeanAccountTokenExpired() {
         assertTrue(BusinessRequestPolicy.isSharePasswordRejection("/share/get", 401, "提取码错误"))
+        assertTrue(BusinessRequestPolicy.isSharePasswordRejection("/share/download/info", 401, "提取码错误"))
+        assertFalse(BusinessRequestPolicy.isSharePasswordRejection("/share/download/info", 401, "登录凭证已过期"))
+        for (path in listOf("/v2/share/download/info", "/v2/video/play/info")) {
+            assertTrue(BusinessRequestPolicy.isSharePasswordRejection(path, 401, "提取码错误"))
+            assertFalse(BusinessRequestPolicy.isSharePasswordRejection(path, 401, "登录凭证已过期"))
+            assertFalse(BusinessRequestPolicy.isSharePasswordRejection(path, 20101, "密码错误"))
+        }
         assertTrue(BusinessRequestPolicy.isSharePasswordRejection("/search/link", 401, "分享密码不正确"))
         assertFalse(BusinessRequestPolicy.isSharePasswordRejection("/share/get", 401, "登录凭证已过期"))
         assertFalse(BusinessRequestPolicy.isSharePasswordRejection("/file/list/new", 401, "提取码错误"))

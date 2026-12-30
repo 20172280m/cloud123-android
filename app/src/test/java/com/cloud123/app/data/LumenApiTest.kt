@@ -488,4 +488,27 @@ class LumenApiTest {
         assertEquals(100L, pending.pendingTarget.folderId)
         assertEquals(listOf(LumenTransferTarget(200L, "备用归档")), pending.remainingTargets)
     }
+
+    @Test
+    fun parsesGuestQuotaExpiryNestedDetailAndShareKeyFallback() {
+        val quotaJson = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"ok":true,"guestToken":"g1.abc","expiresIn":7200,"quota":{"remaining":3,"poolRemaining":128,"day":"2026-12-30"}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        val quota = LumenApi.parseGuestQuota(quotaJson)
+        assertEquals(LumenGuestQuota(3, 128, "2026-12-30"), quota)
+        assertEquals(1_007_200L, LumenApi.parseExpirySeconds(quotaJson, nowSeconds = 1_000_000L))
+
+        val transfer = LumenApi.parseTransferJson(
+            """{"ok":true,"share":{"shareKey":"abcd-1234","pwd":"xy12"},"quota":{"remaining":2,"poolRemaining":127,"day":"2026-12-30"}}""",
+        )
+        assertEquals("https://www.123pan.com/s/abcd-1234?pwd=xy12", transfer.url)
+        assertEquals(SharedLinkRef("abcd-1234", "xy12"), transfer.shareRef)
+
+        val detail = LumenApi.parseDetailJson("""{"id":"tmdb-tv-1","detail":{"overview":"测试简介","cast":"演员甲"}}""")
+        assertEquals("测试简介", detail.overview)
+        assertEquals("演员甲", detail.cast)
+
+        assertEquals(2 to 5, LumenDirectPlayback.episodeNumbers("Show.S02E05.2160p.mkv", emptyList()))
+        assertEquals(3 to 12, LumenDirectPlayback.episodeNumbers("第12集.mp4", listOf("Season 3")))
+    }
 }

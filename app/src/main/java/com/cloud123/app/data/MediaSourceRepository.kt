@@ -22,8 +22,35 @@ data class MediaSource(
     val episodes: List<PanFile>,
     val episodeIndex: Int,
     val fallbackUrls: List<String> = emptyList(),
+    val mimeType: String? = null,
+    val requestHeaders: Map<String, String> = emptyMap(),
 ) {
     fun allUrls(): List<String> = (listOf(url) + fallbackUrls).filter { it.isNotBlank() }.distinct()
+    override fun toString(): String = "MediaSource(episodeIndex=$episodeIndex, mimeType=$mimeType)"
+}
+
+/** 分享直链免转存播放列表（供独立光影阁插件或 123 分享播放复用，不写云盘也不写个人播放记录）。 */
+class SharedPlaybackPlaylist(
+    val title: String,
+    val episodes: List<PanFile>,
+    val initialIndex: Int,
+    private val resolveEpisode: suspend (episode: PanFile, refresh: Boolean) -> SharedVideo,
+) {
+    val initial: PanFile get() = episodes[initialIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0))]
+
+    suspend fun resolve(file: PanFile, refresh: Boolean): MediaSource {
+        val index = episodes.indexOfFirst { it.id == file.id }.takeIf { it >= 0 } ?: 0
+        val target = episodes.getOrNull(index) ?: file
+        val video = resolveEpisode(target, refresh)
+        return MediaSource(
+            url = video.url,
+            subtitles = emptyList(),
+            episodes = episodes,
+            episodeIndex = index,
+            mimeType = video.mimeType,
+            requestHeaders = video.headers,
+        )
+    }
 }
 
 /** 单次播放尝试：地址与可选百度 UA 覆盖策略。 */

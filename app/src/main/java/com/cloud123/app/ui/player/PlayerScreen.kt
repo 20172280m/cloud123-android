@@ -310,6 +310,7 @@ fun PlayerScreen(
     provider: CloudProvider = AppGraph.provider.current,
     account: String = com.cloud123.app.core.AccountStorage.namespace,
     prepared: MediaSource? = null,
+    sharedPlaylist: com.cloud123.app.data.SharedPlaybackPlaylist? = null,
     onStartup: (Boolean) -> Unit = {},
 ) {
     var current by remember(initial.id) { mutableStateOf(initial) }
@@ -318,6 +319,7 @@ fun PlayerScreen(
         providerNow = provider,
         account = account,
         prepared = prepared?.takeIf { current.id == initial.id },
+        sharedPlaylist = sharedPlaylist,
         onStartup = onStartup,
         parentId = parentId,
         audioOnly = audioOnly,
@@ -333,6 +335,7 @@ private fun PlayerRuntime(
     providerNow: CloudProvider,
     account: String,
     prepared: MediaSource?,
+    sharedPlaylist: com.cloud123.app.data.SharedPlaybackPlaylist?,
     onStartup: (Boolean) -> Unit,
     parentId: String,
     audioOnly: Boolean,
@@ -352,10 +355,10 @@ private fun PlayerRuntime(
     var playerView by remember(fileIdentity) { mutableStateOf<PlayerView?>(null) }
     var subtitleView by remember(fileIdentity) { mutableStateOf<SubtitleView?>(null) }
     var assHandler by remember(fileIdentity) { mutableStateOf<AssHandler?>(null) }
-    LaunchedEffect(fileIdentity, player, playerView, audioOnly, account) {
+    LaunchedEffect(fileIdentity, player, playerView, audioOnly, account, sharedPlaylist) {
         val engine = player ?: return@LaunchedEffect
         val view = playerView ?: return@LaunchedEffect
-        if (audioOnly) return@LaunchedEffect
+        if (audioOnly || sharedPlaylist != null) return@LaunchedEffect
         var attempts = 0
         var saved = false
         while (!saved && attempts < 4) {
@@ -367,7 +370,17 @@ private fun PlayerRuntime(
         }
     }
     val playbackStore = remember(account) { AppGraph.playbackFor(account) }
-    var record by remember(fileIdentity) { mutableStateOf(playbackStore.load(file.etag.ifEmpty { file.id })) }
+    var record by remember(fileIdentity, sharedPlaylist) {
+        mutableStateOf(
+            if (sharedPlaylist != null) PlaybackRecord(
+                etag = file.etag.ifEmpty { file.id },
+                fileId = file.id,
+                name = file.name,
+                parentId = parentId,
+                size = file.size,
+            ) else playbackStore.load(file.etag.ifEmpty { file.id }),
+        )
+    }
     val ss = remember { PlayerSessionState(initialInPipMode = activity?.isInPictureInPictureMode == true) }
     val fs = remember(fileIdentity) { PlayerFileState(initialRecord = record, initialDisableSubtitle = record.subtitlesDisabled) }
     var menu by remember { mutableStateOf(PlayerMenu.NONE) }
@@ -448,17 +461,19 @@ private fun PlayerRuntime(
             fs.onlineDownloadJob?.cancel()
         }
     }
-    val libraryItem = remember(fileIdentity, account) {
-        if (account != com.cloud123.app.core.AccountStorage.namespace) return@remember null
+    val libraryItem = remember(fileIdentity, account, sharedPlaylist) {
+        if (sharedPlaylist != null || account != com.cloud123.app.core.AccountStorage.namespace) return@remember null
         runCatching {
             AppGraph.mediaLibraryStore.load().firstOrNull { item ->
                 item.files.any { it.id == file.id } || (item.folderId.isNotEmpty() && item.folderId == file.parentId)
             }
         }.getOrNull()
     }
-    val sourceBadge = providerNow.shortLabel.take(1)
-    val sourceLabel = remember(libraryItem, providerNow) {
-        libraryItem?.title?.takeIf { it.isNotBlank() } ?: providerNow.displayName
+    val sourceBadge = if (sharedPlaylist != null) "享" else providerNow.shortLabel.take(1)
+    val sourceLabel = remember(libraryItem, providerNow, sharedPlaylist) {
+        sharedPlaylist?.title?.takeIf { it.isNotBlank() }
+            ?: libraryItem?.title?.takeIf { it.isNotBlank() }
+            ?: providerNow.displayName
     }
     val mediaDisplayTitle = remember(file.name, libraryItem) {
         val clean = MediaSourceRepository.episodeDisplayName(file.name).ifBlank { file.name }
@@ -508,7 +523,11 @@ private fun PlayerRuntime(
         ss.rippleZone = 0
         ss.rippleText = ""
         runCatching {
-            prepared?.takeIf { fs.resolveAttempt == 0 } ?: MediaSourceRepository.resolve(file, parentId, providerNow)
+            when {
+                sharedPlaylist != null -> sharedPlaylist.resolve(file, refresh = fs.resolveAttempt > 0)
+                prepared != null && fs.resolveAttempt == 0 -> prepared
+                else -> MediaSourceRepository.resolve(file, parentId, providerNow)
+            }
         }
             .onSuccess {
                 source = it
@@ -518,7 +537,11 @@ private fun PlayerRuntime(
             .onFailure {
                 if (it is CancellationException) throw it
                 ui.loading = false
-                ui.error = it.message ?: "未找到可播放直链"
+                ui.error = if (sharedPlaylist != null) {
+                    com.cloud123.app.data.sharedFailureReason(it).ifBlank { "未找到可播放直链" }
+                } else {
+                    it.message ?: "未找到可播放直链"
+                }
             }
     }
 
@@ -529,6 +552,7 @@ private fun PlayerRuntime(
         )
     }
     fun saveProgress(engine: ExoPlayer, explicitSeek: Boolean = false, completionOnly: Boolean = false) {
+        if (sharedPlaylist != null) return
         val next = progress.snapshot(
             record, engine.currentPosition, engine.duration, PlayerSettings.completionPercent,
             ready = engine.playbackState == Player.STATE_READY || engine.isPlaying,
@@ -577,29 +601,44 @@ private fun PlayerRuntime(
                 fallbackUrl = activeAttempt.url,
                 isHlsStream = isHlsAttempt,
                 baiduUserAgentOverride = activeAttempt.baiduUserAgentOverride,
+                requestHeaders = src.requestHeaders,
                 onPlaybackError = { error, currentPosMs ->
                     if (providerNow == com.cloud123.app.core.CloudProvider.BAIDU) {
                         recordBaiduPlaybackDiagnostic(context, activeAttempt, error, attemptIndex, attempts.size)
                     }
-                    val canAdvance = MediaSourceRepository.isRetryablePlaybackErrorCode(error.errorCode) &&
-                        attemptIndex + 1 < attempts.size
-                    if (canAdvance) {
-                        val next = attempts[attemptIndex + 1]
+                    val canRefreshShared = sharedPlaylist != null && fs.resolveAttempt == 0 &&
+                        (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)
+                    if (canRefreshShared) {
                         if (currentPosMs > 0L) fs.pendingReloadPositionMs = currentPosMs
                         ui.error = ""
                         ui.loading = true
                         ui.buffering = false
-                        ss.noticeText = if (MediaSourceRepository.isHlsUrl(next.url) && !isHlsAttempt) {
-                            "原画线路不可用，正在切换云端流畅流…"
-                        } else {
-                            "当前线路不可用，正在切换备用播放源 (${attemptIndex + 2}/${attempts.size})…"
-                        }
-                        fs.candidateIndex = attemptIndex + 1
-                        fs.activeCandidateUrl = next.url
-                        fs.activeBaiduUaOverride = next.baiduUserAgentOverride
+                        ss.noticeText = "分享播放地址异常，正在刷新播放线路…"
+                        fs.resolveAttempt += 1
                         true
                     } else {
-                        false
+                        val canAdvance = MediaSourceRepository.isRetryablePlaybackErrorCode(error.errorCode) &&
+                            attemptIndex + 1 < attempts.size
+                        if (canAdvance) {
+                            val next = attempts[attemptIndex + 1]
+                            if (currentPosMs > 0L) fs.pendingReloadPositionMs = currentPosMs
+                            ui.error = ""
+                            ui.loading = true
+                            ui.buffering = false
+                            ss.noticeText = if (MediaSourceRepository.isHlsUrl(next.url) && !isHlsAttempt) {
+                                "原画线路不可用，正在切换云端流畅流…"
+                            } else {
+                                "当前线路不可用，正在切换备用播放源 (${attemptIndex + 2}/${attempts.size})…"
+                            }
+                            fs.candidateIndex = attemptIndex + 1
+                            fs.activeCandidateUrl = next.url
+                            fs.activeBaiduUaOverride = next.baiduUserAgentOverride
+                            true
+                        } else {
+                            false
+                        }
                     }
                 },
                 onReady = {
@@ -671,7 +710,8 @@ private fun PlayerRuntime(
                 extSubtitles,
                 defaultSubtitleId = defaultSubId,
                 overrideVideoUri = sessionUri ?: activeAttempt.url,
-                cacheKey = playbackCacheKey(file, account),
+                cacheKey = if (sharedPlaylist != null || src.requestHeaders.isNotEmpty()) null else playbackCacheKey(file, account),
+                fallbackName = file.name,
             )
             if (defaultSubId != null) {
                 engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
@@ -699,6 +739,7 @@ private fun PlayerRuntime(
             if (player === engine) player = null
             if (fs.activePikPakUri == sessionUri) fs.activePikPakUri = null
             runCatching { engine.release() }
+            runCatching { built.cacheUse?.close() }
             runCatching { built.pikpakSession?.close() }
             runCatching { built.assHandler?.release() }
             if (assHandler === built.assHandler) assHandler = null
@@ -788,9 +829,10 @@ private fun PlayerRuntime(
 
     // 到达阈值后预取下一集头部；退出/切集时随 Compose 协程取消，不抢占当前播放。
     // PikPak 走自身多连接分块缓存，不再额外向 SimpleCache 预取以免重复消耗流量。
-    LaunchedEffect(player, episodes, episodeIndex, playMode) {
+    LaunchedEffect(player, episodes, episodeIndex, playMode, sharedPlaylist) {
         val engine = player ?: return@LaunchedEffect
-        if (providerNow == CloudProvider.PIKPAK ||
+        if (sharedPlaylist != null ||
+            providerNow == CloudProvider.PIKPAK ||
             providerNow == CloudProvider.BAIDU ||
             providerNow == CloudProvider.QUARK
         ) return@LaunchedEffect
@@ -2893,6 +2935,7 @@ private data class BuiltPlayer(
     val player: ExoPlayer,
     val assHandler: AssHandler?,
     val pikpakSession: com.cloud123.app.data.pikpak.PikPakPlaybackSessionHandle? = null,
+    val cacheUse: java.io.Closeable? = null,
 )
 
 @OptIn(UnstableApi::class)
@@ -2913,6 +2956,7 @@ private fun buildPlayer(
     fallbackUrl: String = "",
     isHlsStream: Boolean = false,
     baiduUserAgentOverride: String? = null,
+    requestHeaders: Map<String, String> = emptyMap(),
     onPlaybackError: ((PlaybackException, Long) -> Boolean)? = null,
     onReady: () -> Unit = {},
     onVideoFormatDetected: (DolbyVisionProfile, Boolean, Int, Int) -> Unit = { _, _, _, _ -> },
@@ -2951,16 +2995,37 @@ private fun buildPlayer(
             isNetwork: Boolean,
         ) = Unit
     }
-    val fallbackDataSourceFactory = com.cloud123.app.data.PlaybackCache.factory(
-        context = context,
-        level = cacheLevel,
-        transferListener = transferListener,
-        provider = providerNow,
-        forceBypassCache = isHlsStream,
-        baiduHls = isHlsStream,
-        baiduUserAgentOverride = baiduUserAgentOverride,
-    )
-    val pikpakSession = if (providerNow == CloudProvider.PIKPAK) {
+    var cacheUse: java.io.Closeable? = null
+    var pikpakSession: com.cloud123.app.data.pikpak.PikPakPlaybackSessionHandle? = null
+    var assHandler: AssHandler? = null
+    var engineForCleanup: ExoPlayer? = null
+    try {
+    val fallbackDataSourceFactory = if (requestHeaders.isNotEmpty()) {
+        OkHttpDataSource.Factory(com.cloud123.app.data.sharedPlaybackHttp(AppGraph.http, requestHeaders)).apply {
+            setTransferListener(transferListener)
+        }
+    } else {
+        val lease = com.cloud123.app.data.PlaybackCache.acquire(
+            context = context,
+            level = cacheLevel,
+            transferListener = transferListener,
+            provider = providerNow,
+            forceBypassCache = isHlsStream,
+            baiduHls = isHlsStream,
+            baiduUserAgentOverride = baiduUserAgentOverride,
+        )
+        cacheUse = lease
+        lease?.value ?: com.cloud123.app.data.PlaybackCache.factory(
+            context = context,
+            level = cacheLevel,
+            transferListener = transferListener,
+            provider = providerNow,
+            forceBypassCache = true,
+            baiduHls = isHlsStream,
+            baiduUserAgentOverride = baiduUserAgentOverride,
+        )
+    }
+    pikpakSession = if (requestHeaders.isEmpty() && providerNow == CloudProvider.PIKPAK) {
         try {
             com.cloud123.app.data.pikpak.PikPakPlaybackSessionHandle.create(
                 auth = AppGraph.pikpakAuth,
@@ -3100,24 +3165,20 @@ private fun buildPlayer(
     trackSelector.parameters = trackSelector.parameters.buildUpon()
         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
         .build()
-    val assHandler = subtitleView?.let {
+    assHandler = subtitleView?.let {
         AssHandler(
             AssRenderType.OVERLAY_OPEN_GL,
             AssHandlerConfig(maxRenderPixels = 1920 * 1080),
         )
     }
-    var engineForCleanup: ExoPlayer? = null
-    try {
-    val activeRenderers = if (assHandler != null) renderers.withAssRenderersSupport(assHandler) else renderers
-    val mediaSourceFactory = if (assHandler != null) {
-        val parserFactory = AssSubtitleParserFactory(assHandler)
+    val activeRenderers = assHandler?.let { renderers.withAssRenderersSupport(it) } ?: renderers
+    val mediaSourceFactory = assHandler?.let { handler ->
+        val parserFactory = AssSubtitleParserFactory(handler)
         DefaultMediaSourceFactory(
             dataSourceFactory,
-            DefaultExtractorsFactory().withAssMkvSupport(parserFactory, assHandler),
+            DefaultExtractorsFactory().withAssMkvSupport(parserFactory, handler),
         ).apply { setSubtitleParserFactory(parserFactory) }
-    } else {
-        DefaultMediaSourceFactory(dataSourceFactory)
-    }
+    } ?: DefaultMediaSourceFactory(dataSourceFactory)
     val engine = ExoPlayer.Builder(context, activeRenderers)
         .setMediaSourceFactory(mediaSourceFactory)
         .setTrackSelector(trackSelector)
@@ -3173,7 +3234,12 @@ private fun buildPlayer(
             }
             ui.loading = false
             ui.buffering = false
-            ui.error = friendlyPlaybackError(error)
+            ui.error = if (requestHeaders.isEmpty()) friendlyPlaybackError(error) else {
+                val status = extractHttpStatusCode(error)
+                val mode = if ("Range" in requestHeaders) "Range 0-" else "普通 GET"
+                val http = status?.let { " · HTTP $it" }.orEmpty()
+                "${friendlyPlaybackError(error)}\nMedia3 ${error.errorCode} · 起播 $mode$http"
+            }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -3326,9 +3392,10 @@ private fun buildPlayer(
             }
         }
     }
-    return BuiltPlayer(engine, assHandler, pikpakSession)
+    return BuiltPlayer(engine, assHandler, pikpakSession, cacheUse)
     } catch (error: Throwable) {
         runCatching { engineForCleanup?.release() }
+        runCatching { cacheUse?.close() }
         runCatching { pikpakSession?.close() }
         runCatching { assHandler?.release() }
         throw error
@@ -3441,6 +3508,7 @@ private fun buildMediaItem(
     defaultSubtitleId: String? = null,
     overrideVideoUri: String? = null,
     cacheKey: String? = null,
+    fallbackName: String = "",
 ): MediaItem {
     val subtitlesConfig = subtitles.mapNotNull { subtitle ->
         val mime = subtitleMimeOf(subtitle.name) ?: return@mapNotNull null
@@ -3458,12 +3526,19 @@ private fun buildMediaItem(
     }
     val finalUri = overrideVideoUri ?: source.url
     val isHls = MediaSourceRepository.isHlsUrl(finalUri)
+    val name = source.episodes.getOrNull(source.episodeIndex)?.name ?: fallbackName
+    val resolvedMime = when {
+        !source.mimeType.isNullOrBlank() -> source.mimeType
+        isHls -> MimeTypes.APPLICATION_M3U8
+        else -> playbackMimeTypeOf(name)
+    }
     return MediaItem.Builder()
         .setUri(finalUri)
         .apply {
-            if (isHls) {
-                setMimeType(MimeTypes.APPLICATION_M3U8)
-            } else if (!cacheKey.isNullOrBlank()) {
+            if (!resolvedMime.isNullOrBlank()) {
+                setMimeType(resolvedMime)
+            }
+            if (!isHls && source.mimeType != MimeTypes.APPLICATION_M3U8 && !cacheKey.isNullOrBlank()) {
                 setCustomCacheKey(cacheKey)
             }
         }
@@ -3904,6 +3979,8 @@ private fun friendlyPlaybackError(error: PlaybackException): String {
             if (httpCode == 403) "播放失败（HTTP 403）：网盘拒绝访问，请重试或检查登录状态"
             else "播放失败（HTTP $httpCode）：视频地址已失效或暂不可用，请重试"
         error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "播放失败：视频地址已失效，请返回重试"
+        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ->
+            "播放失败：视频格式可能不受支持，或播放链接无效，请检查格式或链接后重试"
         error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "播放失败：解码器无法播放该视频，可切换软解后重试"
         else -> "播放失败：${error.errorCodeName}"

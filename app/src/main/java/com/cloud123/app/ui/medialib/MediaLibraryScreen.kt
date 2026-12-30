@@ -91,6 +91,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.OrganizePrefs
 import com.cloud123.app.data.LibraryFile
@@ -98,6 +100,7 @@ import com.cloud123.app.data.LibraryItem
 import com.cloud123.app.data.MediaLibraryScanner
 import com.cloud123.app.data.MediaLibraryStore
 import com.cloud123.app.data.PlaybackRecord
+import com.cloud123.app.data.PosterCache
 import com.cloud123.app.data.TmdbApi
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.ui.files.AppSheet
@@ -514,7 +517,7 @@ private fun ContinueCard(row: ContinueItem, onClick: () -> Unit) {
     ) {
         Box(modifier = Modifier.fillMaxSize().libraryCover(row.item.key)) {
             if (image.isNotEmpty()) {
-                AsyncImage(image, row.item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                MediaPoster(image, row.item.title)
             }
             Box(
                 Modifier.fillMaxSize().background(
@@ -551,8 +554,65 @@ private fun ContinueCard(row: ContinueItem, onClick: () -> Unit) {
     }
 }
 
+internal class PosterFailures(private val now: () -> Long = { android.os.SystemClock.elapsedRealtime() }) {
+    private val failures = mutableMapOf<String, Long>()
+    fun record(key: String) {
+        if (key.isNotBlank()) failures[key] = now()
+    }
+    fun blocked(key: String): Boolean {
+        val at = failures[key] ?: return false
+        return now() - at < 300_000L
+    }
+    fun clear() = failures.clear()
+}
+
+internal fun isPosterInvalid(error: Throwable): Boolean = when (error) {
+    is coil.network.HttpException -> error.response.code in setOf(404, 410)
+    is IllegalStateException, is IllegalArgumentException -> true
+    else -> false
+}
+
 @Composable
-private fun PosterCard(item: LibraryItem, onClick: () -> Unit) {
+internal fun MediaPoster(
+    url: String,
+    title: String,
+    onSuccess: () -> Unit = {},
+    onError: (Boolean) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val request = remember(url) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .memoryCacheKey(url)
+            .diskCachePolicy(CachePolicy.DISABLED)
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        imageLoader = PosterCache.loader,
+        contentDescription = title,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+        onSuccess = { onSuccess() },
+        onError = { state ->
+            val invalid = isPosterInvalid(state.result.throwable)
+            if (invalid) {
+                scope.launch(Dispatchers.IO) { runCatching { PosterCache.remove(url) } }
+            }
+            onError(invalid)
+        },
+    )
+}
+
+@Composable
+internal fun PosterCard(
+    item: LibraryItem,
+    onClick: () -> Unit,
+    poster: String = TmdbApi.posterUrl(item.posterPath, "w342"),
+    onImageSuccess: () -> Unit = {},
+    onImageError: (Boolean) -> Unit = {},
+) {
     Card(
         modifier = Modifier,
         colors = CardDefaults.defaultColors(color = Color.Transparent),
@@ -566,13 +626,8 @@ private fun PosterCard(item: LibraryItem, onClick: () -> Unit) {
                 .squircleClip(13.dp)
                 .libraryCover(item.key),
         ) {
-            if (item.posterPath.isNotBlank()) {
-                AsyncImage(
-                    model = TmdbApi.posterUrl(item.posterPath, "w342"),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            if (poster.isNotBlank()) {
+                MediaPoster(poster, item.title, onImageSuccess, onImageError)
             }
             if (item.rating > 0) {
                 Box(
@@ -769,11 +824,6 @@ private fun MediaDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     var rematchOpen by remember(item.key) { mutableStateOf(false) }
-    val image = when {
-        item.backdropPath.isNotBlank() -> TmdbApi.posterUrl(item.backdropPath, "w780")
-        item.posterPath.isNotBlank() -> TmdbApi.posterUrl(item.posterPath, "w500")
-        else -> ""
-    }
     val playback = remember { AppGraph.playback }
     val playbackRevision by playback.revision.collectAsState()
     val history by produceState<List<PlaybackRecord>>(emptyList(), playbackRevision) { value = playback.list() }
@@ -788,7 +838,6 @@ private fun MediaDetailScreen(
     Box(modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
         MediaDetailContent(
             item = item,
-            image = image,
             continuation = continuation,
             recordFor = { id -> playbackByFileId[id] },
             onBack = onBack,
@@ -1272,17 +1321,34 @@ internal fun MediaLibraryContent(
     }
 }
 
+/** 详情页优先使用横幅，加载失败时依次尝试另一尺寸和海报墙已有的封面。 */
+internal fun detailBackgrounds(
+    backdropPath: String,
+    posterPath: String,
+    imageUrl: (String, String) -> String = TmdbApi::posterUrl,
+): List<String> = listOf(
+    if (backdropPath.isNotBlank()) imageUrl(backdropPath, "w780") else "",
+    if (backdropPath.isNotBlank()) imageUrl(backdropPath, "w1280") else "",
+    if (posterPath.isNotBlank()) imageUrl(posterPath, "w500") else "",
+    if (posterPath.isNotBlank()) imageUrl(posterPath, "w342") else "",
+).filter { it.isNotBlank() }.distinct()
+
 @Composable
 internal fun MediaDetailContent(
     item: LibraryItem,
-    image: String,
     continuation: PlaybackRecord?,
     recordFor: (String) -> PlaybackRecord?,
     onBack: () -> Unit,
     onPlay: (LibraryFile?) -> Unit,
     onOpenFolder: () -> Unit,
     onRematch: () -> Unit,
+    imageUrl: (String, String) -> String = TmdbApi::posterUrl,
 ) {
+    val backgrounds = remember(item.key, item.backdropPath, item.posterPath) {
+        detailBackgrounds(item.backdropPath, item.posterPath, imageUrl)
+    }
+    var backgroundIndex by remember(item.key, backgrounds) { mutableStateOf(0) }
+    val poster = remember(item.key, item.posterPath) { imageUrl(item.posterPath, "w342") }
     var overviewExpanded by remember(item.key) { mutableStateOf(false) }
     val seasonGroups = remember(item.files) { groupLibraryFilesBySeason(item.files) }
     var openSeason by remember(item.key, seasonGroups.map { it.season }) {
@@ -1299,13 +1365,8 @@ internal fun MediaDetailContent(
                     Modifier.fillMaxWidth().height(236.dp)
                         .background(MiuixTheme.colorScheme.secondaryContainer),
                 ) {
-                    if (image.isNotBlank()) {
-                        AsyncImage(
-                            model = image,
-                            contentDescription = item.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                    backgrounds.getOrNull(backgroundIndex)?.let { image ->
+                        MediaPoster(image, item.title) { backgroundIndex++ }
                     }
                     Box(
                         Modifier.fillMaxSize().background(
@@ -1335,13 +1396,8 @@ internal fun MediaDetailContent(
                             .clip(RoundedCornerShape(Radius.md))
                             .libraryCover(item.key),
                     ) {
-                        if (item.posterPath.isNotBlank()) {
-                            AsyncImage(
-                                model = TmdbApi.posterUrl(item.posterPath, "w342"),
-                                contentDescription = item.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                        if (poster.isNotBlank()) {
+                            MediaPoster(poster, item.title)
                         }
                     }
                     Spacer(Modifier.width(Space.md))
@@ -1825,12 +1881,7 @@ internal fun RematchContent(
                         .background(MiuixTheme.colorScheme.secondaryContainer),
                 ) {
                     if (match.posterPath.isNotBlank()) {
-                        AsyncImage(
-                            TmdbApi.posterUrl(match.posterPath, "w92"),
-                            match.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        MediaPoster(TmdbApi.posterUrl(match.posterPath, "w92"), match.title)
                     }
                 }
                 Spacer(Modifier.width(Space.sm))

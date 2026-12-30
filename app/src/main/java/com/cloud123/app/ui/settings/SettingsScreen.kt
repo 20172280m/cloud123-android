@@ -72,6 +72,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,9 +84,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.imageLoader
+import com.cloud123.app.data.MAX_POSTER_MB
+import com.cloud123.app.data.POSTER_MB
+import com.cloud123.app.data.PosterCache
+import com.cloud123.app.data.posterLimitMb
+import top.yukonga.miuix.kmp.basic.TextField
 import com.cloud123.app.AppGraph
 import com.cloud123.app.BuildConfig
 import com.cloud123.app.auth.AuthState
@@ -141,6 +148,9 @@ fun SettingsScreen(
         RenamePresetStore.presets(context, AccountStorage.namespace).size
     }
     var clearing by remember { mutableStateOf(false) }
+    var posterBytes by remember { mutableStateOf<Long?>(null) }
+    var posterLimit by remember { mutableIntStateOf(PosterCache.limitMb) }
+    var configuringPosters by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf("") }
     var disclosure by remember { mutableStateOf<PublicDisclosureDocument?>(null) }
 
@@ -204,56 +214,58 @@ fun SettingsScreen(
                     it.cancel()
                     it.join()
                 }
-                val destination = File(context.cacheDir, "updates/${update.asset}")
-                val file = updateRepository.downloadWithStatus(
-                    update = update,
-                    sources = updateSources,
-                    destination = destination,
-                    startMirrorIndex = mirrorOffset,
-                    allowResume = true,
-                ) { status ->
-                    if (updateDownloadJob === job) {
-                        downloadProgress.value = DownloadProgress(
-                            downloaded = status.downloadedBytes,
-                            total = status.totalBytes,
-                            mirrorName = status.mirrorName,
-                            bytesPerSecond = status.bytesPerSecond,
-                        )
+                AppGraph.updateCache.stage(resumeKey = update.asset) { destination, prepareForInstaller ->
+                    val file = updateRepository.downloadWithStatus(
+                        update = update,
+                        sources = updateSources,
+                        destination = destination,
+                        startMirrorIndex = mirrorOffset,
+                        allowResume = true,
+                    ) { status ->
+                        if (updateDownloadJob === job) {
+                            downloadProgress.value = DownloadProgress(
+                                downloaded = status.downloadedBytes,
+                                total = status.totalBytes,
+                                mirrorName = status.mirrorName,
+                                bytesPerSecond = status.bytesPerSecond,
+                            )
+                        }
                     }
-                }
-                // 更新包也保存到 Download/123云盘，再从那里拉起安装；保存失败直接报错重试，不回退缓存。
-                val uri = withContext(Dispatchers.IO) {
-                    PublicDownloads.export(context, file, update.asset)
-                }
-                // 给了所有文件权限时 export 返回 file://，直接塞进 Intent 会 FileUriExposedException；
-                // 必须经 FileProvider 转 content:// 再授权给安装器，转换失败回退缓存里的更新包。
-                val installUri = if (uri.scheme == "file") {
-                    runCatching {
-                        androidx.core.content.FileProvider.getUriForFile(
-                            context,
-                            context.packageName + ".fileprovider",
-                            File(uri.path.orEmpty()),
-                        )
-                    }.getOrElse {
-                        androidx.core.content.FileProvider.getUriForFile(
-                            context,
-                            context.packageName + ".fileprovider",
-                            file,
-                        )
+                    // 更新包也保存到 Download/123云盘，再从那里拉起安装；保存失败直接报错重试，不回退缓存。
+                    val uri = withContext(Dispatchers.IO) {
+                        PublicDownloads.export(context, file, update.asset)
                     }
-                } else {
-                    uri
+                    // 给了所有文件权限时 export 返回 file://，直接塞进 Intent 会 FileUriExposedException；
+                    // 必须经 FileProvider 转 content:// 再授权给安装器，转换失败回退缓存里的更新包。
+                    val installUri = if (uri.scheme == "file") {
+                        runCatching {
+                            androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                context.packageName + ".fileprovider",
+                                File(uri.path.orEmpty()),
+                            )
+                        }.getOrElse {
+                            val fallback = prepareForInstaller()
+                            androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                context.packageName + ".fileprovider",
+                                fallback,
+                            )
+                        }
+                    } else {
+                        uri
+                    }
+                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                        setDataAndType(installUri, "application/vnd.android.package-archive")
+                        clipData = android.content.ClipData.newRawUri("APK", installUri)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = android.content.Intent.createChooser(intent, "选择用什么应用打开 APK").apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(chooser)
                 }
-                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                    setDataAndType(installUri, "application/vnd.android.package-archive")
-                    clipData = android.content.ClipData.newRawUri("APK", installUri)
-                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                val chooser = android.content.Intent.createChooser(intent, "选择用什么应用打开 APK").apply {
-                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(chooser)
                 availableUpdate = null
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
@@ -291,23 +303,71 @@ fun SettingsScreen(
         startDownload(next)
     }
 
-    val clearCache: () -> Unit = {
-        if (!clearing) {
-            clearing = true
-            scope.launch {
-                try {
-                    withContext(Dispatchers.IO) {
+    LaunchedEffect(Unit) {
+        val initial = withContext(Dispatchers.IO) { runCatching { PosterCache.size() }.getOrNull() }
+        if (posterBytes == null && !clearing) posterBytes = initial
+    }
+
+    fun manageCache(newLimit: Int? = null, allImages: Boolean = false) {
+        if (clearing) return
+        clearing = true
+        scope.launch {
+            try {
+                posterBytes = withContext(Dispatchers.IO) {
+                    if (newLimit != null) PosterCache.resize(newLimit) else PosterCache.clear()
+                    if (allImages) {
                         context.imageLoader.memoryCache?.clear()
                         context.imageLoader.diskCache?.clear()
                     }
-                    toast = "图片缓存已清理"
-                } catch (cancel: kotlinx.coroutines.CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    toast = "图片缓存清理未完成，请重试"
-                } finally {
-                    clearing = false
+                    PosterCache.size()
                 }
+                posterLimit = PosterCache.limitMb
+                toast = when {
+                    newLimit != null -> "海报缓存上限已更新"
+                    allImages -> "图片缓存已清理"
+                    else -> "海报缓存已清空"
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                toast = "缓存操作未完成，请重试"
+            } finally {
+                clearing = false
+            }
+        }
+    }
+    if (configuringPosters) {
+        var input by remember { mutableStateOf(posterLimit.toString()) }
+        val mb = posterLimitMb(input)
+        OverlayDialog(show = true, title = "全局海报缓存上限", onDismissRequest = { configuringPosters = false }) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+                Text("媒体库、光影阁和媒体整理共用这部分磁盘空间。超过上限时优先清理最久未使用的海报和横幅。")
+                TextField(
+                    value = input,
+                    onValueChange = { value -> if (value.length <= 5 && value.all { it in '0'..'9' }) input = value },
+                    label = "容量（MB）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                Text(
+                    "可设置 1 至 $MAX_POSTER_MB MB",
+                    fontSize = FontSize.sub,
+                    color = if (mb == null) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                TextButton(
+                    "保存",
+                    enabled = mb != null && !clearing,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        if (mb != null) {
+                            configuringPosters = false
+                            manageCache(newLimit = mb)
+                        }
+                    },
+                )
+                TextButton("取消", onClick = { configuringPosters = false }, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -360,7 +420,11 @@ fun SettingsScreen(
         onOpenTokenManager = onOpenTokenManager,
         onOpenGuangyaMultiTransfer = onOpenGuangyaMultiTransfer,
         onOpenBackup = onOpenBackup,
-        clearCache = clearCache,
+        posterLimit = posterLimit,
+        posterBytes = posterBytes,
+        configurePosters = { if (!clearing) configuringPosters = true },
+        clearPosters = { manageCache() },
+        clearCache = { manageCache(allImages = true) },
         checkingUpdate = checkingUpdate,
         onCheckUpdate = checkForUpdate,
         onOpenPrivacy = { disclosure = PublicDisclosureDocument.PRIVACY },
@@ -429,6 +493,10 @@ internal fun SettingsContent(
     onOpenTokenManager: () -> Unit = {},
     onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenBackup: () -> Unit,
+    posterLimit: Int = PosterCache.limitMb,
+    posterBytes: Long? = null,
+    configurePosters: () -> Unit = {},
+    clearPosters: () -> Unit = {},
     clearCache: () -> Unit,
     checkingUpdate: Boolean = false,
     onCheckUpdate: () -> Unit = {},
@@ -520,12 +588,39 @@ internal fun SettingsContent(
                     summary = "本地导出/导入、WebDAV 同步与 123 联动",
                     onClick = onOpenBackup,
                 )
+            }
+            PreferenceGroup("图片缓存") {
+                PreferenceEntry(
+                    symbol = MiuixIcons.Symbol.GridView,
+                    title = "全局海报缓存上限",
+                    value = "$posterLimit MB",
+                    summary = "媒体库、光影阁与媒体整理共用磁盘海报缓存",
+                    onClick = configurePosters,
+                )
                 BasicComponent(
-                    title = "清理图片缓存",
+                    title = "清空海报缓存",
+                    enabled = !clearing,
+                    onClick = clearPosters,
+                    startAction = { PreferenceIcon(MiuixIcons.Symbol.Clear) },
+                    endActions = {
+                        if (clearing) ClearingProgress()
+                        else Text(
+                            posterBytes?.let {
+                                when {
+                                    it == 0L -> "0 MB"
+                                    it < POSTER_MB / 10 -> "< 0.1 MB"
+                                    else -> String.format(java.util.Locale.getDefault(), "%.1f MB", it.toDouble() / POSTER_MB)
+                                }
+                            } ?: "—",
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    },
+                )
+                BasicComponent(
+                    title = "清理全部图片缓存",
                     enabled = !clearing,
                     onClick = clearCache,
                     startAction = { PreferenceIcon(MiuixIcons.Symbol.Clear) },
-                    endActions = { if (clearing) ClearingProgress() },
                 )
             }
             PreferenceGroup("各云盘单独设置") {

@@ -67,9 +67,13 @@ object PlayerSettings {
 
     private lateinit var prefs: SharedPreferences
 
+    @OptIn(androidx.media3.common.util.UnstableApi::class)
     fun init(context: Context) {
         if (::prefs.isInitialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // 同时覆盖设置页切换、备份还原以及升级前已选择仅内存的设备。
+        prefs.registerOnSharedPreferenceChangeListener(com.cloud123.app.data.PlaybackCache)
+        com.cloud123.app.data.PlaybackCache.requestCleanup()
     }
 
     private val store: SharedPreferences

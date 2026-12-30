@@ -134,6 +134,7 @@ import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import coil.compose.AsyncImage
+import com.cloud123.app.data.PosterCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -4472,6 +4473,7 @@ internal fun OrganizeSearchScreen(
                                         val poster = TmdbApi.posterUrl(match.posterPath)
                                         if (poster.isNotEmpty()) {
                                             AsyncImage(
+                                                imageLoader = PosterCache.loader,
                                                 model = poster,
                                                 contentDescription = match.title,
                                                 contentScale = ContentScale.Crop,
@@ -4898,6 +4900,7 @@ internal fun CandidateRow(
                 ) {
                     if (matched && poster.isNotEmpty()) {
                         AsyncImage(
+                            imageLoader = PosterCache.loader,
                             model = poster,
                             contentDescription = item.title,
                             contentScale = ContentScale.Crop,
@@ -5154,6 +5157,7 @@ private fun PosterCard(item: OrganizeCandidate, onToggle: () -> Unit) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (poster.isNotEmpty()) {
                 AsyncImage(
+                    imageLoader = PosterCache.loader,
                     model = poster,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
@@ -5275,6 +5279,7 @@ internal fun OrganizeRestoreDetailScreen(
                 ) {
                     if (record.posterUrl.isNotBlank()) {
                         AsyncImage(
+                            imageLoader = PosterCache.loader,
                             model = record.posterUrl,
                             contentDescription = record.title,
                             modifier = Modifier.fillMaxSize(),
@@ -5810,6 +5815,7 @@ private fun RestorePosterCell(
         Box(modifier = Modifier.fillMaxSize()) {
             if (record.posterUrl.isNotBlank()) {
                 AsyncImage(
+                    imageLoader = PosterCache.loader,
                     model = record.posterUrl,
                     contentDescription = record.title,
                     modifier = Modifier.fillMaxSize(),

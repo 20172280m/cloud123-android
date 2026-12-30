@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.Dp
 import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.data.ResourceSearchItem
+import com.cloud123.app.data.SharedPlaybackPlaylist
 
 interface ResourcePlugin {
     @Composable fun Content(host: ResourcePluginHost)
@@ -21,6 +22,7 @@ class ResourcePluginHost(
     val search: (String) -> Unit,
     val searchQuery: String,
     val consumeQuery: () -> Unit,
+    val playShared: (SharedPlaybackPlaylist) -> Unit = {},
 )
 
 internal object ResourceLibrarySessionState {

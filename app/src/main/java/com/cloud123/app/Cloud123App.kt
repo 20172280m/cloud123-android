@@ -152,7 +152,12 @@ object AppGraph {
             try { users.logout() }
             catch (_: com.cloud123.app.core.AuthExpiredException) { }
             catch (error: Exception) { errors += "服务端退出：${error.message}" }
-        } finally { auth.logout() }
+        } finally {
+            if (provider.current == CloudProvider.CLOUD123) {
+                runCatching { com.cloud123.app.core.LumenCredentialStore.clearGuestSession() }
+            }
+            auth.logout()
+        }
         errors
     }
 
@@ -229,6 +234,9 @@ object AppGraph {
             try { cloud123Users.logout() }
             catch (_: com.cloud123.app.core.AuthExpiredException) { }
             catch (error: Exception) { errors += "服务端退出：${error.message}" }
+        }
+        if (target == CloudProvider.CLOUD123) {
+            runCatching { com.cloud123.app.core.LumenCredentialStore.clearGuestSession() }
         }
         try { targetAuth.logout() }
         catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
@@ -445,6 +453,7 @@ object AppGraph {
         synchronized(downloadStores) { downloadStores.values.toList() }.flatMap { it.snapshots().filter { task -> task.managed && task.running } }
     internal fun pauseUploadTasks() { synchronized(uploadStores) { uploadStores.values.toList() }.forEach { it.pauseAll() } }
     internal fun pauseDownloadTasks() { synchronized(downloadStores) { downloadStores.values.toList() }.forEach { it.pauseAll() } }
+    internal val updateCache by lazy { com.cloud123.app.data.UpdateCache(appContext.cacheDir, BuildConfig.VERSION_CODE) }
     val http get() = Http.client
 }
 
@@ -464,6 +473,7 @@ class Cloud123App : Application() {
         }
         com.cloud123.app.core.LegacyOpenPlatformCleanup.run(this)
         AppGraph.init(this)
+        AppGraph.updateCache.onStartup()
         com.cloud123.app.core.AppearanceStore.init(this)
         com.cloud123.app.data.LocalLibraryStore.init(this)
         com.cloud123.app.core.PlayerSettings.init(this)
