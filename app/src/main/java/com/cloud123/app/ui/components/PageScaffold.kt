@@ -13,7 +13,10 @@ import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Row
+import top.yukonga.miuix.kmp.basic.Text
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -45,11 +48,22 @@ internal fun PageScaffold(
     onBack: (() -> Unit)? = null,
     showTitle: Boolean = true,
     compact: Boolean = false,
+    embedded: Boolean = false,
     scrollState: ScrollState? = null,
     horizontalAlignment: Alignment.Horizontal = Alignment.Start,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (embedded) {
+        Column(Modifier.fillMaxSize().then(modifier).imePadding(), horizontalAlignment = horizontalAlignment) {
+            if (showTitle) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, modifier = Modifier.weight(1f), color = MiuixTheme.colorScheme.onSurface)
+                actions()
+            }
+            content()
+        }
+        return
+    }
     val behavior = MiuixScrollBehavior()
     val appearance = LocalAppearance.current
     val glass = showTitle && appearance.header == HeaderStyle.GLASS

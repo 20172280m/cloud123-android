@@ -87,6 +87,7 @@ class UploadRepository(
     private val provider: com.cloud123.app.core.CloudProvider = com.cloud123.app.core.CloudProvider.CLOUD123,
 ) {
     private val context = context.applicationContext
+    private val owner = com.cloud123.app.core.AccountStorage.namespace
     private val prefs = com.cloud123.app.core.AccountStorage.preferences(this.context, "cloud123_uploads")
     private val api by lazy { UploadApi(com.cloud123.app.AppGraph.api) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -123,15 +124,6 @@ class UploadRepository(
     init { restore() }
 
     fun requireCapacity(count: Int) {
-        if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
-            throw com.cloud123.app.core.ApiException("百度网盘第一版暂未接入上传，请先使用 123、光鸭或 PikPak 上传")
-        }
-        if (provider == com.cloud123.app.core.CloudProvider.PAN115) {
-            throw com.cloud123.app.core.ApiException("115网盘第一版暂未接入上传，请先使用 123、光鸭或 PikPak 上传")
-        }
-        if (provider == com.cloud123.app.core.CloudProvider.QUARK) {
-            throw com.cloud123.app.core.ApiException("夸克网盘第一版暂未接入上传，请先使用 123、光鸭或 PikPak 上传")
-        }
         check(storageError.isBlank()) { storageError }
         require(count >= 0 && tasks.size <= 10_000 - count) { "上传任务最多10000个，请先清理已完成记录或分批上传" }
     }
@@ -281,14 +273,16 @@ class UploadRepository(
         val source = sources[id] ?: return
         var task = tasks.firstOrNull { it.id == id } ?: return
         try {
-            if (provider == com.cloud123.app.core.CloudProvider.PAN115) {
-                throw com.cloud123.app.core.ApiException("115网盘第一版暂未接入上传，请先使用 123 或光鸭上传")
-            }
-            if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
-                throw com.cloud123.app.core.ApiException("百度网盘第一版暂未接入上传，请先使用 123 或光鸭上传")
-            }
-            if (provider == com.cloud123.app.core.CloudProvider.QUARK) {
-                throw com.cloud123.app.core.ApiException("夸克网盘第一版暂未接入上传，请先使用 123 或光鸭上传")
+            if (provider in setOf(com.cloud123.app.core.CloudProvider.PAN115, com.cloud123.app.core.CloudProvider.BAIDU, com.cloud123.app.core.CloudProvider.QUARK)) {
+                update(id) { it.copy(phase = UploadPhase.HASHING, bytes = 0) }
+                val upload = CloudWebUploads(provider, owner, { openStream(source.uri) }) { phase, bytes, total ->
+                    update(id) { it.copy(phase = phase, bytes = bytes, size = total) }
+                }
+                val result = upload.upload(task, source.policy)
+                coroutineContext.ensureActive()
+                update(id) { it.copy(name = result.name, size = result.size) }
+                done(id, result.id, result.size)
+                return
             }
             if (provider == com.cloud123.app.core.CloudProvider.PIKPAK) {
                 update(id) { it.copy(phase = UploadPhase.HASHING, bytes = 0) }

@@ -1,5 +1,6 @@
 package com.cloud123.app.ui.files
 
+import com.cloud123.app.core.supportsCloudOffline
 import com.cloud123.app.ui.userMessage
 import com.cloud123.app.data.TagRecord
 import com.cloud123.app.AppGraph
@@ -164,6 +165,7 @@ fun FileActionSheet(
     onMultiTransfer: (() -> Unit)? = null,
     onGenerateEd2k: (() -> Unit)? = null,
     moveLabel: String = "移动到",
+    pan115: Pan115Actions? = null,
 ) {
     AppSheet(onDismiss = onDismiss, scrollable = true) {
         FileActionsContent(
@@ -190,6 +192,7 @@ fun FileActionSheet(
             onMultiTransfer = onMultiTransfer,
             onGenerateEd2k = onGenerateEd2k,
             moveLabel = moveLabel,
+            pan115 = pan115,
         )
     }
 }
@@ -369,6 +372,7 @@ fun FileDetailSheet(
     onGenerateEd2k: (() -> Unit)? = null,
     onOpenLocation: (() -> Unit)? = null,
     onOpenDirectory: ((com.cloud123.app.model.FolderNavigationTarget) -> Unit)? = null,
+    pan115: Pan115Actions? = null,
     enableDuplicateCheck: Boolean = true,
     onFilesChanged: (() -> Unit)? = null,
 ) {
@@ -420,6 +424,10 @@ fun FileDetailSheet(
     }
     val directState = detailFile.directLink
     val actions = buildList {
+        if (pan115 != null) {
+            add(DetailAction(if (file.cloudStarred) "取消星标" else "加星标", MiuixSymbols.starFill, false, pan115.star))
+            if (file.isFolder || file.cloudPinned) add(DetailAction(if (file.cloudPinned) "取消置顶" else "置顶", MiuixSymbols.pin, false, pan115.pin))
+        }
         if (onDownload != null) add(DetailAction("下载", MiuixSymbols.download, false, onDownload))
         if (onMove != null) add(DetailAction("移动", MiuixSymbols.moveFile, false, onMove))
         if (onCopy != null) add(DetailAction("复制", MiuixSymbols.copy, false, onCopy))
@@ -1135,6 +1143,7 @@ internal fun ColumnScope.FileActionsContent(
     onMultiTransfer: (() -> Unit)? = null,
     onGenerateEd2k: (() -> Unit)? = null,
     moveLabel: String = "移动到",
+    pan115: Pan115Actions? = null,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         FileTypeIcon(file = file, size = 44.dp)
@@ -1165,6 +1174,10 @@ internal fun ColumnScope.FileActionsContent(
     var communitySubmitting by remember(file.id) { mutableStateOf(false) }
     val actions = buildList {
         add(MiuixSymbols.info to ("详情" to onDetail))
+        if (pan115 != null) {
+            add(MiuixSymbols.starFill to ((if (file.cloudStarred) "取消星标" else "加星标") to pan115.star))
+            if (file.isFolder || file.cloudPinned) add(MiuixSymbols.pin to ((if (file.cloudPinned) "取消置顶" else "置顶") to pan115.pin))
+        }
         if (!file.isFolder && onDownload != null) add(MiuixSymbols.download to ("下载" to onDownload))
         if (onShare != null) add(MiuixSymbols.share to ("分享" to onShare))
         if (com.cloud123.app.AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123 &&
@@ -1242,39 +1255,32 @@ internal fun ColumnScope.FileCreateContent(
             onClick = onCreateFolder,
         )
         val activeProvider = com.cloud123.app.AppGraph.provider.current
-        val supportsUpload = activeProvider != com.cloud123.app.core.CloudProvider.BAIDU &&
-            activeProvider != com.cloud123.app.core.CloudProvider.PAN115 &&
-            activeProvider != com.cloud123.app.core.CloudProvider.QUARK
-        if (supportsUpload) {
-            CreateOptionRow(
-                icon = MiuixSymbols.uploadCloud,
-                title = "上传文件",
-                subtitle = "一次多选文件，也可选整个文件夹",
-                onClick = onPickUpload,
-                onPickFolder = onPickFolder,
-            )
+        CreateOptionRow(
+            icon = MiuixSymbols.uploadCloud,
+            title = "上传文件",
+            subtitle = "一次多选文件，也可选整个文件夹",
+            onClick = onPickUpload,
+            onPickFolder = onPickFolder,
+        )
+        CreateOptionRow(
+            icon = MiuixSymbols.photos,
+            title = "上传照片/视频",
+            subtitle = if (activeProvider == com.cloud123.app.core.CloudProvider.CLOUD123) {
+                "自动识别 JPEG 动态照片，其他格式保留原文件"
+            } else {
+                "上传原图与视频文件"
+            },
+            onClick = onPickPhoto,
+        )
+        if (activeProvider == com.cloud123.app.core.CloudProvider.CLOUD123) {
             CreateOptionRow(
                 icon = MiuixSymbols.photos,
-                title = "上传照片/视频",
-                subtitle = if (activeProvider == com.cloud123.app.core.CloudProvider.CLOUD123) {
-                    "自动识别 JPEG 动态照片，其他格式保留原文件"
-                } else {
-                    "上传原图与视频文件"
-                },
-                onClick = onPickPhoto,
+                title = "上传动态照片配对",
+                subtitle = "先选图片，再选对应短视频，文件名可不同",
+                onClick = onPickLivePair,
             )
-            if (activeProvider == com.cloud123.app.core.CloudProvider.CLOUD123) {
-                CreateOptionRow(
-                    icon = MiuixSymbols.photos,
-                    title = "上传动态照片配对",
-                    subtitle = "先选图片，再选对应短视频，文件名可不同",
-                    onClick = onPickLivePair,
-                )
-            }
         }
-        if (activeProvider != com.cloud123.app.core.CloudProvider.BAIDU &&
-            activeProvider != com.cloud123.app.core.CloudProvider.QUARK
-        ) {
+        if (activeProvider.supportsCloudOffline) {
             CreateOptionRow(
                 icon = MiuixSymbols.download,
                 title = "离线下载",

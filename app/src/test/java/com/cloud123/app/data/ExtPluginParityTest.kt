@@ -475,4 +475,102 @@ class ExtPluginParityTest {
         assertTrue(magnets[0].isLtx)
         assertTrue("LTX" in magnets[0].tags)
     }
+
+    @Test
+    fun parseActorsPageHtmlSupportsGroupedRecommendAndPaginatedCategory() {
+        val groupedHtml = """
+            <html><body><section><div class="container">
+              <h3 class="title main-title">Recommend</h3>
+              <div class="tabs is-boxed"><ul><li>Recommend</li><li>Censored</li></ul></div>
+              <h3 class="title is-4 mb-4">New Actresses</h3>
+              <div id="actors" class="actors">
+                <div class="box actor-box"><a href="/actors/a1" title="星野明"><figure><img src="https://img.test/avatars/a1.jpg"/></figure><strong>星野明</strong></a></div>
+              </div>
+              <h3 class="title is-4 mb-4">Monthly</h3>
+              <div id="actors" class="actors">
+                <div class="box actor-box"><a href="/actors/a2" title="青空ひかり"><figure><img src="https://img.test/avatars/a2.jpg"/></figure><strong>青空ひかり</strong></a></div>
+              </div>
+              <h3 class="title is-4 mb-4">Fanza(DMM) Recommend</h3>
+              <div id="actors" class="actors">
+                <div class="box actor-box"><a href="/actors/a3" title="瀬戸環奈"><figure><img src="https://img.test/avatars/a3.jpg"/></figure><strong>瀬戸環奈</strong></a></div>
+              </div>
+            </div></section></body></html>
+        """.trimIndent()
+        val grouped = ExtCatalogService.parseActorsPageHtml(groupedHtml, "https://site.example.test/actors", 1)
+        assertEquals(3, grouped.groups.size)
+        assertEquals("新晋女优", grouped.groups[0].title)
+        assertEquals("星野明", grouped.groups[0].actors.single().name)
+        assertEquals("月榜热门", grouped.groups[1].title)
+        assertEquals("青空ひかり", grouped.groups[1].actors.single().name)
+        assertEquals("热门推荐", grouped.groups[2].title)
+        assertEquals("瀬戸環奈", grouped.groups[2].actors.single().name)
+        assertEquals(3, grouped.actors.size)
+        assertFalse(grouped.hasNext)
+
+        val categoryHtml = """
+            <html><body><section><div class="container">
+              <h3 class="title main-title">Actors</h3>
+              <div id="actors" class="actors">
+                <div class="box actor-box"><a href="/actors/c1" title="田中レモン"><figure><img src="https://img.test/avatars/c1.jpg"/></figure><strong>田中レモン</strong></a></div>
+                <div class="box actor-box"><a href="/actors/c2" title="波多野結衣"><figure><img src="https://img.test/avatars/c2.jpg"/></figure><strong>波多野結衣</strong></a></div>
+              </div>
+              <nav class="pagination"><a class="pagination-next" href="/actors/censored?page=2" rel="next">Next</a></nav>
+            </div></section></body></html>
+        """.trimIndent()
+        val category = ExtCatalogService.parseActorsPageHtml(categoryHtml, "https://site.example.test/actors/censored?page=1", 1)
+        assertTrue(category.groups.isEmpty())
+        assertEquals(2, category.actors.size)
+        assertEquals("田中レモン", category.actors[0].name)
+        assertTrue(category.hasNext)
+    }
+
+    @Test
+    fun fc2AndUncensoredCodesArePreservedInListAndDetailParsing() {
+        val listHtml = """
+            <html><body><div class="movie-list">
+              <div class="item">
+                <a href="/v/fc1" class="box">
+                  <img src="https://img.test/thumbs/f/fc1.jpg"/>
+                  <div class="video-title"><strong>FC2-4621893</strong> Sample FC2 Title</div>
+                  <div class="meta">2026-10-01</div>
+                </a>
+              </div>
+              <div class="item">
+                <a href="/v/uc1" class="box">
+                  <img src="https://img.test/thumbs/u/uc1.jpg"/>
+                  <div class="video-title"><strong>122526_001</strong> Sample Uncensored Title</div>
+                  <div class="meta">2026-10-02</div>
+                </a>
+              </div>
+              <div class="item">
+                <a href="/v/an1" class="box">
+                  <img src="https://img.test/thumbs/a/an1.jpg"/>
+                  <div class="video-title"><strong>1Pondo-101226_01</strong> Custom Code Title</div>
+                  <div class="meta">2026-10-03</div>
+                </a>
+              </div>
+            </div></body></html>
+        """.trimIndent()
+        val listPage = ExtCatalogService.parseListHtml(listHtml, "https://site.example.test/fc2", 1, forPlugin = true)
+        assertEquals(3, listPage.items.size)
+        assertEquals("FC2-4621893", listPage.items[0].code)
+        assertEquals("122526_001", listPage.items[1].code)
+        assertEquals("1Pondo-101226_01", listPage.items[2].code)
+
+        val detailHtml = """
+            <html><body>
+              <h2 class="title is-4"><strong>FC2-4621893</strong> <strong class="current-title">Sample FC2 Detail</strong></h2>
+              <nav class="panel movie-panel-info">
+                <div class="panel-block"><strong>ID:</strong> <span class="value">FC2-4621893</span></div>
+              </nav>
+            </body></html>
+        """.trimIndent()
+        val detail = ExtCatalogService.parseDetailHtml(
+            detailHtml,
+            ExtCatalogItem(id = "fc1", title = "Sample FC2 Detail", detailUrl = "https://site.example.test/v/fc1"),
+            "https://site.example.test/v/fc1",
+            forPlugin = true,
+        )
+        assertEquals("FC2-4621893", detail.item.code)
+    }
 }

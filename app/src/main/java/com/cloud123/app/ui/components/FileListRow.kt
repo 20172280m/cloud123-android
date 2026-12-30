@@ -94,6 +94,7 @@ fun FileListRow(
                 if (endAction != null) {
                     endAction()
                 } else {
+                    com.cloud123.app.ui.files.Pan115Badges(file)
                     if (file.isSystem) BadgeChip("系统")
                     if (showCheckbox && selected != null) {
                         SelectionCheck(selected, onClick = onClick)

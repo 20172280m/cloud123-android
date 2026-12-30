@@ -62,3 +62,7 @@ class CloudProviderStore(context: Context) {
         const val KEY_ACTIVE = "active_provider"
     }
 }
+
+/** 仅显示当前接入通道确实可创建、查询的离线任务。 */
+val CloudProvider.supportsCloudOffline: Boolean
+    get() = this == CloudProvider.CLOUD123 || this == CloudProvider.GUANGYA || this == CloudProvider.PAN115 || this == CloudProvider.PIKPAK

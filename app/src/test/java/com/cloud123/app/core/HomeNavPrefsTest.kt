@@ -64,11 +64,19 @@ class HomeNavPrefsTest {
     @Test
     fun defaultsIncludeAllTabsAndRequireMine() {
         val prefs = NavTestPrefs()
-        assertEquals(HomeTab.entries, DisplayPrefs.visibleTabs(prefs))
+        assertEquals(listOf(HomeTab.FILES, HomeTab.MEDIA_LIBRARY, HomeTab.RESOURCES, HomeTab.MINE), DisplayPrefs.visibleTabs(prefs))
 
-        val saved = DisplayPrefs.setVisibleTabs(prefs, listOf(HomeTab.SHARES, HomeTab.FILES))
-        assertEquals(listOf(HomeTab.FILES, HomeTab.SHARES, HomeTab.MINE), saved)
+        val saved = DisplayPrefs.setVisibleTabs(prefs, listOf(HomeTab.MEDIA_LIBRARY, HomeTab.FILES))
+        assertEquals(listOf(HomeTab.FILES, HomeTab.MEDIA_LIBRARY, HomeTab.MINE), saved)
         assertEquals(saved, DisplayPrefs.visibleTabs(prefs))
+    }
+
+    @Test
+    fun oldTransferAndShareChoicesMigrateIntoStorage() {
+        assertEquals(HomeTab.dockTabs, HomeNavRules.decode("files,media,transfer,shares,resources,mine"))
+        assertEquals("files,mine", HomeNavRules.encode(HomeNavRules.decode("transfer,shares,mine")))
+        assertEquals("media,mine", HomeNavRules.encode(HomeNavRules.decode("media,mine")))
+        assertFalse(HomeNavRules.canHide(HomeTab.dockTabs, HomeTab.SHARES))
     }
 
     @Test
@@ -79,20 +87,20 @@ class HomeNavPrefsTest {
         assertEquals(minSet, HomeNavRules.toggle(minSet, HomeTab.FILES, false))
         assertEquals(minSet, HomeNavRules.toggle(minSet, HomeTab.MINE, false))
 
-        val threeTabs = HomeNavRules.toggle(minSet, HomeTab.SHARES, true)
-        assertEquals(listOf(HomeTab.FILES, HomeTab.SHARES, HomeTab.MINE), threeTabs)
+        val threeTabs = HomeNavRules.toggle(minSet, HomeTab.MEDIA_LIBRARY, true)
+        assertEquals(listOf(HomeTab.FILES, HomeTab.MEDIA_LIBRARY, HomeTab.MINE), threeTabs)
         assertTrue(HomeNavRules.canHide(threeTabs, HomeTab.FILES))
-        assertTrue(HomeNavRules.canHide(threeTabs, HomeTab.SHARES))
+        assertTrue(HomeNavRules.canHide(threeTabs, HomeTab.MEDIA_LIBRARY))
         assertFalse(HomeNavRules.canHide(threeTabs, HomeTab.MINE))
 
         val sharesOnlyPlusMine = HomeNavRules.toggle(threeTabs, HomeTab.FILES, false)
-        assertEquals(listOf(HomeTab.SHARES, HomeTab.MINE), sharesOnlyPlusMine)
+        assertEquals(listOf(HomeTab.MEDIA_LIBRARY, HomeTab.MINE), sharesOnlyPlusMine)
     }
 
     @Test
     fun resolvesFallbackTabAndValidatesBackups() {
-        val visible = listOf(HomeTab.SHARES, HomeTab.MINE)
-        assertEquals(HomeTab.SHARES, HomeNavRules.fallbackTab(HomeTab.FILES, visible))
+        val visible = listOf(HomeTab.MEDIA_LIBRARY, HomeTab.MINE)
+        assertEquals(HomeTab.MEDIA_LIBRARY, HomeNavRules.fallbackTab(HomeTab.FILES, visible))
         assertEquals(HomeTab.MINE, HomeNavRules.fallbackTab(HomeTab.MINE, visible))
 
         BackupValidation.validate("cloud123_display_prefs", DisplayPrefs.KEY_HOME_NAV_TABS, "files,shares,mine")

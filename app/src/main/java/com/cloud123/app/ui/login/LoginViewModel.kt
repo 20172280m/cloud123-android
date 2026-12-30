@@ -159,6 +159,7 @@ class LoginViewModel(
 
     fun startPan115Qr(app: Pan115QrApp = pan115QrApp) {
         pan115QrPollJob?.cancel()
+        pan115QrSession = null
         pan115QrLoading = true
         pan115QrError = ""
         pan115QrExpired = false
@@ -203,7 +204,8 @@ class LoginViewModel(
                     is Pan115QrPollOutcome.Failure -> {
                         consecutiveFailures += 1
                         if (consecutiveFailures >= 3) {
-                            pan115QrError = outcome.message
+                            pan115QrSession = null
+                        pan115QrError = outcome.message
                             pan115QrStatusText = "扫码状态异常，点击刷新重试"
                             return@launch
                         }
@@ -221,6 +223,8 @@ class LoginViewModel(
     fun stopPan115Qr() {
         pan115QrPollJob?.cancel()
         pan115QrPollJob = null
+        pan115QrSession = null
+        pan115QrLoading = false
     }
 
     fun submitPan115Cookie() {

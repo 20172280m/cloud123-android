@@ -30,8 +30,15 @@ enum class ExtCatalogTab(val id: String, val label: String) {
 
 enum class ExtSearchScope(val id: String, val label: String) {
     MOVIES("movies", "影片"),
-    ACTORS("actors", "演员"),
+    ACTORS("actors", "女优"),
     MAGNETS("magnets", "磁力"),
+    MAKER("maker", "片商"),
+    DIRECTOR("director", "导演"),
+    SERIES("series", "系列"),
+    CODE("code", "番号"),
+    LIST("list", "清单"),
+    DOWNLOAD("download", "可下载"),
+    SUBTITLED("cnsub", "含字幕"),
 }
 
 enum class ExtCatalogSort(val param: String, val label: String) {
@@ -113,6 +120,7 @@ data class ExtCatalogPage(
     val filterLinks: Map<String, String> = emptyMap(),
     val sectionLinks: List<ExtCatalogSectionLink> = emptyList(),
     val sortLinks: Map<String, String> = emptyMap(),
+    val collections: List<ExtCatalogCollection> = emptyList(),
 )
 
 data class ExtCatalogMagnet(
@@ -152,6 +160,19 @@ data class ExtCatalogActorPage(
     val hasNext: Boolean = false,
     val nextPageUrl: String = "",
     val items: List<ExtCatalogItem> = emptyList(),
+)
+
+data class ExtCatalogActorGroup(
+    val title: String,
+    val actors: List<ExtCatalogActor>,
+)
+
+data class ExtCatalogActorsPage(
+    val groups: List<ExtCatalogActorGroup> = emptyList(),
+    val actors: List<ExtCatalogActor> = emptyList(),
+    val page: Int = 1,
+    val hasNext: Boolean = false,
+    val pageUrl: String = "",
 )
 
 data class ExtCatalogCollection(
@@ -216,6 +237,9 @@ object ExtCatalogService {
     private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
 
     private val CODE_REGEX = Regex("\\b([A-Za-z]{2,6}-\\d{2,6})\\b")
+    // FC2（如 FC2-4621893 / FC2-PPV-4621893）与无码日期式番号（如 122526_001 / 012345-678）
+    private val FC2_CODE_REGEX = Regex("\\b(FC2(?:-[A-Za-z]{1,6})?-\\d{4,8})\\b", RegexOption.IGNORE_CASE)
+    private val UNCENSORED_CODE_REGEX = Regex("\\b(\\d{6}[-_]\\d{2,4})\\b")
     // 欧美站点式番号（如 Studio.2026.12.24 / Site.26.12.25），仅在插件解析模式启用
     private val WESTERN_CODE_REGEX = Regex("\\b([A-Za-z][A-Za-z0-9]{1,28}\\.(?:\\d{4}|\\d{2})\\.\\d{2}\\.\\d{2})\\b")
     private val DATE_REGEX = Regex("(\\d{4}[-/]\\d{2}[-/]\\d{2})")
@@ -1162,15 +1186,8 @@ object ExtCatalogService {
             titleElement?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty().ifBlank { fallbackItem.title }
         }
         val codeStrong = titleHeading?.select("strong")?.firstOrNull()?.text()?.trim().orEmpty()
-        val westernDetailCode = if (forPlugin) {
-            WESTERN_CODE_REGEX.find(codeStrong)?.groupValues?.getOrNull(1)
-                ?: WESTERN_CODE_REGEX.find(rawTitle)?.groupValues?.getOrNull(1).orEmpty()
-        } else ""
         val code = fallbackItem.code.ifBlank {
-            westernDetailCode.ifBlank {
-                CODE_REGEX.find(codeStrong)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT)
-                    ?: CODE_REGEX.find(rawTitle)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT).orEmpty()
-            }
+            extractCatalogCode(codeStrong, rawTitle, forPlugin)
         }
 
         val metaPairs = mutableListOf<Pair<String, String>>()
@@ -1406,7 +1423,7 @@ object ExtCatalogService {
             code = code.ifBlank {
                 labeledMetaBlocks.firstOrNull { (lbl, _) -> canonicalMetaKey(lbl) == "code" }
                     ?.second?.selectFirst(".value, td, .meta-value")?.text()?.let { v ->
-                        CODE_REGEX.find(v)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT)
+                        extractCatalogCode(v, v, forPlugin)
                     }
             }.orEmpty().ifBlank { code },
             title = if (forPlugin) cleanDisplayTitle(rawTitle, code) else rawTitle,
@@ -1829,10 +1846,7 @@ object ExtCatalogService {
             .ifBlank { anchor.attr("title").trim() }
             .ifBlank { img.attr("alt").trim() }
         if (titleText.isBlank()) return null
-        val westernCode = WESTERN_CODE_REGEX.find(rawCode)?.groupValues?.getOrNull(1)
-            ?: WESTERN_CODE_REGEX.find(titleText)?.groupValues?.getOrNull(1).orEmpty()
-        val code = if (westernCode.isNotBlank()) westernCode else (CODE_REGEX.find(rawCode)?.groupValues?.getOrNull(1)
-            ?: CODE_REGEX.find(titleText)?.groupValues?.getOrNull(1) ?: "").uppercase(Locale.ROOT)
+        val code = extractCatalogCode(rawCode, titleText, forPlugin = true)
         val cleanTitle = cleanDisplayTitle(titleText, code)
         val date = card.selectFirst(".meta, .date, time")?.text()?.let { normalizeDateText(it) }.orEmpty()
             .ifBlank { normalizeDateText(card.text()) }
@@ -2071,9 +2085,9 @@ object ExtCatalogService {
         val cover = if (portraitCover) portraitCoverOf(rawCover) else rawCover
         if (cover.isBlank()) return null
         val codeRaw = el.selectFirst(".video-number, .code, .video-title strong, strong")?.text()?.trim().orEmpty()
-        val code = (CODE_REGEX.find(codeRaw)?.groupValues?.getOrNull(1) ?: "").uppercase(Locale.ROOT)
         val rawTitle = el.selectFirst(".video-title, .title, .name")?.text()?.trim().orEmpty()
             .ifBlank { anchor.attr("title").trim() }
+        val code = extractCatalogCode(codeRaw, rawTitle, forPlugin = true)
         val title = cleanDisplayTitle(rawTitle, code)
         val tileTagText = el.select(".tags > span, .tag, .badge").joinToString(" ") { it.text() }
         val tileLtx = el.select(".tag-can-play").any { it.text().contains("LTX", ignoreCase = true) } ||
@@ -2094,27 +2108,146 @@ object ExtCatalogService {
         )
     }
 
+    private val COMPACT_PLUGIN_CODE_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{1,35}$")
+
+    internal fun extractCatalogCode(rawCode: String, rawTitle: String, forPlugin: Boolean): String {
+        val cleanRaw = rawCode.replace(Regex("\\s+"), " ").trim()
+        if (forPlugin && COMPACT_PLUGIN_CODE_REGEX.matches(cleanRaw) &&
+            cleanRaw.any { it.isDigit() } && !cleanRaw.startsWith("http", ignoreCase = true)
+        ) {
+            return if (CODE_REGEX.matches(cleanRaw) || FC2_CODE_REGEX.matches(cleanRaw)) {
+                cleanRaw.uppercase(Locale.ROOT)
+            } else {
+                cleanRaw
+            }
+        }
+        if (forPlugin) {
+            WESTERN_CODE_REGEX.find(cleanRaw)?.groupValues?.getOrNull(1)?.let { return it }
+            WESTERN_CODE_REGEX.find(rawTitle)?.groupValues?.getOrNull(1)?.let { return it }
+        }
+        FC2_CODE_REGEX.find(cleanRaw)?.groupValues?.getOrNull(1)?.let { return it.uppercase(Locale.ROOT) }
+        FC2_CODE_REGEX.find(rawTitle)?.groupValues?.getOrNull(1)?.let { return it.uppercase(Locale.ROOT) }
+        CODE_REGEX.find(cleanRaw)?.groupValues?.getOrNull(1)?.let { return it.uppercase(Locale.ROOT) }
+        CODE_REGEX.find(rawTitle)?.groupValues?.getOrNull(1)?.let { return it.uppercase(Locale.ROOT) }
+        UNCENSORED_CODE_REGEX.find(cleanRaw)?.groupValues?.getOrNull(1)?.let { return it }
+        UNCENSORED_CODE_REGEX.find(rawTitle)?.groupValues?.getOrNull(1)?.let { return it }
+        return ""
+    }
+
+    private fun extractActorFromBox(box: Element, pageUrl: String): ExtCatalogActor? {
+        if (box.isChromeOrNav()) return null
+        val a = box.selectFirst("a[href*='/actors/']") ?: return null
+        // 页面以 locale=en 请求时 <strong> 本身即官方同款原名；兜底取 title 中首个含假名或汉字的名字
+        val strongText = a.selectFirst("strong")?.text()?.trim().orEmpty()
+        val titleAliases = a.attr("title").split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val name = strongText.ifBlank {
+            titleAliases.firstOrNull { JAPANESE_CHAR_REGEX.containsMatchIn(it) }
+                ?: titleAliases.firstOrNull().orEmpty()
+        }.ifBlank { a.text().trim() }
+        val cleanName = name.trim().take(32)
+        if (cleanName.isEmpty()) return null
+        val profileUrl = a.absUrl("href").ifBlank { resolveUrl(a.attr("href"), pageUrl) }
+        val avatar = box.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
+        return ExtCatalogActor(name = cleanName, avatarUrl = avatar, profileUrl = profileUrl)
+    }
+
+    private fun localizeActorGroupTitle(raw: String): String {
+        val clean = raw.replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return ""
+        val lower = clean.lowercase(Locale.ROOT)
+        return when {
+            lower == "new actresses" || lower.contains("new actress") || clean.contains("新晉") || clean.contains("新晋") -> "新晋女优"
+            lower == "monthly" || clean.contains("月榜") -> "月榜热门"
+            lower.contains("fanza") || lower.contains("dmm") || lower == "recommend" -> "热门推荐"
+            else -> clean.take(24)
+        }
+    }
+
     internal fun parseActorRankingHtml(html: String, pageUrl: String): List<ExtCatalogActor> {
         val doc = Jsoup.parse(html, pageUrl)
         val out = mutableListOf<ExtCatalogActor>()
         val seen = HashSet<String>()
-        doc.select(".actor-box").filter { !it.isChromeOrNav() }.forEach { box ->
-            val a = box.selectFirst("a[href*='/actors/']") ?: return@forEach
-            // 页面以 locale=en 请求时 <strong> 本身即官方同款原名；兜底取 title 中首个含假名或汉字的名字
-            val strongText = a.selectFirst("strong")?.text()?.trim().orEmpty()
-            val titleAliases = a.attr("title").split(',').map { it.trim() }.filter { it.isNotEmpty() }
-            val name = strongText.ifBlank {
-                titleAliases.firstOrNull { JAPANESE_CHAR_REGEX.containsMatchIn(it) }
-                    ?: titleAliases.firstOrNull().orEmpty()
-            }.ifBlank { a.text().trim() }
-            val cleanName = name.trim().take(32)
-            if (cleanName.isEmpty()) return@forEach
-            val profileUrl = a.absUrl("href").ifBlank { resolveUrl(a.attr("href"), pageUrl) }
-            if (!seen.add(profileUrl)) return@forEach
-            val avatar = box.selectFirst("img")?.let { extractImageUrl(it, pageUrl) }.orEmpty()
-            out += ExtCatalogActor(name = cleanName, avatarUrl = avatar, profileUrl = profileUrl)
+        doc.select(".actor-box").forEach { box ->
+            val actor = extractActorFromBox(box, pageUrl) ?: return@forEach
+            if (!seen.add(actor.profileUrl)) return@forEach
+            out += actor
         }
         return out.take(120)
+    }
+
+    /**
+     * 解析女优/演员浏览页 HTML：
+     * - 分组推荐页（如 /actors，包含多个 `h3.title` + `div.actors` 兄弟节点）返回分组列表与平铺列表；
+     * - 分类分页页（如 /actors/censored?page=1）返回演员列表与分页状态。
+     */
+    internal fun parseActorsPageHtml(html: String, pageUrl: String, page: Int = 1): ExtCatalogActorsPage {
+        val doc = Jsoup.parse(html, pageUrl)
+        val groups = mutableListOf<ExtCatalogActorGroup>()
+        val allActors = mutableListOf<ExtCatalogActor>()
+        val seenAll = HashSet<String>()
+
+        val firstActorsContainer = doc.select(".actors, #actors").firstOrNull { !it.isChromeOrNav() }
+        val parent = firstActorsContainer?.parent()
+        if (parent != null) {
+            var pendingTitle = ""
+            parent.children().forEach { child ->
+                if (child.isChromeOrNav()) return@forEach
+                val cls = child.className()
+                val tag = child.tagName().lowercase(Locale.ROOT)
+                val isSectionTitle = !cls.contains("main-title", ignoreCase = true) &&
+                    (tag in setOf("h2", "h3", "h4") || child.hasClass("title"))
+                if (isSectionTitle) {
+                    val t = child.text().replace(Regex("\\s+"), " ").trim()
+                    if (t.isNotEmpty() && t.length <= 48) {
+                        pendingTitle = t
+                    }
+                    return@forEach
+                }
+                if (child.hasClass("actors") || child.id().equals("actors", ignoreCase = true)) {
+                    val seenGroup = HashSet<String>()
+                    val groupActors = mutableListOf<ExtCatalogActor>()
+                    child.select(".actor-box").forEach { box ->
+                        val actor = extractActorFromBox(box, pageUrl) ?: return@forEach
+                        if (seenGroup.add(actor.profileUrl)) {
+                            groupActors += actor
+                        }
+                        if (seenAll.add(actor.profileUrl)) {
+                            allActors += actor
+                        }
+                    }
+                    if (groupActors.isNotEmpty()) {
+                        groups += ExtCatalogActorGroup(
+                            title = localizeActorGroupTitle(pendingTitle),
+                            actors = groupActors.take(120),
+                        )
+                    }
+                    pendingTitle = ""
+                }
+            }
+        }
+
+        if (allActors.isEmpty()) {
+            doc.select(".actor-box").forEach { box ->
+                val actor = extractActorFromBox(box, pageUrl) ?: return@forEach
+                if (seenAll.add(actor.profileUrl)) {
+                    allActors += actor
+                }
+            }
+        }
+
+        val effectiveGroups = if (groups.size >= 2 || (groups.size == 1 && groups[0].title.isNotBlank())) {
+            groups
+        } else {
+            emptyList()
+        }
+        val hasNext = findNextPageUrl(doc, pageUrl, page).isNotBlank()
+        return ExtCatalogActorsPage(
+            groups = effectiveGroups,
+            actors = allActors.take(120),
+            page = page.coerceAtLeast(1),
+            hasNext = hasNext,
+            pageUrl = pageUrl,
+        )
     }
 
     internal fun cleanMagnetDisplayName(raw: String): String {
@@ -2221,8 +2354,9 @@ object ExtCatalogService {
         }
         if (mergedCookie.isNotBlank()) reqBuilder.header("Cookie", mergedCookie)
         return CancellableHttp.use(client.newCall(reqBuilder.build())) { res, job ->
+            val finalUrl = res.request.url.toString()
             val setCookies = res.headers("Set-Cookie")
-            if (setCookies.isNotEmpty()) {
+            if (setCookies.isNotEmpty() && !ExtSourcePluginEngine.isLoginRedirectUrl(finalUrl)) {
                 ExtSessionCookieStore.updateFromResponse(url, mergedCookie, setCookies)
             }
             val body = res.body?.byteStream()?.use { input ->

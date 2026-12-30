@@ -42,9 +42,10 @@ class OfflineBatchRunner internal constructor(
     private val submit: suspend (String, List<String>) -> Unit,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     private val pause: suspend (Long) -> Unit = { delay(it) },
+    private val submitToFolder: (suspend (String, List<String>, String) -> Unit)? = null,
     private val clearPending: (String) -> Boolean = { false },
 ) {
-    constructor(api: CloudOfflineBackend) : this(api::resolve, api::submit, clearPending = api::clearPendingSubmit)
+    constructor(api: CloudOfflineBackend) : this(api::resolve, api::submit, submitToFolder = api::submitToFolder, clearPending = api::clearPendingSubmit)
     enum class Phase { WAITING, RUNNING, RETRY_WAIT, OK, EXISTS, FAILED, UNKNOWN }
     data class Item(
         val url: String,
@@ -75,7 +76,7 @@ class OfflineBatchRunner internal constructor(
         )
         return true
     }
-    fun start(retryFailed: Boolean = false) {
+    fun start(retryFailed: Boolean = false, targetParentId: String? = null) {
         if (job?.isActive == true) return
         val state = mutable.value
         val links = OfflineBatchRules.links(state.text).take(OfflineBatchRules.MAX_LINKS)
@@ -90,7 +91,7 @@ class OfflineBatchRunner internal constructor(
                 for (i in items.indices) {
                     if (mutable.value.stopping) break
                     if (mutable.value.items[i].phase != Phase.WAITING) continue
-                    process(i)
+                    process(i, targetParentId)
                     if (mutable.value.stopping) break
                     pause(1000)
                 }
@@ -142,7 +143,7 @@ class OfflineBatchRunner internal constructor(
         while (left > 0 && !mutable.value.stopping) { pause(minOf(left, 100)); left -= 100 }
         return !mutable.value.stopping
     }
-    private suspend fun process(index: Int) {
+    private suspend fun process(index: Int, targetParentId: String?) {
         val url = mutable.value.items[index].url
         for (attempt in 0..3) {
             if (mutable.value.stopping) { update(index, Phase.WAITING, "已停止"); return }
@@ -157,7 +158,9 @@ class OfflineBatchRunner internal constructor(
                 if (mutable.value.stopping) { update(index, Phase.WAITING, "已停止"); return }
                 update(index, Phase.RUNNING, "提交中…", resource.name, resource.resourceId)
                 submitting = true
-                submit(resource.resourceId, resource.fileIds)
+                if (!targetParentId.isNullOrBlank() && submitToFolder != null) {
+                    submitToFolder.invoke(resource.resourceId, resource.fileIds, targetParentId)
+                } else submit(resource.resourceId, resource.fileIds)
                 update(index, Phase.OK, "已创建")
                 return
             } catch (cancel: CancellationException) {

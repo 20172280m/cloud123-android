@@ -26,12 +26,16 @@ data class PanFile(
     val folderDirCount: Long? = null,
     /** 显式回收站标记，不能只依赖删除时间。 */
     val trashed: Boolean = false,
+    val cloudPinned: Boolean = false,
+    val cloudStarred: Boolean = false,
 )
 
 data class FilePage(
     val files: List<PanFile>,
     val hasMore: Boolean,
     val nextPage: Int,
+    // 上游没有对应的类型索引，本次读取的几页暂时没有匹配项，允许从下一页继续。
+    val filteredWindowEmpty: Boolean = false,
 )
 
 /** 服务端排序维度；orderByOf 映射到 file/list/new 的 orderBy。 */
@@ -59,6 +63,8 @@ enum class FileTypeFilter(val value: Int, val label: String) {
     DESIGN(13, "设计"),
     SYSTEM(14, "系统"),
     CODE(15, "代码"),
+    BOOK(16, "书籍"),
+    STARRED(17, "星标文件"),
 }
 
 /** 面包屑层级。根目录固定 id=0。 */

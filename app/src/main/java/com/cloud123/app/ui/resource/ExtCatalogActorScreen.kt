@@ -255,10 +255,19 @@ internal fun ExtCatalogActorScreen(
         }
     }
 
-    val shownItems = remember(items, filter) {
-        when (filter) {
+    var movieSort by remember(cacheKey) { mutableStateOf(ExtListSort.NEWEST) }
+    var workTags by remember(cacheKey) { mutableStateOf(emptySet<String>()) }
+    var tagSheet by remember(cacheKey) { mutableStateOf(false) }
+    if (tagSheet) PluginTagPicker(items, workTags, { tagSheet = false }) { workTags = it; tagSheet = false }
+    val shownItems = remember(items, filter, movieSort, workTags) {
+        val subset = when (filter) {
             ExtActorWorksFilter.ALL -> items
             ExtActorWorksFilter.SUB -> items.filter { it.hasSub }
+        }.filter { workTags.isEmpty() || it.matchesPluginTags(workTags) }
+        when (movieSort) {
+            ExtListSort.NEWEST -> subset.sortedByDescending { it.date }
+            ExtListSort.MAGNET -> subset.filter { it.hasMagnet || it.isLtx }
+            ExtListSort.RATING -> subset.sortedByDescending { it.rating }
         }
     }
     val aliases = pageData?.aliases.orEmpty()
@@ -521,6 +530,15 @@ internal fun ExtCatalogActorScreen(
                     }
                 }
 
+                if (items.isNotEmpty()) item(key = "work_options") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExtFilterPill("发布日期", movieSort == ExtListSort.NEWEST, accent, { movieSort = ExtListSort.NEWEST }, compact = true)
+                        ExtFilterPill("评分", movieSort == ExtListSort.RATING, accent, { movieSort = ExtListSort.RATING }, compact = true)
+                        ExtFilterPill("可下载", movieSort == ExtListSort.MAGNET, accent, { movieSort = ExtListSort.MAGNET }, compact = true)
+                        ExtFilterPill(if (workTags.isEmpty()) "标签" else "标签 · ${workTags.size}", workTags.isNotEmpty(), accent, { tagSheet = true }, compact = true)
+                    }
+                }
+
                 when {
                     loading -> item(key = "loading") {
                         Row(
@@ -553,12 +571,12 @@ internal fun ExtCatalogActorScreen(
                                 fontSize = 13.sp,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (verifyUrl.isNotBlank()) {
+                                if (loginRequiredUrl.isNotBlank() || verifyUrl.isNotBlank()) {
                                     TextButton(
-                                        text = "去网页验证",
+                                        text = if (loginRequiredUrl.isNotBlank()) "网页登录" else "去网页验证",
                                         colors = ButtonDefaults.textButtonColorsPrimary(),
                                         insideMargin = PaddingValues(horizontal = Space.md, vertical = 6.dp),
-                                        onClick = { onVerifySite(verifyUrl) },
+                                        onClick = { onVerifySite(loginRequiredUrl.ifBlank { verifyUrl }) },
                                     )
                                 }
                                 TextButton(

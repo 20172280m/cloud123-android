@@ -81,6 +81,7 @@ class FilesViewModel(
         private set
 
     private val account = com.cloud123.app.core.AccountStorage.namespace
+    private var starredParent: String? = null
     private var page = 1
     private var job: Job? = null
     private var moreJob: Job? = null
@@ -212,8 +213,10 @@ class FilesViewModel(
                 state.files.none { it.id == file.id && it.isFolder } || state.crumbs.any { it.id == file.id })) return
         saveFolderSort()
         val nextCrumbs = state.crumbs + Crumb(file.id, file.name)
+        if (state.filter == FileTypeFilter.STARRED) starredParent = currentFolderId()
         state = state.copy(
             crumbs = nextCrumbs,
+            filter = state.filter.takeUnless { it == FileTypeFilter.STARRED },
             navigationPending = true,
             navigationDirection = folderNavigationDirection(state.crumbs, nextCrumbs),
         )
@@ -225,6 +228,7 @@ class FilesViewModel(
     fun navigateToCrumbs(targetCrumbs: List<Crumb>) {
         if (isolatedRoot != null) return
         resolveFolderJob?.cancel()
+        starredParent = null
         val normalized = normalizeTargetCrumbs(targetCrumbs)
         val targetId = normalized.last().id
         if (targetId == currentFolderId() && normalized == state.crumbs && state.filter == null) return
@@ -278,6 +282,7 @@ class FilesViewModel(
         val nextCrumbs = state.crumbs.take(index + 1)
         state = state.copy(
             crumbs = nextCrumbs,
+            filter = if (target.id == starredParent) FileTypeFilter.STARRED else state.filter,
             navigationPending = true,
             navigationDirection = folderNavigationDirection(previousCrumbs, nextCrumbs),
         )
@@ -294,6 +299,7 @@ class FilesViewModel(
         val nextCrumbs = state.crumbs.dropLast(1)
         state = state.copy(
             crumbs = nextCrumbs,
+            filter = if (target.id == starredParent) FileTypeFilter.STARRED else state.filter,
             navigationPending = true,
             navigationDirection = folderNavigationDirection(previousCrumbs, nextCrumbs),
         )
@@ -320,8 +326,20 @@ class FilesViewModel(
         state = state.copy(sortKey = saved.first, ascending = saved.second)
     }
 
+    fun openPan115View(filter: FileTypeFilter?) {
+        if (isolatedRoot != null || com.cloud123.app.core.AccountStorage.provider != com.cloud123.app.core.CloudProvider.PAN115) return
+        if (filter == null && state.filter == null && starredParent == null) return
+        resolveFolderJob?.cancel()
+        starredParent = null
+        saveFolderSort()
+        state = state.copy(crumbs = listOf(rootCrumb()), filter = filter, keyword = "", navigationPending = false)
+        restoreFolderSort(currentFolderId())
+        load(reset = true, refreshing = false, clear = true)
+    }
+
     fun setFilter(filter: FileTypeFilter?) {
         if (filter == state.filter) return
+        if (state.filter == FileTypeFilter.STARRED) starredParent = null
         state = state.copy(filter = filter)
         FolderListingStore.cache.invalidate(listingKey(state))
         load(reset = true, refreshing = false, clear = true)

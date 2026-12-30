@@ -124,7 +124,8 @@ class Pan115AuthRepository(
     suspend fun startQrLogin(app: Pan115QrApp = current.qrApp): Result<Pan115QrInit> = withContext(Dispatchers.IO) {
         runCatching {
             val resp = http.getJson(
-                url = Pan115Config.API_QRCODE_TOKEN_FMT.format(app.key),
+                // 统一使用 115 扫码页生成可由手机识别的二维码。用户确认后才按选定端完成登录。
+                url = Pan115Config.API_QRCODE_TOKEN_FMT.format(Pan115QrApp.WEB.key),
                 authenticated = false,
             )
             val data = resp["data"] as? JsonObject ?: resp
@@ -137,10 +138,9 @@ class Pan115AuthRepository(
             val uid = JsonDeep.findString(data, listOf("uid")).orEmpty()
             val time = JsonDeep.findLong(data, listOf("time")) ?: 0L
             val sign = JsonDeep.findString(data, listOf("sign")).orEmpty()
-            // 部分扫码端（如 tv/apple_tv/ipad/qipad/os_*）不返回 qrcode 字段，且官方 PNG 均使用 yun.115.com/scan/dg-。
+            // 有原始扫码地址时必须保留服务端下发的域名和参数。
             val qrcode = JsonDeep.findString(data, listOf("qrcode"))
                 ?.takeIf { it.isNotBlank() }
-                ?.replace("https://115.com/scan/", "https://yun.115.com/scan/")
                 ?: if (uid.isNotBlank()) Pan115Config.API_QRCODE_URL_FMT.format(uid) else ""
             require(uid.isNotBlank() && time > 0L && sign.isNotBlank() && qrcode.isNotBlank()) {
                 "115 未返回有效的二维码信息，请重试"

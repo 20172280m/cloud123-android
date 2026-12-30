@@ -66,7 +66,7 @@ internal fun HomeNavSettingsScreen(onClose: () -> Unit) {
             scrollState = rememberScrollState(),
             modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
         ) {
-            SmallTitle("当前底栏预览（${visibleTabs.size}/${HomeTab.entries.size}）")
+            SmallTitle("当前底栏预览（${visibleTabs.size}/${HomeTab.dockTabs.size}）")
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -122,7 +122,7 @@ internal fun HomeNavSettingsScreen(onClose: () -> Unit) {
                         }
                     }
                     Text(
-                        text = "切换开关立即更新底部导航栏；隐藏「分享」或「传输」后，仍可从「我的」或文件快捷入口打开。",
+                        text = "传输和分享已移到「存储」顶部。至少保留两个底栏入口。",
                         fontSize = FontSize.caption,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
@@ -130,7 +130,7 @@ internal fun HomeNavSettingsScreen(onClose: () -> Unit) {
             }
 
             PreferenceGroup("选择显示的标签") {
-                HomeTab.entries.forEach { tab ->
+                HomeTab.dockTabs.forEach { tab ->
                     val checked = tab in visibleTabs
                     val canHide = HomeNavRules.canHide(visibleTabs, tab)
                     val summary = when {
@@ -152,28 +152,28 @@ internal fun HomeNavSettingsScreen(onClose: () -> Unit) {
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Tune,
                     title = "显示全部标签",
-                    summary = "文件 · 媒体库 · 传输 · 分享 · 资源 · 我的",
-                    onClick = { DisplayPrefs.setVisibleTabs(context, HomeTab.entries) },
+                    summary = "存储 · 媒体库 · 资源库 · 我的",
+                    onClick = { DisplayPrefs.setVisibleTabs(context, HomeTab.dockTabs) },
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Share,
-                    title = "文件 + 分享管理",
-                    summary = "文件 · 分享 · 我的",
+                    title = "存储与媒体",
+                    summary = "存储 · 媒体库 · 我的",
                     onClick = {
                         DisplayPrefs.setVisibleTabs(
                             context,
-                            listOf(HomeTab.FILES, HomeTab.SHARES, HomeTab.MINE),
+                            listOf(HomeTab.FILES, HomeTab.MEDIA_LIBRARY, HomeTab.MINE),
                         )
                     },
                 )
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Link,
                     title = "极简模式（经典常用）",
-                    summary = "文件 · 传输 · 我的",
+                    summary = "存储 · 我的",
                     onClick = {
                         DisplayPrefs.setVisibleTabs(
                             context,
-                            listOf(HomeTab.FILES, HomeTab.TRANSFER, HomeTab.MINE),
+                            listOf(HomeTab.FILES, HomeTab.MINE),
                         )
                     },
                 )

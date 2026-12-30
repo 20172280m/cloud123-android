@@ -381,14 +381,14 @@ fun ProviderSettingsScreen(
                 if (provider == CloudProvider.BAIDU && loggedIn) {
                     BasicComponent(
                         title = "百度网盘说明",
-                        summary = "采用网页/客户端 Cookie 协议（BDUSS + STOKEN），支持目录管理、在线播放、下载、分享与转存；暂不支持离线下载与上传",
+                        summary = "采用网页/客户端 Cookie 协议（BDUSS + STOKEN），支持目录管理、在线播放、上传下载、分享与转存，无离线任务",
                         startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
                     )
                 }
                 if (provider == CloudProvider.QUARK && loggedIn) {
                     BasicComponent(
                         title = "夸克网盘说明",
-                        summary = "采用网页/PC Cookie 协议（__pus / __puus），支持扫码、内置网页与 Cookie 导入登录、目录管理、在线播放（大文件自动回退 HLS）、下载、分享与转存；暂不支持磁力离线与上传",
+                        summary = "采用网页/PC Cookie 协议（__pus / __puus），支持扫码、内置网页与 Cookie 导入登录、目录管理、在线播放（大文件自动回退 HLS）、上传下载、分享与转存，暂不支持磁力离线",
                         startAction = { PreferenceIcon(MiuixIcons.Symbol.Info) },
                     )
                 }
@@ -566,12 +566,12 @@ fun ProviderSettingsScreen(
                     CloudProvider.PAN115 -> Triple(
                         "115网盘协议说明",
                         "扫码/Cookie 登录、目录浏览与搜索、回收站、增删改查、在线播放、下载、磁力离线选目录、分享转存、老乡聊天与在线 ED2K 计算",
-                        "暂不支持文件上传、保险箱、设备管理与第三方挂载",
+                        "支持文件上传，暂不支持保险箱、设备管理与第三方挂载",
                     )
                     CloudProvider.BAIDU -> Triple(
                         "百度网盘协议说明",
                         "扫码/短信/网页/Cookie 登录（BDUSS + STOKEN）、目录浏览与搜索、回收站、增删改查、在线播放（支持 HLS 转码流）、下载、我的分享与他人分享转存",
-                        "暂不支持磁力离线下载、文件上传、保险箱、设备管理与第三方挂载",
+                        "支持文件上传，暂不支持磁力离线下载、保险箱、设备管理与第三方挂载",
                     )
                     CloudProvider.PIKPAK -> Triple(
                         "PikPak 协议说明",
@@ -581,7 +581,7 @@ fun ProviderSettingsScreen(
                     CloudProvider.QUARK -> Triple(
                         "夸克网盘协议说明",
                         "扫码/内置网页/Cookie 导入登录（__pus / __puus）、目录浏览与搜索、回收站、增删改查、下载、在线播放（大文件自动回退 HLS 转码流）、我的分享与 pan.quark.cn/s/... 分享转存",
-                        "公开网页/PC 协议暂不支持磁力离线下载与文件上传；不提供保险箱、设备管理与第三方挂载",
+                        "支持文件上传，公开网页/PC 协议暂不支持磁力离线下载；不提供保险箱、设备管理与第三方挂载",
                     )
                     CloudProvider.CLOUD123 -> Triple("", "", "")
                 }

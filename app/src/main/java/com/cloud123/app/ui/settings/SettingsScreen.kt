@@ -471,7 +471,7 @@ internal fun SettingsContent(
                 PreferenceEntry(
                     symbol = MiuixIcons.Symbol.Tune,
                     title = "底栏显示",
-                    value = "${visibleTabs.size}/${HomeTab.entries.size}",
+                    value = "${visibleTabs.size}/${HomeTab.dockTabs.size}",
                     summary = visibleTabs.joinToString(" · ") { it.label },
                     onClick = onOpenHomeNav,
                 )

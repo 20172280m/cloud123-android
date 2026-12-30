@@ -133,7 +133,7 @@ class Pan115IntegrationTest {
     }
 
     @Test
-    fun qrInit_supportsAll20AppsNormalizesScanHostAndFallsBackWithoutQrcode() {
+    fun qrInit_supportsAll20AppsPreservesScanHostAndFallsBackWithoutQrcode() {
         val expectedKeys = setOf(
             "web", "alipaymini", "wechatmini",
             "tv", "apple_tv",
@@ -175,6 +175,11 @@ class Pan115IntegrationTest {
             """{"uid":"0e64fe","time":1798083100,"sign":"sig-web","qrcode":"https://115.com/scan/dg-0e64fe"}""",
         ) as JsonObject
         val webInit = Pan115AuthRepository.parseQrInit(webJson, Pan115QrApp.WEB)
-        assertEquals("https://yun.115.com/scan/dg-0e64fe", webInit.qrPayload)
+        assertEquals("https://115.com/scan/dg-0e64fe", webInit.qrPayload)
+        Pan115QrApp.entries.forEach { app ->
+            val init = Pan115AuthRepository.parseQrInit(webJson, app)
+            assertEquals(app, init.app)
+            assertEquals(webInit.qrPayload, init.qrPayload)
+        }
     }
 }

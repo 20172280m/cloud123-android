@@ -1,6 +1,7 @@
 package com.cloud123.app.ui.resource
 
 import com.cloud123.app.data.ExtCatalogActor
+import com.cloud123.app.data.ExtCatalogActorsPage
 import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.ExtCatalogPeriod
 import com.cloud123.app.data.ExtCatalogSectionLink
@@ -11,10 +12,22 @@ import com.cloud123.app.data.ExtSearchScope
 internal enum class ExtBrowseMode {
     TAB,
     ALL,
+    ACTORS,
     CATEGORY,
     MAGNET,
     FAVORITES,
     SEARCH,
+}
+
+internal enum class ExtActorsBrowseTab(
+    val id: String,
+    val label: String,
+    val sectionValue: String,
+) {
+    RECOMMEND("recommend", "推荐", ""),
+    CENSORED("censored", "有码", "censored"),
+    UNCENSORED("uncensored", "无码", "uncensored"),
+    WESTERN("western", "欧美", "western"),
 }
 
 internal enum class ExtFollowFilter(val label: String) {
@@ -30,14 +43,15 @@ internal enum class ExtListFilter(val label: String, val filterKey: String) {
 }
 
 internal enum class ExtListSort(val label: String) {
-    NEWEST("最新发布"),
-    MAGNET("磁力更新"),
+    NEWEST("发布日期"),
+    MAGNET("磁链更新"),
     RATING("评分优先"),
 }
 
 internal data class ExtCatalogCachedPage(
     val items: List<ExtCatalogItem>,
     val hasNext: Boolean,
+    val loadedThrough: Int = 1,
     val latestItems: List<ExtCatalogItem> = emptyList(),
     val filterLinks: Map<String, String> = emptyMap(),
     val sectionLinks: List<ExtCatalogSectionLink> = emptyList(),
@@ -60,11 +74,14 @@ internal data class ExtCatalogSessionSnapshot(
     val isActorRanking: Boolean = false,
     val listFilter: ExtListFilter = ExtListFilter.ALL,
     val listSort: ExtListSort = ExtListSort.NEWEST,
+    val topFilter: String = "",
+    val displayStyle: PluginDisplay = PluginDisplay.MIXED,
     val queryInput: String = "",
     val submittedQuery: String = "",
     val searchScope: ExtSearchScope = ExtSearchScope.MOVIES,
     val page: Int = 1,
     val hasNext: Boolean = false,
+    val loadedThrough: Int = 1,
     val items: List<ExtCatalogItem> = emptyList(),
     val itemsContextKey: String = "",
     val latestItems: List<ExtCatalogItem> = emptyList(),
@@ -76,6 +93,8 @@ internal data class ExtCatalogSessionSnapshot(
     val actorRankingKey: String = "",
     val actorSearchResults: List<ExtCatalogActor> = emptyList(),
     val actorSearchKey: String = "",
+    val actorsBrowseTab: ExtActorsBrowseTab = ExtActorsBrowseTab.RECOMMEND,
+    val actorsBrowsePage: Int = 1,
     val handledReloadSignal: Int = 0,
 )
 
@@ -91,6 +110,7 @@ internal object ExtCatalogSessionCache {
     private var activeSourceKey: String = ""
     private var snapshot: ExtCatalogSessionSnapshot? = null
     private val pages = LinkedHashMap<String, ExtCatalogCachedPage>(MAX_CACHED_PAGES, 0.75f, true)
+    private val actorsPages = LinkedHashMap<String, ExtCatalogActorsPage>(MAX_CACHED_PAGES, 0.75f, true)
     private val scrollPositions = mutableMapOf<String, Pair<Int, Int>>()
 
     fun buildSourceKey(effectiveBaseUrl: String, pluginId: String, pluginRawJson: String): String =
@@ -107,6 +127,7 @@ internal object ExtCatalogSessionCache {
         if (next.sourceKey.isBlank()) return
         if (activeSourceKey.isNotEmpty() && activeSourceKey != next.sourceKey) {
             pages.clear()
+            actorsPages.clear()
             scrollPositions.clear()
         }
         activeSourceKey = next.sourceKey
@@ -124,6 +145,7 @@ internal object ExtCatalogSessionCache {
         if (sourceKey.isBlank() || contentKey.isBlank() || page.items.isEmpty()) return
         if (activeSourceKey.isNotEmpty() && activeSourceKey != sourceKey) {
             pages.clear()
+            actorsPages.clear()
             scrollPositions.clear()
         }
         activeSourceKey = sourceKey
@@ -147,10 +169,34 @@ internal object ExtCatalogSessionCache {
     }
 
     @Synchronized
+    fun getActorsPage(sourceKey: String, contentKey: String): ExtCatalogActorsPage? {
+        if (sourceKey.isBlank() || sourceKey != activeSourceKey || contentKey.isBlank()) return null
+        return actorsPages[contentKey]
+    }
+
+    @Synchronized
+    fun putActorsPage(sourceKey: String, contentKey: String, page: ExtCatalogActorsPage) {
+        if (sourceKey.isBlank() || contentKey.isBlank()) return
+        if (page.actors.isEmpty() && page.groups.isEmpty()) return
+        if (activeSourceKey.isNotEmpty() && activeSourceKey != sourceKey) {
+            pages.clear()
+            actorsPages.clear()
+            scrollPositions.clear()
+        }
+        activeSourceKey = sourceKey
+        actorsPages[contentKey] = page
+        while (actorsPages.size > MAX_CACHED_PAGES) {
+            val oldest = actorsPages.keys.firstOrNull() ?: break
+            actorsPages.remove(oldest)
+        }
+    }
+
+    @Synchronized
     fun clear() {
         activeSourceKey = ""
         snapshot = null
         pages.clear()
+        actorsPages.clear()
         scrollPositions.clear()
     }
 }

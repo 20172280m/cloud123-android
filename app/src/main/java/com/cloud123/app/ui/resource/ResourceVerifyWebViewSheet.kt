@@ -6,6 +6,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.cloud123.app.core.ResourceSource
 import com.cloud123.app.core.ResourceSourcePrefs
+import com.cloud123.app.data.ExtSourcePluginEngine
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Space
@@ -45,30 +54,16 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 可见的磁力站点人工验证页：
- * - 不自动点击、不注入脚本、不绕过 CAPTCHA 或 Cloudflare / JS 验证；
+ * - 由用户完成登录与验证。仅从账号管理打开的同站登录页可使用用户已保存的本机账号；
  * - 用户在网页中亲自完成验证并看到正常结果后，将当前域名 Cookie 与 User-Agent 写回
  *   [ResourceSourcePrefs]，并触发返回后自动重试检索。
  */
-private fun mergeCookieHeaders(existing: String, incoming: String): String {
-    val map = LinkedHashMap<String, String>()
-    listOf(existing, incoming).forEach { raw ->
-        raw.split(';').forEach { part ->
-            val eq = part.indexOf('=')
-            if (eq > 0) {
-                val k = part.substring(0, eq).trim()
-                val v = part.substring(eq + 1).trim()
-                if (k.isNotEmpty()) map[k] = v
-            }
-        }
-    }
-    return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
-}
-
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun ResourceVerifyWebViewOverlay(
     source: ResourceSource,
     verifyUrl: String,
+    loginTarget: PluginLoginTarget? = null,
     onDismiss: () -> Unit,
     onVerified: (savedCookie: Boolean) -> Unit,
 ) {
@@ -76,46 +71,63 @@ internal fun ResourceVerifyWebViewOverlay(
         verifyUrl.trim().takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
             ?: source.baseUrl.trim()
     }
+    val approved = loginTarget?.takeIf { source.id == "ext_catalog" && it.matches(cleanUrl) && it.origin == pluginOrigin(source.baseUrl) }
+    val initialIsLogin = remember(cleanUrl) { approved != null || ExtSourcePluginEngine.isLoginRedirectUrl(cleanUrl) }
+    val scope = rememberCoroutineScope()
+    var fillJob by remember { mutableStateOf<Job?>(null) }
+    var fillStarted by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
-    var statusText by remember { mutableStateOf("请亲自完成页面验证，看到搜索结果后点右上角「完成并重试」") }
+    var statusText by remember(cleanUrl) {
+        mutableStateOf(
+            if (initialIsLogin) {
+                "请登录站点账号，登录完成后点右上角「完成并重试」"
+            } else {
+                "请亲自完成页面验证，看到正常内容后点右上角「完成并重试」"
+            },
+        )
+    }
     var currentPageUrl by remember { mutableStateOf(cleanUrl) }
-    var savedAnyCookie by remember { mutableStateOf(false) }
-
-    fun persistCookies(urlHint: String = currentPageUrl): Boolean {
+    val isPlugin = source.id == "ext_catalog"
+    val origin = pluginOrigin(source.baseUrl)
+    var progress by remember { mutableIntStateOf(0) }
+    var accountConfirmed by remember { mutableStateOf(false) }
+    var finished by remember { mutableStateOf(false) }
+    var hadLoginForm by remember { mutableStateOf(initialIsLogin) }
+    fun finish() {
+        if (finished) return
+        val target = currentPageUrl
+        if (isPlugin && (origin.isBlank() || pluginOrigin(target) != origin)) {
+            statusText = "请返回原站点完成登录"
+            return
+        }
+        if (isPlugin && ExtSourcePluginEngine.isLoginRedirectUrl(target) && !accountConfirmed) {
+            statusText = "尚未登录，请先在下方网页完成登录"
+            return
+        }
         val cm = CookieManager.getInstance()
         cm.flush()
-        val ua = webView?.settings?.userAgentString.orEmpty().trim()
-        val baseHost = ResourceSourcePrefs.verificationHostOf(source.baseUrl)
-        val currentHost = ResourceSourcePrefs.verificationHostOf(urlHint)
-        val cookieForCurrent = cm.getCookie(urlHint).orEmpty().trim()
-        val cookieForBase = cm.getCookie(source.baseUrl).orEmpty().trim()
-
-        // 1) 始终按当前网页实际所在域名保存（确保用户登录/验证的是哪个域，哪个域立即可读）
-        if (cookieForCurrent.isNotEmpty() && currentHost.isNotEmpty()) {
-            val existingCur = ResourceSourcePrefs.loadSiteVerification(urlHint)?.cookie.orEmpty()
-            val mergedCur = mergeCookieHeaders(existingCur, cookieForCurrent)
-            ResourceSourcePrefs.saveSiteVerification(urlHint, mergedCur, ua)
-            savedAnyCookie = true
+        val cookie = cm.getCookie(target).orEmpty()
+        if (cookie.isBlank()) {
+            statusText = "尚未收到站点确认，请在网页内完成后重试"
+            return
         }
-        // 2) baseUrl 域名若与当前不同，也保存一份（保留旧行为兼容）
-        if (cookieForBase.isNotEmpty() && baseHost.isNotEmpty() && baseHost != currentHost) {
-            val existingBase = ResourceSourcePrefs.loadSiteVerification(source.baseUrl)?.cookie.orEmpty()
-            val mergedBase = mergeCookieHeaders(existingBase, cookieForBase)
-            ResourceSourcePrefs.saveSiteVerification(source.baseUrl, mergedBase, ua)
-            savedAnyCookie = true
-        }
-        // 3) 若 source.baseUrl 为扩展片库默认空值或不同，但 urlHint 与 baseHost 相同则已覆盖
-        return savedAnyCookie
+        // 只使用浏览器为当前站点提供的状态。关闭、返回或跳转到其它网站时不写入。
+        ResourceSourcePrefs.saveSiteVerification(target, cookie, webView?.settings?.userAgentString.orEmpty())
+        if (isPlugin && accountConfirmed) PluginAccountStatus.confirm(target)
+        finished = true
+        onVerified(true)
+        onDismiss()
     }
-
+    BackHandler {
+        val view = webView
+        if (view != null && view.canGoBack()) view.goBack() else onDismiss()
+    }
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { persistCookies() }
-            webView?.apply {
-                stopLoading()
-                destroy()
-            }
+            finished = true
+            fillJob?.cancel()
+            webView?.apply { stopLoading(); webChromeClient = null; destroy() }
             webView = null
         }
     }
@@ -125,7 +137,7 @@ internal fun ResourceVerifyWebViewOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .statusBarsPadding(),
+            .statusBarsPadding().navigationBarsPadding(),
     ) {
         Row(
             modifier = Modifier
@@ -145,7 +157,7 @@ internal fun ResourceVerifyWebViewOverlay(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "${source.name} 网页验证",
+                    text = if (isPlugin) "${source.name} · 网页登录" else "${source.name} 网页验证",
                     color = colors.onSurface,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -179,15 +191,14 @@ internal fun ResourceVerifyWebViewOverlay(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
-                    .clickable {
-                        val saved = persistCookies()
-                        onVerified(saved)
-                        onDismiss()
-                    }
+                    .clickable(enabled = !loading) { finish() }
                     .padding(horizontal = 6.dp, vertical = 4.dp),
             )
         }
         HorizontalDivider(thickness = Control.hairline, color = colors.dividerLine)
+        if (loading) Box(Modifier.fillMaxWidth().height(2.dp).background(colors.dividerLine)) {
+            Box(Modifier.fillMaxWidth((progress / 100f).coerceIn(0.02f, 1f)).height(2.dp).background(colors.primary))
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -201,7 +212,15 @@ internal fun ResourceVerifyWebViewOverlay(
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                        cm.setAcceptThirdPartyCookies(this, true)
+                        cm.setAcceptThirdPartyCookies(this, !isPlugin)
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                progress = newProgress
+                                if (newProgress >= 95) loading = false
+                            }
+                        }
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val uri = request.url
@@ -210,7 +229,11 @@ internal fun ResourceVerifyWebViewOverlay(
                             }
 
                             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                                fillJob?.cancel()
+                                fillStarted = false
                                 loading = true
+                                accountConfirmed = false
+                                progress = 0
                                 if (!url.isNullOrBlank()) currentPageUrl = url
                             }
 
@@ -218,9 +241,43 @@ internal fun ResourceVerifyWebViewOverlay(
                                 loading = false
                                 val targetUrl = url.orEmpty().ifBlank { currentPageUrl }
                                 currentPageUrl = targetUrl
-                                if (persistCookies(targetUrl)) {
-                                    statusText = "已检测到验证状态，若页面已正常显示可点击「完成并重试」"
+                                if (!isPlugin) {
+                                    statusText = "完成页面验证后，请点右上角重试"
+                                    return
                                 }
+                                if (pluginOrigin(targetUrl) != origin) {
+                                    statusText = "正在其它站点，请返回原站完成登录"
+                                    return
+                                }
+                                if (ExtSourcePluginEngine.isLoginRedirectUrl(targetUrl)) hadLoginForm = true
+                                if (!finished && !fillStarted && approved != null && approved.matches(targetUrl) && view.url == targetUrl) {
+                                    fillStarted = true
+                                    fillJob = scope.launch {
+                                        fillPluginLogin(view, approved, {
+                                            !finished && !accountConfirmed && view === webView && currentPageUrl == targetUrl && view.url == targetUrl
+                                        }) { statusText = it }
+                                    }
+                                }
+                                // 仅读取网页的登录/退出标记，不读取表单、账号或密码。
+                                view.evaluateJavascript(
+                                    """(function(){
+                                      if(document.querySelector('form input[type=password]')) return 'form';
+                                      if(document.querySelector('a[href*="/logout"],form[action*="/logout"],a[href*="/sign_out"],a[href*="/signout"],a[href*="/sign-out"]')) return 'signed';
+                                      return 'unknown';
+                                    })()""", { answer ->
+                                        if (!finished && view.url == targetUrl && currentPageUrl == targetUrl) {
+                                            accountConfirmed = answer == "\"signed\""
+                                            if (answer == "\"form\"") hadLoginForm = true
+                                            statusText = when {
+                                                accountConfirmed -> "已确认网页登录"
+                                                statusText.startsWith("已填入") || statusText.startsWith("无法读取本机") -> statusText
+                                                hadLoginForm -> "请在站点内完成登录，或点右上角重试"
+                                                else -> "完成网页验证后，请点右上角重试"
+                                            }
+                                            if (accountConfirmed && hadLoginForm) finish()
+                                        }
+                                    },
+                                )
                             }
                         }
                         loadUrl(cleanUrl)

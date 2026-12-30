@@ -64,6 +64,7 @@ import android.net.Uri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.core.supportsCloudOffline
 import com.cloud123.app.core.formatSpeed
 import com.cloud123.app.data.DownloadSnapshot
 import com.cloud123.app.data.OfflineTask
@@ -94,23 +95,16 @@ fun TransferScreen(
     offlineAddRequest: Int = 0,
     downloadRequest: Int = 0,
     uploadRequest: Int = 0,
+    addUploadRequest: Int = 0,
+    onRequestConsumed: () -> Unit = {},
     active: Boolean = true,
     onClose: (() -> Unit)? = null,
 ) {
     val repository = AppGraph.downloads
     val context = androidx.compose.ui.platform.LocalContext.current
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
-    val supportsOffline = activeProvider != CloudProvider.BAIDU && activeProvider != CloudProvider.QUARK
-    val supportsUpload = activeProvider != CloudProvider.BAIDU && activeProvider != CloudProvider.PAN115 && activeProvider != CloudProvider.QUARK
-    var tab by remember {
-        mutableStateOf(
-            when {
-                supportsUpload -> TransferTab.UPLOAD
-                supportsOffline -> TransferTab.OFFLINE
-                else -> TransferTab.DOWNLOAD
-            },
-        )
-    }
+    val supportsOffline = activeProvider.supportsCloudOffline
+    var tab by androidx.compose.runtime.saveable.rememberSaveable(activeProvider) { mutableStateOf(TransferTab.UPLOAD) }
     var snapshots by remember(repository) { mutableStateOf<List<DownloadSnapshot>>(emptyList()) }
     var offlineTasks by remember(activeProvider) { mutableStateOf<List<OfflineTask>>(emptyList()) }
     var offlineError by remember(activeProvider) { mutableStateOf("") }
@@ -118,7 +112,8 @@ fun TransferScreen(
     var offlineActionBusy by remember(activeProvider) { mutableStateOf(false) }
     var offlineRefresh by remember { mutableStateOf(0) }
     var showOfflineAdd by remember { mutableStateOf(false) }
-    var handledOfflineAdd by remember { mutableStateOf(0) }
+    var pickUploadFolder by remember { mutableStateOf<Array<String>?>(null) }
+    var uploadFolder by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("0") }
     var showAddMenu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var downloadMessage by remember(repository) { mutableStateOf("") }
@@ -164,46 +159,37 @@ fun TransferScreen(
         if (uris.isNotEmpty()) {
             runCatching {
                 AppGraph.uploads.requireCapacity(uris.size)
-                uris.forEach { AppGraph.uploads.enqueue(it, "0") }
-            }.onFailure { downloadMessage = it.message ?: "上传准备失败" }
+                uris.forEach { AppGraph.uploads.enqueue(it, uploadFolder) }
+            }.onFailure { android.widget.Toast.makeText(context, it.message ?: "上传准备失败", android.widget.Toast.LENGTH_LONG).show() }
             tab = TransferTab.UPLOAD
         }
     }
 
-    LaunchedEffect(supportsOffline, supportsUpload) {
-        if (!supportsOffline && tab == TransferTab.OFFLINE) {
-            tab = TransferTab.DOWNLOAD
-            showOfflineAdd = false
-        }
-        if (!supportsUpload && tab == TransferTab.UPLOAD) {
-            tab = TransferTab.DOWNLOAD
-            showAddMenu = false
-        }
-    }
-    LaunchedEffect(offlineRequest, supportsOffline) {
-        if (offlineRequest > 0) {
-            if (supportsOffline) tab = TransferTab.OFFLINE
-            else downloadMessage = "百度网盘暂不支持离线下载"
-        }
-    }
-    LaunchedEffect(offlineAddRequest, supportsOffline) {
-        if (offlineAddRequest > handledOfflineAdd) {
-            handledOfflineAdd = offlineAddRequest
-            if (supportsOffline) {
+    LaunchedEffect(offlineRequest, offlineAddRequest, downloadRequest, uploadRequest, addUploadRequest, active) {
+        if (!active) return@LaunchedEffect
+        when {
+            offlineRequest > 0 || offlineAddRequest > 0 -> if (supportsOffline) {
                 tab = TransferTab.OFFLINE
-                showOfflineAdd = true
-            } else {
-                downloadMessage = "百度网盘暂不支持离线下载"
+                showOfflineAdd = offlineAddRequest > 0
+            } else android.widget.Toast.makeText(context, "当前网盘不支持离线下载", 0).show()
+            downloadRequest > 0 -> tab = TransferTab.DOWNLOAD
+            uploadRequest > 0 || addUploadRequest > 0 -> {
+                tab = TransferTab.UPLOAD
+                if (addUploadRequest > 0) pickUploadFolder = arrayOf("*/*")
             }
+            else -> return@LaunchedEffect
         }
+        onRequestConsumed()
     }
-    LaunchedEffect(downloadRequest) {
-        if (downloadRequest > 0) tab = TransferTab.DOWNLOAD
-    }
-    LaunchedEffect(uploadRequest, supportsUpload) {
-        if (uploadRequest > 0) {
-            if (supportsUpload) tab = TransferTab.UPLOAD
-            else downloadMessage = "${activeProvider.displayName}暂未接入上传"
+    pickUploadFolder?.let { types ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { pickUploadFolder = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            com.cloud123.app.ui.organize.OrganizeFolderPicker(title = "上传到", selectedId = uploadFolder,
+                onClose = { pickUploadFolder = null }, onPick = { id, _ ->
+                    uploadFolder = id
+                    pickUploadFolder = null
+                    uploadLauncher.launch(types)
+                })
         }
     }
 
@@ -275,13 +261,12 @@ fun TransferScreen(
     TransferContent(
         tab = tab,
         supportsOffline = supportsOffline,
-        supportsUpload = supportsUpload,
         showAddMenu = showAddMenu,
         onClose = onClose,
         onTab = { tab = it },
         onShowAddMenu = { showAddMenu = it },
         onAddOffline = { showOfflineAdd = true },
-        onUpload = { uploadLauncher.launch(it) },
+        onUpload = { pickUploadFolder = it },
         content = {
             when (tab) {
                 TransferTab.DOWNLOAD -> Column(Modifier.fillMaxSize()) {
@@ -478,7 +463,7 @@ private fun UploadList(bottomClearance: Dp) {
         return
     }
     if (tasks.isEmpty()) {
-        EmptyTransfer("暂无上传任务", "在文件页点顶部新建，可一次多选文件，或直接选择整个文件夹上传", MiuixSymbols.uploadCloud)
+        EmptyTransfer("暂无上传任务", "点右上角添加文件，也可在「全部文件」中上传文件夹", MiuixSymbols.uploadCloud)
         return
     }
     UploadTasks(
@@ -622,7 +607,9 @@ private fun UploadRow(task: UploadTask, retryAvailable: Boolean, onRetry: () -> 
     ) {
         if (task.phase == UploadPhase.CONFLICT) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                listOf(UploadConflictPolicy.KEEP_BOTH, UploadConflictPolicy.OVERWRITE, UploadConflictPolicy.SKIP).forEach { policy ->
+                listOf(UploadConflictPolicy.KEEP_BOTH, UploadConflictPolicy.OVERWRITE, UploadConflictPolicy.SKIP).filterNot {
+                    it == UploadConflictPolicy.OVERWRITE && AppGraph.provider.current in setOf(CloudProvider.QUARK, CloudProvider.PAN115)
+                }.forEach { policy ->
                     TransferControl(policy.label) { onConflict(policy) }
                 }
             }
@@ -786,13 +773,10 @@ internal fun TransferContent(
     content: @Composable () -> Unit,
 ) {
     PageScaffold(
-        title = "传输",
+        title = "传输任务",
+        embedded = onClose == null,
         onBack = onClose,
         actions = {
-            if (onClose == null) {
-                com.cloud123.app.ui.components.TopBarProviderSwitcher()
-                Spacer(Modifier.width(Space.xs))
-            }
             Box {
                 val showAdd = (supportsOffline && tab == TransferTab.OFFLINE) || supportsUpload
                 if (showAdd) {

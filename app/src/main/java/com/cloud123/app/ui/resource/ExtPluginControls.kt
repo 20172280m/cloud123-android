@@ -1,0 +1,194 @@
+package com.cloud123.app.ui.resource
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cloud123.app.data.ExtCatalogItem
+import com.cloud123.app.data.ExtCatalogTab
+import com.cloud123.app.ui.theme.MiuixSymbols
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.roundToInt
+
+internal val pluginHomeTabs = listOf(ExtCatalogTab.HISTORY, ExtCatalogTab.RECOMMEND, ExtCatalogTab.RANKING)
+internal val pluginSections = listOf("有码", "无码", "欧美", "动漫", "FC2")
+internal fun sectionOrder(label: String) = pluginSections.indexOf(label).takeIf { it >= 0 } ?: Int.MAX_VALUE
+internal fun matchesCatalogSection(item: ExtCatalogItem, section: String): Boolean {
+    val category = item.category.lowercase()
+    return section == "全部" || item.category.equals(section, true) || item.tags.any { it.equals(section, true) } ||
+        when (section) {
+            "有码" -> category == "censored"
+            "无码" -> category == "uncensored"
+            "欧美" -> category == "western"
+            "动漫" -> category == "anime"
+            "FC2" -> item.code.startsWith("FC2", true)
+            else -> false
+        }
+}
+
+@Composable
+internal fun PluginTabs(labels: List<String>, selected: String, onSelect: (String) -> Unit) {
+    val c = MiuixTheme.colorScheme
+    val accent = rememberExtAccentPalette()
+    val bounds = remember(labels) { mutableStateMapOf<String, Pair<Int, Int>>() }
+    val scroll = rememberScrollState()
+    val active = bounds[selected]
+    val x by animateIntAsState(active?.first ?: 0, tween(250), label = "tabPosition")
+    val width by animateIntAsState(active?.second ?: 0, tween(250), label = "tabWidth")
+    LaunchedEffect(selected, active, scroll.viewportSize) {
+        if (active != null && scroll.viewportSize > 0) {
+            val aim = (active.first + active.second / 2 - scroll.viewportSize / 2).coerceIn(0, scroll.maxValue)
+            scroll.animateScrollTo(aim, tween(250))
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(48.dp)) {
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(0.7.dp).background(c.dividerLine))
+        Box(Modifier.fillMaxSize().horizontalScroll(scroll)) {
+            Row(Modifier.fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                labels.forEach { label ->
+                    val checked = label == selected
+                    val color by animateColorAsState(if (checked) accent.pink else c.onSurfaceVariantSummary, tween(180), label = "tabColor")
+                    val inset = with(LocalDensity.current) { 17.dp.roundToPx() }
+                    Box(Modifier.fillMaxHeight().onPlaced { pos ->
+                        bounds[label] = (pos.positionInParent().x.roundToInt() + inset) to (pos.size.width - inset * 2).coerceAtLeast(0)
+                    }.clickable { onSelect(label) }.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                        Text(label, color = color, fontSize = 14.sp, maxLines = 1, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
+            Box(Modifier.align(Alignment.BottomStart).offset { IntOffset(x, 0) }.width(with(LocalDensity.current) { width.toDp() })
+                .height(4.dp).background(accent.pink, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)))
+        }
+    }
+}
+
+@Composable
+internal fun PluginHomePager(
+    active: ExtCatalogTab, onChange: (ExtCatalogTab) -> Unit,
+    state: LazyListState?, busy: Boolean, refresh: () -> Unit,
+    header: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val pager = rememberPagerState(initialPage = pluginHomeTabs.indexOf(active).coerceAtLeast(0)) { pluginHomeTabs.size }
+    val latestChange by rememberUpdatedState(onChange)
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.collect { latestChange(pluginHomeTabs[it]) }
+    }
+    LaunchedEffect(active) {
+        val page = pluginHomeTabs.indexOf(active)
+        if (page >= 0 && pager.settledPage != page && !pager.isScrollInProgress) pager.animateScrollToPage(page)
+    }
+    val max = with(LocalDensity.current) { 64.dp.toPx() }
+    var hidden by remember(active) { mutableFloatStateOf(0f) }
+    var pull by remember(active) { mutableFloatStateOf(0f) }
+    val latestBusy by rememberUpdatedState(busy)
+    val refreshNow by rememberUpdatedState(refresh)
+    val connection = remember(active, max) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    hidden = (hidden - available.y).coerceIn(0f, max)
+                    if (available.y < 0) pull = 0f
+                }
+                return Offset.Zero
+            }
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0 && hidden <= 0 && !latestBusy) {
+                    pull = (pull + available.y).coerceAtMost(max * 1.5f)
+                }
+                return Offset.Zero
+            }
+            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+                if (pull >= max && !latestBusy) refreshNow()
+                pull = 0f
+                hidden = if (hidden > max / 2) max else 0f
+                return androidx.compose.ui.unit.Velocity.Zero
+            }
+        }
+    }
+    val showTop by remember(state) { derivedStateOf { (state?.firstVisibleItemIndex ?: 0) >= 3 } }
+    val accent = rememberExtAccentPalette()
+    Box(Modifier.fillMaxSize().nestedScroll(connection)) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxWidth().height(with(LocalDensity.current) { (max - hidden).toDp() }).clip(RoundedCornerShape(0.dp))) {
+                Box(Modifier.requiredHeight(64.dp).graphicsLayer { translationY = -hidden / 2f }) { header() }
+            }
+            PluginTabs(pluginHomeTabs.map { it.label }, active.label) { label ->
+                val page = pluginHomeTabs.indexOfFirst { it.label == label }
+                scope.launch {
+                    if (page == pager.currentPage) { hidden = 0f; state?.animateScrollToItem(0) }
+                    else pager.animateScrollToPage(page, animationSpec = tween(300, easing = pluginEase))
+                }
+            }
+            if (pull > 0f) Text(if (pull >= max) "松开刷新" else "下拉刷新", fontSize = 12.sp, color = accent.pink,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp))
+            HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
+                Column(Modifier.fillMaxSize()) {
+                    if (pluginHomeTabs[page] == active) content()
+                    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(pluginHomeTabs[page].label, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                }
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(visible = showTop, modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(18.dp)) {
+            Box(Modifier.size(48.dp).clip(CircleShape).background(accent.pink).clickable {
+                scope.launch {
+                    hidden = 0f
+                    if ((state?.firstVisibleItemIndex ?: 0) > 10) state?.scrollToItem(6)
+                    state?.animateScrollToItem(0)
+                }
+            }, contentAlignment = Alignment.Center) {
+                Icon(MiuixSymbols.expandLess, "回到顶部", tint = Color.White, modifier = Modifier.size(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PluginPageFooter(key: String, page: Int, hasNext: Boolean, busy: Boolean, error: String, load: () -> Unit) {
+    LaunchedEffect(key, page, hasNext, busy, error) {
+        if (hasNext && !busy && error.isEmpty()) {
+            kotlinx.coroutines.delay(120)
+            load()
+        }
+    }
+    Box(Modifier.fillMaxWidth().clickable(enabled = !busy && hasNext, onClick = load).padding(vertical = 16.dp),
+        contentAlignment = Alignment.Center) {
+        val hint = when {
+            error.isNotEmpty() -> error
+            busy -> "正在加载…"
+            !hasNext -> "已加载全部"
+            else -> "加载下一页"
+        }
+        Text(hint, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 13.sp)
+    }
+}

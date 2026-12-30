@@ -434,4 +434,137 @@ class ExtSourcePluginTest {
         assertTrue(ResourceSearchService.isGeoBlockedResponse("由於版權限制，本站禁止了你的網路所在國家的訪問。"))
         assertFalse(ResourceSearchService.isGeoBlockedResponse("<html><title>Normal Page</title></html>"))
     }
+
+    @Test
+    fun htmlPluginHeadersRespectCookieRotationAndLoginRedirectDoesNotPoisonSession() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        val base = "http://127.0.0.1:$port"
+        val seenPaths = mutableListOf<String>()
+
+        server.createContext("/") { ex ->
+            ex.responseHeaders.add("Set-Cookie", "_jdb_session=guest_initial; path=/")
+            val body = "<html><body>ok</body></html>".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/uncensored") { ex ->
+            ex.responseHeaders.add("Set-Cookie", "_jdb_session=anon_redirect_poison; path=/")
+            ex.responseHeaders.add("Location", "/login")
+            ex.sendResponseHeaders(302, -1)
+            ex.close()
+        }
+        server.createContext("/login") { ex ->
+            ex.responseHeaders.add("Set-Cookie", "_jdb_session=login_page_poison; path=/")
+            val body = "<html><title>Sign In</title><body><form action='/auth/signin'></form></body></html>".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/actors") { ex ->
+            seenPaths += ex.requestURI.path + (ex.requestURI.rawQuery?.let { "?$it" }.orEmpty())
+            val html = if (ex.requestURI.path == "/actors") {
+                """
+                <html><body><section><div class="container">
+                  <h3 class="title is-4">New Actresses</h3>
+                  <div id="actors" class="actors">
+                    <div class="box actor-box"><a href="/actors/x1"><strong>Actor One</strong><img src="$base/a1.jpg"/></a></div>
+                  </div>
+                </div></section></body></html>
+                """.trimIndent()
+            } else {
+                """
+                <html><body><section><div class="container">
+                  <div id="actors" class="actors">
+                    <div class="box actor-box"><a href="/actors/x2"><strong>Actor Two</strong><img src="$base/a2.jpg"/></a></div>
+                  </div>
+                  <nav class="pagination"><a class="pagination-next" href="/actors/censored?page=3" rel="next">Next</a></nav>
+                </div></section></body></html>
+                """.trimIndent()
+            }.toByteArray(Charsets.UTF_8)
+            ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+            ex.sendResponseHeaders(200, html.size.toLong())
+            ex.responseBody.use { it.write(html) }
+        }
+        server.start()
+        try {
+            ExtSessionCookieStore.clear(base)
+            val plugin = ExtSourcePluginEngine.parse(
+                """
+                {
+                  "schemaVersion": 1,
+                  "name": "HTML登录与女优测试",
+                  "baseUrl": "$base",
+                  "mode": "html",
+                  "endpoints": {
+                    "latest": { "path": "/{section}?page={page}" },
+                    "actor": { "path": "/actors/{id}?page={page}" }
+                  }
+                }
+                """.trimIndent(),
+            )
+
+            // 1) HTML 默认补齐 over18=1 与 list_mode=v，且较新的用户登录 Cookie 优先覆盖旧会话
+            ExtSessionCookieStore.updateFromResponse(base, "", listOf("_jdb_session=old_guest; path=/"))
+            val freshLogin = com.cloud123.app.core.SiteVerificationData(
+                cookie = "_jdb_session=logged_in_token; remember_token=abc",
+                userAgent = "CustomUA",
+                updatedAt = System.currentTimeMillis() + 5_000L,
+            )
+            val headersFresh = ExtSourcePluginEngine.buildHeadersFor(plugin, "$base/uncensored", null, freshLogin)
+            val cookieFresh = headersFresh["Cookie"].orEmpty()
+            assertTrue(cookieFresh.contains("over18=1"))
+            assertTrue(cookieFresh.contains("list_mode=v"))
+            assertTrue(cookieFresh.contains("_jdb_session=logged_in_token"))
+
+            // 2) 登录后服务端轮换了新的会话 Cookie（updatedAt 晚于 savedCreds），轮换后的新值应优先生效
+            val olderLogin = com.cloud123.app.core.SiteVerificationData(
+                cookie = "_jdb_session=initial_login; remember_token=abc",
+                userAgent = "CustomUA",
+                updatedAt = 1_000L,
+            )
+            ExtSessionCookieStore.updateFromResponse(base, "", listOf("_jdb_session=rotated_logged_in; path=/"))
+            val headersRotated = ExtSourcePluginEngine.buildHeadersFor(plugin, "$base/uncensored", null, olderLogin)
+            val cookieRotated = headersRotated["Cookie"].orEmpty()
+            assertTrue(cookieRotated.contains("_jdb_session=rotated_logged_in"))
+            assertTrue(cookieRotated.contains("remember_token=abc"))
+
+            // 3) 302 -> /login 抛 ExtLoginRequiredException 且不污染 ExtSessionCookieStore
+            val client = OkHttpClient()
+            ExtSessionCookieStore.updateFromResponse(base, "", listOf("_jdb_session=valid_session; path=/"))
+            try {
+                ExtSourcePluginEngine.fetchList(
+                    plugin = plugin,
+                    tab = ExtCatalogTab.DISCOVER,
+                    sort = ExtCatalogSort.DEFAULT,
+                    period = ExtCatalogPeriod.DAY,
+                    query = "",
+                    page = 1,
+                    sectionValue = "uncensored",
+                    client = client,
+                )
+                fail("Expected ExtLoginRequiredException")
+            } catch (e: ExtLoginRequiredException) {
+                assertTrue(e.loginUrl.endsWith("/login"))
+            }
+            val storedAfterRedirect = ExtSessionCookieStore.cookieHeaderFor(base)
+            assertFalse(storedAfterRedirect.contains("anon_redirect_poison"))
+            assertFalse(storedAfterRedirect.contains("login_page_poison"))
+
+            // 4) 未显式配置 endpoints.actors 时，从 endpoints.actor 自动推导 /actors 与 /actors/{section}?page={page}
+            val recActors = ExtSourcePluginEngine.fetchActorsBrowse(plugin, sectionValue = "", page = 1, client = client)
+            assertEquals(1, recActors.groups.size)
+            assertEquals("新晋女优", recActors.groups[0].title)
+            assertEquals("Actor One", recActors.actors.single().name)
+
+            val catActors = ExtSourcePluginEngine.fetchActorsBrowse(plugin, sectionValue = "censored", page = 2, client = client)
+            assertTrue(catActors.groups.isEmpty())
+            assertEquals("Actor Two", catActors.actors.single().name)
+            assertTrue(catActors.hasNext)
+            assertTrue("/actors" in seenPaths)
+            assertTrue("/actors/censored?page=2" in seenPaths)
+        } finally {
+            ExtSessionCookieStore.clear(base)
+            server.stop(0)
+        }
+    }
 }

@@ -17,10 +17,12 @@ object ExtSessionCookieStore {
     private const val PREFS_NAME = "ext_plugin_session_store"
     private const val KEY_COOKIES = "session_cookies_v1"
     private const val KEY_WARM_AT = "session_warm_at_v1"
+    private const val KEY_UPDATED_AT = "session_updated_at_v1"
 
     private data class SessionEntry(
         val cookies: MutableMap<String, String>,
         val warmAtMs: Long,
+        val updatedAtMs: Long = 0L,
     )
 
     private val memory = ConcurrentHashMap<String, SessionEntry>()
@@ -53,8 +55,9 @@ object ExtSessionCookieStore {
                         if (k.isNotEmpty() && v.isNotEmpty()) map[k] = v
                     }
                     val warmAt = prefs.getLong("$KEY_WARM_AT:$origin", 0L)
+                    val updatedAt = prefs.getLong("$KEY_UPDATED_AT:$origin", warmAt)
                     if (map.isNotEmpty()) {
-                        memory[origin] = SessionEntry(map, warmAt)
+                        memory[origin] = SessionEntry(map, warmAt, updatedAt)
                     }
                 }
             }
@@ -72,7 +75,10 @@ object ExtSessionCookieStore {
                 root.put(o, inner)
             }
             val editor = prefs.edit().putString(KEY_COOKIES, root.toString())
-            memory.forEach { (o, e) -> editor.putLong("$KEY_WARM_AT:$o", e.warmAtMs) }
+            memory.forEach { (o, e) ->
+                editor.putLong("$KEY_WARM_AT:$o", e.warmAtMs)
+                editor.putLong("$KEY_UPDATED_AT:$o", e.updatedAtMs)
+            }
             editor.apply()
         }
     }
@@ -99,6 +105,13 @@ object ExtSessionCookieStore {
         if (origin.isEmpty()) return 0L
         ensureLoaded()
         return memory[origin]?.warmAtMs ?: 0L
+    }
+
+    fun lastUpdatedAt(url: String): Long {
+        val origin = originOf(url)
+        if (origin.isEmpty()) return 0L
+        ensureLoaded()
+        return memory[origin]?.updatedAtMs ?: 0L
     }
 
     fun mergeSetCookies(existingCookieHeader: String, setCookieHeaders: List<String>): String {
@@ -136,9 +149,11 @@ object ExtSessionCookieStore {
         // 持久化会话库只累积服务端 Set-Cookie，不把插件静态 Cookie（如 locale=zh）混入其中污染后续会话
         val storedBase = existing?.cookies?.entries?.joinToString("; ") { "${it.key}=${it.value}" }.orEmpty()
         val parsed = parseCookiePairs(mergeSetCookies(storedBase, setCookieHeaders)).toMutableMap()
+        val now = System.currentTimeMillis()
         val entry = SessionEntry(
             cookies = parsed,
-            warmAtMs = if (markWarm || setCookieHeaders.isNotEmpty()) System.currentTimeMillis() else (existing?.warmAtMs ?: 0L),
+            warmAtMs = if (markWarm || setCookieHeaders.isNotEmpty()) now else (existing?.warmAtMs ?: 0L),
+            updatedAtMs = if (setCookieHeaders.isNotEmpty()) now else (existing?.updatedAtMs ?: 0L),
         )
         memory[origin] = entry
         writePersisted()
@@ -149,7 +164,7 @@ object ExtSessionCookieStore {
         val origin = originOf(url)
         if (origin.isEmpty()) return
         ensureLoaded()
-        val entry = memory[origin] ?: SessionEntry(mutableMapOf(), System.currentTimeMillis())
+        val entry = memory[origin] ?: SessionEntry(mutableMapOf(), System.currentTimeMillis(), 0L)
         memory[origin] = entry.copy(warmAtMs = System.currentTimeMillis())
         writePersisted()
     }
@@ -159,6 +174,29 @@ object ExtSessionCookieStore {
         if (origin.isEmpty()) return
         ensureLoaded()
         memory.remove(origin)
+        runCatching {
+            prefsOrNull()?.edit()
+                ?.remove("$KEY_WARM_AT:$origin")
+                ?.remove("$KEY_UPDATED_AT:$origin")
+                ?.apply()
+        }
+        writePersisted()
+    }
+
+    fun clearForUrls(urls: Collection<String>) {
+        val origins = urls.map { originOf(it) }.filter { it.isNotEmpty() }.distinct()
+        if (origins.isEmpty()) return
+        ensureLoaded()
+        origins.forEach { memory.remove(it) }
+        runCatching {
+            val prefs = prefsOrNull() ?: return@runCatching
+            val editor = prefs.edit()
+            origins.forEach { o ->
+                editor.remove("$KEY_WARM_AT:$o")
+                editor.remove("$KEY_UPDATED_AT:$o")
+            }
+            editor.apply()
+        }
         writePersisted()
     }
 

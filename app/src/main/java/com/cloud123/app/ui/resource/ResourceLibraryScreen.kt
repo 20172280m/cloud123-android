@@ -3,6 +3,7 @@ package com.cloud123.app.ui.resource
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -172,8 +173,10 @@ private val detailExitTransition =
 internal sealed interface ExtOverlayEntry {
     val key: String
 
-    data class Detail(val item: ExtCatalogItem) : ExtOverlayEntry {
-        override val key: String = "d:${item.detailUrl.ifBlank { item.storageKey }}"
+    // 滚动位置只属于栈中的这次访问；同一作品再次打开也创建全新的页面。
+    class Detail(val item: ExtCatalogItem) : ExtOverlayEntry {
+        override val key = "d:" + java.util.UUID.randomUUID()
+        var scroll = 0 to 0
     }
 
     data class Actor(val actor: ExtCatalogActor, val referer: String) : ExtOverlayEntry {
@@ -193,6 +196,8 @@ internal object ResourceLibrarySessionState {
     var detailBangumi: MikanBangumi? = null
     var detailHgeme: HgemeItem? = null
     var detailLumen: LumenItem? = null
+    var pluginKey = ""
+    var pluginOpen = false
     var extOverlayStack: List<ExtOverlayEntry> = emptyList()
     var extCatalogReloadSignal: Int = 0
     var query: String = ""
@@ -214,6 +219,8 @@ internal object ResourceLibrarySessionState {
         detailBangumi = null
         detailHgeme = null
         detailLumen = null
+        pluginKey = ""
+        pluginOpen = false
         extOverlayStack = emptyList()
         extCatalogReloadSignal = 0
         query = ""
@@ -233,7 +240,7 @@ internal object ResourceLibrarySessionState {
     }
 }
 
-private data class ExtOverlayFrame(
+internal data class ExtOverlayFrame(
     val entry: ExtOverlayEntry,
     val depth: Int,
 )
@@ -285,6 +292,8 @@ fun ResourceLibraryScreen(
     bottomClearance: Dp = 0.dp,
     onOpenTransfer: (CloudProvider) -> Unit = {},
     onMagnetPlayback: (ResourceSearchItem, () -> Unit) -> Unit,
+    pluginOpen: Boolean,
+    onPluginOpen: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -295,16 +304,11 @@ fun ResourceLibraryScreen(
     val mikanBaseUrl = remember(sourceRevision) { ResourceSourcePrefs.loadMikanBaseUrl() }
     val hgemeBaseUrl = remember(sourceRevision) { ResourceSourcePrefs.loadHgemeBaseUrl() }
     val extCatalogEnabled = remember(sourceRevision) { ResourceSourcePrefs.isExtCatalogEnabled() }
-    val extCatalogName = remember(sourceRevision) { ResourceSourcePrefs.loadExtCatalogName() }
-    val extCatalogBaseUrl = remember(sourceRevision) { ResourceSourcePrefs.loadExtCatalogBaseUrl() }
-    val visibleTabs = remember(extCatalogEnabled) {
-        if (extCatalogEnabled) ResourceSectionTab.entries
-        else ResourceSectionTab.entries.filterNot { it == ResourceSectionTab.EXT_CATALOG }
-    }
+    val visibleTabs = remember { ResourceSectionTab.entries.filterNot { it == ResourceSectionTab.EXT_CATALOG } }
     val sources = remember(sourceRevision) { ResourceSourcePrefs.loadEnabled() }
     var activeSection by remember {
         val saved = ResourceSectionTab.fromId(ResourceSourcePrefs.loadSelectedSectionId())
-        mutableStateOf(if (saved == ResourceSectionTab.EXT_CATALOG && !extCatalogEnabled) ResourceSectionTab.MIKAN else saved)
+        mutableStateOf(if (saved == ResourceSectionTab.EXT_CATALOG) ResourceSectionTab.MIKAN else saved)
     }
     var selectedSourceId by remember(sourceRevision) {
         val saved = ResourceSourcePrefs.loadSelectedId()
@@ -333,23 +337,14 @@ fun ResourceLibraryScreen(
     var detailBangumi by remember { mutableStateOf(ResourceLibrarySessionState.detailBangumi) }
     var detailHgeme by remember { mutableStateOf(ResourceLibrarySessionState.detailHgeme) }
     var detailLumen by remember { mutableStateOf(ResourceLibrarySessionState.detailLumen) }
-    var extOverlayStack by remember {
-        mutableStateOf(if (extCatalogEnabled) ResourceLibrarySessionState.extOverlayStack else emptyList())
-    }
     LaunchedEffect(extCatalogEnabled) {
         if (!extCatalogEnabled) {
-            extOverlayStack = emptyList()
+            onPluginOpen(false)
             ResourceLibrarySessionState.extOverlayStack = emptyList()
             ExtCatalogSessionCache.clear()
             extDetailPageCache.evictAll()
-            if (activeSection == ResourceSectionTab.EXT_CATALOG) {
-                activeSection = ResourceSectionTab.MIKAN
-                ResourceSourcePrefs.saveSelectedSectionId(ResourceSectionTab.MIKAN.id)
-            }
         }
     }
-    var extCatalogReloadSignal by remember { mutableIntStateOf(ResourceLibrarySessionState.extCatalogReloadSignal) }
-    var extCatalogPendingSearch by remember { mutableStateOf("") }
     var openHgemeWebSignal by remember { mutableIntStateOf(0) }
     var verifyTarget by remember { mutableStateOf<Pair<ResourceSource, String>?>(null) }
 
@@ -390,8 +385,7 @@ fun ResourceLibraryScreen(
         ResourceLibrarySessionState.detailBangumi = detailBangumi
         ResourceLibrarySessionState.detailHgeme = detailHgeme
         ResourceLibrarySessionState.detailLumen = detailLumen
-        ResourceLibrarySessionState.extOverlayStack = extOverlayStack
-        ResourceLibrarySessionState.extCatalogReloadSignal = extCatalogReloadSignal
+        ResourceLibrarySessionState.pluginOpen = pluginOpen
         ResourceLibrarySessionState.query = query
         ResourceLibrarySessionState.batchMode = batchMode
         ResourceLibrarySessionState.batchKeywordsText = batchKeywordsText
@@ -592,15 +586,14 @@ fun ResourceLibraryScreen(
 
     val openDetail = detailBangumi
     val hgemeOverlayActive = activeSection == ResourceSectionTab.HGEME &&
-        !showSourceSettings && openDetail == null && detailHgeme == null && detailLumen == null && extOverlayStack.isEmpty()
+        !showSourceSettings && openDetail == null && detailHgeme == null && detailLumen == null && !pluginOpen
     val switcherBar: @Composable () -> Unit = {}
     val openHgemeDetail = detailHgeme
     val openLumenDetail = detailLumen
-    val openExtFrame = extOverlayStack.lastOrNull()?.let { ExtOverlayFrame(it, extOverlayStack.size) }
-    val anyDetailOpen = showSourceSettings || openDetail != null || openHgemeDetail != null || openLumenDetail != null || openExtFrame != null
+    val anyDetailOpen = showSourceSettings || openDetail != null || openHgemeDetail != null || openLumenDetail != null
     val transitionDurationMs = if (anyDetailOpen) DETAIL_ENTER_MS else DETAIL_EXIT_MS
     val listOffsetFraction by animateFloatAsState(
-        targetValue = if (anyDetailOpen) -0.22f else 0f,
+        targetValue = if (pluginOpen) -0.25f else if (anyDetailOpen) -0.22f else 0f,
         animationSpec = tween(durationMillis = transitionDurationMs, easing = DetailEasePush),
         label = "resourceListOffset",
     )
@@ -617,18 +610,16 @@ fun ResourceLibraryScreen(
     var cachedMikanDetail by remember { mutableStateOf<MikanBangumi?>(null) }
     var cachedHgemeDetail by remember { mutableStateOf<HgemeItem?>(null) }
     var cachedLumenDetail by remember { mutableStateOf<LumenItem?>(null) }
-    var cachedExtFrame by remember { mutableStateOf<ExtOverlayFrame?>(null) }
     if (openDetail != null) cachedMikanDetail = openDetail
     if (openHgemeDetail != null) cachedHgemeDetail = openHgemeDetail
     if (openLumenDetail != null) cachedLumenDetail = openLumenDetail
-    if (openExtFrame != null) cachedExtFrame = openExtFrame
-
     val overlayBg = MiuixTheme.colorScheme.background
     Box(Modifier.fillMaxSize().background(overlayBg)) {
         PageScaffold(
             title = "资源库",
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (pluginOpen) Modifier.clearAndSetSemantics {} else Modifier)
                 .graphicsLayer {
                     translationX = size.width * listOffsetFraction
                     scaleX = listScale
@@ -648,7 +639,6 @@ fun ResourceLibraryScreen(
                 ResourceSectionSwitcher(
                     active = activeSection,
                     tabs = visibleTabs,
-                    extCatalogLabel = extCatalogName,
                     modifier = Modifier.weight(1f),
                     pillHeight = 32.dp,
                     onSelect = { tab ->
@@ -656,6 +646,9 @@ fun ResourceLibraryScreen(
                         ResourceSourcePrefs.saveSelectedSectionId(tab.id)
                     },
                 )
+                if (extCatalogEnabled) {
+                    PluginLaunchButton { onPluginOpen(true) }
+                }
                 Box(
                     modifier = Modifier
                         .size(36.dp)
@@ -845,43 +838,7 @@ fun ResourceLibraryScreen(
                     )
                         }
                     }
-                    ResourceSectionTab.EXT_CATALOG -> {
-                        Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
-                            val activePluginName = remember(sourceRevision) {
-                                ExtSourcePluginEngine.activeOrNull()?.name?.takeIf { it.isNotBlank() }
-                            }
-                            ExtCatalogSection(
-                                siteName = activePluginName ?: extCatalogName,
-                                baseUrl = extCatalogBaseUrl,
-                                bottomClearance = bottomClearance,
-                                reloadSignal = extCatalogReloadSignal,
-                                externalSearchQuery = extCatalogPendingSearch,
-                                onConsumeExternalSearch = { extCatalogPendingSearch = "" },
-                                headerContent = switcherBar,
-                                onOpenSettings = { showSourceSettings = true },
-                                onOpenImportPlugin = {
-                                    openPluginImportSignal += 1
-                                    showSourceSettings = true
-                                },
-                                onOpenDetail = { extOverlayStack = listOf(ExtOverlayEntry.Detail(it)) },
-                                onOpenActor = { actor, ref -> extOverlayStack = listOf(ExtOverlayEntry.Actor(actor, ref)) },
-                                onOpenGlobalMagnetSearch = { kw ->
-                                    query = kw
-                                    activeSection = ResourceSectionTab.MAGNET
-                                    ResourceSourcePrefs.saveSelectedSectionId(ResourceSectionTab.MAGNET.id)
-                                },
-                                onVerifySite = { url ->
-                                    verifyTarget = ResourceSource(
-                                        id = "ext_catalog",
-                                        name = extCatalogName,
-                                        baseUrl = extCatalogBaseUrl,
-                                        parser = ResourceSiteParser.GENERIC_HTML,
-                                    ) to url
-                                },
-                                onShowToast = { toast = it },
-                            )
-                        }
-                    }
+                    ResourceSectionTab.EXT_CATALOG -> Unit // 迁移旧偏好，插件现在是独立页面。
                 }
             }
         }
@@ -890,6 +847,28 @@ fun ResourceLibraryScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = scrimAlpha)),
+            )
+        }
+        AnimatedVisibility(
+            visible = pluginOpen && extCatalogEnabled,
+            enter = pluginEnter(), exit = pluginExit(),
+        ) {
+            ExtPluginPage(
+                onExit = { onPluginOpen(false) },
+                onPick = ::pickMagnet,
+                onSave = { pendingSaveItem = it },
+                onImport = {
+                    openPluginImportSignal++
+                    showSourceSettings = true
+                },
+                onGlobalSearch = { kw ->
+                    onPluginOpen(false)
+                    query = kw
+                    activeSection = ResourceSectionTab.MAGNET
+                    ResourceSourcePrefs.saveSelectedSectionId(ResourceSectionTab.MAGNET.id)
+                    runSearch(1, selectedSourceId, useBatchOverride = false)
+                },
+                onShowToast = { toast = it },
             )
         }
         AnimatedVisibility(
@@ -966,146 +945,7 @@ fun ResourceLibraryScreen(
             }
         }
         AnimatedVisibility(
-            visible = !showSourceSettings && openDetail == null && openHgemeDetail == null && openLumenDetail == null && openExtFrame != null,
-            enter = detailEnterTransition,
-            exit = detailExitTransition,
-        ) {
-            cachedExtFrame?.let { currentFrame ->
-                Box(Modifier.detailOverlaySurface(overlayBg)) {
-                    AnimatedContent(
-                        targetState = currentFrame,
-                        contentKey = { "${it.depth}:${it.entry.key}" },
-                        transitionSpec = {
-                            val pushing = targetState.depth >= initialState.depth
-                            if (pushing) {
-                                ContentTransform(
-                                    targetContentEnter = slideInHorizontally(
-                                        tween(DETAIL_ENTER_MS, easing = DetailEasePush),
-                                    ) { it },
-                                    initialContentExit = slideOutHorizontally(
-                                        tween(DETAIL_EXIT_MS, easing = DetailEasePush),
-                                    ) { -(it * 0.22f).toInt() },
-                                    targetContentZIndex = 1f,
-                                )
-                            } else {
-                                ContentTransform(
-                                    targetContentEnter = slideInHorizontally(
-                                        tween(DETAIL_EXIT_MS, easing = DetailEasePush),
-                                    ) { -(it * 0.22f).toInt() },
-                                    initialContentExit = slideOutHorizontally(
-                                        tween(DETAIL_EXIT_MS, easing = DetailEasePush),
-                                    ) { it },
-                                    targetContentZIndex = 0f,
-                                )
-                            }
-                        },
-                        label = "extOverlaySwitch",
-                    ) { frame ->
-                        val overlayExtName = remember(sourceRevision) {
-                            ExtSourcePluginEngine.activeOrNull()?.name?.takeIf { it.isNotBlank() } ?: extCatalogName
-                        }
-                        val overlayExtBaseUrl = remember(sourceRevision) {
-                            ExtSourcePluginEngine.activeOrNull()?.baseUrl?.takeIf { it.isNotBlank() } ?: extCatalogBaseUrl
-                        }
-                        when (val entry = frame.entry) {
-                            is ExtOverlayEntry.Detail -> ExtCatalogDetailScreen(
-                                siteName = overlayExtName,
-                                baseUrl = overlayExtBaseUrl,
-                                item = entry.item,
-                                bottomClearance = bottomClearance,
-                                reloadSignal = extCatalogReloadSignal,
-                                onClose = {
-                                    extOverlayStack = if (extOverlayStack.size > 1) {
-                                        extOverlayStack.dropLast(1)
-                                    } else {
-                                        emptyList()
-                                    }
-                                },
-                                onPickItem = ::pickMagnet,
-                                onManualSave = { pendingSaveItem = it },
-                                onOpenRelated = { rel ->
-                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Detail(rel)
-                                },
-                                onOpenActor = { actor, referer ->
-                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Actor(actor, referer)
-                                },
-                                onOpenCollection = { collection ->
-                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Collection(collection)
-                                },
-                                onSearchKeyword = { kw ->
-                                    extOverlayStack = emptyList()
-                                    extCatalogPendingSearch = kw
-                                },
-                                onVerifySite = { url ->
-                                    verifyTarget = ResourceSource(
-                                        id = "ext_catalog",
-                                        name = overlayExtName,
-                                        baseUrl = overlayExtBaseUrl,
-                                        parser = ResourceSiteParser.GENERIC_HTML,
-                                    ) to url
-                                },
-                                onShowToast = { toast = it },
-                            )
-                            is ExtOverlayEntry.Actor -> ExtCatalogActorScreen(
-                                siteName = overlayExtName,
-                                baseUrl = overlayExtBaseUrl,
-                                actor = entry.actor,
-                                initialReferer = entry.referer,
-                                bottomClearance = bottomClearance,
-                                reloadSignal = extCatalogReloadSignal,
-                                onClose = {
-                                    extOverlayStack = if (extOverlayStack.size > 1) {
-                                        extOverlayStack.dropLast(1)
-                                    } else {
-                                        emptyList()
-                                    }
-                                },
-                                onOpenDetail = { work ->
-                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Detail(work)
-                                },
-                                onVerifySite = { url ->
-                                    verifyTarget = ResourceSource(
-                                        id = "ext_catalog",
-                                        name = overlayExtName,
-                                        baseUrl = overlayExtBaseUrl,
-                                        parser = ResourceSiteParser.GENERIC_HTML,
-                                    ) to url
-                                },
-                                onShowToast = { toast = it },
-                            )
-                            is ExtOverlayEntry.Collection -> ExtCatalogCollectionScreen(
-                                siteName = overlayExtName,
-                                baseUrl = overlayExtBaseUrl,
-                                collection = entry.collection,
-                                bottomClearance = bottomClearance,
-                                reloadSignal = extCatalogReloadSignal,
-                                onClose = {
-                                    extOverlayStack = if (extOverlayStack.size > 1) {
-                                        extOverlayStack.dropLast(1)
-                                    } else {
-                                        emptyList()
-                                    }
-                                },
-                                onOpenDetail = { work ->
-                                    extOverlayStack = extOverlayStack + ExtOverlayEntry.Detail(work)
-                                },
-                                onVerifySite = { url ->
-                                    verifyTarget = ResourceSource(
-                                        id = "ext_catalog",
-                                        name = overlayExtName,
-                                        baseUrl = overlayExtBaseUrl,
-                                        parser = ResourceSiteParser.GENERIC_HTML,
-                                    ) to url
-                                },
-                                onShowToast = { toast = it },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        AnimatedVisibility(
-            visible = toast.isNotBlank() && (anyDetailOpen || activeSection != ResourceSectionTab.MAGNET),
+            visible = toast.isNotBlank() && (pluginOpen || anyDetailOpen || activeSection != ResourceSectionTab.MAGNET),
             enter = fadeIn(tween(140)),
             exit = fadeOut(tween(160)),
             modifier = Modifier
@@ -1133,16 +973,13 @@ fun ResourceLibraryScreen(
     val activeVerify = verifyTarget
     if (activeVerify != null) {
         val (vSource, vUrl) = activeVerify
-        BackHandler { verifyTarget = null }
         ResourceVerifyWebViewOverlay(
             source = vSource,
             verifyUrl = vUrl,
             onDismiss = { verifyTarget = null },
             onVerified = { saved ->
                 if (saved) {
-                    if (vSource.id == "ext_catalog") {
-                        extCatalogReloadSignal += 1
-                    } else if (batchMode || isAllSourcesSelected) {
+                    if (batchMode || isAllSourcesSelected) {
                         retrySingleSiteInBatch(vSource)
                     } else {
                         runSearch(page, vSource.id, useBatchOverride = false)

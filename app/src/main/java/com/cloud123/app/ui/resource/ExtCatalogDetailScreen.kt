@@ -42,7 +42,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -202,7 +202,6 @@ private enum class ExtSheetTab(val label: String) {
 private val DEFAULT_DETAIL_TINT = Color(0xFF2F3540)
 private val detailTintCache = LruCache<String, Color>(64)
 internal val extDetailPageCache = LruCache<String, ExtCatalogDetail>(24)
-private val extDetailScrollCache = LruCache<String, Pair<Int, Int>>(24)
 
 private fun peekCachedBackdropColor(
     context: android.content.Context,
@@ -431,7 +430,7 @@ private fun sampleAverageTint(bitmap: Bitmap): Color {
 internal fun ExtCatalogDetailScreen(
     siteName: String,
     baseUrl: String,
-    item: ExtCatalogItem,
+    visit: ExtOverlayEntry.Detail,
     bottomClearance: Dp = 0.dp,
     reloadSignal: Int = 0,
     onClose: () -> Unit,
@@ -444,6 +443,7 @@ internal fun ExtCatalogDetailScreen(
     onVerifySite: (String) -> Unit,
     onShowToast: (String) -> Unit,
 ) {
+    val item = visit.item
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val colors = MiuixTheme.colorScheme
@@ -477,6 +477,8 @@ internal fun ExtCatalogDetailScreen(
 
     val sourceRev = ResourceSourcePrefs.revision
     val currentItem = detail?.item ?: item
+    var showShelf by remember(currentItem.storageKey) { mutableStateOf(false) }
+    if (showShelf) PluginSaveSheet(currentItem) { showShelf = false }
     val isFav = remember(currentItem.storageKey, sourceRev) { ExtCatalogStore.isFavorite(currentItem) }
     val autoTranslatePref = remember(sourceRev) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
     val titleNeedsTranslation = remember(currentItem.title, currentItem.code) {
@@ -540,6 +542,9 @@ internal fun ExtCatalogDetailScreen(
             ExtCatalogStore.recordHistory(fetched.item)
         } catch (cancel: CancellationException) {
             throw cancel
+        } catch (login: com.cloud123.app.data.ExtLoginRequiredException) {
+            verifyUrl = login.loginUrl.ifBlank { baseUrl }
+            errorText = "请先登录站点账号"
         } catch (verify: ResourceVerificationRequiredException) {
             verifyUrl = verify.verifyUrl
             errorText = verify.message ?: "该站点需要完成人工验证"
@@ -634,17 +639,10 @@ internal fun ExtCatalogDetailScreen(
     val tags = detail?.tags.orEmpty()
     val metaPairs = detail?.metaPairs.orEmpty()
 
-    val savedScroll = remember(detailCacheKey) { extDetailScrollCache.get(detailCacheKey) }
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = savedScroll?.first ?: 0,
-        initialFirstVisibleItemScrollOffset = savedScroll?.second ?: 0,
-    )
-    androidx.compose.runtime.DisposableEffect(detailCacheKey, listState) {
+    val listState = remember(visit) { LazyListState(visit.scroll.first, visit.scroll.second) }
+    androidx.compose.runtime.DisposableEffect(visit, listState) {
         onDispose {
-            extDetailScrollCache.put(
-                detailCacheKey,
-                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset,
-            )
+            visit.scroll = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         }
     }
     val inlineSectionIndex = remember(
@@ -776,6 +774,9 @@ internal fun ExtCatalogDetailScreen(
                     Spacer(Modifier.weight(1f))
                 }
 
+                Box(Modifier.size(38.dp).clip(CircleShape).clickable { showShelf = true }, contentAlignment = Alignment.Center) {
+                    Icon(MiuixSymbols.playlist, "存入清单", tint = Color.White, modifier = Modifier.size(21.dp))
+                }
                 if (currentItem.code.isNotBlank()) {
                     Box(
                         modifier = Modifier
@@ -1300,7 +1301,7 @@ internal fun ExtCatalogDetailScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (verifyUrl.isNotBlank()) {
                                         TextButton(
-                                            text = "去网页验证",
+                                            text = if (com.cloud123.app.data.ExtSourcePluginEngine.isLoginRedirectUrl(verifyUrl)) "网页登录" else "去网页验证",
                                             colors = ButtonDefaults.textButtonColorsPrimary(),
                                             insideMargin = PaddingValues(horizontal = Space.md, vertical = 6.dp),
                                             onClick = { onVerifySite(verifyUrl) },

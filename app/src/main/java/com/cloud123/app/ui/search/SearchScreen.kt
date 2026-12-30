@@ -321,7 +321,7 @@ fun SearchScreen(
 
     LaunchedEffect(listState, state.results.size, state.hasMore) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-            .collect { last -> if (last >= vm.state.results.size - 4) vm.loadMore() }
+            .collect { last -> if (last >= vm.state.results.size - 4 && !(activeProvider == CloudProvider.PAN115 && vm.state.fileTypeFilter == FileTypeFilter.OTHER)) vm.loadMore() }
     }
 
     BackHandler {
@@ -339,6 +339,7 @@ fun SearchScreen(
             historyError = vm.historyError,
             historyRecoveryAvailable = vm.historyRecoveryAvailable,
             showCloud123Portals = activeProvider == CloudProvider.CLOUD123,
+            pan115 = activeProvider == CloudProvider.PAN115,
             listState = listState,
             onClose = onClose,
             onOpenFolder = onOpenFolder,
@@ -441,9 +442,11 @@ fun SearchScreen(
         }
     }
 
+    val panActions = com.cloud123.app.ui.files.pan115ActionsFor(activeProvider, ::closeSheet, { vm.search() })
     when (val target = sheet) {
         null -> Unit
         is SearchSheet.Actions -> FileActionSheet(
+            pan115 = panActions(target.file),
             file = target.file,
             onDismiss = ::closeSheet,
             onDetail = { sheet = SearchSheet.Detail(target.file) },
@@ -482,6 +485,7 @@ fun SearchScreen(
                 resolvedLocation = crumbs.joinToString(" > ") { it.name }.ifBlank { "根目录" }
             }
             FileDetailSheet(
+                pan115 = panActions(target.file),
                 file = target.file,
                 location = resolvedLocation,
                 onDismiss = ::closeSheet,
@@ -881,6 +885,7 @@ fun SearchScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchHistory(
+    pan115: Boolean,
     selectedType: FileTypeFilter?,
     onType: (FileTypeFilter?) -> Unit,
     history: List<String> = emptyList(),
@@ -1014,7 +1019,12 @@ private fun SearchHistory(
             color = MiuixTheme.colorScheme.onSurface,
         )
         Spacer(Modifier.height(Space.sm))
-        SEARCH_TYPES.chunked(5).forEach { row ->
+        val columns = if (pan115) 4 else 5
+        val choices = if (pan115) com.cloud123.app.data.pan115.Pan115Category.entries.map { category ->
+            val icon = SEARCH_TYPES.firstOrNull { it.filter == category.filter }?.icon ?: MiuixSymbols.bookmark
+            SearchTypeEntry(category.title, icon, category.filter)
+        } else SEARCH_TYPES
+        choices.chunked(columns).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.xxs)) {
                 row.forEach { type ->
                     val selected = selectedType == type.filter
@@ -1047,7 +1057,7 @@ private fun SearchHistory(
                         }
                     }
                 }
-                repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
 
@@ -1087,6 +1097,7 @@ internal fun SearchContent(
     historyError: String = "",
     historyRecoveryAvailable: Boolean = false,
     showCloud123Portals: Boolean = true,
+    pan115: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
     onClose: () -> Unit,
     onOpenFolder: (PanFile) -> Unit,
@@ -1134,6 +1145,10 @@ internal fun SearchContent(
             )
         }
 
+        if (pan115 && state.fileTypeFilter != null && selectedIds.isEmpty()) {
+            val name = com.cloud123.app.data.pan115.Pan115Category.of(state.fileTypeFilter)?.title ?: state.fileTypeFilter.label
+            TextButton(text = "类型 · $name  ×", onClick = { onSetFileTypeFilter(null) }, modifier = Modifier.padding(start = Space.md))
+        }
         if (showCloud123Portals) {
             TextButton(
                 text = if (state.query.isBlank()) "在臻影搜索影片" else "去臻影搜「${state.query.take(25)}」",
@@ -1160,6 +1175,7 @@ internal fun SearchContent(
         }
         if (state.query.isBlank() && state.fileTypeFilter == null) {
             SearchHistory(
+                pan115 = pan115,
                 selectedType = state.fileTypeFilter,
                 onType = onSetFileTypeFilter,
                 history = history,
@@ -1212,6 +1228,9 @@ internal fun SearchContent(
                     }
                 }
 
+                state.results.isEmpty() && state.hasMore -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    TextButton(text = if (state.paginationError.isBlank()) "继续加载" else "重试加载", onClick = onRetryMore)
+                }
                 state.results.isEmpty() && state.searched && !state.loading -> Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,

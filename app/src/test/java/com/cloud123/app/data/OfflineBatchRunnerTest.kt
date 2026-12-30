@@ -8,6 +8,21 @@ import org.junit.Test
 class OfflineBatchRunnerTest {
     private fun resolved(url: String) = OfflineApi.Resolved(url, "resource", 1, listOf("12"))
     private fun scope() = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    @Test fun folderChoiceIsSharedByTheWholeBatch() = runBlocking {
+        val scope = scope()
+        val submissions = mutableListOf<String>()
+        val runner = OfflineBatchRunner(::resolved, { _, _ -> fail("must honor selected directory") },
+            scope, { yield() }, submitToFolder = { _, ids, parent ->
+                assertEquals(listOf("12"), ids)
+                submissions += parent
+            })
+        try {
+            runner.setText("https://host/one\nhttps://host/two")
+            runner.start(targetParentId = "12345")
+            withTimeout(2000) { while (runner.state.value.running) yield() }
+            assertEquals(listOf("12345", "12345"), submissions)
+        } finally { scope.cancel() }
+    }
     @Test fun continuesAfterStopWithoutRepeatingCompletedItems() = runBlocking {
         val scope = scope(); val submissions = mutableListOf<String>()
         lateinit var runner: OfflineBatchRunner

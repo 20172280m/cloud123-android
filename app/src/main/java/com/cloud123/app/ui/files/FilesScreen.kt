@@ -255,21 +255,24 @@ fun FilesScreen(
         val saved = BrowseScrollStore.grid(id, browseAccount)
         LazyGridState(saved?.index ?: 0, saved?.offset ?: 0)
     }.also { while (gridStates.size > 16) gridStates.remove(gridStates.keys.first()) }
-    val listState = listStateFor(folderId)
-    val gridState = gridStateFor(folderId)
-    val savedList = remember(browseAccount, folderId) { BrowseScrollStore.list(folderId, browseAccount) }
-    val savedGrid = remember(browseAccount, folderId) { BrowseScrollStore.grid(folderId, browseAccount) }
-    var restoredFolder by remember(browseAccount, folderId) { mutableStateOf("") }
-    val restoreKey = "$folderId:${state.displayMode}"
+    // 星标、各分类和原目录分别恢复滚动位置，避免复用深层列表位置触发无关翻页。
+    val listingId = if (com.cloud123.app.core.AccountStorage.provider == CloudProvider.PAN115 && state.filter != null)
+        "$folderId#${state.filter.name}" else folderId
+    val listState = listStateFor(listingId)
+    val gridState = gridStateFor(listingId)
+    val savedList = remember(browseAccount, listingId) { BrowseScrollStore.list(listingId, browseAccount) }
+    val savedGrid = remember(browseAccount, listingId) { BrowseScrollStore.grid(listingId, browseAccount) }
+    var restoredFolder by remember(browseAccount, listingId) { mutableStateOf("") }
+    val restoreKey = "$listingId:${state.displayMode}"
     var settledState by remember(vm) { mutableStateOf(state) }
     val contentState = if (state.navigationPending) settledState else state
     SideEffect { if (!state.navigationPending) settledState = state }
 
     // 切目录/切页签回来时恢复该目录的滚动位置；首次进入新目录回到顶部。
-    LaunchedEffect(folderId, state.loading, state.files.size, state.loadingMore, state.displayMode, state.paginationError) {
+    LaunchedEffect(listingId, state.loading, state.files.size, state.loadingMore, state.displayMode, state.paginationError) {
         if (state.loading || restoredFolder == restoreKey) return@LaunchedEffect
         val target = if (state.displayMode == FileDisplayMode.LIST) savedList else savedGrid
-        if (target != null && target.index >= state.files.size && state.hasMore && state.paginationError.isEmpty()) {
+        if (state.filter != FileTypeFilter.OTHER && target != null && target.index >= state.files.size && state.hasMore && state.paginationError.isEmpty()) {
             vm.loadMore()
             return@LaunchedEffect
         }
@@ -287,7 +290,7 @@ fun FilesScreen(
             .filter { !it }
             .collect {
                 BrowseScrollStore.putList(
-                    folderId,
+                    listingId,
                     listState.firstVisibleItemIndex,
                     listState.firstVisibleItemScrollOffset,
                     browseAccount,
@@ -298,7 +301,7 @@ fun FilesScreen(
         onDispose {
             if (restoredFolder == restoreKey && state.displayMode == FileDisplayMode.LIST) {
                 BrowseScrollStore.putList(
-                    folderId,
+                    listingId,
                     listState.firstVisibleItemIndex,
                     listState.firstVisibleItemScrollOffset,
                     browseAccount,
@@ -313,7 +316,7 @@ fun FilesScreen(
             .filter { !it }
             .collect {
                 BrowseScrollStore.putGrid(
-                    folderId,
+                    listingId,
                     gridState.firstVisibleItemIndex,
                     gridState.firstVisibleItemScrollOffset,
                     browseAccount,
@@ -324,7 +327,7 @@ fun FilesScreen(
         onDispose {
             if (restoredFolder == restoreKey && state.displayMode == FileDisplayMode.TILE) {
                 BrowseScrollStore.putGrid(
-                    folderId,
+                    listingId,
                     gridState.firstVisibleItemIndex,
                     gridState.firstVisibleItemScrollOffset,
                     browseAccount,
@@ -401,10 +404,6 @@ fun FilesScreen(
 
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115 || activeProvider == CloudProvider.QUARK) {
-                toast("${activeProvider.displayName}暂未接入上传")
-                return@rememberLauncherForActivityResult
-            }
             runCatching {
                 AppGraph.uploads.requireCapacity(uris.size)
                 uris.forEach { AppGraph.uploads.enqueue(it, state.crumbs.lastOrNull()?.id ?: "0") }
@@ -414,10 +413,6 @@ fun FilesScreen(
     }
     val folderUploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree: Uri? ->
         if (tree != null) {
-            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115 || activeProvider == CloudProvider.QUARK) {
-                toast("${activeProvider.displayName}暂未接入上传")
-                return@rememberLauncherForActivityResult
-            }
             val resolver = context.contentResolver
             runCatching {
                 resolver.takePersistableUriPermission(tree, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -472,10 +467,6 @@ fun FilesScreen(
         }
     }
     fun uploadDirectFolder(root: java.io.File) {
-        if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115 || activeProvider == CloudProvider.QUARK) {
-            toast("${activeProvider.displayName}暂未接入上传")
-            return
-        }
         val parentId = state.crumbs.lastOrNull()?.id ?: "0"
         toast("正在创建目录并加入上传队列…")
         scope.launch(Dispatchers.IO) {
@@ -534,10 +525,6 @@ fun FilesScreen(
     }
     val photoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            if (activeProvider == CloudProvider.BAIDU || activeProvider == CloudProvider.PAN115 || activeProvider == CloudProvider.QUARK) {
-                toast("${activeProvider.displayName}暂未接入上传")
-                return@rememberLauncherForActivityResult
-            }
             runCatching {
                 AppGraph.uploads.requireCapacity(uris.size)
                 val detectMotion = activeProvider == CloudProvider.CLOUD123
@@ -569,6 +556,7 @@ fun FilesScreen(
     }
 
     fun openFile(file: PanFile) {
+        if (!file.isFolder && (fileCategoryOf(file.name) == FileCategory.VIDEO || previewKindOf(file) != PreviewKind.NONE)) com.cloud123.app.ui.storage.RecentFiles.record(file)
         when {
             file.isFolder -> vm.open(file)
             fileCategoryOf(file.name) == FileCategory.IMAGE -> previewFile = file
@@ -616,7 +604,7 @@ fun FilesScreen(
                 gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             }
         }.collect { last ->
-            if (last >= vm.state.files.size - 4) vm.loadMore()
+            if (last >= vm.state.files.size - 4 && !(activeProvider == CloudProvider.PAN115 && vm.state.filter == FileTypeFilter.OTHER)) vm.loadMore()
         }
     }
 
@@ -624,6 +612,7 @@ fun FilesScreen(
         FilesContent(
             state = state,
             contentState = contentState,
+            pan115 = activeProvider == CloudProvider.PAN115,
             bottomClearance = bottomClearance,
             showSafeBoxEntry = showSafeBoxEntry,
             onClose = onClose,
@@ -704,9 +693,11 @@ fun FilesScreen(
             }
         }
 
+        val panActions = pan115ActionsFor(activeProvider, { sheet = null }, vm::refreshSilently)
         val location = state.crumbs.joinToString(" / ") { it.name }
         when (val current = sheet) {
             is FileSheet.Actions -> FileActionSheet(
+                pan115 = panActions(current.file),
                 file = current.file,
                 onDismiss = { sheet = null },
                 onDetail = { openSheet(FileSheet.Detail(current.file)) },
@@ -844,6 +835,7 @@ fun FilesScreen(
             is FileSheet.Tags -> TagPickerSheet(listOf(current.file), onDismiss = { sheet = null })
             is FileSheet.Note -> FileNoteSheet(current.file, onDismiss = { sheet = null })
             is FileSheet.Detail -> FileDetailSheet(
+                pan115 = panActions(current.file),
                 file = current.file,
                 location = location,
                 onDismiss = { sheet = null },
@@ -1821,6 +1813,8 @@ private fun FileTile(
                 } else {
                     FileCoverVisual(file = file, iconSize = iconSize, folderWidth = folderWidth)
                 }
+                Pan115Badges(file, Modifier.align(Alignment.TopStart).padding(5.dp)
+                    .background(MiuixTheme.colorScheme.background.copy(alpha = .92f), RoundedCornerShape(8.dp)).padding(3.dp))
                 if (selectionMode) {
                     SelectionCheck(
                         selected = selected,
@@ -1879,7 +1873,7 @@ private fun FooterHint(
                     insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
                 )
             }
-            hasMore -> Text("上拉加载更多", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            hasMore -> TextButton(text = "继续加载", onClick = onRetry)
             else -> Text("- 已加载全部内容 -", fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         }
     }
@@ -1949,12 +1943,18 @@ private val FILTER_OPTIONS = listOf(
     FilterOption(FileTypeFilter.OTHER, "其他", MiuixSymbols.more),
 )
 
+private val PAN115_OPTIONS = com.cloud123.app.data.pan115.Pan115Category.entries.map { category ->
+    val icon = FILTER_OPTIONS.firstOrNull { it.value == category.filter }?.icon ?: MiuixSymbols.bookmark
+    FilterOption(category.filter, category.title, icon)
+} + FilterOption(FileTypeFilter.STARRED, "星标文件", MiuixSymbols.starFill)
+
+
 /**
  * 类型筛选弹窗：300dp 量级的浅色面板，标题 + 类型 chip 网格。
  * 三列排布给长标签和图标留出空间。
  */
 @Composable
-internal fun FilterMenuPanel(selected: FileTypeFilter?, onSelect: (FileTypeFilter) -> Unit) {
+internal fun FilterMenuPanel(selected: FileTypeFilter?, pan115: Boolean = false, onSelect: (FileTypeFilter) -> Unit) {
     Column(
         modifier = Modifier
             .width(340.dp)
@@ -1969,7 +1969,7 @@ internal fun FilterMenuPanel(selected: FileTypeFilter?, onSelect: (FileTypeFilte
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(Space.xs))
-        val rows = FILTER_OPTIONS.chunked(3)
+        val rows = (if (pan115) PAN115_OPTIONS else FILTER_OPTIONS).chunked(3)
         rows.forEachIndexed { rowIndex, row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2292,6 +2292,7 @@ private fun SafeBoxTile(onClick: () -> Unit) {
 internal fun BoxScope.FilesContent(
     state: FilesUiState,
     contentState: FilesUiState = state,
+    pan115: Boolean = false,
     bottomClearance: Dp,
     showSafeBoxEntry: Boolean,
     onClose: (() -> Unit)? = null,
@@ -2393,7 +2394,7 @@ internal fun BoxScope.FilesContent(
                     if (filterMenuOpen) {
                         OverlayListPopup(show = true, onDismissRequest = { filterMenuOpen = false }) {
                             ListPopupColumn {
-                                FilterMenuPanel(contentState.filter) { type ->
+                                FilterMenuPanel(contentState.filter, pan115) { type ->
                                     filterMenuOpen = false
                                     onSetFilter(type.takeUnless { it == contentState.filter })
                                 }
@@ -2440,7 +2441,7 @@ internal fun BoxScope.FilesContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("类型 · ${activeFilter.label}", color = MiuixTheme.colorScheme.primary, fontSize = FontSize.caption)
+                        Text(if (activeFilter == FileTypeFilter.STARRED) "星标文件" else "类型 · ${if (pan115 && activeFilter == FileTypeFilter.APPLICATION) "软件" else activeFilter.label}", color = MiuixTheme.colorScheme.primary, fontSize = FontSize.caption)
                         Icon(MiuixSymbols.close1, "清除类型筛选", Modifier.size(14.dp), tint = MiuixTheme.colorScheme.primary)
                     }
                 }
@@ -2476,7 +2477,8 @@ internal fun BoxScope.FilesContent(
             modifier = Modifier.weight(1f),
         ) {
             val page = contentState
-            val pageFolderId = page.crumbs.lastOrNull()?.id ?: "0"
+            val baseId = page.crumbs.lastOrNull()?.id ?: "0"
+            val pageFolderId = if (pan115 && page.filter != null) "$baseId#${page.filter.name}" else baseId
             val pageListState = folderListStates[pageFolderId] ?: listState
             val pageGridState = folderGridStates[pageFolderId] ?: gridState
             PullToRefresh(
@@ -2490,6 +2492,9 @@ internal fun BoxScope.FilesContent(
                         message = page.error,
                         onRetry = onReload,
                     )
+                    page.files.isEmpty() && page.hasMore -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        FooterHint(page.loadingMore, true, page.paginationError, onRetryMore)
+                    }
                     page.files.isEmpty() -> EmptyState()
                     page.displayMode == FileDisplayMode.LIST -> LazyColumn(
                         state = pageListState,

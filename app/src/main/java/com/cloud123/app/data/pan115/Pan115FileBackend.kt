@@ -40,7 +40,6 @@ class Pan115FileBackend(
         val cid = Pan115Mappers.normalizeParentId(parentId)
         val safePage = page.coerceAtLeast(1)
         val limit = PAGE_SIZE
-        val offset = (safePage - 1) * limit
         val order = when (sortKey) {
             SortKey.MODIFIED -> "user_utime"
             SortKey.CREATED -> "user_ptime"
@@ -50,7 +49,6 @@ class Pan115FileBackend(
         val query = mutableMapOf(
             "aid" to "1",
             "cid" to cid,
-            "offset" to offset.toString(),
             "limit" to limit.toString(),
             "format" to "json",
             "o" to order,
@@ -60,24 +58,28 @@ class Pan115FileBackend(
         val url = if (trimmedKeyword.isNotEmpty()) {
             query["search_value"] = trimmedKeyword
             query["count_folders"] = "1"
-            mapFilterTo115Type(filter)?.let { query["type"] = it }
             Pan115Config.API_FILES_SEARCH
         } else {
             query["show_dir"] = "1"
             query["snap"] = "0"
             query["natsort"] = "0"
-            query["record_open_time"] = "1"
+            query["record_open_time"] = if (filter == null) "1" else "0"
             query["fc_mix"] = "0"
-            mapFilterTo115Type(filter)?.let { query["type"] = it }
             Pan115Config.API_FILES
         }
-        val resp = http.getJson(url = url, query = query)
-        val rows = (resp["data"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-        val files = rows.mapNotNull(Pan115Mappers::toPanFile)
-        val total = Pan115Mappers.directInt(resp, "count") ?: files.size
-        val hasMore = offset + files.size < total && files.isNotEmpty()
-        return FilePage(files = files, hasMore = hasMore, nextPage = if (hasMore) safePage + 1 else 1)
+        query.putAll(pan115FilterQuery(filter, trimmedKeyword.isNotEmpty()))
+        return pan115ListPage(safePage, limit, filter) { offset ->
+            http.getJson(url, query + ("offset" to offset.toString()), longPoll = filter == FileTypeFilter.OTHER)
+        }
     }
+
+    internal suspend fun setMark(ids: List<String>, mark: Pan115Mark, enabled: Boolean) {
+        val response = http.postForm(mark.url, mark.form(ids, enabled))
+        if (!pan115Flag(response, "state", "success")) throw ApiException("115 未确认操作，请刷新核对")
+    }
+
+    internal suspend fun categoryUsage(): Pan115Summary =
+        parsePan115Summary(http.postForm(Pan115Config.API_SPACE_SUMMARY))
 
     override suspend fun listAll(parentId: String, maxPages: Int, maxEntries: Int): List<PanFile> {
         val cid = Pan115Mappers.normalizeParentId(parentId)
@@ -297,16 +299,6 @@ class Pan115FileBackend(
             }
         }
         return null
-    }
-
-    private fun mapFilterTo115Type(filter: FileTypeFilter?): String? = when (filter) {
-        FileTypeFilter.DOCUMENT -> "1"
-        FileTypeFilter.IMAGE -> "2"
-        FileTypeFilter.AUDIO -> "3"
-        FileTypeFilter.VIDEO -> "4"
-        FileTypeFilter.ARCHIVE -> "5"
-        FileTypeFilter.APPLICATION -> "6"
-        else -> null
     }
 
     private companion object {

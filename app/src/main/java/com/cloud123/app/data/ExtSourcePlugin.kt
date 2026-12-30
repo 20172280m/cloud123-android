@@ -57,7 +57,7 @@ data class ExtSourcePlugin(
             if (endpoints.search != null) add("搜索")
             if (endpoints.detail != null) add("详情")
             if (endpoints.magnets != null) add("磁力")
-            if (endpoints.actor != null) add("演员")
+            if (endpoints.actor != null || endpoints.actors != null || endpoints.actorsCategory != null) add("演员")
             if (endpoints.collection != null) add("专题")
             if (endpoints.reviews != null) add("评论")
         }.joinToString(" / ").ifEmpty { "未配置端点" }
@@ -113,6 +113,8 @@ data class ExtPluginEndpoints(
     val magnets: ExtPluginEndpoint? = null,
     val reviews: ExtPluginEndpoint? = null,
     val actor: ExtPluginEndpoint? = null,
+    val actors: ExtPluginEndpoint? = null,
+    val actorsCategory: ExtPluginEndpoint? = null,
     val collection: ExtPluginEndpoint? = null,
     val actorSearch: ExtPluginEndpoint? = null,
     val actorRanking: ExtPluginEndpoint? = null,
@@ -322,6 +324,8 @@ object ExtSourcePluginEngine {
             magnets = parseEndpoint(epObj?.optJSONObject("magnets")),
             reviews = parseEndpoint(epObj?.optJSONObject("reviews")),
             actor = parseEndpoint(epObj?.optJSONObject("actor")),
+            actors = parseEndpoint(epObj?.optJSONObject("actors")),
+            actorsCategory = parseEndpoint(epObj?.optJSONObject("actorsCategory")),
             collection = parseEndpoint(epObj?.optJSONObject("collection")),
             actorSearch = parseEndpoint(epObj?.optJSONObject("actorSearch")),
             actorRanking = parseEndpoint(epObj?.optJSONObject("actorRanking")),
@@ -471,6 +475,7 @@ object ExtSourcePluginEngine {
         filterKey: String = "",
         sortKey: String = "",
         client: OkHttpClient = AppGraph.http,
+        searchScope: ExtSearchScope = ExtSearchScope.MOVIES,
     ): ExtCatalogPage = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
         val endpoint = when (tab) {
@@ -500,10 +505,15 @@ object ExtSourcePluginEngine {
             put("page", safePage.toString())
             put("limit", endpoint.defaults["limit"] ?: endpoint.pageSize.toString())
         }
-        val res = executeWithFallback(plugin, endpoint, vars, client)
+        val request = if (tab == ExtCatalogTab.SEARCH && plugin.mode == ExtPluginMode.HTML) {
+            endpoint.copy(path = catalogSearchPath(endpoint.path, searchScope, sort))
+        } else endpoint
+        val res = executeWithFallback(plugin, request, vars, client)
         if (plugin.mode == ExtPluginMode.HTML) {
-            val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, endpoint, vars) }
-            runCatching { android.util.Log.d("ExtPluginHttp", "fetchList tab=$tab code=${res.code} url=$pageUrl len=${res.body.length}") }
+            val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, request, vars) }
+            if (tab == ExtCatalogTab.SEARCH && searchScope.isDirectory) {
+                return@withContext extractCatalogDirectories(res.body, pageUrl, searchScope, safePage)
+            }
             val parsed = ExtCatalogService.parseListHtml(res.body, pageUrl, safePage, forPlugin = true)
             val normalizedItems = parsed.items.map { it.copy(coverUrl = ExtCatalogService.portraitCoverOf(it.coverUrl)) }
             val normalizedLatest = parsed.latestItems.map { it.copy(coverUrl = ExtCatalogService.portraitCoverOf(it.coverUrl)) }
@@ -728,8 +738,7 @@ object ExtSourcePluginEngine {
             val res = executeWithFallback(plugin, ep, vars, client)
             if (plugin.mode == ExtPluginMode.HTML) {
                 val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, ep, vars) }
-                val found = ExtCatalogService.extractSearchActorsFromHtml(res.body, pageUrl)
-                if (found.isNotEmpty()) return@withContext found
+                return@withContext ExtCatalogService.extractSearchActorsFromHtml(res.body, pageUrl)
             }
             val arr = resolveArray(JSONObject(res.body), ep.itemsPath) ?: return@withContext emptyList()
             val out = mutableListOf<ExtCatalogActor>()
@@ -783,6 +792,93 @@ object ExtSourcePluginEngine {
             return@withContext ExtCatalogService.parseActorRankingHtml(res.body, pageUrl)
         }
         emptyList()
+    }
+
+    /** 推导 HTML 插件的演员索引根路径（优先从 endpoints.actor 抽取目录前缀，缺省 /actors）。 */
+    internal fun deriveHtmlActorsBasePath(plugin: ExtSourcePlugin): String {
+        val actorPath = plugin.endpoints.actor?.path?.trim().orEmpty()
+        if (actorPath.isNotEmpty()) {
+            val clean = actorPath.substringBefore('?').substringBefore('{').trimEnd('/')
+            if (clean.startsWith("/") && clean.length > 1) return clean
+        }
+        return "/actors"
+    }
+
+    /**
+     * 女优/演员索引页（支持「推荐」分组页以及「有码 / 无码 / 欧美」分页索引）：
+     * - 优先使用插件显式配置的 endpoints.actors / endpoints.actorsCategory；
+     * - HTML 插件未显式配置时，按 actor 端点前缀自动推导 `{basePath}` 与 `{basePath}/{section}?page={page}`；
+     * - JSON 插件未配置时优雅回退至 actorRanking。
+     */
+    suspend fun fetchActorsBrowse(
+        plugin: ExtSourcePlugin,
+        sectionValue: String = "",
+        page: Int = 1,
+        client: OkHttpClient = AppGraph.http,
+    ): ExtCatalogActorsPage = withContext(Dispatchers.IO) {
+        val safePage = page.coerceAtLeast(1)
+        val cleanSection = sectionValue.trim().lowercase(Locale.ROOT)
+            .let { if (it == "recommend" || it == "all") "" else it }
+        val isRecommend = cleanSection.isEmpty()
+        val htmlBasePath = deriveHtmlActorsBasePath(plugin)
+        val ep = if (isRecommend) {
+            plugin.endpoints.actors
+                ?: if (plugin.mode == ExtPluginMode.HTML) ExtPluginEndpoint(path = htmlBasePath, pageSize = 50) else null
+        } else {
+            plugin.endpoints.actorsCategory
+                ?: if (plugin.mode == ExtPluginMode.HTML) ExtPluginEndpoint(path = "$htmlBasePath/{section}?page={page}", pageSize = 50) else null
+        }
+        if (ep == null) {
+            val fallback = fetchActorRanking(plugin, cleanSection.ifBlank { "censored" }, client)
+            return@withContext ExtCatalogActorsPage(
+                groups = emptyList(),
+                actors = fallback,
+                page = 1,
+                hasNext = false,
+                pageUrl = plugin.baseUrl,
+            )
+        }
+        val vars = mapOf(
+            "section" to cleanSection,
+            "cat" to cleanSection,
+            "page" to safePage.toString(),
+            "limit" to ep.defaults["limit"].orEmpty().ifBlank { ep.pageSize.toString() },
+        )
+        val res = executeWithFallback(plugin, ep, vars, client)
+        val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, ep, vars) }
+        if (plugin.mode == ExtPluginMode.HTML) {
+            return@withContext ExtCatalogService.parseActorsPageHtml(res.body, pageUrl, safePage)
+        }
+        val root = JSONObject(res.body)
+        ensureApiOk(root)
+        val arr = resolveArray(root, ep.itemsPath) ?: findFirstArray(root) ?: JSONArray()
+        val imgBase = plugin.image.baseUrl.ifBlank { plugin.webBaseUrl.ifBlank { res.baseUrl } }
+        val f = plugin.fields
+        val actors = buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = readString(obj, f.actorName).trim()
+                if (name.isEmpty()) continue
+                val aid = readString(obj, f.actorId).trim().ifBlank { name }
+                val rawUrl = readString(obj, f.actorUrl)
+                val profileUrl = if (isHttpUrl(rawUrl)) rawUrl else "${res.baseUrl}$ACTOR_URL_MARKER${encodeSegment(aid)}"
+                add(
+                    ExtCatalogActor(
+                        name = name,
+                        avatarUrl = resolveMediaUrl(readString(obj, f.actorAvatar), imgBase),
+                        profileUrl = profileUrl,
+                    ),
+                )
+            }
+        }
+        val hasNext = ep.path.contains("{page}") && actors.size >= ep.pageSize.coerceAtLeast(1)
+        ExtCatalogActorsPage(
+            groups = emptyList(),
+            actors = actors,
+            page = safePage,
+            hasNext = hasNext,
+            pageUrl = pageUrl,
+        )
     }
 
     /** Top250 等独立榜单端点（可选端点 topRanking，支持 {section} 等占位）。 */
@@ -1211,10 +1307,22 @@ object ExtSourcePluginEngine {
         throw lastError ?: IOException("插件请求失败")
     }
 
+    private fun findSavedVerification(plugin: ExtSourcePlugin, targetUrl: String): com.cloud123.app.core.SiteVerificationData? {
+        if (plugin.mode != ExtPluginMode.HTML) return null
+        val origin = ExtSessionCookieStore.originOf(targetUrl)
+        if (origin.isBlank() || (plugin.allBaseUrls + plugin.webBaseUrl).none {
+                ExtSessionCookieStore.originOf(it) == origin
+            }) return null
+        return runCatching { ResourceSourcePrefs.loadSiteVerification(targetUrl) }.getOrNull()
+            ?.takeIf { it.cookie.isNotBlank() }
+    }
+
     /** 首次访问某个站点源时，先请求一次根路径换取站点下发的访客会话 Cookie（如搜索接口依赖会话）。 */
     private suspend fun warmUpSession(plugin: ExtSourcePlugin, baseUrl: String, client: OkHttpClient, force: Boolean) {
         val origin = ExtSessionCookieStore.originOf(baseUrl).ifBlank { baseUrl.trimEnd('/') }
         if (origin.isBlank()) return
+        // 用户已有网页登录/验证凭证时，不再强制用匿名首页预热覆盖已登录会话
+        if (force && findSavedVerification(plugin, baseUrl) != null) return
         val lock = warmLocks.getOrPut(origin) { kotlinx.coroutines.sync.Mutex() }
         if (!force && System.currentTimeMillis() - ExtSessionCookieStore.lastWarmAt(origin) < WARM_TTL_MS) return
         lock.lock()
@@ -1230,14 +1338,19 @@ object ExtSourcePluginEngine {
                     val body = res.body?.byteStream()?.use { input ->
                         BoundedInput.read(input, MAX_RESPONSE_BYTES) { job.ensureActive() }.toString(Charsets.UTF_8)
                     }.orEmpty()
-                    val storeCookie = ExtSessionCookieStore.updateFromResponse(
-                        warmUrl,
-                        ExtSessionCookieStore.cookieHeaderFor(warmUrl),
-                        setCookies,
-                        markWarm = true,
-                    )
                     val code = res.code
                     val location = res.header("Location").orEmpty()
+                    val redirectToLogin = code in listOf(301, 302, 303, 307, 308) &&
+                        location.isNotBlank() &&
+                        isLoginRedirectUrl(runCatching { URI(warmUrl).resolve(location).toString() }.getOrDefault(location))
+                    if (!redirectToLogin) {
+                        ExtSessionCookieStore.updateFromResponse(
+                            warmUrl,
+                            ExtSessionCookieStore.cookieHeaderFor(warmUrl),
+                            setCookies,
+                            markWarm = true,
+                        )
+                    }
                     Triple(code, location, body)
                 }
                 var nextWarmUrl = if (warmOutcome.first in listOf(301, 302, 303, 307, 308) && warmOutcome.second.isNotBlank()) {
@@ -1252,24 +1365,28 @@ object ExtSourcePluginEngine {
                 }
                 // 跟随确认链接（含其 302 跳回首页）最多 4 跳，确保 over18 与刷新后的会话 Cookie 一并落库
                 var hops = 0
-                while (nextWarmUrl.isNotBlank() && hops < 4) {
+                while (nextWarmUrl.isNotBlank() && !isLoginRedirectUrl(nextWarmUrl) && hops < 4) {
                     hops += 1
                     val curUrl = nextWarmUrl
-                    val sessionCk = ExtSessionCookieStore.cookieHeaderFor(curUrl)
+                    val hopHeaders = buildHeadersFor(plugin, curUrl, cookieOverride = null)
                     val r2 = Request.Builder().url(curUrl)
-                        .header("User-Agent", headers["User-Agent"] ?: MOBILE_BROWSER_UA)
-                        .header("Accept-Language", headers["Accept-Language"] ?: "en-US,en;q=0.9")
-                    if (sessionCk.isNotEmpty()) r2.header("Cookie", sessionCk)
+                    hopHeaders.forEach { (k, v) -> r2.header(k, v) }
                     val hop = runCatching {
                         noRedirectClient.newCall(r2.build()).execute().use { res2 ->
                             val body2 = res2.body?.string().orEmpty()
-                            ExtSessionCookieStore.updateFromResponse(
-                                curUrl,
-                                ExtSessionCookieStore.cookieHeaderFor(curUrl),
-                                res2.headers("Set-Cookie"),
-                                markWarm = true,
-                            )
-                            Triple(res2.code, res2.header("Location").orEmpty(), body2)
+                            val loc2 = res2.header("Location").orEmpty()
+                            val hopRedirectToLogin = res2.code in listOf(301, 302, 303, 307, 308) &&
+                                loc2.isNotBlank() &&
+                                isLoginRedirectUrl(runCatching { URI(curUrl).resolve(loc2).toString() }.getOrDefault(loc2))
+                            if (!hopRedirectToLogin) {
+                                ExtSessionCookieStore.updateFromResponse(
+                                    curUrl,
+                                    ExtSessionCookieStore.cookieHeaderFor(curUrl),
+                                    res2.headers("Set-Cookie"),
+                                    markWarm = true,
+                                )
+                            }
+                            Triple(res2.code, loc2, body2)
                         }
                     }.getOrNull() ?: break
                     confirmHref = if (plugin.mode == ExtPluginMode.HTML && isOver18ConfirmPage(hop.third)) {
@@ -1294,26 +1411,41 @@ object ExtSourcePluginEngine {
         ExtSessionCookieStore.markWarm(origin)
     }
 
-    private fun buildHeadersFor(plugin: ExtSourcePlugin, targetUrl: String, cookieOverride: String?): Map<String, String> {
+    internal fun buildHeadersFor(
+        plugin: ExtSourcePlugin,
+        targetUrl: String,
+        cookieOverride: String?,
+        savedCredsOverride: com.cloud123.app.core.SiteVerificationData? = null,
+    ): Map<String, String> {
         val headers = LinkedHashMap<String, String>()
         // 默认浏览器 UA 与语言（插件未显式声明时使用移动端 WebView 兼容 UA）
         headers["User-Agent"] = MOBILE_BROWSER_UA
         headers["Accept-Language"] = "en-US,en;q=0.9,zh;q=0.8"
         extraRequestHeaders(plugin).forEach { (k, v) -> headers[k] = v }
 
-        val savedCreds = if (plugin.mode == ExtPluginMode.HTML) {
-            runCatching { ResourceSourcePrefs.loadSiteVerification(targetUrl) }.getOrNull()
-        } else null
+        val savedCreds = savedCredsOverride ?: findSavedVerification(plugin, targetUrl)
         if (savedCreds?.userAgent?.isNotBlank() == true) {
             headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { headers.remove(it.key) }
             headers["User-Agent"] = savedCreds.userAgent
         }
-        // Cookie 合并优先级：插件静态 Cookie < 会话 Cookie < 用户网页验证 Cookie
-        var mergedCookie = headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty()
+        // HTML 模式默认补齐 over18=1 与 list_mode=v，避免年龄弹窗拦截与缺图列表模式
+        var mergedCookie = if (plugin.mode == ExtPluginMode.HTML) "over18=1; list_mode=v" else ""
+        val pluginCookie = headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty()
+        if (pluginCookie.isNotEmpty()) mergedCookie = mergeCookies(mergedCookie, pluginCookie)
+
         val sessionCookie = if (plugin.mode == ExtPluginMode.HTML) ExtSessionCookieStore.cookieHeaderFor(targetUrl) else ""
-        if (sessionCookie.isNotEmpty()) mergedCookie = mergeCookies(mergedCookie, sessionCookie)
         val savedCookie = savedCreds?.cookie?.trim().orEmpty()
-        if (savedCookie.isNotEmpty()) mergedCookie = mergeCookies(mergedCookie, savedCookie)
+        val sessionUpdatedAt = if (plugin.mode == ExtPluginMode.HTML) ExtSessionCookieStore.lastUpdatedAt(targetUrl) else 0L
+        val savedUpdatedAt = savedCreds?.updatedAt ?: 0L
+        // 若登录后服务端下发了新的轮换会话 Cookie（sessionUpdatedAt > savedUpdatedAt），优先使用轮换后的新会话；
+        // 否则（含刚通过网页登录写回后）优先使用用户网页验证 Cookie。
+        if (savedCookie.isNotEmpty() && sessionCookie.isNotEmpty() && sessionUpdatedAt > savedUpdatedAt) {
+            mergedCookie = mergeCookies(mergedCookie, savedCookie)
+            mergedCookie = mergeCookies(mergedCookie, sessionCookie)
+        } else {
+            if (sessionCookie.isNotEmpty()) mergedCookie = mergeCookies(mergedCookie, sessionCookie)
+            if (savedCookie.isNotEmpty()) mergedCookie = mergeCookies(mergedCookie, savedCookie)
+        }
         if (cookieOverride != null) mergedCookie = mergeCookies(mergedCookie, cookieOverride)
         // 语言锁定：站点可能下发繁体语言 Cookie 导致演员名/字段变繁体，这里按插件 Accept-Language 强制统一 locale
         val langHeader = (headers["Accept-Language"] ?: "en-US,en;q=0.9").lowercase(Locale.ROOT)
@@ -1334,6 +1466,12 @@ object ExtSourcePluginEngine {
         headers["Referer"] = headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value
             ?: (plugin.webBaseUrl.ifBlank { plugin.baseUrl }.trimEnd('/') + "/")
         return headers
+    }
+
+    internal fun isLoginRedirectUrl(url: String): Boolean {
+        val path = runCatching { URI(url.trim()).path.orEmpty().lowercase(Locale.ROOT) }
+            .getOrDefault(url.trim().lowercase(Locale.ROOT))
+        return path == "/login" || path.startsWith("/login/") || path == "/auth/signin"
     }
 
     private suspend fun executeRequestWithSession(
@@ -1420,13 +1558,19 @@ object ExtSourcePluginEngine {
             val req = Request.Builder().url(currentUrl)
             headers.forEach { (k, v) -> req.header(k, v) }
             val hopResult = CancellableHttp.use(noRedirectClient.newCall(req.build())) { res, job ->
+                val code = res.code
+                val location = res.header("Location")
+                val isRedirectToLogin = code in listOf(301, 302, 303, 307, 308) &&
+                    !location.isNullOrBlank() &&
+                    isLoginRedirectUrl(runCatching { URI(currentUrl).resolve(location).toString() }.getOrDefault(location))
                 val setCookies = res.headers("Set-Cookie")
                 if (setCookies.isNotEmpty()) {
                     runningCookie = ExtSessionCookieStore.mergeSetCookies(runningCookie, setCookies)
-                    ExtSessionCookieStore.updateFromResponse(currentUrl, runningCookie, setCookies)
+                    // 跳转登录页响应附带的匿名会话 Cookie 不写入会话库，防止覆盖或污染已有登录态
+                    if (!isRedirectToLogin && !isLoginRedirectUrl(currentUrl)) {
+                        ExtSessionCookieStore.updateFromResponse(currentUrl, runningCookie, setCookies)
+                    }
                 }
-                val code = res.code
-                val location = res.header("Location")
                 if (code in listOf(301, 302, 303, 307, 308) && !location.isNullOrBlank()) {
                     return@use Triple(code, location, "")
                 }

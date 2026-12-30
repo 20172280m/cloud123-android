@@ -84,6 +84,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import com.cloud123.app.core.DisplayPrefs
 import com.cloud123.app.core.FileCategory
 import com.cloud123.app.core.HomeNavRules
+import com.cloud123.app.ui.storage.StoragePage
+import com.cloud123.app.ui.storage.StorageHome
+import com.cloud123.app.core.supportsCloudOffline
 import com.cloud123.app.core.HomeTab
 import com.cloud123.app.core.fileCategoryOf
 import com.cloud123.app.auth.AuthState
@@ -359,10 +362,19 @@ private fun MainScreen(
     var filesRefresh by remember { mutableIntStateOf(0) }
     var mediaLibraryRefresh by remember { mutableIntStateOf(0) }
     var handledLibraryScan by rememberSaveable(com.cloud123.app.core.AccountStorage.namespace) { mutableLongStateOf(0L) }
-    var filesTopRequest by remember { mutableIntStateOf(0) }
+    var storagePage by rememberSaveable { mutableStateOf(StoragePage.HOME) }
+    var storageTopRequest by remember { mutableIntStateOf(0) }
+    val filesTopRequest = 0
     var offlineRequest by remember { mutableIntStateOf(0) }
     var offlineAddRequest by remember { mutableIntStateOf(0) }
     var downloadRequest by remember { mutableIntStateOf(0) }
+    var addUploadRequest by remember { mutableIntStateOf(0) }
+    fun clearTransferRequests() {
+        offlineRequest = 0
+        offlineAddRequest = 0
+        downloadRequest = 0
+        addUploadRequest = 0
+    }
     var uploadRequest by remember { mutableIntStateOf(0) }
     var sharedUploadUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     var sharedUploadMessage by remember { mutableStateOf("") }
@@ -372,9 +384,17 @@ private fun MainScreen(
     val offlineLinkVersion = com.cloud123.app.core.OfflineLinkInbox.version
     val mainScope = rememberCoroutineScope()
     fun navigateTo(target: HomeTab, fallbackOverlay: String) {
-        if (target in visibleTabs) {
+        val child = when (target) {
+            HomeTab.FILES -> StoragePage.FILES
+            HomeTab.TRANSFER -> StoragePage.TRANSFER
+            HomeTab.SHARES -> StoragePage.SHARES
+            else -> null
+        }
+        val host = if (child != null) HomeTab.FILES else target
+        if (host in visibleTabs) {
+            if (child != null) storagePage = child
             overlay = ""
-            onTabIdChange(target.id)
+            onTabIdChange(host.id)
         } else {
             overlay = fallbackOverlay
         }
@@ -464,11 +484,16 @@ private fun MainScreen(
     var playerFile by remember { mutableStateOf<PanFile?>(null) }
     var playerParent by remember { mutableStateOf("0") }
     var playerAudio by remember { mutableStateOf(false) }
+    var pluginOpen by remember { mutableStateOf(com.cloud123.app.ui.resource.ResourceLibrarySessionState.pluginOpen) }
     var mediaImmersive by remember { mutableStateOf(false) }
 
     LaunchedEffect(offlineLinkVersion) {
         val incoming = com.cloud123.app.core.OfflineLinkInbox.consumeAll()
         if (incoming.isEmpty()) return@LaunchedEffect
+        if (!AppGraph.provider.current.supportsCloudOffline) {
+            android.widget.Toast.makeText(mainContext, "当前网盘没有离线任务，请切换到支持离线的网盘", android.widget.Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
         val accepted = AppGraph.offlineBatch.acceptExternalLinks(incoming)
         playerFile = null
         archiveFile = null
@@ -496,7 +521,9 @@ private fun MainScreen(
         enabled = overlay.isEmpty() && playerFile == null && archiveFile == null,
     ) {
         val rootTab = visibleTabs.first()
-        if (tab != rootTab) {
+        if (tab == HomeTab.FILES && storagePage != StoragePage.HOME) {
+            storagePage = StoragePage.HOME
+        } else if (tab != rootTab) {
             onTabIdChange(rootTab.id)
         } else {
             val now = android.os.SystemClock.uptimeMillis()
@@ -874,6 +901,8 @@ private fun MainScreen(
                     offlineAddRequest = offlineAddRequest,
                     downloadRequest = downloadRequest,
                     uploadRequest = uploadRequest,
+                    addUploadRequest = addUploadRequest,
+                    onRequestConsumed = { clearTransferRequests(); uploadRequest = 0 },
                     active = true,
                     onClose = { overlay = "" },
                 )
@@ -1014,7 +1043,7 @@ private fun MainScreen(
     LaunchedEffect(filesRefresh) { if (filesRefresh > 0) filesVm.refreshSilently() }
     LaunchedEffect(tab) { if (tab != HomeTab.FILES) filesVm.exitSelection() }
     val selecting by remember(filesVm, tab) { derivedStateOf { tab == HomeTab.FILES && filesVm.state.selectionMode } }
-    val showDock = !(tab == HomeTab.MEDIA_LIBRARY && mediaImmersive) && !selecting
+    val showDock = !(tab == HomeTab.MEDIA_LIBRARY && mediaImmersive) && !(tab == HomeTab.RESOURCES && pluginOpen) && !selecting
     val backdrop = if (showDock && appearance.dock != DockStyle.STANDARD && appearance.blur && isRuntimeShaderSupported()) {
         rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
     } else null
@@ -1049,7 +1078,8 @@ private fun MainScreen(
             ) { page, active ->
                 HomePageScope(active = page == tab) {
             when (page) {
-                HomeTab.FILES -> FilesScreen(
+                HomeTab.FILES -> if (storagePage == StoragePage.FILES) FilesScreen(
+                    onClose = { storagePage = StoragePage.HOME },
                     vm = checkNotNull(filesVm),
                     bottomClearance = bottomClearance,
                     onOpenSearch = { overlay = "search" },
@@ -1092,7 +1122,74 @@ private fun MainScreen(
                     },
                     showSafeBoxEntry = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
                     active = active,
-                )
+                ) else StorageHome(
+                    page = storagePage, active = active, bottom = bottomClearance,
+                    safeBox = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
+                    topRequest = storageTopRequest,
+                    onPan115Filter = { filter ->
+                        filesVm.openPan115View(filter)
+                        storagePage = StoragePage.FILES
+                    },
+                    onPage = { dest ->
+                        if (dest == StoragePage.FILES) filesVm.openPan115View(null)
+                        if (dest == storagePage && dest == StoragePage.HOME) storageTopRequest++
+                        storagePage = dest
+                    },
+                    onOpen = { file ->
+                        pendingOpenFile = file
+                        storagePage = StoragePage.FILES
+                    },
+                    onRoute = { route ->
+                        when (route) {
+                            "addOffline", "addUpload", "downloads" -> {
+                                clearTransferRequests()
+                                uploadRequest = 0
+                                when (route) {
+                                    "addOffline" -> offlineAddRequest++
+                                    "addUpload" -> addUploadRequest++
+                                    else -> downloadRequest++
+                                }
+                                storagePage = StoragePage.TRANSFER
+                            }
+                            "shares" -> storagePage = StoragePage.SHARES
+                            "homeNav" -> { homeNavReturn = ""; overlay = "homeNavSettings" }
+                            "organizeSettings" -> { organizeSettingsReturn = ""; overlay = route }
+                            "sharedLink" -> { pendingSharedLink = null; sharedLinkReturnOverlay = ""; overlay = route }
+                            else -> overlay = route
+                        }
+                    },
+                ) {
+                    when (storagePage) {
+                            StoragePage.TRANSFER -> TransferScreen(
+                                offlineRequest = offlineRequest,
+                                offlineAddRequest = offlineAddRequest,
+                                downloadRequest = downloadRequest,
+                                uploadRequest = uploadRequest,
+                                addUploadRequest = addUploadRequest,
+                                onRequestConsumed = { clearTransferRequests(); uploadRequest = 0 },
+                                bottomClearance = bottomClearance,
+                                active = page == tab,
+                            )
+                            StoragePage.SHARES -> ShareListScreen(
+                                onClose = null,
+                                bottomClearance = bottomClearance,
+                                onOpenSharedLink = {
+                                    pendingSharedLink = null
+                                    sharedLinkReturnOverlay = ""
+                                    overlay = "sharedLink"
+                                },
+                                onOpenPan115Chat = if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PAN115) {
+                                    {
+                                        pan115ChatDraft = ""
+                                        overlay = "pan115Chat"
+                                    }
+                                } else null,
+                                active = page == tab,
+                            )
+                            else -> Unit
+                    }
+                }
+                HomeTab.SHARES, HomeTab.TRANSFER -> Unit // legacy preferences resolve to storage
                 HomeTab.MEDIA_LIBRARY -> MediaLibraryScreen(
                     bottomClearance = bottomClearance,
                     refreshKey = mediaLibraryRefresh,
@@ -1116,31 +1213,9 @@ private fun MainScreen(
                     },
                     onImmersiveChange = { if (page == tab) mediaImmersive = it },
                 )
-                HomeTab.TRANSFER -> TransferScreen(
-                    offlineRequest = offlineRequest,
-                    offlineAddRequest = offlineAddRequest,
-                    downloadRequest = downloadRequest,
-                    uploadRequest = uploadRequest,
-                    bottomClearance = bottomClearance,
-                    active = page == tab,
-                )
-                HomeTab.SHARES -> ShareListScreen(
-                    onClose = null,
-                    bottomClearance = bottomClearance,
-                    onOpenSharedLink = {
-                        pendingSharedLink = null
-                        sharedLinkReturnOverlay = ""
-                        overlay = "sharedLink"
-                    },
-                    onOpenPan115Chat = if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.PAN115) {
-                        {
-                            pan115ChatDraft = ""
-                            overlay = "pan115Chat"
-                        }
-                    } else null,
-                    active = page == tab,
-                )
                 HomeTab.RESOURCES -> ResourceLibraryScreen(
+                    pluginOpen = pluginOpen,
+                    onPluginOpen = { pluginOpen = it },
                     bottomClearance = bottomClearance,
                     onMagnetPlayback = { item, manual ->
                         if (tab == HomeTab.RESOURCES && magnetRequest == null) magnetRequest = MagnetRequest(item, manual)
@@ -1225,7 +1300,9 @@ private fun MainScreen(
         if (showDock) {
             val selectTab: (HomeTab) -> Unit = { next ->
                 if (next == tab) {
-                    if (next == HomeTab.FILES) filesTopRequest += 1
+                    if (next == HomeTab.FILES) {
+                        if (storagePage == StoragePage.HOME) storageTopRequest++ else storagePage = StoragePage.HOME
+                    }
                 } else {
                     onTabIdChange(next.id)
                 }

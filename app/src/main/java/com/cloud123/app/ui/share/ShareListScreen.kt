@@ -1008,13 +1008,10 @@ internal fun androidx.compose.foundation.layout.BoxScope.ShareListContent(
 
     PageScaffold(
         title = "分享管理",
+        embedded = embedded,
         onBack = if (state.selecting) onExitSelect else onClose,
         showTitle = !state.selecting,
         actions = {
-            if (embedded && !state.selecting) {
-                TopBarProviderSwitcher()
-                Spacer(Modifier.width(Space.xs))
-            }
             if (onOpenPan115Chat != null && !state.selecting) {
                 PageIconButton(onClick = onOpenPan115Chat) {
                     Icon(

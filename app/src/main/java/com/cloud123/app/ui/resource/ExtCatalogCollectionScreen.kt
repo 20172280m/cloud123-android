@@ -65,7 +65,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private val collectionPageCache = LruCache<String, ExtCatalogCollectionPage>(16)
+internal val collectionPageCache = LruCache<String, ExtCatalogCollectionPage>(16)
 
 private val MULTI_WORK_REGEX = Regex("合集|BEST|総集編|厳選|コンプリート|パック|\\bpack\\b|\\bcollection\\b", RegexOption.IGNORE_CASE)
 
@@ -546,12 +546,12 @@ internal fun ExtCatalogCollectionScreen(
                                 fontSize = 13.sp,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (verifyUrl.isNotBlank()) {
+                                if (loginRequiredUrl.isNotBlank() || verifyUrl.isNotBlank()) {
                                     TextButton(
-                                        text = "去网页验证",
+                                        text = if (loginRequiredUrl.isNotBlank()) "网页登录" else "去网页验证",
                                         colors = ButtonDefaults.textButtonColorsPrimary(),
                                         insideMargin = PaddingValues(horizontal = Space.md, vertical = 6.dp),
-                                        onClick = { onVerifySite(verifyUrl) },
+                                        onClick = { onVerifySite(loginRequiredUrl.ifBlank { verifyUrl }) },
                                     )
                                 }
                                 TextButton(

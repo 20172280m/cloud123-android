@@ -17,6 +17,9 @@ object Pan115Config {
 
     // 文件与目录
     const val API_FILES = "https://webapi.115.com/files"
+    const val API_FILE_TOP = "https://webapi.115.com/files/top"
+    const val API_FILE_STAR = "https://webapi.115.com/files/star"
+    const val API_SPACE_SUMMARY = "https://webapi.115.com/user/space_summury"
     const val API_FILES_SEARCH = "https://webapi.115.com/files/search"
     const val API_FILE_INFO = "https://webapi.115.com/files/get_info"
     const val API_DIR_ADD = "https://webapi.115.com/files/add"

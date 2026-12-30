@@ -1,5 +1,8 @@
 package com.cloud123.app.ui.resource
 
+import com.cloud123.app.data.ExtCatalogActor
+import com.cloud123.app.data.ExtCatalogActorGroup
+import com.cloud123.app.data.ExtCatalogActorsPage
 import com.cloud123.app.data.ExtCatalogItem
 import com.cloud123.app.data.ExtCatalogSectionLink
 import com.cloud123.app.data.ExtCatalogTab
@@ -111,5 +114,36 @@ class ExtCatalogSessionCacheTest {
         assertTrue(ResourceLibrarySessionState.extOverlayStack.isEmpty())
         assertEquals("", ResourceLibrarySessionState.query)
         assertEquals(false, ResourceLibrarySessionState.searchedOnce)
+    }
+
+    @Test
+    fun `actors browse mode snapshot and actors page cache survive remount and clear`() {
+        val key = ExtCatalogSessionCache.buildSourceKey("https://site.test", "p", "{}")
+        val actor = ExtCatalogActor(name = "示例女优", avatarUrl = "https://img.test/a.jpg", profileUrl = "https://site.test/actors/a1")
+        val actorsPage = ExtCatalogActorsPage(
+            groups = listOf(ExtCatalogActorGroup("新晋女优", listOf(actor))),
+            actors = listOf(actor),
+            page = 1,
+            hasNext = false,
+            pageUrl = "https://site.test/actors",
+        )
+        ExtCatalogSessionCache.save(
+            ExtCatalogSessionSnapshot(
+                sourceKey = key,
+                browseMode = ExtBrowseMode.ACTORS,
+                actorsBrowseTab = ExtActorsBrowseTab.CENSORED,
+                actorsBrowsePage = 3,
+            ),
+        )
+        ExtCatalogSessionCache.putActorsPage(key, "$key|actors|censored|3", actorsPage)
+
+        val restored = ExtCatalogSessionCache.restore(key)
+        assertEquals(ExtBrowseMode.ACTORS, restored?.browseMode)
+        assertEquals(ExtActorsBrowseTab.CENSORED, restored?.actorsBrowseTab)
+        assertEquals(3, restored?.actorsBrowsePage)
+        assertEquals("示例女优", ExtCatalogSessionCache.getActorsPage(key, "$key|actors|censored|3")?.actors?.single()?.name)
+
+        ExtCatalogSessionCache.clear()
+        assertNull(ExtCatalogSessionCache.getActorsPage(key, "$key|actors|censored|3"))
     }
 }

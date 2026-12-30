@@ -109,6 +109,25 @@ import top.yukonga.miuix.kmp.symbol.toImageVector
 
 /** Sharing the vector avoids decoding the same symbol for each file row or recomposition. */
 internal object MiuixSymbols {
+    val pin by lazy {
+        ImageVector.Builder("Pin", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.95f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(7f, 3f)
+                lineTo(17f, 3f)
+                moveTo(8f, 3f)
+                lineTo(8f, 10f)
+                lineTo(5f, 13f)
+                lineTo(5f, 15f)
+                lineTo(19f, 15f)
+                lineTo(19f, 13f)
+                lineTo(16f, 10f)
+                lineTo(16f, 3f)
+                moveTo(12f, 15f)
+                lineTo(12f, 21f)
+            }
+        }.build()
+    }
+
     val transfer by lazy {
         ImageVector.Builder("Transfer", 24.dp, 24.dp, 24f, 24f).apply {
             path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {

@@ -63,6 +63,8 @@ internal object Pan115Mappers {
             folderSize = null,
             folderFileCount = null,
             folderDirCount = null,
+            cloudStarred = pan115Flag(obj, "m", "is_mark", "ism", "star"),
+            cloudPinned = pan115Flag(obj, "is_top", "top"),
             trashed = false,
         )
     }
@@ -128,6 +130,8 @@ internal object Pan115Mappers {
             etag = sha1,
             s3KeyFlag = pickCode,
             downloadUrl = "",
+            cloudStarred = pan115Flag(row, "m", "is_mark", "ism", "star"),
+            cloudPinned = pan115Flag(row, "is_top", "top"),
             thumbnail = directString(row, "thumb_url") ?: directString(row, "u") ?: "",
             directLink = 0,
             liveSize = 0L,

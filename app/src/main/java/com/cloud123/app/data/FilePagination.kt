@@ -7,7 +7,7 @@ import com.cloud123.app.model.PanFile
 internal object FilePagination {
     fun append(existing: List<PanFile>, incoming: FilePage, requestedPage: Int): List<PanFile> {
         require(requestedPage in 1..1000 && (!incoming.hasMore || incoming.nextPage > requestedPage)) { "目录分页未前进，请刷新" }
-        require(!incoming.hasMore || incoming.files.isNotEmpty()) { "目录分页为空但仍有后续" }
+        require(!incoming.hasMore || incoming.files.isNotEmpty() || incoming.filteredWindowEmpty) { "目录分页为空但仍有后续" }
         val ids = existing.map { it.id }.toMutableSet()
         require(incoming.files.all { it.id.isNotBlank() && ids.add(it.id) }) { "目录分页出现重复项目，请刷新，未重复追加" }
         require(existing.size.toLong() + incoming.files.size <= 20_000) { "列表超过20000项，请缩小范围" }

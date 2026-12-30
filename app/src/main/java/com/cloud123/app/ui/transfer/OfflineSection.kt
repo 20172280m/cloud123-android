@@ -1014,6 +1014,11 @@ private fun SwipeActionButton(
 @Composable
 fun OfflineAddSheet(onDismiss: () -> Unit, onFinished: () -> Unit) {
     val runner = AppGraph.offlineBatch
+    val folderContext = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember(runner) { com.cloud123.app.core.AccountStorage.preferences(folderContext, "cloud123_offline_target") }
+    var folder by remember(runner) { mutableStateOf(prefs.getString("folder", "").orEmpty()) }
+    var label by remember(runner) { mutableStateOf(prefs.getString("label", "网盘默认目录").orEmpty()) }
+    var picking by remember { mutableStateOf(false) }
     val state by runner.state.collectAsState()
     val links = remember(state.text) { com.cloud123.app.data.OfflineBatchRules.links(state.text) }
     val isGuangya = AppGraph.provider.current == CloudProvider.GUANGYA
@@ -1036,7 +1041,8 @@ fun OfflineAddSheet(onDismiss: () -> Unit, onFinished: () -> Unit) {
                 }
                 val fileName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "task.torrent" } ?: "task.torrent"
                 val resolved = AppGraph.offline.resolveTorrent(fileName, bytes)
-                AppGraph.offline.submit(resolved.resourceId, resolved.fileIds)
+                if (folder.isBlank()) AppGraph.offline.submit(resolved.resourceId, resolved.fileIds)
+                else AppGraph.offline.submitToFolder(resolved.resourceId, resolved.fileIds, folder)
                 resolved
             }.onSuccess { resolved ->
                 torrentBusy = false
@@ -1049,16 +1055,38 @@ fun OfflineAddSheet(onDismiss: () -> Unit, onFinished: () -> Unit) {
             }
         }
     }
+    if (picking) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { picking = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            com.cloud123.app.ui.organize.OrganizeFolderPicker(title = "离线保存位置", selectedId = folder,
+                onClose = { picking = false }, onPick = { id, name ->
+                    folder = id
+                    label = name
+                    prefs.edit().putString("folder", id).putString("label", name).apply()
+                    picking = false
+                })
+        }
+        return
+    }
     AppSheet(onDismiss = onDismiss) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(text = "保存到  $label  ›", modifier = Modifier.weight(1f),
+                enabled = !state.running && !torrentBusy, onClick = { picking = true })
+            if (folder.isNotBlank()) TextButton(text = "恢复默认", enabled = !state.running && !torrentBusy, onClick = {
+                folder = ""
+                label = "网盘默认目录"
+                prefs.edit().remove("folder").remove("label").apply()
+            })
+        }
         OfflineAddContent(
             state = state,
             links = links,
             onFinished = onFinished,
             onText = runner::setText,
-            retry = { runner.start(retryFailed = true) },
+            retry = { runner.start(retryFailed = true, targetParentId = folder) },
             clearUnknown = { runner.clearUnknown(it) },
             stop = runner::stop,
-            start = { runner.start() },
+            start = { runner.start(targetParentId = folder) },
             torrentAction = if (isGuangya) {
                 {
                     if (torrentStatus.isNotBlank()) {

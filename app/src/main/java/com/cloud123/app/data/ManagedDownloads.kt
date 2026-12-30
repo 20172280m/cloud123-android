@@ -19,6 +19,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,8 +30,15 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** 新下载器：沙箱断点 -> 校验 -> 导出到 Download/123云盘；不覆盖现有文件，不持久化临时签名URL。 */
+internal fun downloadDigestAlgorithm(provider: com.cloud123.app.core.CloudProvider, etag: String): String? = when {
+    etag.matches(Regex("[0-9a-fA-F]{32}")) -> "MD5"
+    provider == com.cloud123.app.core.CloudProvider.PAN115 && etag.matches(Regex("[0-9a-fA-F]{40}")) -> "SHA-1"
+    else -> null
+}
+
 internal class ManagedDownloads(context: Context) {
     private val context=context.applicationContext
+    private val provider = com.cloud123.app.core.AccountStorage.provider
     private val prefs=com.cloud123.app.core.AccountStorage.preferences(this.context,"cloud123_managed_downloads")
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val slots=Semaphore(2)
@@ -39,7 +47,18 @@ internal class ManagedDownloads(context: Context) {
     private val taskLocks=mutableMapOf<Long,kotlinx.coroutines.sync.Mutex>()
     private val calls=ConcurrentHashMap<Long,okhttp3.Call>()
     private val root=com.cloud123.app.core.AccountStorage.downloadsRoot(this.context)
-    private val client by lazy {Http.client.newBuilder().callTimeout(0,TimeUnit.MILLISECONDS).readTimeout(30,TimeUnit.SECONDS).build()}
+    private val client by lazy {Http.client.newBuilder().addNetworkInterceptor { chain ->
+        val request = chain.request()
+        val url = request.url
+        val trusted = url.isHttps && when (provider) {
+            com.cloud123.app.core.CloudProvider.PAN115 -> listOf("115.com", "115cdn.com", "115vod.com", "anxia.com")
+                .any { url.host == it || url.host.endsWith(".$it") }
+            com.cloud123.app.core.CloudProvider.BAIDU -> com.cloud123.app.AppGraph.baiduHttp.isBaiduUrl(url.toString())
+            com.cloud123.app.core.CloudProvider.QUARK -> com.cloud123.app.AppGraph.quarkHttp.isQuarkUrl(url.toString())
+            else -> true
+        }
+        chain.proceed(if (trusted) request else request.newBuilder().removeHeader("Cookie").build())
+    }.callTimeout(0,TimeUnit.MILLISECONDS).readTimeout(30,TimeUnit.SECONDS).build()}
     private data class Task(val id:Long,val file:PanFile,val path:List<String>,val createdAt:Long,
         val status:Int=DownloadManager.STATUS_PENDING,val bytes:Long=0,val total:Long=if(file.liveSize>0) file.size else file.downloadSize.takeIf {it>0} ?: file.size,
         val speed:Long=0,val error:String="",val uri:String="",val saving:Boolean=false,val ready:Boolean=false,
@@ -263,7 +282,7 @@ internal class ManagedDownloads(context: Context) {
         if (initial.pendingName.isNotBlank()) { reconcileExport(id); return }
         if(initial.ready && !part(id).isFile)update(id){it.copy(ready=false)}
         if(!initial.ready || !part(id).isFile) {
-            if(!initial.liveVideo && initial.total==initial.file.size && initial.total>0 && part(id).length()==initial.total && Regex("[0-9a-fA-F]{32}").matches(initial.file.etag)) {
+            if(!initial.liveVideo && initial.total==initial.file.size && initial.total>0 && part(id).length()==initial.total && downloadDigestAlgorithm(provider, initial.file.etag) != null) {
                 verify(id);update(id){it.copy(ready=true,bytes=it.total)};persist(required=true);exportFile(id);return
             }
             var lastError:Exception?=null
@@ -272,8 +291,16 @@ internal class ManagedDownloads(context: Context) {
                 try {
                     val latest=task(id) ?: return
                     val urls=if(latest.liveVideo) listOf(AppGraph.files.livePhotoLink(latest.file.id))
+                        else if (provider == com.cloud123.app.core.CloudProvider.BAIDU && attempt == 0) {
+                            val path = com.cloud123.app.data.baidu.BaiduMappers.normalizeDirPath(latest.file.id)
+                            listOf(com.cloud123.app.core.BaiduConfig.API_PCS_DOWNLOAD.toHttpUrl().newBuilder()
+                                .addQueryParameter("method", "download")
+                                .addQueryParameter("app_id", com.cloud123.app.core.BaiduConfig.APP_ID)
+                                .addQueryParameter("path", path).build().toString())
+                        }
+                        else if (provider == com.cloud123.app.core.CloudProvider.PIKPAK) AppGraph.pikpakFiles.directOriginalDownloadUrls(latest.file)
                         else if(attempt==0 && MediaSourceRepository.isDirectMediaUrl(latest.file.downloadUrl))listOf(latest.file.downloadUrl)
-                        else MediaSourceRepository.downloadCandidates(latest.file)
+                        else MediaSourceRepository.downloadCandidates(latest.file, provider)
                     require(urls.isNotEmpty()){ "下载信息未返回节点" }
                     for(url in urls) {
                         try {transfer(id,url);lastError=null;break} catch(e:CancellationException){throw e} catch(e:Exception){lastError=e}
@@ -291,16 +318,17 @@ internal class ManagedDownloads(context: Context) {
     private suspend fun transfer(id:Long,url:String)=withContext(Dispatchers.IO) {
         val source=withContext(Dispatchers.Main.immediate){task(id)} ?: return@withContext
         val file=part(id)
-        // 仅有可靠源MD5时允许跨连接续传，否则重下而不拼接未知版本。
-        val canResume=!source.liveVideo && source.total==source.file.size && Regex("[0-9a-fA-F]{32}").matches(source.file.etag)
+        // 仅有可靠源摘要时允许跨连接续传，否则重下而不拼接未知版本。
+        val canResume=!source.liveVideo && source.total==source.file.size && downloadDigestAlgorithm(provider, source.file.etag) != null
         val offset=if(canResume)file.length().takeIf {it in 1 until source.total} ?: 0 else 0
         val request = Request.Builder().url(url).header("Accept-Encoding", "identity").apply {
-            when (com.cloud123.app.core.AccountStorage.provider) {
+            when (provider) {
                 com.cloud123.app.core.CloudProvider.PAN115 -> {
                     com.cloud123.app.AppGraph.pan115Http.downloadHeaders().forEach { (k, v) -> header(k, v) }
                 }
                 com.cloud123.app.core.CloudProvider.BAIDU -> {
-                    com.cloud123.app.AppGraph.baiduHttp.downloadHeaders().forEach { (k, v) -> header(k, v) }
+                    val web = url.startsWith(com.cloud123.app.core.BaiduConfig.API_PCS_DOWNLOAD + "?")
+                    com.cloud123.app.AppGraph.baiduHttp.downloadHeaders(userAgentOverride = if (web) com.cloud123.app.core.BaiduConfig.USER_AGENT else null).forEach { (k, v) -> header(k, v) }
                 }
                 com.cloud123.app.core.CloudProvider.QUARK -> {
                     com.cloud123.app.AppGraph.quarkHttp.downloadHeaders().forEach { (k, v) ->
@@ -362,11 +390,12 @@ internal class ManagedDownloads(context: Context) {
         val source=task(id) ?: return
         withContext(Dispatchers.IO){
             require(part(id).isFile && source.total==part(id).length()){"下载文件长度校验失败"}
-            if(!source.liveVideo && source.total==source.file.size && Regex("[0-9a-fA-F]{32}").matches(source.file.etag)) {
-                val md5=MessageDigest.getInstance("MD5")
-                part(id).inputStream().use {input->val buffer=ByteArray(64*1024);while(true){currentCoroutineContext().ensureActive();val n=input.read(buffer);if(n<0)break;md5.update(buffer,0,n)}}
-                val actual=md5.digest().joinToString(""){"%02x".format(it)}
-                if(!actual.equals(source.file.etag,true)){part(id).delete();throw IOException("下载文件MD5校验失败，请重试")}
+            if(!source.liveVideo && source.total==source.file.size && downloadDigestAlgorithm(provider, source.file.etag) != null) {
+                val algorithm = checkNotNull(downloadDigestAlgorithm(provider, source.file.etag))
+                val digest = MessageDigest.getInstance(algorithm)
+                part(id).inputStream().use {input->val buffer=ByteArray(64*1024);while(true){currentCoroutineContext().ensureActive();val n=input.read(buffer);if(n<0)break;digest.update(buffer,0,n)}}
+                val actual=digest.digest().joinToString(""){"%02x".format(it)}
+                if(!actual.equals(source.file.etag,true)){part(id).delete();throw IOException("下载文件 $algorithm 校验失败，请重试")}
             }
         }
     }
