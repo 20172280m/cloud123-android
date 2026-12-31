@@ -117,6 +117,8 @@ fun MineScreen(
     onOpenOrganize: () -> Unit = {},
     onOpenOrganizeRestore: () -> Unit = onOpenOrganize,
     onOpenBackup: () -> Unit = {},
+    onOpenServer: () -> Unit,
+    serverConfigured: Boolean,
     onOpenDevices: () -> Unit = {},
     onOpenMount: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
@@ -171,6 +173,8 @@ fun MineScreen(
         onOpenOrganize = onOpenOrganize,
         onOpenOrganizeRestore = onOpenOrganizeRestore,
         onOpenBackup = onOpenBackup,
+        onOpenServer = onOpenServer,
+        serverConfigured = serverConfigured,
         onOpenDevices = onOpenDevices,
         onOpenMount = onOpenMount,
         onOpenFavorites = onOpenFavorites,
@@ -317,6 +321,8 @@ internal fun MineContent(
     onOpenOrganize: () -> Unit,
     onOpenOrganizeRestore: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenServer: () -> Unit,
+    serverConfigured: Boolean,
     onOpenDevices: () -> Unit,
     onOpenMount: () -> Unit,
     onOpenFavorites: () -> Unit,
@@ -600,8 +606,10 @@ internal fun MineContent(
                 PreferenceEntry(MiuixIcons.Symbol.Folder, "整理还原", onClick = onOpenOrganizeRestore)
                 PreferenceEntry(MiuixIcons.Symbol.Backup, "备份与还原", onClick = onOpenBackup)
             }
-            if (isCloud123) {
-                PreferenceGroup("设备与连接") {
+            PreferenceGroup("设备与连接") {
+                PreferenceEntry(MiuixIcons.Symbol.MoreConnections, "云合服务器",
+                    value = if (serverConfigured) "已配置" else "未连接", onClick = onOpenServer)
+                if (isCloud123) {
                     PreferenceEntry(MiuixIcons.Symbol.Computer, "设备管理", onClick = onOpenDevices)
                     PreferenceEntry(MiuixIcons.Symbol.MoreConnections, "第三方挂载", onClick = onOpenMount)
                 }

@@ -156,6 +156,8 @@ import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
 import com.cloud123.app.ui.theme.Space
 import com.cloud123.app.ui.transfer.TransferScreen
+import com.cloud123.app.ui.transfer.ServerSettingsScreen
+import com.cloud123.app.data.ServerPreferences
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -392,6 +394,14 @@ private fun MainScreen(
     // 切标签后重新计二次退出，避免跨标签的两次返回误退出。
     LaunchedEffect(tab) { lastExitPressAt = 0L }
     var overlay by rememberSaveable { mutableStateOf(initialOverlay) }
+    val serverPrefs = remember(mainContext) { ServerPreferences(mainContext) }
+    var serverAddress by remember(serverPrefs) { mutableStateOf(serverPrefs.address) }
+    var serverTasks by rememberSaveable { mutableStateOf(false) }
+    var serverReturn by rememberSaveable { mutableStateOf("") }
+    fun openServerSettings() {
+        serverReturn = overlay
+        overlay = "yunheServer"
+    }
     var pendingSharedLink by rememberSaveable { mutableStateOf<String?>(null) }
     var sharedLinkReturnOverlay by rememberSaveable { mutableStateOf("") }
     var savedTransfersInitialTab by rememberSaveable { mutableIntStateOf(0) }
@@ -979,7 +989,20 @@ private fun MainScreen(
                         overlay = "sharedLink"
                     },
                 )
+                "yunheServer" -> ServerSettingsScreen(
+                    address = serverAddress,
+                    onSave = { serverPrefs.address = it; serverAddress = it },
+                    onClose = { overlay = serverReturn },
+                    onTasks = {
+                        serverTasks = true
+                        navigateTo(HomeTab.TRANSFER, "transfer")
+                    },
+                )
                 "transfer" -> TransferScreen(
+                    serverAddress = serverAddress,
+                    serverTasks = serverTasks,
+                    onServerTasks = { serverTasks = it },
+                    onOpenServer = ::openServerSettings,
                     bottomClearance = 0.dp,
                     offlineRequest = offlineRequest,
                     offlineAddRequest = offlineAddRequest,
@@ -987,7 +1010,7 @@ private fun MainScreen(
                     uploadRequest = uploadRequest,
                     addUploadRequest = addUploadRequest,
                     onRequestConsumed = { clearTransferRequests(); uploadRequest = 0 },
-                    active = true,
+                    active = overlay == "transfer",
                     onClose = { overlay = "" },
                 )
                 "sharedLink" -> SharedLinkScreen(
@@ -1243,6 +1266,10 @@ private fun MainScreen(
                     ) { targetPage ->
                         when (targetPage) {
                             StoragePage.TRANSFER -> TransferScreen(
+                                serverAddress = serverAddress,
+                                serverTasks = serverTasks,
+                                onServerTasks = { serverTasks = it },
+                                onOpenServer = ::openServerSettings,
                                 offlineRequest = offlineRequest,
                                 offlineAddRequest = offlineAddRequest,
                                 downloadRequest = downloadRequest,
@@ -1250,7 +1277,7 @@ private fun MainScreen(
                                 addUploadRequest = addUploadRequest,
                                 onRequestConsumed = { clearTransferRequests(); uploadRequest = 0 },
                                 bottomClearance = bottomClearance,
-                                active = page == tab && storagePage == StoragePage.TRANSFER,
+                                active = page == tab && storagePage == StoragePage.TRANSFER && !overlayVisible,
                             )
                             StoragePage.SHARES -> ShareListScreen(
                                 onClose = null,
@@ -1344,6 +1371,8 @@ private fun MainScreen(
                     },
                     onOpenOrganizeRestore = { overlay = "organizeRestore" },
                     onOpenBackup = { overlay = "backup" },
+                    serverConfigured = serverAddress.isNotBlank(),
+                    onOpenServer = ::openServerSettings,
                     onOpenDevices = {
                         devicesReturn = ""
                         overlay = "devices"
@@ -1446,6 +1475,7 @@ private fun MainScreen(
                 }
                 "account" -> accountReturn
                 "devices" -> devicesReturn
+                "yunheServer" -> serverReturn
                 "mount" -> mountReturn
                 "zy" -> zyReturn
                 else -> ""

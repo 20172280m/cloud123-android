@@ -91,6 +91,10 @@ internal enum class TransferTab(val label: String) {
 @Composable
 fun TransferScreen(
     bottomClearance: Dp,
+    serverAddress: String,
+    serverTasks: Boolean,
+    onServerTasks: (Boolean) -> Unit,
+    onOpenServer: () -> Unit,
     offlineRequest: Int = 0,
     offlineAddRequest: Int = 0,
     downloadRequest: Int = 0,
@@ -162,6 +166,7 @@ fun TransferScreen(
                 uris.forEach { AppGraph.uploads.enqueue(it, uploadFolder) }
             }.onFailure { android.widget.Toast.makeText(context, it.message ?: "上传准备失败", android.widget.Toast.LENGTH_LONG).show() }
             tab = TransferTab.UPLOAD
+            onServerTasks(false)
         }
     }
 
@@ -179,6 +184,7 @@ fun TransferScreen(
             }
             else -> return@LaunchedEffect
         }
+        onServerTasks(false)
         onRequestConsumed()
     }
     pickUploadFolder?.let { types ->
@@ -193,17 +199,15 @@ fun TransferScreen(
         }
     }
 
-    LaunchedEffect(tab, active) {
-        if (!active) return@LaunchedEffect
+    LaunchedEffect(tab, active, serverTasks) {
+        if (!active || serverTasks || tab != TransferTab.DOWNLOAD) return@LaunchedEffect
         while (isActive) {
-            if (tab == TransferTab.DOWNLOAD) {
-                snapshots = repository.snapshots()
-            }
+            snapshots = repository.snapshots()
             delay(1_000)
         }
     }
-    LaunchedEffect(tab, offlineRefresh, active, activeProvider) {
-        if (!active || !supportsOffline || tab != TransferTab.OFFLINE) return@LaunchedEffect
+    LaunchedEffect(tab, offlineRefresh, active, activeProvider, serverTasks) {
+        if (!active || serverTasks || !supportsOffline || tab != TransferTab.OFFLINE) return@LaunchedEffect
         while (isActive) {
             val result = runCatching { AppGraph.offline.listAll() }
             result.onSuccess {
@@ -260,6 +264,9 @@ fun TransferScreen(
     }
     TransferContent(
         tab = tab,
+        serverTasks = serverTasks,
+        onServerTasks = { showAddMenu = false; onServerTasks(it) },
+        onOpenServer = onOpenServer,
         supportsOffline = supportsOffline,
         showAddMenu = showAddMenu,
         onClose = onClose,
@@ -268,6 +275,12 @@ fun TransferScreen(
         onAddOffline = { showOfflineAdd = true },
         onUpload = { pickUploadFolder = it },
         content = {
+            if (serverTasks) {
+                androidx.compose.runtime.key(serverAddress) {
+                    ServerTaskList(serverAddress, bottomClearance, onOpenServer)
+                }
+                return@TransferContent
+            }
             when (tab) {
                 TransferTab.DOWNLOAD -> Column(Modifier.fillMaxSize()) {
                     if (repository.storageError.isNotBlank()) Text(repository.storageError, color = MiuixTheme.colorScheme.error, fontSize = FontSize.sub, modifier = Modifier.padding(Space.md))
@@ -565,7 +578,7 @@ internal fun transferSizeLabel(bytes: Long, total: Long): String =
     if (total > 0) "${formatSize(bytes)} / ${formatSize(total)}" else "已传输 ${formatSize(bytes)}"
 
 @Composable
-private fun TransferControl(label: String, onClick: () -> Unit) {
+internal fun TransferControl(label: String, onClick: () -> Unit) {
     TextButton(
         text = label, onClick = onClick,
         colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary),
@@ -762,6 +775,9 @@ private fun EmptyTransfer(title: String, subtitle: String, icon: androidx.compos
 @Composable
 internal fun TransferContent(
     tab: TransferTab,
+    serverTasks: Boolean,
+    onServerTasks: (Boolean) -> Unit,
+    onOpenServer: () -> Unit,
     supportsOffline: Boolean = true,
     supportsUpload: Boolean = true,
     showAddMenu: Boolean,
@@ -775,9 +791,17 @@ internal fun TransferContent(
     PageScaffold(
         title = "传输任务",
         embedded = onClose == null,
+        showTitle = onClose != null,
         onBack = onClose,
-        actions = {
-            Box {
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = Space.md), verticalAlignment = Alignment.CenterVertically) {
+            TaskSourceTabs(serverTasks, onServerTasks)
+            Spacer(Modifier.weight(1f))
+            if (serverTasks) {
+                PageIconButton(onClick = onOpenServer) {
+                    Icon(MiuixSymbols.settings, "云合服务器", Modifier.size(22.dp))
+                }
+            } else Box {
                 val showAdd = (supportsOffline && tab == TransferTab.OFFLINE) || supportsUpload
                 if (showAdd) {
                     val addTask: () -> Unit = {
@@ -799,10 +823,8 @@ internal fun TransferContent(
                     }
                 }
             }
-        },
-    ) {
-
-        TransferSegments(current = tab, supportsOffline = supportsOffline, supportsUpload = supportsUpload, onSelect = onTab)
+        }
+        if (!serverTasks) TransferSegments(current = tab, supportsOffline = supportsOffline, supportsUpload = supportsUpload, onSelect = onTab)
         Spacer(Modifier.height(Space.xs))
         content()
     }
