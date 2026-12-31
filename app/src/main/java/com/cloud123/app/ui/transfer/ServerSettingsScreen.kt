@@ -19,6 +19,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.data.ServerHealth
+import com.cloud123.app.data.ServerPreferences
+import androidx.compose.ui.platform.LocalContext
 import com.cloud123.app.data.YunheServer
 import com.cloud123.app.data.serverAddress
 import com.cloud123.app.ui.components.PageScaffold
@@ -64,10 +66,14 @@ internal fun ServerButton(label: String, modifier: Modifier = Modifier, enabled:
 }
 
 @Composable
-internal fun ServerSettingsScreen(address: String, onSave: (String) -> Unit, onClose: () -> Unit, onTasks: () -> Unit) {
+internal fun ServerSettingsScreen(address: String, onSave: (String, String) -> Unit, onClose: () -> Unit, onTasks: () -> Unit) {
     val colors = MiuixTheme.colorScheme
     val focus = LocalFocusManager.current
     val browser = LocalUriHandler.current
+    val context = LocalContext.current
+    val prefs = remember(context) { ServerPreferences(context) }
+    var code by remember { mutableStateOf("") }
+    var needsPair by remember { mutableStateOf(false) }
     var input by rememberSaveable(address) { mutableStateOf(address) }
     var health by remember { mutableStateOf<ServerHealth?>(null) }
     var error by remember { mutableStateOf("") }
@@ -80,8 +86,16 @@ internal fun ServerSettingsScreen(address: String, onSave: (String) -> Unit, onC
             val endpoint = serverAddress(input)
             val api = YunheServer(endpoint)
             val info = api.health()
-            api.tasks() // Ensure a reverse proxy serves the task API too before replacing a working address.
-            if (endpoint != address) onSave(endpoint)
+            needsPair = info.adminRequired
+            val token = when {
+                !info.adminRequired -> ""
+                code.isNotEmpty() -> api.pair(code)
+                else -> prefs.tokenFor(endpoint).also { check(it.isNotBlank()) { "请输入控制台生成的配对码" } }
+            }
+            YunheServer(endpoint, token).tasks()
+            if (endpoint != address || code.isNotEmpty()) onSave(endpoint, token)
+            needsPair = false
+            code = ""
             input = endpoint
             health = info
         } catch (e: Exception) {
@@ -100,6 +114,7 @@ internal fun ServerSettingsScreen(address: String, onSave: (String) -> Unit, onC
                 Column(Modifier.weight(1f)) {
                     val title = when {
                         checking -> "正在连接…"
+                        needsPair -> "手机配对"
                         changed -> "连接服务器"
                         address.isEmpty() -> "尚未连接"
                         health != null -> "已连接 · v" + health?.version
@@ -115,13 +130,21 @@ internal fun ServerSettingsScreen(address: String, onSave: (String) -> Unit, onC
                 }
             }
             Spacer(Modifier.height(Space.md))
-            TextField(value = input, onValueChange = { input = it; error = "" }, enabled = !checking,
+            TextField(value = input, onValueChange = { input = it; error = ""; needsPair = false; code = ""; health = null }, enabled = !checking,
                 label = "服务器地址，例如 192.168.1.10:8765", useLabelAsPlaceholder = true, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+            if (needsPair) {
+                Spacer(Modifier.height(Space.sm))
+                Text("网页控制台 → 管理员设置 → 手机配对 → 生成配对码，5 分钟内有效。",
+                    fontSize = FontSize.caption, color = colors.onSurfaceVariantSummary)
+                TextField(value = code, onValueChange = { code = it.filter { c -> c in '0'..'9' }.take(8); error = "" },
+                    enabled = !checking, label = "8 位配对码", singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+            }
             if (error.isNotBlank()) Text(error, color = colors.error, fontSize = FontSize.sub, modifier = Modifier.padding(top = Space.xs))
             Spacer(Modifier.height(Space.sm))
-            ServerButton(if (checking) "连接中…" else if (address.isNotBlank() && !changed) "重新检测" else "连接并保存",
-                Modifier.fillMaxWidth(), enabled = !checking && input.isNotBlank()) {
+            ServerButton(if (checking) "连接中…" else if (needsPair) "配对并保存" else if (address.isNotBlank() && !changed) "重新检测" else "连接并保存",
+                Modifier.fillMaxWidth(), enabled = !checking && input.isNotBlank() && (!needsPair || code.length == 8)) {
                 focus.clearFocus()
                 error = ""
                 health = null
@@ -140,10 +163,10 @@ internal fun ServerSettingsScreen(address: String, onSave: (String) -> Unit, onC
                     })
             }
         }
-        Text("仅连接可信网络内的服务。手机只保存地址，不会自动上传网盘登录信息。",
+        Text("仅连接可信网络内的服务。配对凭据加密保存在本机，手机不会自动上传网盘登录信息。",
             modifier = Modifier.padding(Space.sm), fontSize = FontSize.caption, lineHeight = 18.sp, color = colors.onSurfaceVariantSummary)
         if (address.isNotBlank() && !checking) {
-            TextButton(text = "断开并忘记地址", onClick = { error = ""; health = null; input = ""; onSave("") }, modifier = Modifier.fillMaxWidth())
+            TextButton(text = "断开并忘记地址", onClick = { error = ""; health = null; input = ""; needsPair = false; code = ""; onSave("", "") }, modifier = Modifier.fillMaxWidth())
         }
         Spacer(Modifier.height(48.dp))
     }

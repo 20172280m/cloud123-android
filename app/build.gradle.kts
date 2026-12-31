@@ -26,8 +26,8 @@ android {
         applicationId = "com.cloud123.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104066
-        versionName = "1.2.66"
+        versionCode = 104067
+        versionName = "1.2.67"
         // 内置 TMDB v3 Key（可在「我的 → 媒体整理」里覆盖）；官方域名不可达时 TmdbApi 会切到 api.tmdb.org。
         buildConfigField("String", "TMDB_API_KEY", "\"8265bd1679663a7ea12ac168da84d2e8\"")
     }
@@ -117,6 +117,7 @@ dependencies {
     // 用户输入正则使用线性时间匹配，不在后台遗留不可取消的回溯线程。
     implementation("com.google.re2j:re2j:1.8")
     implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation(libs.androidx.media3.exoplayer)

@@ -1823,8 +1823,6 @@ private fun FileTile(
                 } else {
                     FileCoverVisual(file = file, iconSize = iconSize, folderWidth = folderWidth)
                 }
-                Pan115Badges(file, Modifier.align(Alignment.TopStart).padding(5.dp)
-                    .background(MiuixTheme.colorScheme.background.copy(alpha = .92f), RoundedCornerShape(8.dp)).padding(3.dp))
                 if (selectionMode) {
                     SelectionCheck(
                         selected = selected,
@@ -1844,11 +1842,13 @@ private fun FileTile(
                         fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        formatShortDateTime(file.modifiedAt), fontSize = FontSize.caption, lineHeight = 17.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    FileMetadata(file.cloudStarred) {
+                        Text(
+                            formatShortDateTime(file.modifiedAt), fontSize = FontSize.caption, lineHeight = 17.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (!selectionMode) {
                     IconButton(onClick = onMore, modifier = Modifier.size(Control.touch)) {
@@ -1857,6 +1857,7 @@ private fun FileTile(
                 }
             }
         }
+        if (file.cloudPinned) Pan115PinnedCorner(Modifier.align(Alignment.TopStart))
     }
 }
 

@@ -41,6 +41,24 @@ data class Pan115FriendRequest(
     val timeMs: Long = 0L,
 )
 
+/** check_list includes handled requests. Reconcile it with the current address book before counting. */
+internal fun pendingFriendRequests(
+    rows: List<Pan115FriendRequest>, friends: List<Pan115Friend>, accepted: Set<String>,
+): List<Pan115FriendRequest> {
+    val known = friends.mapTo(accepted.toMutableSet()) { it.uid }
+    return rows.sortedWith(compareByDescending<Pan115FriendRequest> { it.timeMs }.thenBy { it.status == 0 })
+        .distinctBy { it.uid }.filter { it.status == 0 && it.uid !in known }
+}
+
+internal fun List<Pan115Conversation>.afterSend(
+    target: Pan115Conversation, preview: String, now: Long,
+): List<Pan115Conversation> {
+    val latest = (firstOrNull { it.contactId == target.contactId } ?: target).copy(
+        unreadCount = 0, lastMessagePreview = preview, lastMessageTimeMs = now,
+    )
+    return (listOf(latest) + filterNot { it.contactId == target.contactId }).sortedByDescending { it.isPinned }
+}
+
 data class Pan115Group(
     val tid: String,
     val name: String,
@@ -61,7 +79,7 @@ data class Pan115ChatFile(
     val isVideo: Boolean = false,
 )
 
-enum class Pan115ChatMsgType { TEXT, IMAGE, FILE, SYSTEM, UNKNOWN }
+enum class Pan115ChatMsgType { TEXT, IMAGE, FILE, EMOJI, SYSTEM, UNKNOWN }
 
 data class Pan115ChatMessage(
     val mid: String,
@@ -73,6 +91,9 @@ data class Pan115ChatMessage(
     val type: Pan115ChatMsgType = Pan115ChatMsgType.TEXT,
     val text: String = "",
     val imageUrl: String = "",
+    val emojiUrl: String = "",
+    val emojiId: String = "",
+    val inlineFaces: String = "",
     val files: List<Pan115ChatFile> = emptyList(),
     val sendTimeMs: Long = 0L,
     val recalled: Boolean = false,
@@ -137,12 +158,12 @@ internal object Pan115ChatParsers {
         )
     }
 
-    fun parseFriend(obj: JsonObject): Pan115Friend? {
-        val uid = (Pan115Mappers.directString(obj, "uid")
-            ?: Pan115Mappers.directString(obj, "fid")
-            ?: Pan115Mappers.directString(obj, "user_id")
-            ?: return null).trim()
-        if (uid.isEmpty()) return null
+    private fun otherUid(obj: JsonObject, self: String): String? =
+        sequenceOf("uid", "fid", "user_id").mapNotNull { Pan115Mappers.directString(obj, it)?.trim() }
+            .firstOrNull { it.isNotBlank() && it != "0" && it != self }
+
+    fun parseFriend(obj: JsonObject, self: String = ""): Pan115Friend? {
+        val uid = otherUid(obj, self) ?: return null
         val name = (Pan115Mappers.directString(obj, "name")
             ?: Pan115Mappers.directString(obj, "user_name")
             ?: Pan115Mappers.directString(obj, "friend_name")).orEmpty()
@@ -155,12 +176,8 @@ internal object Pan115ChatParsers {
         return Pan115Friend(uid = uid, name = name, noteName = note, avatar = avatar)
     }
 
-    fun parseFriendRequest(obj: JsonObject): Pan115FriendRequest? {
-        val uid = (Pan115Mappers.directString(obj, "fid")
-            ?: Pan115Mappers.directString(obj, "uid")
-            ?: Pan115Mappers.directString(obj, "user_id")
-            ?: return null).trim()
-        if (uid.isEmpty()) return null
+    fun parseFriendRequest(obj: JsonObject, self: String = ""): Pan115FriendRequest? {
+        val uid = otherUid(obj, self) ?: return null
         return Pan115FriendRequest(
             uid = uid,
             name = (Pan115Mappers.directString(obj, "name")
@@ -206,7 +223,8 @@ internal object Pan115ChatParsers {
         val mid = (Pan115Mappers.directString(obj, "mid")
             ?: Pan115Mappers.directString(obj, "id")
             ?: return null).trim()
-        val fromId = (Pan115Mappers.directString(obj, "from")
+        val fromId = (Pan115Mappers.directString(obj, "sender_id")
+            ?: Pan115Mappers.directString(obj, "from")
             ?: Pan115Mappers.directString(obj, "from_id")
             ?: Pan115Mappers.directString(obj, "uid")).orEmpty()
         val isSelf = currentUserId.isNotBlank() && fromId == currentUserId
@@ -263,25 +281,20 @@ internal object Pan115ChatParsers {
                     )
                 }
             }
-            val imgUrl = (Pan115Mappers.directString(parsedObj, "url")
-                ?: Pan115Mappers.directString(parsedObj, "img")
-                ?: JsonDeep.findString(parsedObj["image"], listOf("url", "thumb", "src"))
-                ?: JsonDeep.findString(parsedObj["images"], listOf("url", "thumb", "src"))).orEmpty()
-            val bodyText = Pan115Mappers.directString(parsedObj, "b")
+            val bodyText = (Pan115Mappers.directString(parsedObj, "b")
                 ?: Pan115Mappers.directString(parsedObj, "text")
-                ?: Pan115Mappers.directString(parsedObj, "content")
-            if (imgUrl.startsWith("http://") || imgUrl.startsWith("https://")) {
+                ?: Pan115Mappers.directString(parsedObj, "content")).orEmpty().trim()
+            val emoji = chatSmiley(parsedObj, bodyText)
+            val image = listOf("image", "images", "package", "img", "url").firstNotNullOfOrNull {
+                chatImage(parsedObj[it]).takeIf(String::isNotEmpty)
+            }.orEmpty()
+            if (emoji != null || image.isNotEmpty()) {
                 return Pan115ChatMessage(
-                    mid = mid,
-                    contactId = contactId,
-                    fromId = fromId,
-                    fromName = fromName,
-                    fromAvatar = fromAvatar,
-                    isSelf = isSelf,
-                    type = Pan115ChatMsgType.IMAGE,
-                    text = bodyText.orEmpty().trim().ifBlank { "[图片]" },
-                    imageUrl = imgUrl,
-                    sendTimeMs = sendTimeMs,
+                    mid = mid, contactId = contactId, fromId = fromId, fromName = fromName,
+                    fromAvatar = fromAvatar, isSelf = isSelf, sendTimeMs = sendTimeMs,
+                    type = if (emoji == null) Pan115ChatMsgType.IMAGE else Pan115ChatMsgType.EMOJI,
+                    text = displaySmileys(bodyText).ifBlank { emoji?.label ?: "[图片]" },
+                    imageUrl = image, emojiUrl = emoji?.url.orEmpty(), emojiId = emoji?.id.orEmpty(),
                 )
             }
             val cardObj = parsedObj["card"] as? JsonObject
@@ -312,7 +325,8 @@ internal object Pan115ChatParsers {
                     fromAvatar = fromAvatar,
                     isSelf = isSelf,
                     type = Pan115ChatMsgType.TEXT,
-                    text = bodyText.trim(),
+                    text = displaySmileys(bodyText),
+                    inlineFaces = bodyText.takeIf { smileyToken.containsMatchIn(it) }.orEmpty(),
                     sendTimeMs = sendTimeMs,
                 )
             }
@@ -344,7 +358,7 @@ internal object Pan115ChatParsers {
             fromAvatar = fromAvatar,
             isSelf = isSelf,
             type = if (plain.isNotBlank()) Pan115ChatMsgType.TEXT else Pan115ChatMsgType.UNKNOWN,
-            text = plain.ifBlank { "[暂不支持的消息类型]" },
+            text = displaySmileys(plain).ifBlank { "[暂不支持的消息类型]" },
             sendTimeMs = sendTimeMs,
         )
     }
@@ -378,13 +392,19 @@ internal object Pan115ChatParsers {
     }
 
     fun parseNoticeChannel(obj: JsonObject): Pan115NoticeChannel? {
-        val id = (Pan115Mappers.directString(obj, "id")
+        val id = (Pan115Mappers.directString(obj, "contact_id")
+            ?: Pan115Mappers.directString(obj, "id")
             ?: Pan115Mappers.directString(obj, "type")
             ?: Pan115Mappers.directString(obj, "channel")
             ?: return null)
         val title = (Pan115Mappers.directString(obj, "name")
             ?: Pan115Mappers.directString(obj, "title")
-            ?: id)
+            ?: when (id) {
+                "N52", "sys_notice" -> "系统通知"
+                "N55", "campaign" -> "活动通知"
+                "N901001" -> "日程提醒"
+                else -> id
+            })
         return Pan115NoticeChannel(
             id = id,
             title = title,
@@ -400,24 +420,40 @@ internal object Pan115ChatParsers {
     }
 
     fun parseNoticeItem(obj: JsonObject, category: String = ""): Pan115NoticeItem? {
-        val id = (Pan115Mappers.directString(obj, "nid")
+        val id = (Pan115Mappers.directString(obj, "notice_id")
+            ?: Pan115Mappers.directString(obj, "tid")?.let { tid ->
+                // The home service groups replies by thread. Distinguish replies within the thread.
+                listOfNotNull(tid, Pan115Mappers.directString(obj, "pid"), Pan115Mappers.directString(obj, "create_time")).joinToString(":")
+            }
+            ?: Pan115Mappers.directString(obj, "nid")
             ?: Pan115Mappers.directString(obj, "id")
             ?: Pan115Mappers.directString(obj, "mid")
             ?: return null)
-        val title = (Pan115Mappers.directString(obj, "title")
+        val title = (Pan115Mappers.directString(obj, "subject")
+            ?: Pan115Mappers.directString(obj, "title")
             ?: Pan115Mappers.directString(obj, "name")
+            ?: Pan115Mappers.directString(obj, "user_name")
             ?: category.ifBlank { "系统通知" })
-        val content = (Pan115Mappers.directString(obj, "content")
+        val content = (Pan115Mappers.directString(obj, "body")
+            ?: JsonDeep.findString(obj["body"], listOf("b", "content", "text", "msg"))
+            ?: Pan115Mappers.directString(obj, "content")
             ?: Pan115Mappers.directString(obj, "msg")
             ?: Pan115Mappers.directString(obj, "message")
-            ?: Pan115Mappers.directString(obj, "text")).orEmpty()
+            ?: Pan115Mappers.directString(obj, "text")
+            ?: (obj["elements"] as? JsonArray)?.filterIsInstance<JsonObject>()?.mapNotNull { element ->
+                val part = Pan115Mappers.directString(element, "data")
+                    ?: JsonDeep.findString(element["data"], listOf("text", "content", "title", "name", "b"))
+                    ?: Pan115Mappers.directString(element, "more_text")
+                part?.takeUnless { it.startsWith("http") || it.startsWith("//") || it.startsWith("{") }
+            }?.joinToString(" ")).orEmpty()
         return Pan115NoticeItem(
             id = id,
             title = title,
             content = content,
             timeMs = Pan115Mappers.parseAnyTimestampMs(
-                Pan115Mappers.directString(obj, "time")
+                Pan115Mappers.directString(obj, "send_time")
                     ?: Pan115Mappers.directString(obj, "create_time")
+                    ?: Pan115Mappers.directString(obj, "time")
                     ?: Pan115Mappers.directString(obj, "t"),
             ),
             category = category.ifBlank { Pan115Mappers.directString(obj, "type").orEmpty() },
@@ -440,18 +476,19 @@ internal object Pan115ChatParsers {
     private fun parsePreview(element: JsonElement?): String {
         val obj = unwrapMessageBody(element)
         if (obj != null) {
-            val files = (obj["file"] as? JsonArray) ?: (obj["files"] as? JsonArray)
+            val files = (obj["file"] as? JsonArray) ?: (obj["files"] as? JsonArray) ?: (obj["files_115"] as? JsonArray)
             if (files != null && files.isNotEmpty()) {
                 val first = (files.firstOrNull() as? JsonObject)?.let {
                     Pan115Mappers.directString(it, "n") ?: Pan115Mappers.directString(it, "file_name")
                 }.orEmpty()
                 return if (files.size > 1) "[文件] $first 等 ${files.size} 项" else "[文件] $first"
             }
-            if (obj.containsKey("image") || obj.containsKey("img")) return "[图片]"
+            if (listOf("image", "images", "package", "img").any { it in obj }) return "[图片]"
             val b = Pan115Mappers.directString(obj, "b")
                 ?: Pan115Mappers.directString(obj, "text")
                 ?: Pan115Mappers.directString(obj, "content")
-            if (!b.isNullOrBlank()) return b
+            if (!b.isNullOrBlank()) return displaySmileys(b)
+            if (chatSmiley(obj, "") != null) return "[表情]"
         }
         return (element as? JsonPrimitive)?.contentOrNull.orEmpty()
     }

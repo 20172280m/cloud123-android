@@ -5,8 +5,17 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.AccountStorage
@@ -18,7 +27,6 @@ import com.cloud123.app.ui.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 class Pan115Actions internal constructor(val pin: () -> Unit, val star: () -> Unit)
 
@@ -65,10 +73,35 @@ internal fun pan115ActionsFor(
 }
 
 @Composable
-internal fun Pan115Badges(file: PanFile, modifier: Modifier = Modifier) {
-    if (!file.cloudStarred && !file.cloudPinned) return
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (file.cloudPinned) Icon(MiuixSymbols.pin, "已置顶", Modifier.size(17.dp), tint = MiuixTheme.colorScheme.primary)
-        if (file.cloudStarred) Icon(MiuixSymbols.starFill, "115 已星标", Modifier.size(16.dp), tint = Color(0xfff5a623))
+internal fun Pan115PinnedCorner(modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    Spacer(
+        modifier.size(26.dp)
+            .semantics { contentDescription = "已置顶" }
+            .drawWithCache {
+                val triangle = Path().apply {
+                    lineTo(size.width, 0f)
+                    lineTo(0f, size.height)
+                    close()
+                }
+                // 角标按固定比例绘制，系统大字体下也不会把文字挤出斜边。
+                val label = measurer.measure("置顶", TextStyle(color = Color.White, fontSize = 8.dp.toSp()))
+                val center = Offset(size.width / 3f, size.height / 3f)
+                val origin = center - Offset(label.size.width / 2f, label.size.height / 2f)
+                onDrawBehind {
+                    drawPath(triangle, Color(0xFFFF933A))
+                    rotate(-45f, center) { drawText(label, topLeft = origin) }
+                }
+            },
+    )
+}
+
+@Composable
+internal fun FileMetadata(starred: Boolean, content: @Composable () -> Unit) {
+    if (!starred) return content()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(MiuixSymbols.starFill, "115 已星标", Modifier.size(13.dp), tint = Color(0xFFFFC43D))
+        Spacer(Modifier.width(4.dp))
+        content()
     }
 }

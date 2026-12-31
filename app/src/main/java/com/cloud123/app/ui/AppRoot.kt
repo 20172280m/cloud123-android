@@ -991,7 +991,7 @@ private fun MainScreen(
                 )
                 "yunheServer" -> ServerSettingsScreen(
                     address = serverAddress,
-                    onSave = { serverPrefs.address = it; serverAddress = it },
+                    onSave = { endpoint, token -> serverPrefs.save(endpoint, token); serverAddress = endpoint },
                     onClose = { overlay = serverReturn },
                     onTasks = {
                         serverTasks = true
@@ -1256,6 +1256,7 @@ private fun MainScreen(
                                     }
                                     storagePage = StoragePage.TRANSFER
                                 }
+                                "pan115Chat" -> { pan115ChatDraft = ""; overlay = route }
                                 "shares" -> storagePage = StoragePage.SHARES
                                 "homeNav" -> { homeNavReturn = ""; overlay = "homeNavSettings" }
                                 "organizeSettings" -> { organizeSettingsReturn = ""; overlay = route }

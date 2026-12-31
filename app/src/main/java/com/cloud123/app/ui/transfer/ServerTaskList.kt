@@ -48,10 +48,10 @@ internal fun ServerTaskList(address: String, bottom: Dp, onOpenServer: () -> Uni
         }
         return
     }
-    val api = remember(address) { YunheServer(address) }
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val api = remember(address) { YunheServer(address, com.cloud123.app.data.ServerPreferences(context).tokenFor(address)) }
     var tasks by remember { mutableStateOf<List<ServerTask>?>(null) }
     var error by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }

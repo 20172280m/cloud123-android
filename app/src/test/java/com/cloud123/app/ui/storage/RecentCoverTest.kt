@@ -57,6 +57,34 @@ class RecentCoverTest {
         assertTrue(matchesHistoryFile(file.copy(etag=file.id), file))
     }
 
+    @Test fun coverKeysShareSignedUrlsButKeepAccountsVersionsAndSourcesSeparate() {
+        fun keys(item: PanFile = file, owner: String = "owner", provider: CloudProvider = CloudProvider.PAN115, legacy: Boolean = false) =
+            HistoryCoverKeys(provider, previewKey(owner, item), legacy)
+        val original = keys()
+        val refreshed = keys(file.copy(thumbnail = "https://example.org/new", downloadUrl = "", modifiedAt = 999))
+        assertEquals(original.thumbnail, refreshed.thumbnail)
+        assertNotEquals(original.frame, original.thumbnail)
+        assertNotEquals(original.poster, original.thumbnail)
+        assertNotEquals(original.frame, keys(legacy = true).frame)
+        assertNotEquals(original.frame, keys(provider = CloudProvider.QUARK).frame)
+        assertNotEquals(original.thumbnail, keys(owner = "another").thumbnail)
+        assertNotEquals(original.thumbnail, keys(file.copy(etag = "new")).thumbnail)
+        assertNotEquals(original.thumbnail, keys(file.copy(size = 100)).thumbnail)
+    }
+
+    @Test fun memoryHitPrefersPlaybackFrameAndDoesNotReuseUnauthorizedCloudThumbnails() {
+        val keys = HistoryCoverKeys(CloudProvider.QUARK, "preview", false)
+        val cache = mutableMapOf(keys.thumbnail to "cloud", keys.poster to "poster")
+        assertEquals("cloud", keys.lookup(authorized = true, cache::get))
+        assertEquals("poster", keys.lookup(authorized = false, cache::get))
+        cache.remove(keys.poster)
+        assertNull(keys.lookup(authorized = false, cache::get))
+        cache[keys.frame] = "frame"
+        assertEquals("frame", keys.lookup(authorized = true, cache::get))
+        cache.clear()
+        assertNull(keys.lookup(authorized = true, cache::get))
+    }
+
     @Test fun previewSkipsSolidBlackAndNeverSeeksBeyondShortClips() {
         assertFalse(hasColorRange(IntArray(50)))
         assertFalse(hasColorRange(intArrayOf(0,1,2,3)))

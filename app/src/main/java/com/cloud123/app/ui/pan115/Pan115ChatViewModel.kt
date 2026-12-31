@@ -5,6 +5,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.cloud123.app.data.pan115.displaySmileys
+import com.cloud123.app.data.pan115.encode115Faces
+import com.cloud123.app.data.pan115.collectFriends
+import com.cloud123.app.data.pan115.afterSend
+import com.cloud123.app.data.pan115.pendingFriendRequests
 import com.cloud123.app.data.pan115.Pan115BroadcastThrottle
 import com.cloud123.app.data.pan115.Pan115ChatBackend
 import com.cloud123.app.data.pan115.Pan115ChatMessage
@@ -29,9 +34,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class Pan115ChatTab(val label: String) {
-    CONVERSATIONS("会话"),
-    CONTACTS("老乡"),
+    CONVERSATIONS("全部"),
+    DIRECT("单聊"),
+    GROUPS("群聊"),
     NOTICES("通知"),
+    CONTACTS("老乡"),
 }
 
 data class Pan115ChatUiState(
@@ -45,6 +52,7 @@ data class Pan115ChatUiState(
     val friendRequests: List<Pan115FriendRequest> = emptyList(),
     val noticeChannels: List<Pan115NoticeChannel> = emptyList(),
     val notices: List<Pan115NoticeItem> = emptyList(),
+    val noticeError: String = "",
     val searchKeyword: String = "",
     val searchLoading: Boolean = false,
     val searchResults: List<Pan115Friend> = emptyList(),
@@ -91,6 +99,11 @@ class Pan115ChatViewModel(
     private var historySearchJob: Job? = null
     private var historySearchSeq: Int = 0
     private var broadcastJob: Job? = null
+    private var historyJob: Job? = null
+    private var refreshJob: Job? = null
+    private val acceptedRequests = mutableSetOf<String>()
+    private val accepting = mutableSetOf<String>()
+    private var sendRevision = 0L
 
     init {
         refreshAll()
@@ -113,12 +126,14 @@ class Pan115ChatViewModel(
     }
 
     fun refreshAll() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        val beforeSend = sendRevision
+        refreshJob = viewModelScope.launch {
             state = state.copy(loading = true, error = "")
             try {
                 coroutineScope {
                     val convDef = async { runCatching { backend.listConversations() } }
-                    val friendDef = async { runCatching { backend.listFriends() } }
+                    val friendDef = async { runCatching { collectFriends(fetch = backend::listFriends) } }
                     val groupDef = async { runCatching { backend.listGroups() } }
                     val reqDef = async { runCatching { backend.listFriendRequests() } }
                     val chDef = async { runCatching { backend.listNoticeChannels() } }
@@ -133,7 +148,8 @@ class Pan115ChatViewModel(
                     val sysRes = sysNoticeDef.await()
                     val genRes = genNoticeDef.await()
 
-                    val mergedNotices = (sysRes.getOrDefault(emptyList()) + genRes.getOrDefault(emptyList()))
+                    val mergedNotices = (sysRes.getOrElse { state.notices.filter { it.category == "系统通知" } } +
+                        genRes.getOrElse { state.notices.filter { it.category == "我聊通知" } })
                         .distinctBy { "${it.category}:${it.id}" }
                         .sortedByDescending { it.timeMs }
 
@@ -147,15 +163,20 @@ class Pan115ChatViewModel(
                         ""
                     }
 
+                    val friends = friendRes.getOrDefault(state.friends).distinctBy { it.uid }
                     state = state.copy(
                         loading = false,
                         error = errMsg,
-                        conversations = convRes.getOrDefault(state.conversations),
-                        friends = friendRes.getOrDefault(state.friends),
+                        conversations = if (beforeSend == sendRevision) convRes.getOrDefault(state.conversations) else state.conversations,
+                        friends = friends,
                         groups = groupRes.getOrDefault(state.groups),
-                        friendRequests = reqRes.getOrDefault(state.friendRequests),
+                        friendRequests = pendingFriendRequests(reqRes.getOrDefault(state.friendRequests), friends, acceptedRequests),
                         noticeChannels = chRes.getOrDefault(state.noticeChannels),
                         notices = mergedNotices,
+                        noticeError = listOfNotNull(
+                            sysRes.exceptionOrNull()?.let { "系统通知加载失败 · " + it.userMessage("请重试") },
+                            genRes.exceptionOrNull()?.let { "我聊通知加载失败 · " + it.userMessage("请重试") },
+                        ).joinToString("\n"),
                     )
                 }
             } catch (cancel: CancellationException) {
@@ -201,9 +222,12 @@ class Pan115ChatViewModel(
     }
 
     fun acceptFriendRequest(req: Pan115FriendRequest) {
+        if (req.uid in acceptedRequests || state.friendRequests.none { it.uid == req.uid } || !accepting.add(req.uid)) return
         viewModelScope.launch {
             runCatching { backend.acceptFriendRequest(req.uid) }
+                .also { accepting.remove(req.uid) }
                 .onSuccess {
+                    acceptedRequests += req.uid
                     state = state.copy(
                         friendRequests = state.friendRequests.filterNot { it.uid == req.uid },
                         toast = "已同意「${req.name}」的申请",
@@ -265,6 +289,7 @@ class Pan115ChatViewModel(
     }
 
     fun closeConversation() {
+        historyJob?.cancel()
         historySearchJob?.cancel()
         historySearchSeq += 1
         state = state.copy(
@@ -294,11 +319,19 @@ class Pan115ChatViewModel(
         loadHistory(conv.contactId, loadOlder = true)
     }
 
-    private fun loadHistory(contactId: String, loadOlder: Boolean) {
-        viewModelScope.launch {
+    private fun loadHistory(contactId: String, loadOlder: Boolean, expectedMid: String = "") {
+        historyJob?.cancel()
+        historyJob = viewModelScope.launch {
             state = state.copy(messagesLoading = true, messagesError = "")
             val oldestMid = if (loadOlder) state.messages.firstOrNull()?.mid ?: "0" else "0"
-            runCatching { backend.getHistory(contactId = contactId, startMid = "0", endMid = oldestMid, limit = 25) }
+            runCatching {
+                var page = backend.getHistory(contactId = contactId, endMid = oldestMid)
+                if (expectedMid.isNotBlank() && page.first.none { it.mid == expectedMid }) {
+                    delay(500)
+                    page = backend.getHistory(contactId = contactId)
+                }
+                page
+            }
                 .onSuccess { (incoming, hasMore) ->
                     if (state.activeConversation?.contactId != contactId) return@onSuccess
                     val merged = if (loadOlder) {
@@ -459,6 +492,14 @@ class Pan115ChatViewModel(
         }
     }
 
+    private fun recordSent(conv: Pan115Conversation, preview: String, mid: String) {
+        sendRevision++
+        state = state.copy(conversations = state.conversations.afterSend(conv, preview, System.currentTimeMillis()))
+        if (state.activeConversation?.contactId == conv.contactId) {
+            loadHistory(conv.contactId, loadOlder = false, expectedMid = mid)
+        }
+    }
+
     fun sendText() {
         val conv = state.activeConversation ?: return
         val text = state.draftText.trim()
@@ -466,9 +507,10 @@ class Pan115ChatViewModel(
         viewModelScope.launch {
             state = state.copy(sending = true)
             runCatching { backend.sendText(conv.contactId, text) }
-                .onSuccess {
-                    state = state.copy(sending = false, draftText = "", toast = "已发送")
-                    loadHistory(conv.contactId, loadOlder = false)
+                .onSuccess { mid ->
+                    val unchanged = state.activeConversation?.contactId == conv.contactId && state.draftText.trim() == text
+                    state = state.copy(sending = false, draftText = if (unchanged) "" else state.draftText, toast = "已发送")
+                    recordSent(conv, displaySmileys(encode115Faces(text)), mid)
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
@@ -483,9 +525,10 @@ class Pan115ChatViewModel(
         viewModelScope.launch {
             state = state.copy(sending = true)
             runCatching { backend.sendFiles(conv.contactId, files) }
-                .onSuccess {
-                    state = state.copy(sending = false, toast = "已发送 ${formatSelectionSummary(files)}")
-                    loadHistory(conv.contactId, loadOlder = false)
+                .onSuccess { mid ->
+                    val summary = formatSelectionSummary(files)
+                    state = state.copy(sending = false, toast = "已发送 $summary")
+                    recordSent(conv, "[文件] " + (files.singleOrNull()?.name ?: summary), mid)
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
@@ -764,6 +807,26 @@ class Pan115ChatViewModel(
             if (folderCount > 0) add("$folderCount 个文件夹")
             if (fileCount > 0) add("$fileCount 个文件")
         }.joinToString("、").ifBlank { "${files.size} 项" }
+    }
+
+    fun forwardFiles(msg: Pan115ChatMessage, friend: Pan115Friend) {
+        if (state.sending || state.activeConversation?.contactId != msg.contactId) return
+        if (state.friends.none { it.uid == friend.uid }) {
+            state = state.copy(toast = "未找到这位老乡，请刷新后重试")
+            return
+        }
+        val target = Pan115Conversation(friend.uid, friend.displayName, friend.avatar)
+        viewModelScope.launch {
+            state = state.copy(sending = true, toast = "正在转发…")
+            runCatching { backend.forwardFiles(msg, friend.uid) }.onSuccess {
+                val label = msg.files.singleOrNull()?.name ?: (msg.files.size.toString() + " 项")
+                recordSent(target, "[文件] $label", "")
+                state = state.copy(sending = false, toast = "已转发给「" + friend.displayName + "」")
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                state = state.copy(sending = false, toast = err.userMessage("转发失败，请检查目标会话"))
+            }
+        }
     }
 
     fun receiveFile(msg: Pan115ChatMessage, snapId: String, targetFolderId: String) {

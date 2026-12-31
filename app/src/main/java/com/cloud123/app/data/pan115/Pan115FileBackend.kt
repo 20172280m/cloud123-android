@@ -36,6 +36,11 @@ class Pan115FileBackend(
         ascending: Boolean,
         filter: FileTypeFilter?,
         keyword: String,
+    ): FilePage = listForPicker(parentId, page, sortKey, ascending, filter, keyword, foldersFirst = true)
+
+    internal suspend fun listForPicker(
+        parentId: String, page: Int, sortKey: SortKey, ascending: Boolean,
+        filter: FileTypeFilter?, keyword: String, foldersFirst: Boolean,
     ): FilePage {
         val cid = Pan115Mappers.normalizeParentId(parentId)
         val safePage = page.coerceAtLeast(1)
@@ -64,13 +69,36 @@ class Pan115FileBackend(
             query["snap"] = "0"
             query["natsort"] = "0"
             query["record_open_time"] = if (filter == null) "1" else "0"
-            query["fc_mix"] = "0"
+            query["fc_mix"] = if (foldersFirst) "0" else "1"
             Pan115Config.API_FILES
         }
         query.putAll(pan115FilterQuery(filter, trimmedKeyword.isNotEmpty()))
         return pan115ListPage(safePage, limit, filter) { offset ->
             http.getJson(url, query + ("offset" to offset.toString()), longPoll = filter == FileTypeFilter.OTHER)
         }
+    }
+
+    internal suspend fun hiddenMode(): Boolean {
+        val response = http.getJson("https://webapi.115.com/user/setting", mapOf("format" to "json"))
+        val settings = response["data"] as? JsonObject ?: response
+        return when (Pan115Mappers.directString(settings, "show")) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> throw ApiException("无法读取 115 隐藏模式")
+        }
+    }
+
+    internal suspend fun changeHiddenMode(enabled: Boolean, securityKey: String) {
+        val form = buildList {
+            add("show" to if (enabled) "1" else "0")
+            if (enabled) {
+                require(securityKey.matches(Regex("[0-9]{6}"))) { "请输入 6 位 115 安全密钥" }
+                add("valid_type" to "1")
+                add("safe_pwd" to securityKey)
+            }
+        }
+        val result = http.postForm("https://115.com/?ct=hiddenfiles&ac=switching", form)
+        if (!pan115Flag(result, "state", "success")) throw ApiException("115 未确认隐藏模式设置")
     }
 
     internal suspend fun setMark(ids: List<String>, mark: Pan115Mark, enabled: Boolean) {

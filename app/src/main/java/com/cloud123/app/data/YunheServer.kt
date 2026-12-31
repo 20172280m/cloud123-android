@@ -1,6 +1,14 @@
 package com.cloud123.app.data
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -19,12 +27,45 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-// Device-wide, independent of the selected cloud account. Only the base address is stored.
+// Device-wide. A paired token is bound to the normalized origin and reverse proxy path.
 internal class ServerPreferences(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("yunhe_server", Context.MODE_PRIVATE)
-    var address: String
-        get() = prefs.getString("address", null).orEmpty()
-        set(value) { prefs.edit().putString("address", value.ifBlank { null }).apply() }
+    val address: String get() = prefs.getString("address", null).orEmpty()
+
+    private fun key(): SecretKey {
+        val alias = "yunhe_server_pairing_v1"
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build())
+        return gen.generateKey()
+    }
+
+    fun tokenFor(endpoint: String): String {
+        if (endpoint.isBlank() || endpoint != address) return ""
+        val encoded = prefs.getString("pairing", null) ?: return ""
+        return runCatching {
+            val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12))
+            cipher.updateAAD(endpoint.toByteArray())
+            String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    fun save(endpoint: String, token: String) {
+        val edit = prefs.edit().remove("pairing").putString("address", endpoint.ifBlank { null })
+        if (endpoint.isNotEmpty() && token.isNotEmpty()) {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            cipher.updateAAD(endpoint.toByteArray())
+            check(cipher.iv.size == 12)
+            edit.putString("pairing", Base64.encodeToString(cipher.iv + cipher.doFinal(token.toByteArray()), Base64.NO_WRAP))
+        }
+        edit.apply()
+    }
 }
 
 internal fun serverAddress(input: String): String {
@@ -37,7 +78,7 @@ internal fun serverAddress(input: String): String {
     return url.toString().trimEnd('/')
 }
 
-internal data class ServerHealth(val version: String, val nasMounted: Boolean)
+internal data class ServerHealth(val version: String, val nasMounted: Boolean, val adminRequired: Boolean)
 internal data class ServerFile(val path: String, val name: String, val folder: Boolean, val size: Long)
 internal data class ServerTask(
     val id: String, val title: String, val status: String, val progress: Int,
@@ -70,7 +111,7 @@ internal fun parseServerTasks(json: JSONObject): List<ServerTask> {
     }.distinctBy { it.id }
 }
 
-internal class YunheServer(address: String) {
+internal class YunheServer(address: String, private val token: String = "") {
     private val base = (serverAddress(address) + "/api/v1/").toHttpUrlOrNull()!!
 
     // No cloud cookies, provider interceptors, redirects or automatic resubmission of POSTs.
@@ -89,6 +130,7 @@ internal class YunheServer(address: String) {
             if (path != null) addQueryParameter("path", path)
         }.build()
         val req = Request.Builder().url(url).apply {
+            if (token.isNotEmpty() && route != "health" && route != "admin/pair") header("Authorization", "Bearer $token")
             if (body != null) post(body.toString().toRequestBody("application/json".toMediaType()))
         }.build()
         suspendCancellableCoroutine { continuation ->
@@ -119,7 +161,14 @@ internal class YunheServer(address: String) {
     suspend fun health(): ServerHealth {
         val result = request("health")
         check(result.getBoolean("ok")) { "服务器尚未就绪" }
-        return ServerHealth(result.getString("version"), result.getBoolean("nasMounted"))
+        return ServerHealth(result.getString("version"), result.getBoolean("nasMounted"), result.optBoolean("adminRequired"))
+    }
+
+    suspend fun pair(code: String): String {
+        require(Regex("[0-9]{8}").matches(code)) { "请输入 8 位手机配对码" }
+        return request("admin/pair", JSONObject().put("code", code)).getString("token").also {
+            check(it.matches(Regex("[a-zA-Z0-9_-]{1,256}"))) { "服务器未返回有效的配对凭据" }
+        }
     }
 
     suspend fun tasks() = withContext(Dispatchers.Default) { parseServerTasks(request("tasks")) }

@@ -31,6 +31,32 @@ class YunheServerTest {
         assertTrue(runCatching { parseServerTasks(JSONObject("{}")) }.isFailure)
     }
 
+    @Test fun pairsOnceAndOnlyUsesBearerForProtectedRequests() = runBlocking {
+        val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val calls = mutableListOf<String>()
+        srv.createContext("/api/v1/") { ex ->
+            val route = ex.requestURI.path.substringAfter("/api/v1/")
+            calls += listOf(route, ex.requestHeaders.getFirst("Authorization").orEmpty(), ex.requestBody.bufferedReader().readText()).joinToString(" ").trim()
+            val response = when (route) {
+                "health" -> """{"ok":true,"adminRequired":true,"version":"1","nasMounted":true}"""
+                "admin/pair" -> """{"token":"mobile-demo"}"""
+                else -> """{"tasks":[]}"""
+            }.toByteArray()
+            ex.sendResponseHeaders(200, response.size.toLong())
+            ex.responseBody.use { it.write(response) }
+        }
+        srv.start()
+        try {
+            val address = "http://127.0.0.1:" + srv.address.port
+            val api = YunheServer(address, "old-token")
+            assertTrue(api.health().adminRequired)
+            assertTrue(runCatching { api.pair("123") }.isFailure)
+            val token = api.pair("12345678")
+            assertTrue(YunheServer(address, token).tasks().isEmpty())
+            assertEquals(listOf("health", """admin/pair  {"code":"12345678"}""", "tasks Bearer mobile-demo"), calls)
+        } finally { srv.stop(0) }
+    }
+
     @Test fun connectsBrowsesAndEnqueues() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val calls = mutableListOf<String>()

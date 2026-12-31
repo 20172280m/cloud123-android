@@ -2,20 +2,25 @@ package com.cloud123.app.ui.components
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.*
@@ -30,6 +35,17 @@ import kotlinx.coroutines.sync.withPermit
 internal fun previewKey(account: String, file: PanFile): String {
     val key = listOf(account, file.id, file.etag.ifBlank { file.id }, file.size.toString()).joinToString("\u0000")
     return MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+}
+
+/** 同一文件的临时地址会变，播放截图、云端缩略图和海报分别缓存，避免互相覆盖。 */
+internal class HistoryCoverKeys(provider: CloudProvider, preview: String, legacy: Boolean) {
+    private val prefix = "history:${provider.id}:$preview:$legacy"
+    val frame = "$prefix:frame"
+    val thumbnail = "$prefix:thumbnail"
+    val poster = "$prefix:poster"
+
+    fun <T : Any> lookup(authorized: Boolean, read: (String) -> T?): T? =
+        read(frame) ?: (if (authorized) read(thumbnail) else null) ?: read(poster)
 }
 
 internal fun isHistoryOwnerAuthorized(
@@ -139,6 +155,31 @@ internal fun HistoryCover(
     val id = remember(owner, provider, file) { previewKey(owner, file) }
     val category = fileCategoryOf(file.name)
     val image = category == FileCategory.IMAGE
+    if (!image && category != FileCategory.VIDEO) {
+        Box(modifier, contentAlignment = Alignment.Center) { FileTypeIcon(file = file, size = 36.dp) }
+        return
+    }
+    val keys = remember(provider, id, legacyOwnerLookup) { HistoryCoverKeys(provider, id, legacyOwnerLookup) }
+    val authorized = isAuthorized()
+    // 返回首页时在首帧直接绘制 Coil 已解码的图片，不等待磁盘检查和异步加载。
+    val frameRevision = frameFile(context, id).lastModified()
+    val diskFrame = remember(id, frameRevision) {
+        frameFile(context, id).takeIf { it.isFile }?.let { BitmapFactory.decodeFile(it.absolutePath)?.takeUnless { bitmap -> bitmap.isRecycled }?.asImageBitmap() }
+    }
+    if (diskFrame != null) {
+        Image(diskFrame, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
+        return
+    }
+    val cached = remember(keys, authorized, context) {
+        val memory = context.imageLoader.memoryCache
+        keys.lookup(authorized) { key ->
+            memory?.get(MemoryCache.Key(key))?.bitmap?.takeUnless { it.isRecycled }?.let { key to it.asImageBitmap() }
+        }
+    }
+    if (cached?.first == keys.frame) {
+        Image(cached.second, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
+        return
+    }
     fun thumbnail(item: PanFile): String? = when {
         item.thumbnail.startsWith("https://") -> item.thumbnail
         item.thumbnail.startsWith("//") -> "https:" + item.thumbnail
@@ -146,12 +187,13 @@ internal fun HistoryCover(
         else -> null
     }
         ?: if (provider == CloudProvider.CLOUD123) fileThumbnailUrl(item, 640)?.takeIf { it.startsWith("https://") } else null
-    val resolved = remember(id) { java.util.concurrent.atomic.AtomicReference<PanFile?>(null) }
-    var source by remember(id) { mutableStateOf<Any?>(null) }
-    var stage by remember(id) { mutableIntStateOf(0) }
-    var loaded by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(id, stage, provider, owner, legacyOwnerLookup) {
-        if (stage >= 5 || (!image && category != FileCategory.VIDEO)) return@LaunchedEffect
+    val resolved = remember(keys, authorized) { java.util.concurrent.atomic.AtomicReference<PanFile?>(null) }
+    var source by remember(keys, authorized) { mutableStateOf<Any?>(null) }
+    var stage by remember(keys, authorized) { mutableIntStateOf(0) }
+    var loaded by remember(keys, authorized) { mutableStateOf(false) }
+    LaunchedEffect(keys, stage, authorized) {
+        // 已有封面时只检查播放期间是否新生成了截图，不再请求网盘。
+        if (stage >= 5 || (cached != null && stage > 0)) return@LaunchedEffect
         val candidate: Any? = try { withContext(Dispatchers.IO) {
             when (stage) {
                 0 -> frameFile(context, id).takeIf { it.isFile }
@@ -180,15 +222,24 @@ internal fun HistoryCover(
             if (stage == 0 || stage == 2 || isAuthorized()) {
                 source = candidate
             }
-        } else if (canAdvanceHistoryStage(stage, isAuthorized())) {
+        } else if (cached == null && canAdvanceHistoryStage(stage, isAuthorized())) {
             stage++
         }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
-        if (!loaded) FileTypeIcon(file = file, size = 36.dp)
+        if (!loaded) {
+            if (cached != null) Image(cached.second, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else FileTypeIcon(file = file, size = 36.dp)
+        }
         source?.let { data ->
-            val model = remember(id, data, provider, stage) {
-                ImageRequest.Builder(context).data(data).size(640, 360).apply {
+            val model = remember(keys, data, stage) {
+                val cacheKey = when {
+                    data is File -> keys.frame
+                    stage == 2 -> keys.poster
+                    else -> keys.thumbnail
+                }
+                ImageRequest.Builder(context).data(data).size(640, 360).memoryCacheKey(cacheKey).apply {
+                    if (data is String && stage != 2) diskCacheKey(cacheKey)
                     if (data is String && stage != 2) {
                         when (provider) {
                             CloudProvider.PAN115 -> {

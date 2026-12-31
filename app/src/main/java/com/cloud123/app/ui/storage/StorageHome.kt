@@ -141,6 +141,7 @@ private enum class Shortcut(val title: String, val symbol: ImageVector, val colo
     UPLOAD("上传文件", S.uploadCloud, Color(0xff00b99c), "addUpload"),
     SAVE("链接转存", S.link, Color(0xff8963fb), "sharedLink"),
     STARRED("星标文件", S.starFill, Color(0xffffab21), "pan115Starred"),
+    CHAT("老乡", S.profile, Color(0xff3982ff), "pan115Chat"),
     FAVORITE("我的收藏", S.starFill, Color(0xffffab21), "favorites"),
     DOWNLOAD("已下载", S.download, Color(0xff438bff), "downloads"),
     HISTORY("播放记录", S.play, Color(0xffff5267), "playbackHistory"),
@@ -300,7 +301,7 @@ internal fun StorageHome(
     LaunchedEffect(topRequest) { if (topRequest > 0) scroll.animateScrollTo(0) }
     val options = remember(provider) {
         Shortcut.entries.filter { (it != Shortcut.OFFLINE || provider.supportsCloudOffline) &&
-            (it != Shortcut.STARRED || provider == CloudProvider.PAN115) }
+            ((it != Shortcut.STARRED && it != Shortcut.CHAT) || provider == CloudProvider.PAN115) }
             .sortedBy { it == Shortcut.FAVORITE && provider == CloudProvider.PAN115 }
     }
     val prefKey = "tools_" + provider.id
@@ -623,6 +624,7 @@ internal fun StorageHome(
             }
             else -> {
                 if (provider == CloudProvider.PAN115) {
+                    entry("老乡", S.profile) { close(); onRoute("pan115Chat") }
                     entry("星标文件", S.starFill) { close(); onFileFilter(FileTypeFilter.STARRED) }
                     entry("我的收藏", S.favorites) { close(); onRoute("favorites") }
                 }

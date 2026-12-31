@@ -21,6 +21,27 @@ class Pan115ChatTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
+    fun pendingRequestsExcludeHistoryFriendsAndLocallyAcceptedWhileDeduplicating() {
+        fun req(id: String, status: Int, time: Long = 1L) = Pan115FriendRequest(id, id, status = status, timeMs = time)
+        val requests = listOf(req("11", 0), req("12", 1), req("13", 2), req("14", 0), req("15", 0),
+            req("16", 0), req("16", 1, 5), req("15", 0, 7))
+        val pending = pendingFriendRequests(requests, listOf(Pan115Friend("11", "已同意")), setOf("14"))
+        assertEquals(listOf(req("15", 0, 7)), pending)
+    }
+
+    @Test
+    fun sentConversationImmediatelyMovesUnderPinnedAndKeepsMetadata() {
+        val pinned = Pan115Conversation("1", "置顶", isPinned = true)
+        val old = Pan115Conversation("2", "备注", unreadCount = 3, isMuted = true, lastMessageTimeMs = 20)
+        val recent = Pan115Conversation("3", "上个", lastMessageTimeMs = 30)
+        val updated = listOf(pinned, recent, old).afterSend(old.copy(name = "昵称"), "新消息", 100)
+        assertEquals(listOf("1", "2", "3"), updated.map { it.contactId })
+        assertEquals(old.copy(unreadCount = 0, lastMessagePreview = "新消息", lastMessageTimeMs = 100L), updated[1])
+        val added = updated.afterSend(Pan115Conversation("4", "首次会话"), "[文件] 报告", 110)
+        assertEquals(listOf("1", "4", "2", "3"), added.map { it.contactId })
+    }
+
+    @Test
     fun parsesConversationFriendGroupAndRequest() {
         val convObj = json.parseToJsonElement(
             """{"c_id":"T9876","c_n":"影视交流群","m_b":"{\"b\":\"晚上好\"}","m_t":"1700000100","n":"3","f":"1","d":"0"}""",
@@ -52,6 +73,47 @@ class Pan115ChatTest {
         val req = Pan115ChatParsers.parseFriendRequest(reqObj)!!
         assertEquals("2001", req.uid)
         assertEquals("你好，交个朋友", req.context)
+    }
+
+    @Test fun forwardingUsesTheOriginalMessageOnceWithoutSavingToDrive() {
+        val msg = Pan115ChatMessage("93", "11", "11", type = Pan115ChatMsgType.FILE,
+            files = listOf(Pan115ChatFile(name = "notice"), Pan115ChatFile(name = "notes")))
+        assertEquals(mapOf("contact_id" to "12", "from" to "0", "from_contact" to "11", "mids" to "93",
+            "session_id" to "789"), forwardForm(msg, "12", "10", 789).toMap())
+        for (id in listOf("10", "11", "T123", "12,14")) assertTrue(runCatching { forwardForm(msg, id, "10", 789) }.isFailure)
+        for (invalid in listOf(msg.copy(recalled = true), msg.copy(mid = "93,94"), msg.copy(files = emptyList()))) {
+            assertTrue(runCatching { forwardForm(invalid, "12", "10", 789) }.isFailure)
+        }
+    }
+
+    @Test fun forwardingChecksPerRecipientStatusEvenOnHttpSuccess() {
+        fun result(row: String) = json.parseToJsonElement(
+            """{"state":true,"data":{"contacts_map":{"12":[$row]}}}""",
+        ) as JsonObject
+        requireForwarded(result("""{"state":1}"""), "12")
+        val denied = json.parseToJsonElement("""{"data":{"deny":1,"contacts_map":{"12":[{"state":1}]}}}""") as JsonObject
+        assertTrue(runCatching { requireForwarded(denied, "12") }.isFailure)
+        for (row in listOf("""{"state":0}""", """{"state":true,"code":5}""", """{"deny":true}""", "")) {
+            assertTrue(runCatching { requireForwarded(result(row), "12") }.isFailure)
+        }
+        assertTrue(runCatching { requireForwarded(result("""{"state":true}"""), "13") }.isFailure)
+    }
+
+    @Test fun resolvesFriendAndRequestAgainstCurrentUser() {
+        val item = json.parseToJsonElement("""{"uid":"10","fid":"12","name":"朋友"}""") as JsonObject
+        assertEquals("12", Pan115ChatParsers.parseFriend(item, "10")?.uid)
+        assertEquals("10", Pan115ChatParsers.parseFriendRequest(item, "12")?.uid)
+        assertTrue(Pan115ChatParsers.parseFriendRequest(item, "10")?.uid == "12")
+    }
+
+    @Test fun collectsMoreThanOnePageOfFriendsAndStopsOnRepeatedPage() = runBlocking {
+        val calls = mutableListOf<Int>()
+        val friends = collectFriends(2) { page, _ ->
+            calls += page
+            (if (page == 0) listOf("11", "12") else listOf("12", "13")).map { Pan115Friend(it, it) }
+        }
+        assertEquals(listOf(0, 1, 2), calls)
+        assertEquals(listOf("11", "12", "13"), friends.map { it.uid })
     }
 
     @Test
@@ -91,6 +153,71 @@ class Pan115ChatTest {
         val conv2 = Pan115ChatParsers.parseConversation(convWithUserType)!!
         assertTrue(conv2.lastMessageTimeMs > 1_699_000_000_000L)
         assertEquals("欢迎", conv2.lastMessagePreview)
+    }
+
+    @Test fun officialSmileyCatalogRoundTripsWithFallbackAndNoArbitraryMarkup() {
+        assertEquals(37, default115Faces.size)
+        assertEquals("[文档]你看{/:大笑}", encode115Faces("[文档]你看[大笑]"))
+        for ((name, url) in default115Faces) {
+            assertTrue(url.startsWith("https://yun.115.com/0/face/"))
+            assertEquals(url, chatSmiley(JsonObject(emptyMap()), encode115Faces("[$name]"))!!.url)
+        }
+    }
+
+    @Test fun pickerSelectionAcrossFoldersOnlyTogglesTheRowsInThisResult() {
+        fun file(id: String) = Pan115Mappers.toPanFile(json.parseToJsonElement("""{"fid":"$id","n":"$id"}""") as JsonObject)!!
+        val first = file("1")
+        val second = file("2")
+        val third = file("3")
+        val original = mapOf("1" to first, "2" to second)
+        val add = com.cloud123.app.ui.pan115.togglePickerSelection(original, listOf(second, third, third))
+        assertEquals(listOf(first, second, third), add.values.toList())
+        val remove = com.cloud123.app.ui.pan115.togglePickerSelection(add, listOf(second, third))
+        assertEquals(mapOf("1" to first), remove)
+    }
+
+    @Test fun chatNoticeThreadsKeepSeparateRepliesAndRichText() {
+        fun notice(pid: Int) = Pan115ChatParsers.parseNoticeItem(json.parseToJsonElement(
+            """{"tid":"75","pid":$pid,"create_time":"1700000000","time":"昨天","title":"动态回复",
+                "elements":[{"type":1,"data":"消息"},{"data":{"text":"详情"}},{"data":"https://img.example/a.png"}]}"""
+        ) as JsonObject, "我聊通知")!!
+        assertTrue(notice(1).id != notice(2).id)
+        assertEquals("消息 详情", notice(1).content)
+        assertEquals(1700000000000L, notice(1).timeMs)
+    }
+
+    @Test fun officialNoticeFieldsAndChannelAreNotDiscarded() {
+        fun obj(raw: String) = json.parseToJsonElement(raw) as JsonObject
+        val channels = chatRows(obj("""{"data":{"list":[{"contact_id":"N52","unread":3}]}}"""))
+        val ch = Pan115ChatParsers.parseNoticeChannel(channels.single())!!
+        assertEquals("系统通知", ch.title)
+        assertEquals(3, ch.unreadCount)
+        val rows = chatRows(obj("""{"state":true,"data":[{"notice_id":"881","subject":"续费提醒","body":"会员即将到期","send_time":1700000012}]}"""))
+        val item = Pan115ChatParsers.parseNoticeItem(rows.single(), "系统通知")!!
+        assertEquals("881", item.id)
+        assertEquals("续费提醒", item.title)
+        assertEquals("会员即将到期", item.content)
+        assertEquals(1700000012000L, item.timeMs)
+        assertEquals(rows, chatRows(obj("""{"result":{"data":{"rows":$rows}}}""")))
+        assertTrue(chatRows(obj("""{"list":[],"meta":[{"id":"wrong"}]}""")).isEmpty())
+        assertTrue(runCatching { noticeRows(obj("""{"state":false,"data":[]}""")) }.isFailure)
+        assertTrue(runCatching { noticeRows(obj("""{"error":"bad"}""")) }.isFailure)
+        assertEquals("https://msg.115.com/", com.cloud123.app.core.Pan115Config.API_CHAT_SYSTEM_NOTICES)
+    }
+
+    @Test fun parses115SmileyAndInlineCodesAndPreservesUnknownLabels() {
+        fun msg(body: String) = Pan115ChatParsers.parseMessage(json.parseToJsonElement(
+            """{"mid":"811","sender_id":"22","message":$body}"""
+        ) as JsonObject, "22", "11")!!
+        assertEquals(Pan115ChatMsgType.EMOJI, msg("""{"b":"{/:开心}"}""").type)
+        assertEquals("你好😄[新表情]", msg("""{"b":"你好{/01:开心}{/02:新表情}"}""").text)
+        val sticker = msg("""{"smiley":{"url":"//img.115.com/s.gif","name":"招手"}}""")
+        assertEquals(Pan115ChatMsgType.EMOJI, sticker.type)
+        assertEquals("https://img.115.com/s.gif", sticker.emojiUrl)
+        assertEquals("", msg("""{"smiley":{"url":"file:///private","id":45}}""").emojiUrl)
+        assertEquals("https://img.115.com/x.png", msg("""{"package":[{"url_host":"https://img.115.com","url_medium":"/x.png"}]}""").imageUrl)
+        val received = msg("""{"files_115":[{"n":"资料.zip","snap_id":8}]}""")
+        assertTrue("from_contact" to "22" in forwardForm(received, "33", "11", 101))
     }
 
     @Test

@@ -67,12 +67,14 @@ object Pan115Config {
     const val API_CHAT_HISTORY = "$PMSG_BASE/api/1.0/web/1.0/chat_history/ls"
     const val API_CHAT_SEARCH = "$PMSG_BASE/api/1.0/web/26.0/message_history/search"
     const val API_CHAT_SEND = "$PMSG_BASE/api/1.0/web/1.0/chat/send"
+    const val API_CHAT_FORWARD = "$PMSG_BASE/api/1.0/web/26.0/chat/m_send"
     const val API_CHAT_RECEIVE_FILES = "$PMSG_BASE/api/1.0/web/26.0/chat_history/receive_files"
     const val API_CHAT_SET_READ = "$PMSG_BASE/api/1.0/web/1.0/chat/set_read"
     const val API_CHAT_RECALL = "$PMSG_BASE/api/1.0/web/2.0/chat_history/take_back"
     const val API_CHAT_DELETE_HISTORY = "$PMSG_BASE/api/1.0/web/1.0/chat_history/delete"
     const val API_CHAT_NOTICE_CHANNELS = "$PMSG_BASE/api/1.0/web/26.0/notice/channels"
-    const val API_CHAT_NOTICES_GETS = "$MSG_BASE/api/1.0/web/1.0/notices/gets"
+    const val API_CHAT_SYSTEM_NOTICES = "$MSG_BASE/"
+    const val API_CHAT_NOTICES_GETS = "${HOME_BASE}api/1.0/web/1.0/notices/gets"
 
     const val OFFLINE_APP_VER = "27.0.0.7"
     const val MIN_REQUEST_INTERVAL_MS = 120L

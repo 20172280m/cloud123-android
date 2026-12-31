@@ -47,7 +47,7 @@ open class Pan115ChatBackend(
                 "hide_sys_notice" to "1",
             ),
         )
-        val rows = extractList(resp)
+        val rows = chatRows(resp)
         return rows.mapNotNull(Pan115ChatParsers::parseConversation)
             .sortedWith(compareByDescending<Pan115Conversation> { it.isPinned }.thenByDescending { it.lastMessageTimeMs })
     }
@@ -62,7 +62,8 @@ open class Pan115ChatBackend(
                 "status" to "1",
             ),
         )
-        return extractList(resp).mapNotNull(Pan115ChatParsers::parseFriend)
+        val me = currentUserId()
+        return chatRows(resp).mapNotNull { Pan115ChatParsers.parseFriend(it, me) }
     }
 
     suspend fun listGroups(skip: Int = 0, limit: Int = 50): List<Pan115Group> {
@@ -74,7 +75,7 @@ open class Pan115ChatBackend(
                 "limit" to limit.coerceIn(1, 100).toString(),
             ),
         )
-        return extractList(resp).mapNotNull(Pan115ChatParsers::parseGroup)
+        return chatRows(resp).mapNotNull(Pan115ChatParsers::parseGroup)
     }
 
     suspend fun searchUsers(keyword: String): List<Pan115Friend> {
@@ -85,7 +86,7 @@ open class Pan115ChatBackend(
             referer = Pan115Config.CHAT_REFERER,
             query = mapOf("keyword" to kw),
         )
-        return extractList(resp).mapNotNull(Pan115ChatParsers::parseFriend)
+        return chatRows(resp).mapNotNull(Pan115ChatParsers::parseFriend)
     }
 
     suspend fun listFriendRequests(page: Int = 0, limit: Int = 30): List<Pan115FriendRequest> {
@@ -98,7 +99,8 @@ open class Pan115ChatBackend(
                 "yun" to "0",
             ),
         )
-        return extractList(resp).mapNotNull(Pan115ChatParsers::parseFriendRequest)
+        val me = currentUserId()
+        return chatRows(resp).mapNotNull { Pan115ChatParsers.parseFriendRequest(it, me) }
     }
 
     suspend fun sendFriendRequest(fid: String, context: String = "", noteName: String = "") {
@@ -269,7 +271,7 @@ open class Pan115ChatBackend(
     open suspend fun sendText(contactId: String, text: String): String {
         val clean = text.trim()
         require(clean.isNotEmpty()) { "消息内容不能为空" }
-        val payload = buildJsonObject { put("b", clean) }.toString()
+        val payload = buildJsonObject { put("b", encode115Faces(clean)) }.toString()
         val resp = http.postForm(
             url = Pan115Config.API_CHAT_SEND,
             referer = Pan115Config.CHAT_REFERER,
@@ -334,6 +336,15 @@ open class Pan115ChatBackend(
         return sendResolvedFiles(contactId, resolved)
     }
 
+    suspend fun forwardFiles(msg: Pan115ChatMessage, recipient: String) {
+        val response = http.postForm(
+            url = Pan115Config.API_CHAT_FORWARD,
+            referer = Pan115Config.CHAT_REFERER,
+            form = forwardForm(msg, recipient, currentUserId(), System.currentTimeMillis()),
+        )
+        requireForwarded(response, recipient)
+    }
+
     suspend fun receiveFiles(
         contactId: String,
         mid: String,
@@ -346,7 +357,7 @@ open class Pan115ChatBackend(
             "contact_id" to contactId,
             "mid" to mid,
             "snap_ids" to cleanIds.joinToString(","),
-            "target" to Pan115Mappers.normalizeParentId(targetFolderId),
+            "target" to "U_1_" + Pan115Mappers.normalizeParentId(targetFolderId),
         )
         http.postForm(
             url = Pan115Config.API_CHAT_RECEIVE_FILES,
@@ -391,12 +402,12 @@ open class Pan115ChatBackend(
             url = Pan115Config.API_CHAT_NOTICE_CHANNELS,
             referer = Pan115Config.CHAT_REFERER,
         )
-        return extractList(resp).mapNotNull(Pan115ChatParsers::parseNoticeChannel)
+        return chatRows(resp).mapNotNull(Pan115ChatParsers::parseNoticeChannel).distinctBy { it.id }
     }
 
     suspend fun listSystemNotices(start: Int = 0, limit: Int = 20): List<Pan115NoticeItem> {
         val resp = http.getJson(
-            url = Pan115Config.HOME_BASE,
+            url = Pan115Config.API_CHAT_SYSTEM_NOTICES,
             referer = Pan115Config.CHAT_REFERER,
             query = mapOf(
                 "ct" to "notice",
@@ -406,9 +417,8 @@ open class Pan115ChatBackend(
                 "start" to start.coerceAtLeast(0).toString(),
                 "limit" to limit.coerceIn(1, 50).toString(),
             ),
-            checkState = false,
         )
-        return extractList(resp).mapNotNull { Pan115ChatParsers.parseNoticeItem(it, "系统通知") }
+        return parseNotices(resp, "系统通知")
     }
 
     suspend fun listGeneralNotices(start: Int = 0, limit: Int = 20): List<Pan115NoticeItem> {
@@ -419,21 +429,37 @@ open class Pan115ChatBackend(
                 "start" to start.coerceAtLeast(0).toString(),
                 "limit" to limit.coerceIn(1, 50).toString(),
             ),
-            checkState = false,
         )
-        return extractList(resp).mapNotNull { Pan115ChatParsers.parseNoticeItem(it, "我聊通知") }
+        return parseNotices(resp, "我聊通知")
     }
 
-    private fun extractList(resp: JsonObject): List<JsonObject> {
-        val directList = resp["list"] as? JsonArray
-        if (directList != null) return directList.mapNotNull { it as? JsonObject }
-        val dataArr = resp["data"] as? JsonArray
-        if (dataArr != null) return dataArr.mapNotNull { it as? JsonObject }
-        val dataObj = resp["data"] as? JsonObject
-        if (dataObj != null) {
-            val nested = (dataObj["list"] as? JsonArray) ?: (dataObj["items"] as? JsonArray) ?: (dataObj["channels"] as? JsonArray)
-            if (nested != null) return nested.mapNotNull { it as? JsonObject }
+    private fun parseNotices(response: JsonObject, category: String): List<Pan115NoticeItem> {
+        val rows = noticeRows(response)
+        val items = rows.mapNotNull { Pan115ChatParsers.parseNoticeItem(it, category) }
+        if (rows.isNotEmpty() && items.isEmpty()) throw ApiException("115 通知字段无法识别")
+        return items
+    }
+}
+
+// Only descend through collection envelopes. An empty list must not pick up unrelated metadata.
+private fun chatCollection(obj: JsonObject, depth: Int = 0): JsonArray? {
+    if (depth > 5) return null
+    for (key in listOf("list", "items", "rows", "records", "channels", "notices", "notice", "data", "result")) {
+        when (val value = obj[key]) {
+            is JsonArray -> return value
+            is JsonObject -> chatCollection(value, depth + 1)?.let { return it }
+            else -> Unit
         }
-        return emptyList()
+    }
+    return null
+}
+
+internal fun chatRows(obj: JsonObject): List<JsonObject> = chatCollection(obj).orEmpty().filterIsInstance<JsonObject>()
+
+internal fun noticeRows(obj: JsonObject): List<JsonObject> {
+    if ("state" in obj && !pan115Flag(obj, "state")) throw ApiException("115 通知请求失败")
+    val rows = chatCollection(obj) ?: throw ApiException("115 未返回通知列表")
+    return rows.filterIsInstance<JsonObject>().also {
+        if (rows.isNotEmpty() && it.isEmpty()) throw ApiException("115 通知格式异常")
     }
 }

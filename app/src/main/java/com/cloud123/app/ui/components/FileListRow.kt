@@ -1,48 +1,36 @@
 package com.cloud123.app.ui.components
 
-import com.cloud123.app.ui.theme.MiuixSymbols
-import androidx.compose.ui.state.ToggleableState
-import top.yukonga.miuix.kmp.basic.CardDefaults
-import top.yukonga.miuix.kmp.basic.Card
-import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.layout.fillMaxSize
-import top.yukonga.miuix.kmp.basic.Checkbox
-import top.yukonga.miuix.kmp.basic.BasicComponent
-import androidx.compose.foundation.layout.PaddingValues
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.cloud123.app.core.formatShortDateTime
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.model.PanFile
+import com.cloud123.app.ui.files.FileMetadata
+import com.cloud123.app.ui.files.Pan115PinnedCorner
 import com.cloud123.app.ui.theme.Control
-import com.cloud123.app.ui.theme.FontSize
+import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Space
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.Checkbox
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val FileRowMargin = PaddingValues(start = Space.md, end = Space.xs, top = Space.xs, bottom = Space.xs)
 
@@ -81,41 +69,52 @@ fun FileListRow(
         onClick = onClick,
         onLongPress = onLongClick,
     ) {
-        BasicComponent(
-            title = file.name,
-            summary = secondary,
-            modifier = Modifier.fillMaxWidth(),
-            insideMargin = FileRowMargin,
-            startAction = {
-                FileRowThumb(file, Control.listFileIcon)
-                Spacer(Modifier.width(Space.sm))
-            },
-            endActions = {
-                if (endAction != null) {
-                    endAction()
-                } else {
-                    com.cloud123.app.ui.files.Pan115Badges(file)
-                    if (file.isSystem) BadgeChip("系统")
-                    if (showCheckbox && selected != null) {
-                        SelectionCheck(selected, onClick = onClick)
-                    } else if (onMore != null) {
-                        // A long press on the overflow control also enters selection mode.
-                        Card(
-                            modifier = Modifier.size(Control.touch),
-                            colors = CardDefaults.defaultColors(color = Color.Transparent),
-                            cornerRadius = 40.dp,
-                            showIndication = true,
-                            onClick = onMore,
-                            onLongPress = onLongClick,
-                        ) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(MiuixSymbols.more, "更多操作", tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        Box {
+            BasicComponent(
+                modifier = Modifier.fillMaxWidth(),
+                insideMargin = FileRowMargin,
+                startAction = {
+                    FileRowThumb(file, Control.listFileIcon)
+                    Spacer(Modifier.width(Space.sm))
+                },
+                endActions = {
+                    if (endAction != null) {
+                        endAction()
+                    } else {
+                        if (file.isSystem) BadgeChip("系统")
+                        if (showCheckbox && selected != null) {
+                            SelectionCheck(selected, onClick = onClick)
+                        } else if (onMore != null) {
+                            // A long press on the overflow control also enters selection mode.
+                            Card(
+                                modifier = Modifier.size(Control.touch),
+                                colors = CardDefaults.defaultColors(color = Color.Transparent),
+                                cornerRadius = 40.dp,
+                                showIndication = true,
+                                onClick = onMore,
+                                onLongPress = onLongClick,
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(MiuixSymbols.more, "更多操作", tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                }
                             }
                         }
                     }
+                },
+            ) {
+                Text(
+                    file.name, fontSize = MiuixTheme.textStyles.headline1.fontSize,
+                    fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onBackground,
+                )
+                FileMetadata(file.cloudStarred) {
+                    Text(
+                        secondary, fontSize = MiuixTheme.textStyles.body2.fontSize,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                 }
-            },
-        )
+            }
+            if (file.cloudPinned) Pan115PinnedCorner(Modifier.align(Alignment.TopStart))
+        }
     }
 }
 
