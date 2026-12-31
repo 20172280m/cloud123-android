@@ -39,9 +39,10 @@ object Pan115Config {
 
     // 离线下载
     const val API_OFFLINE_LIST = "https://lixian.115.com/lixian/?ct=lixian&ac=task_lists"
+    const val API_OFFLINE_WEB_LIST = "https://clouddownload.115.com/web/?ac=task_lists"
     const val API_OFFLINE_ADD_URLS = "https://lixian.115.com/lixianssp/?ac=add_task_urls"
     const val API_OFFLINE_DEL = "https://lixian.115.com/lixian/?ct=lixian&ac=task_del"
-    const val API_OFFLINE_CLEAR = "https://lixian.115.com/lixian/?ct=lixian&ac=task_clear"
+    const val API_OFFLINE_QUOTA = "https://lixian.115.com/lixian/?ct=lixian&ac=get_quota_info"
     const val API_OFFLINE_SPACE = "https://115.com/?ct=offline&ac=space"
     const val API_OFFLINE_ADD_WEB = "https://115.com/web/lixian/?ct=lixian&ac=add_task_url"
 

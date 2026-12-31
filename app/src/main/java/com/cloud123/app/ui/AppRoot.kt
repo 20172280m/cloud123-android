@@ -998,6 +998,7 @@ private fun MainScreen(
                         navigateTo(HomeTab.TRANSFER, "transfer")
                     },
                 )
+                "offlineCenter" -> com.cloud123.app.ui.transfer.OfflineCenterScreen(onClose = { overlay = "" })
                 "transfer" -> TransferScreen(
                     serverAddress = serverAddress,
                     serverTasks = serverTasks,
@@ -1174,10 +1175,7 @@ private fun MainScreen(
                             organizeEntries = entries
                             overlay = "organize"
                         },
-                        onOpenOffline = {
-                            offlineRequest++
-                            navigateTo(HomeTab.TRANSFER, "transfer")
-                        },
+                        onOpenOffline = { overlay = "offlineCenter" },
                         onOpenDownloads = {
                             downloadRequest++
                             navigateTo(HomeTab.TRANSFER, "transfer")
@@ -1246,11 +1244,11 @@ private fun MainScreen(
                         },
                         onRoute = { route ->
                             when (route) {
-                                "addOffline", "addUpload", "downloads" -> {
+                                "addOffline" -> overlay = "offlineCenter"
+                                "addUpload", "downloads" -> {
                                     clearTransferRequests()
                                     uploadRequest = 0
                                     when (route) {
-                                        "addOffline" -> offlineAddRequest++
                                         "addUpload" -> addUploadRequest++
                                         else -> downloadRequest++
                                     }

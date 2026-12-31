@@ -4,9 +4,11 @@ import com.cloud123.app.core.ApiException
 import com.cloud123.app.core.Pan115Config
 import com.cloud123.app.data.CloudOfflineBackend
 import com.cloud123.app.data.OfflineApi
+import com.cloud123.app.data.OfflineQuota
 import com.cloud123.app.data.OfflineTask
 import com.cloud123.app.data.remote.JsonDeep
 import com.cloud123.app.data.remote.Pan115HttpClient
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -23,24 +25,22 @@ class Pan115OfflineBackend(
 ) : CloudOfflineBackend {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    override suspend fun listAll(): List<OfflineTask> = listTasks(20)
+    override suspend fun listAll() = listTasks(1000)
 
     internal suspend fun listTasks(maxPages: Int = 1): List<OfflineTask> {
-        val all = mutableListOf<OfflineTask>()
-        var page = 1
-        repeat(maxPages) {
-            val resp = http.postForm(
-                url = Pan115Config.API_OFFLINE_LIST,
-                query = mapOf("page" to page.toString()),
+        var useGet = false
+        return read115Tasks(maxPages) { page ->
+            if (page > 1) delay(250)
+            val params = mapOf("page" to page.toString(), "page_size" to "100")
+            suspend fun get() = http.getJson(Pan115Config.API_OFFLINE_WEB_LIST, query = params)
+            if (useGet) get() else load115Page(
+                primary = { http.postForm(Pan115Config.API_OFFLINE_LIST, form = params.toList()) },
+                alternate = { useGet = true; get() },
             )
-            val rows = (resp["tasks"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-            all += rows.mapNotNull(Pan115Mappers::toOfflineTask)
-            val pageCount = Pan115Mappers.directInt(resp, "page_count") ?: 1
-            if (rows.isEmpty() || page >= pageCount) return all
-            page += 1
         }
-        return all
     }
+
+    internal suspend fun quota(): OfflineQuota? = read115Quota(http.getJson(Pan115Config.API_OFFLINE_QUOTA))
 
     override suspend fun resolve(url: String): OfflineApi.Resolved {
         val clean = url.trim()
@@ -142,19 +142,13 @@ class Pan115OfflineBackend(
 
     override suspend fun remove(ids: List<String>) {
         if (ids.isEmpty()) return
-        val form = mutableListOf("flag" to "0")
-        ids.forEachIndexed { idx, hash -> form += "hash[$idx]" to hash }
-        http.postForm(url = Pan115Config.API_OFFLINE_DEL, form = form)
+        val result = http.postForm(url = Pan115Config.API_OFFLINE_DEL, form = remove115RecordsForm(ids))
+        if (!pan115Flag(result, "state")) throw ApiException("115 未确认删除结果，请刷新云下载记录")
     }
 
     override suspend fun removeByStatus(statuses: List<Int>) {
-        val flag = when {
-            statuses.contains(2) && statuses.contains(1) -> "1"
-            statuses.contains(2) -> "2"
-            statuses.contains(1) -> "0"
-            else -> "1"
-        }
-        http.postForm(url = Pan115Config.API_OFFLINE_CLEAR, form = listOf("flag" to flag))
+        if (statuses.isEmpty()) return
+        listAll().filter { it.status in statuses }.map { it.id }.chunked(50).forEach { remove(it) }
     }
 
     override fun clearPendingSubmit(resourceId: String): Boolean = false

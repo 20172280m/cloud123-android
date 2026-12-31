@@ -181,17 +181,18 @@ internal object Pan115Mappers {
         )
     }
 
-    /** 115 离线任务 status: 0=排队, 1=下载中, 2=完成, -1=失败 → 统一映射为 OfflineTask status（0/2/1/-1）。 */
+    /** 下载完成后仍可能因空间不足而未能转存到网盘。 */
     fun toOfflineTask(obj: JsonObject): OfflineTask? {
         val hash = directString(obj, "info_hash") ?: return null
         val name = directString(obj, "name") ?: directString(obj, "url") ?: hash
         val size = (directLong(obj, "size") ?: 0L).coerceAtLeast(0L)
         val rawStatus = directInt(obj, "status") ?: 0
-        val mappedStatus = when (rawStatus) {
-            2 -> 2 // 完成
-            1 -> 0 // 下载中
-            0 -> 3 // 排队中
-            -1 -> 1 // 失败
+        val saveFailed = rawStatus == 2 && directInt(obj, "move") == -1
+        val display = directString(obj, "display_status")
+        val mappedStatus = when {
+            saveFailed || rawStatus == -1 || display == "failed" || display == "forbidden" -> 1
+            rawStatus == 2 || display == "finished" -> 2
+            rawStatus == 0 -> 3
             else -> 0
         }
         val percentRaw = directString(obj, "percentDone")?.toDoubleOrNull() ?: 0.0
@@ -215,7 +216,7 @@ internal object Pan115Mappers {
                     ?: directString(obj, "error_msg")
                     ?: directString(obj, "status_text"))
                     .orEmpty()
-                    .ifBlank { "离线下载失败" }
+                    .ifBlank { if (saveFailed) "网盘空间不足，未能转存" else "离线下载失败" }
             } else "",
             createdAt = addTime,
             finishedAt = if (mappedStatus == 2) updateTime else 0L,

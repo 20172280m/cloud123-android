@@ -9,6 +9,8 @@ import com.cloud123.app.data.pan115.displaySmileys
 import com.cloud123.app.data.pan115.encode115Faces
 import com.cloud123.app.data.pan115.collectFriends
 import com.cloud123.app.data.pan115.afterSend
+import com.cloud123.app.data.pan115.forwardPreview
+import com.cloud123.app.data.pan115.forwardRecipients
 import com.cloud123.app.data.pan115.pendingFriendRequests
 import com.cloud123.app.data.pan115.Pan115BroadcastThrottle
 import com.cloud123.app.data.pan115.Pan115ChatBackend
@@ -42,6 +44,7 @@ enum class Pan115ChatTab(val label: String) {
 }
 
 data class Pan115ChatUiState(
+    val selfId: String = "",
     val tab: Pan115ChatTab = Pan115ChatTab.CONVERSATIONS,
     val loading: Boolean = false,
     val error: String = "",
@@ -90,6 +93,7 @@ class Pan115ChatViewModel(
 ) : ViewModel() {
     var state by mutableStateOf(
         Pan115ChatUiState(
+            selfId = backend.currentUserId(),
             draftText = initialDraftText,
             localGroups = localGroupStore?.load().orEmpty(),
         ),
@@ -809,23 +813,29 @@ class Pan115ChatViewModel(
         }.joinToString("、").ifBlank { "${files.size} 项" }
     }
 
-    fun forwardFiles(msg: Pan115ChatMessage, friend: Pan115Friend) {
-        if (state.sending || state.activeConversation?.contactId != msg.contactId) return
-        if (state.friends.none { it.uid == friend.uid }) {
-            state = state.copy(toast = "未找到这位老乡，请刷新后重试")
-            return
+    fun forwardMessage(msg: Pan115ChatMessage, friend: Pan115Friend, done: (String?) -> Unit) {
+        val error = when {
+            state.sending -> "另一条消息正在发送，请稍候"
+            state.selfId.isBlank() || state.selfId != backend.currentUserId() -> "115 账号已变化，请重新打开老乡"
+            state.activeConversation?.contactId != msg.contactId -> "请回到原会话再转发"
+            forwardRecipients(msg, state.selfId, state.friends, state.conversations).none { it.uid == friend.uid } ->
+                "未找到这位老乡，请刷新后重试"
+            else -> null
         }
-        val target = Pan115Conversation(friend.uid, friend.displayName, friend.avatar)
+        if (error != null) return done(error)
+        state = state.copy(sending = true)
         viewModelScope.launch {
-            state = state.copy(sending = true, toast = "正在转发…")
-            runCatching { backend.forwardFiles(msg, friend.uid) }.onSuccess {
-                val label = msg.files.singleOrNull()?.name ?: (msg.files.size.toString() + " 项")
-                recordSent(target, "[文件] $label", "")
-                state = state.copy(sending = false, toast = "已转发给「" + friend.displayName + "」")
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                state = state.copy(sending = false, toast = err.userMessage("转发失败，请检查目标会话"))
+            val failure = try {
+                backend.forwardMessage(msg, friend.uid)
+                recordSent(Pan115Conversation(friend.uid, friend.displayName, friend.avatar), msg.forwardPreview, "")
+                state = state.copy(toast = "已转发给「${friend.displayName}」")
+                null
+            } catch (err: Exception) {
+                err.userMessage("转发失败，请检查目标会话")
+            } finally {
+                state = state.copy(sending = false)
             }
+            done(failure)
         }
     }
 

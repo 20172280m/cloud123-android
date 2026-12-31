@@ -60,6 +60,9 @@ import com.cloud123.app.AppGraph
 import com.cloud123.app.core.formatShortDateTime
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.pan115.default115Faces
+import com.cloud123.app.data.pan115.canForward
+import com.cloud123.app.data.pan115.forwardPreview
+import com.cloud123.app.data.pan115.forwardRecipients
 import com.cloud123.app.data.pan115.Pan115BroadcastThrottle
 import com.cloud123.app.data.pan115.Pan115ChatFile
 import com.cloud123.app.data.pan115.Pan115ChatMessage
@@ -168,7 +171,7 @@ fun Pan115ChatScreen(
                 onSendText = vm::sendText,
                 onSendFiles = vm::sendFiles,
                 onReceiveFile = vm::receiveFile,
-                onForwardFile = vm::forwardFiles,
+                onForwardMessage = vm::forwardMessage,
                 onRecall = vm::recallMessage,
                 onDelete = vm::deleteMessage,
             )
@@ -197,6 +200,7 @@ fun Pan115ChatScreen(
                         groupEditorVisible = true
                     },
                     onOpenLocalGroup = vm::openLocalGroup,
+                    onDeleteLocalGroup = vm::deleteLocalGroup,
                     onSelectTab = vm::selectTab,
                     onOpenConversation = vm::openConversation,
                     onOpenFriend = vm::openFriend,
@@ -254,6 +258,7 @@ internal fun ChatHomeView(
     onRefresh: () -> Unit,
     onCreateLocalGroup: () -> Unit,
     onOpenLocalGroup: (String) -> Unit,
+    onDeleteLocalGroup: (String) -> Unit,
     onSelectTab: (Pan115ChatTab) -> Unit,
     onOpenConversation: (Pan115Conversation) -> Unit,
     onOpenFriend: (Pan115Friend) -> Unit,
@@ -298,7 +303,7 @@ internal fun ChatHomeView(
     Column(Modifier.fillMaxSize().background(homeColor).statusBarsPadding().imePadding()) {
         ChatHomeBar(query, { query = it }, onClose, { if (!state.loading) onRefresh() }, onCreateLocalGroup)
         if (query != null) {
-            ChatHomeSearch(query.orEmpty().trim(), lists, state, now, onOpenConversation, onOpenGroup, onOpenLocalGroup, onOpenFriend)
+            ChatHomeSearch(query.orEmpty().trim(), lists, state, now, onOpenConversation, onOpenGroup, onOpenLocalGroup, onDeleteLocalGroup, onOpenFriend)
             return@Column
         }
         ChatHomeTabs(pager, badges)
@@ -352,7 +357,7 @@ internal fun ChatHomeView(
             }
             when (tab) {
                 Pan115ChatTab.CONVERSATIONS, Pan115ChatTab.DIRECT, Pan115ChatTab.GROUPS ->
-                    ChatListPage(tab, lists, state.localGroups, now, onOpenConversation, onOpenGroup, onOpenLocalGroup)
+                    ChatListPage(tab, lists, state.localGroups, now, onOpenConversation, onOpenGroup, onOpenLocalGroup, onDeleteLocalGroup)
                 Pan115ChatTab.CONTACTS -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = Space.md, vertical = Space.xs),
@@ -493,7 +498,7 @@ internal fun ChatHomeView(
 }
 
 @Composable
-private fun ConversationThreadView(
+internal fun ConversationThreadView(
     conv: Pan115Conversation,
     state: Pan115ChatUiState,
     onBack: () -> Unit,
@@ -507,7 +512,7 @@ private fun ConversationThreadView(
     onSendText: () -> Unit,
     onSendFiles: (List<PanFile>) -> Unit,
     onReceiveFile: (Pan115ChatMessage, String, String) -> Unit,
-    onForwardFile: (Pan115ChatMessage, Pan115Friend) -> Unit,
+    onForwardMessage: (Pan115ChatMessage, Pan115Friend, (String?) -> Unit) -> Unit,
     onRecall: (Pan115ChatMessage) -> Unit,
     onDelete: (Pan115ChatMessage) -> Unit,
 ) {
@@ -696,7 +701,7 @@ private fun ConversationThreadView(
                                         onDelete(msg)
                                     },
                                     onReceiveFile = { file -> receiveTarget = msg to file },
-                                    onForwardFile = { if (!state.sending) { menuMessage = null; forwardTarget = msg } },
+                                    onForwardMessage = { menuMessage = null; forwardTarget = msg },
                                 )
                             }
                             if (showingSearch && state.historySearchHasMore) {
@@ -775,9 +780,11 @@ private fun ConversationThreadView(
     }
 
     forwardTarget?.let { msg ->
-        ForwardFileSheet(msg, state.friends, onDismiss = { forwardTarget = null }) { friend ->
-            forwardTarget = null
-            onForwardFile(msg, friend)
+        val recipients = remember(msg, state.friends, state.conversations, state.selfId) {
+            forwardRecipients(msg, state.selfId, state.friends, state.conversations)
+        }
+        ForwardMessageSheet(msg, recipients, state.sending, onDismiss = { forwardTarget = null }) { friend, done ->
+            onForwardMessage(msg, friend, done)
         }
     }
 
@@ -797,28 +804,31 @@ private fun ConversationThreadView(
 }
 
 @Composable
-private fun ForwardFileSheet(
+private fun ForwardMessageSheet(
     msg: Pan115ChatMessage,
     friends: List<Pan115Friend>,
+    sending: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (Pan115Friend) -> Unit,
+    onConfirm: (Pan115Friend, (String?) -> Unit) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Pan115Friend?>(null) }
     val target = selected?.let { choice -> friends.firstOrNull { it.uid == choice.uid } }
     val colors = MiuixTheme.colorScheme
-    val self = AppGraph.pan115Chat.currentUserId()
-    val candidates = remember(friends, query, self, msg) {
+    var error by remember { mutableStateOf<String?>(null) }
+    var submitted by remember { mutableStateOf(false) }
+    val candidates = remember(friends, query) {
         val keyword = query.trim()
-        val uid = Regex("[1-9][0-9]*")
-        friends.filter { it.uid.matches(uid) && it.uid != msg.contactId && it.uid != msg.fromId && it.uid != self &&
-            (it.uid.contains(keyword) || it.name.contains(keyword, true) || it.noteName.contains(keyword, true)) }
+        friends.filter { it.uid.contains(keyword) || it.name.contains(keyword, true) || it.noteName.contains(keyword, true) }
     }
-    AppSheet(onDismiss = onDismiss, scrollable = false) {
+    AppSheet(onDismiss = onDismiss, allowDismiss = !submitted) {
         Text("转发给老乡", fontSize = FontSize.title, fontWeight = FontWeight.Bold)
-        Text(msg.files.first().name + if (msg.files.size > 1) " 等共 " + msg.files.size + " 项（整条消息）" else "",
-            fontSize = FontSize.sub, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        Text(msg.forwardPreview, fontSize = FontSize.sub, maxLines = 2, overflow = TextOverflow.Ellipsis,
             color = colors.onSurfaceVariantSummary, modifier = Modifier.padding(vertical = 10.dp))
+        if (msg.type == Pan115ChatMsgType.FILE) {
+            Text("整条消息直接转发，无需转存到网盘", fontSize = FontSize.caption, color = colors.primary,
+                modifier = Modifier.padding(bottom = 8.dp))
+        }
         if (target == null) {
             HgemeCompactSearchInput(value = query, placeholder = "搜索昵称、备注或 115 号",
                 onValueChange = { query = it }, onSearch = {}, onClear = { query = "" }, modifier = Modifier.fillMaxWidth())
@@ -830,8 +840,10 @@ private fun ForwardFileSheet(
                     Row(Modifier.fillMaxWidth().clickable { selected = friend }.padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         AvatarView(friend.avatar, friend.displayName, 40.dp)
-                        Text(friend.displayName, Modifier.weight(1f).padding(horizontal = 12.dp), maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(friend.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("115 号 ${friend.uid}", fontSize = FontSize.caption, color = colors.onSurfaceVariantSummary)
+                        }
                         Icon(MiuixSymbols.chevronForward, null, Modifier.size(16.dp), tint = colors.onSurfaceVariantSummary)
                     }
                 }
@@ -844,10 +856,22 @@ private fun ForwardFileSheet(
                     Text("115 号 " + target.uid, fontSize = FontSize.caption, color = colors.onSurfaceVariantSummary)
                 }
             }
+            error?.let { Text(it, color = colors.error, modifier = Modifier.padding(bottom = 12.dp)) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TextButton(text = "重新选择", onClick = { selected = null }, modifier = Modifier.weight(1f))
-                Button(onClick = { onConfirm(target) }, modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(color = colors.primary)) { Text("确认转发", color = colors.onPrimary) }
+                TextButton(text = "重新选择", enabled = !submitted, onClick = { selected = null; error = null }, modifier = Modifier.weight(1f))
+                Button(onClick = {
+                    if (!submitted && !sending) {
+                        error = null
+                        submitted = true
+                        onConfirm(target) { failure ->
+                            submitted = false
+                            if (failure == null) onDismiss() else error = failure
+                        }
+                    }
+                }, enabled = !sending && !submitted, modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(color = colors.primary)) {
+                    Text(if (submitted) "转发中…" else if (sending) "发送中…" else "确认转发", color = colors.onPrimary)
+                }
             }
         }
     }
@@ -859,7 +883,7 @@ private fun MessageBubble(
     msg: Pan115ChatMessage, isGroup: Boolean, menuOpen: Boolean,
     onOpenMenu: () -> Unit, onDismissMenu: () -> Unit, onCopy: () -> Unit,
     onRecall: () -> Unit, onDelete: () -> Unit,
-    onReceiveFile: (Pan115ChatFile) -> Unit, onForwardFile: () -> Unit,
+    onReceiveFile: (Pan115ChatFile) -> Unit, onForwardMessage: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
     if (msg.type == Pan115ChatMsgType.SYSTEM || msg.recalled) {
@@ -869,7 +893,7 @@ private fun MessageBubble(
         return
     }
     val mine = msg.isSelf
-    val canForward = !mine && msg.type == Pan115ChatMsgType.FILE && msg.files.isNotEmpty()
+    val canForward = msg.canForward
     val time = remember(msg.sendTimeMs) { if (msg.sendTimeMs > 0) formatShortDateTime(msg.sendTimeMs) else "" }
     val background = if (mine) androidx.compose.ui.graphics.lerp(colors.surfaceContainer, colors.primary, 0.18f) else colors.surfaceContainer
     val shape = RoundedCornerShape(17.dp, 17.dp, if (mine) 4.dp else 17.dp, if (mine) 17.dp else 4.dp)
@@ -901,7 +925,7 @@ private fun MessageBubble(
                         }
                         if (canForward) {
                             HorizontalDivider(thickness = Control.hairline, color = colors.dividerLine)
-                            Row(Modifier.fillMaxWidth().clickable(onClick = onForwardFile).heightIn(min = 38.dp),
+                            Row(Modifier.fillMaxWidth().clickable(onClick = onForwardMessage).heightIn(min = 40.dp),
                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                                 Icon(MiuixSymbols.forward, null, Modifier.size(17.dp), tint = colors.primary)
                                 Text("转发给老乡", Modifier.padding(start = 7.dp), fontSize = FontSize.sub, color = colors.primary)
@@ -929,7 +953,7 @@ private fun MessageBubble(
                     Text(time, Modifier.padding(horizontal = 12.dp, vertical = 7.dp), fontSize = FontSize.caption, color = colors.onSurfaceVariantSummary)
                     HorizontalDivider(thickness = Control.hairline, color = colors.dividerLine)
                 }
-                if (canForward) AnchoredActionMenuItem("转发给老乡", MiuixSymbols.forward, onForwardFile)
+                if (canForward) AnchoredActionMenuItem("转发给老乡", MiuixSymbols.forward, onForwardMessage)
                 msg.files.singleOrNull()?.takeIf { it.snapId.isNotBlank() }?.let { file ->
                     AnchoredActionMenuItem("转存到网盘", MiuixSymbols.download, { onDismissMenu(); onReceiveFile(file) })
                 }
@@ -942,12 +966,29 @@ private fun MessageBubble(
 }
 
 @Composable
-private fun LocalGroupRow(group: Pan115LocalGroup, onClick: () -> Unit) {
+private fun LocalGroupRow(group: Pan115LocalGroup, onOpen: (String) -> Unit, onDelete: (String) -> Unit) {
+    var confirmDelete by remember(group.id) { mutableStateOf(false) }
+    if (confirmDelete) {
+        val colors = MiuixTheme.colorScheme
+        AppSheet(onDismiss = { confirmDelete = false }) {
+            Text("删除本地群发组？", fontSize = FontSize.title, fontWeight = FontWeight.Bold)
+            Text("将从本机删除「${group.name}」及其群发记录。老乡、115 群聊和已发送的消息都会保留。",
+                modifier = Modifier.padding(vertical = 16.dp), color = colors.onSurfaceVariantSummary)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(text = "取消", onClick = { confirmDelete = false }, modifier = Modifier.weight(1f))
+                TextButton(text = "确认删除", onClick = {
+                    confirmDelete = false
+                    onDelete(group.id)
+                }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColors(textColor = colors.error))
+            }
+        }
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.defaultColors(color = MiuixTheme.colorScheme.surfaceContainer),
         cornerRadius = 14.dp,
-        onClick = onClick,
+        onClick = { onOpen(group.id) },
+        onLongPress = { confirmDelete = true },
     ) {
         Row(Modifier.fillMaxWidth().padding(Space.sm), verticalAlignment = Alignment.CenterVertically) {
             AvatarView("", group.name, 44.dp)
@@ -1508,6 +1549,7 @@ private fun ChatListPage(
     onOpenConversation: (Pan115Conversation) -> Unit,
     onOpenGroup: (Pan115Group) -> Unit,
     onOpenLocalGroup: (String) -> Unit,
+    onDeleteLocalGroup: (String) -> Unit,
 ) {
     val chats = when (tab) {
         Pan115ChatTab.CONVERSATIONS -> lists.all
@@ -1522,7 +1564,7 @@ private fun ChatListPage(
             item { Box(Modifier.padding(horizontal = Space.md)) { SectionLabel("本地群发组（${localGroups.size}）") } }
             items(localGroups, key = { "local_${it.id}" }) { group ->
                 Box(Modifier.padding(horizontal = Space.md, vertical = Space.xxs)) {
-                    LocalGroupRow(group) { onOpenLocalGroup(group.id) }
+                    LocalGroupRow(group, onOpenLocalGroup, onDeleteLocalGroup)
                 }
             }
         }
@@ -1557,6 +1599,7 @@ private fun ChatHomeSearch(
     onOpenConversation: (Pan115Conversation) -> Unit,
     onOpenGroup: (Pan115Group) -> Unit,
     onOpenLocalGroup: (String) -> Unit,
+    onDeleteLocalGroup: (String) -> Unit,
     onOpenFriend: (Pan115Friend) -> Unit,
 ) {
     fun String.matchesQuery() = contains(keyword, ignoreCase = true)
@@ -1573,7 +1616,7 @@ private fun ChatHomeSearch(
         }
         items(local, key = { "local_${it.id}" }) { group ->
             Box(Modifier.padding(horizontal = Space.md, vertical = Space.xxs)) {
-                LocalGroupRow(group) { onOpenLocalGroup(group.id) }
+                LocalGroupRow(group, onOpenLocalGroup, onDeleteLocalGroup)
             }
         }
         items(groups, key = { "group_${it.contactId}" }) { group ->

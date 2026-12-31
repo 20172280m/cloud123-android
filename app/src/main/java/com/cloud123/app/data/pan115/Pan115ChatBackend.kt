@@ -336,13 +336,10 @@ open class Pan115ChatBackend(
         return sendResolvedFiles(contactId, resolved)
     }
 
-    suspend fun forwardFiles(msg: Pan115ChatMessage, recipient: String) {
-        val response = http.postForm(
-            url = Pan115Config.API_CHAT_FORWARD,
-            referer = Pan115Config.CHAT_REFERER,
-            form = forwardForm(msg, recipient, currentUserId(), System.currentTimeMillis()),
-        )
-        requireForwarded(response, recipient)
+    suspend fun forwardMessage(msg: Pan115ChatMessage, recipient: String) {
+        forwardChatMessage(msg, recipient, currentUserId()) { url, form ->
+            http.postForm(url = url, referer = Pan115Config.CHAT_REFERER, form = form)
+        }
     }
 
     suspend fun receiveFiles(

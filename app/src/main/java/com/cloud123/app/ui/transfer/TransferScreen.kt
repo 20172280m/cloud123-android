@@ -67,7 +67,6 @@ import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.supportsCloudOffline
 import com.cloud123.app.core.formatSpeed
 import com.cloud123.app.data.DownloadSnapshot
-import com.cloud123.app.data.OfflineTask
 import com.cloud123.app.data.UploadConflictPolicy
 import com.cloud123.app.data.UploadPhase
 import com.cloud123.app.data.UploadTask
@@ -110,11 +109,7 @@ fun TransferScreen(
     val supportsOffline = activeProvider.supportsCloudOffline
     var tab by androidx.compose.runtime.saveable.rememberSaveable(activeProvider) { mutableStateOf(TransferTab.UPLOAD) }
     var snapshots by remember(repository) { mutableStateOf<List<DownloadSnapshot>>(emptyList()) }
-    var offlineTasks by remember(activeProvider) { mutableStateOf<List<OfflineTask>>(emptyList()) }
-    var offlineError by remember(activeProvider) { mutableStateOf("") }
-    var offlineStatusMessage by remember(activeProvider) { mutableStateOf("") }
-    var offlineActionBusy by remember(activeProvider) { mutableStateOf(false) }
-    var offlineRefresh by remember { mutableStateOf(0) }
+    var showOfflineMenu by remember(activeProvider, tab, serverTasks) { mutableStateOf(false) }
     var showOfflineAdd by remember { mutableStateOf(false) }
     var pickUploadFolder by remember { mutableStateOf<Array<String>?>(null) }
     var uploadFolder by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("0") }
@@ -206,33 +201,8 @@ fun TransferScreen(
             delay(1_000)
         }
     }
-    LaunchedEffect(tab, offlineRefresh, active, activeProvider, serverTasks) {
-        if (!active || serverTasks || !supportsOffline || tab != TransferTab.OFFLINE) return@LaunchedEffect
-        while (isActive) {
-            val result = runCatching { AppGraph.offline.listAll() }
-            result.onSuccess {
-                offlineTasks = it
-                offlineError = ""
-            }.onFailure {
-                if (it is kotlinx.coroutines.CancellationException) throw it
-                offlineError = it.message ?: "离线任务加载失败"
-            }
-            delay(5_000)
-        }
-    }
-
     // 页面隐藏时不构建实时任务列表，传输管理器仍在后台运行。
     if (!active) return
-
-    if (showOfflineAdd) {
-        OfflineAddSheet(
-            onDismiss = { showOfflineAdd = false },
-            onFinished = {
-                showOfflineAdd = false
-                offlineRefresh++
-            },
-        )
-    }
 
     if (showAllFilesDialog) {
         com.cloud123.app.ui.components.AllFilesAccessDialog(
@@ -272,7 +242,7 @@ fun TransferScreen(
         onClose = onClose,
         onTab = { tab = it },
         onShowAddMenu = { showAddMenu = it },
-        onAddOffline = { showOfflineAdd = true },
+        onOfflineMenu = { showOfflineMenu = true },
         onUpload = { pickUploadFolder = it },
         content = {
             if (serverTasks) {
@@ -350,92 +320,10 @@ fun TransferScreen(
 
                 TransferTab.UPLOAD -> UploadList(bottomClearance)
 
-                TransferTab.OFFLINE -> OfflineList(
-                    bottomClearance = bottomClearance,
-                    tasks = offlineTasks,
-                    error = offlineError,
-                    statusMessage = offlineStatusMessage,
-                    busy = offlineActionBusy,
-                    onDismissStatusMessage = { offlineStatusMessage = "" },
-                    onAdd = { showOfflineAdd = true },
-                    onRetry = { task ->
-                        scope.launch {
-                            offlineActionBusy = true
-                            offlineStatusMessage = ""
-                            runCatching { AppGraph.offline.retry(listOf(task.id)) }
-                                .onSuccess { offlineError = "" }
-                                .onFailure {
-                                    if (it is kotlinx.coroutines.CancellationException) throw it
-                                    offlineError = it.message ?: "重试失败"
-                                }
-                            offlineActionBusy = false
-                            offlineRefresh++
-                        }
-                    },
-                    onDeleteTasks = { targets, deleteFiles ->
-                        scope.launch {
-                            offlineActionBusy = true
-                            offlineStatusMessage = if (deleteFiles) "正在删除任务并匹配云盘文件…" else "正在删除…"
-                            val targetIds = targets.mapTo(hashSetOf()) { it.id }
-                            runCatching {
-                                com.cloud123.app.data.OfflineTaskActions.deleteTasks(
-                                    tasks = targets,
-                                    deleteFiles = deleteFiles,
-                                    offline = AppGraph.offline,
-                                    files = AppGraph.files,
-                                )
-                            }.onSuccess { outcome ->
-                                offlineTasks = offlineTasks.filterNot { it.id in targetIds }
-                                offlineError = ""
-                                offlineStatusMessage = outcome.summary()
-                            }.onFailure { err ->
-                                if (err is kotlinx.coroutines.CancellationException) throw err
-                                offlineError = err.message ?: "删除失败"
-                                offlineStatusMessage = ""
-                            }
-                            offlineActionBusy = false
-                            offlineRefresh++
-                        }
-                    },
-                    onMoveTasks = { targets, targetParentId, targetName ->
-                        scope.launch {
-                            offlineActionBusy = true
-                            offlineStatusMessage = "正在匹配并搬运文件至「$targetName」…"
-                            runCatching {
-                                com.cloud123.app.data.OfflineTaskActions.moveTaskFiles(
-                                    tasks = targets,
-                                    targetParentId = targetParentId,
-                                    targetName = targetName,
-                                    files = AppGraph.files,
-                                )
-                            }.onSuccess { outcome ->
-                                offlineError = ""
-                                offlineStatusMessage = outcome.summary()
-                            }.onFailure { err ->
-                                if (err is kotlinx.coroutines.CancellationException) throw err
-                                offlineError = err.message ?: "搬运失败"
-                                offlineStatusMessage = ""
-                            }
-                            offlineActionBusy = false
-                        }
-                    },
-                    onClearFinished = {
-                        scope.launch {
-                            offlineActionBusy = true
-                            runCatching { AppGraph.offline.removeByStatus(listOf(2)) }
-                                .onSuccess {
-                                    offlineTasks = offlineTasks.filterNot { it.success }
-                                    offlineError = ""
-                                    offlineStatusMessage = "已清空已完成任务记录"
-                                }
-                                .onFailure {
-                                    if (it is kotlinx.coroutines.CancellationException) throw it
-                                    offlineError = it.message ?: "清空失败"
-                                }
-                            offlineActionBusy = false
-                            offlineRefresh++
-                        }
-                    },
+                TransferTab.OFFLINE -> OfflineCenterPanel(
+                    provider = activeProvider, bottomClearance = bottomClearance, standalone = false,
+                    showMenu = showOfflineMenu, dismissMenu = { showOfflineMenu = false },
+                    showAdd = showOfflineAdd, changeAdd = { showOfflineAdd = it },
                 )
             }
         },
@@ -784,7 +672,7 @@ internal fun TransferContent(
     onClose: (() -> Unit)? = null,
     onTab: (TransferTab) -> Unit,
     onShowAddMenu: (Boolean) -> Unit,
-    onAddOffline: () -> Unit,
+    onOfflineMenu: () -> Unit,
     onUpload: (Array<String>) -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -801,15 +689,12 @@ internal fun TransferContent(
                 PageIconButton(onClick = onOpenServer) {
                     Icon(MiuixSymbols.settings, "云合服务器", Modifier.size(22.dp))
                 }
+            } else if (supportsOffline && tab == TransferTab.OFFLINE) {
+                OfflineMoreButton(onOfflineMenu)
             } else Box {
-                val showAdd = (supportsOffline && tab == TransferTab.OFFLINE) || supportsUpload
-                if (showAdd) {
-                    val addTask: () -> Unit = {
-                        if (supportsOffline && tab == TransferTab.OFFLINE) onAddOffline() else onShowAddMenu(true)
-                    }
-                    val addDescription = if (supportsOffline && tab == TransferTab.OFFLINE) "新建任务" else "继续添加"
-                    PageIconButton(onClick = addTask) {
-                        Icon(MiuixSymbols.add, addDescription, Modifier.size(24.dp))
+                if (supportsUpload) {
+                    PageIconButton(onClick = { onShowAddMenu(true) }) {
+                        Icon(MiuixSymbols.add, "继续添加", Modifier.size(24.dp))
                     }
                     if (showAddMenu && supportsUpload) {
                         OverlayListPopup(

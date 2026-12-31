@@ -223,12 +223,12 @@ internal object Pan115ChatParsers {
         val mid = (Pan115Mappers.directString(obj, "mid")
             ?: Pan115Mappers.directString(obj, "id")
             ?: return null).trim()
-        val fromId = (Pan115Mappers.directString(obj, "sender_id")
-            ?: Pan115Mappers.directString(obj, "from")
-            ?: Pan115Mappers.directString(obj, "from_id")
-            ?: Pan115Mappers.directString(obj, "uid")).orEmpty()
+        val fromId = sequenceOf("f_id", "sender_id", "from_id", "uid", "from")
+            .mapNotNull { Pan115Mappers.directString(obj, it)?.trim() }
+            .firstOrNull { it.isNotBlank() && it != "0" }.orEmpty()
         val isSelf = currentUserId.isNotBlank() && fromId == currentUserId
-        val fromName = (Pan115Mappers.directString(obj, "from_name")
+        val fromName = (Pan115Mappers.directString(obj, "f_n")
+            ?: Pan115Mappers.directString(obj, "from_name")
             ?: Pan115Mappers.directString(obj, "n")
             ?: Pan115Mappers.directString(obj, "user_name")).orEmpty()
         val fromAvatar = (Pan115Mappers.directString(obj, "face_s")
@@ -261,25 +261,13 @@ internal object Pan115ChatParsers {
         }
 
         if (parsedObj != null) {
-            val filesArr = (parsedObj["file"] as? JsonArray)
-                ?: (parsedObj["files"] as? JsonArray)
-                ?: (parsedObj["files_115"] as? JsonArray)
-            if (filesArr != null && filesArr.isNotEmpty()) {
-                val files = filesArr.mapNotNull { (it as? JsonObject)?.let(::parseChatFile) }
-                if (files.isNotEmpty()) {
-                    return Pan115ChatMessage(
-                        mid = mid,
-                        contactId = contactId,
-                        fromId = fromId,
-                        fromName = fromName,
-                        fromAvatar = fromAvatar,
-                        isSelf = isSelf,
-                        type = Pan115ChatMsgType.FILE,
-                        text = files.joinToString("、") { it.name },
-                        files = files,
-                        sendTimeMs = sendTimeMs,
-                    )
-                }
+            val files = messageFiles(parsedObj)
+            if (files.isNotEmpty()) {
+                return Pan115ChatMessage(
+                    mid = mid, contactId = contactId, fromId = fromId, fromName = fromName,
+                    fromAvatar = fromAvatar, isSelf = isSelf, type = Pan115ChatMsgType.FILE,
+                    text = files.joinToString("、") { it.name }, files = files, sendTimeMs = sendTimeMs,
+                )
             }
             val bodyText = (Pan115Mappers.directString(parsedObj, "b")
                 ?: Pan115Mappers.directString(parsedObj, "text")
@@ -363,8 +351,22 @@ internal object Pan115ChatParsers {
         )
     }
 
+    private fun messageFiles(body: JsonObject): List<Pan115ChatFile> {
+        for (key in listOf("file", "files", "files_115")) {
+            val files = when (val value = body[key]) {
+                is JsonObject -> listOfNotNull(parseChatFile(value))
+                is JsonArray -> value.mapNotNull { (it as? JsonObject)?.let(::parseChatFile) }
+                else -> continue
+            }
+            if (files.isNotEmpty()) return files
+        }
+        return emptyList()
+    }
+
     fun parseChatFile(obj: JsonObject): Pan115ChatFile? {
         val name = (Pan115Mappers.directString(obj, "n")
+            ?: Pan115Mappers.directString(obj, "fn")
+            ?: Pan115Mappers.directString(obj, "filename")
             ?: Pan115Mappers.directString(obj, "file_name")
             ?: Pan115Mappers.directString(obj, "name")
             ?: return null)
@@ -476,11 +478,9 @@ internal object Pan115ChatParsers {
     private fun parsePreview(element: JsonElement?): String {
         val obj = unwrapMessageBody(element)
         if (obj != null) {
-            val files = (obj["file"] as? JsonArray) ?: (obj["files"] as? JsonArray) ?: (obj["files_115"] as? JsonArray)
-            if (files != null && files.isNotEmpty()) {
-                val first = (files.firstOrNull() as? JsonObject)?.let {
-                    Pan115Mappers.directString(it, "n") ?: Pan115Mappers.directString(it, "file_name")
-                }.orEmpty()
+            val files = messageFiles(obj)
+            if (files.isNotEmpty()) {
+                val first = files.first().name
                 return if (files.size > 1) "[文件] $first 等 ${files.size} 项" else "[文件] $first"
             }
             if (listOf("image", "images", "package", "img").any { it in obj }) return "[图片]"

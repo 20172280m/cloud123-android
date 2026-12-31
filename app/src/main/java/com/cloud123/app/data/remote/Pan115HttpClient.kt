@@ -33,6 +33,9 @@ class Pan115HttpClient {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val rateMutex = Mutex()
     private var lastRequestAtMs: Long = 0L
+    private val forwardClient by lazy {
+        Http.client.newBuilder().retryOnConnectionFailure(false).followRedirects(false).build()
+    }
     private val longPollClient by lazy {
         Http.client.newBuilder()
             .readTimeout(40, java.util.concurrent.TimeUnit.SECONDS)
@@ -140,8 +143,13 @@ class Pan115HttpClient {
         if (cred != null && cred.isValid) {
             builder.header("Cookie", cred.toCookieHeader())
         }
-        val activeClient = if (longPoll) longPollClient else Http.client
-        val (status, raw) = CancellableHttp.use(activeClient.newCall(builder.build())) { res, _ ->
+        val request = builder.build()
+        val activeClient = when {
+            longPoll -> longPollClient
+            request.url.toString() == Pan115Config.API_CHAT_FORWARD -> forwardClient
+            else -> Http.client
+        }
+        val (status, raw) = CancellableHttp.use(activeClient.newCall(request)) { res, _ ->
             val bodyText = res.body?.byteStream()?.use { BoundedInput.read(it, 16L * 1024 * 1024) }
                 ?.toString(Charsets.UTF_8).orEmpty()
             res.code to bodyText
@@ -154,7 +162,7 @@ class Pan115HttpClient {
             throw ApiException("115 请求被拒绝（HTTP $status）")
         }
         if (status !in 200..299) {
-            throw ApiException("115 请求失败（HTTP $status）")
+            throw ApiException("115 请求失败（HTTP $status）", status)
         }
         return raw
     }
@@ -190,7 +198,9 @@ class Pan115HttpClient {
                     val p = obj[key] as? JsonPrimitive ?: return@firstNotNullOfOrNull null
                     p.intOrNull ?: p.contentOrNull?.toIntOrNull()
                 } ?: 0
-            val serverMsg = listOf("error_msg", "error", "msg", "message")
+            val deny = (obj["data"] as? JsonObject)?.get("deny") as? JsonObject
+            val serverMsg = (deny?.get("display_message") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: listOf("error_msg", "error", "msg", "message")
                 .firstNotNullOfOrNull { key ->
                     (obj[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 }.orEmpty()

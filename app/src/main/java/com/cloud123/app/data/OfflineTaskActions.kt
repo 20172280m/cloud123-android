@@ -250,7 +250,8 @@ object OfflineTaskActions {
         } else null
 
         val activeIds = distinct.filter { it.active }.map { it.id }
-        if (activeIds.isNotEmpty()) {
+        // 115 implements abort by deleting the record. Only send task_del once.
+        if (activeIds.isNotEmpty() && offline !is com.cloud123.app.data.pan115.Pan115OfflineBackend) {
             // Stop active downloads before removing them; ignore non-cancellation failures if already stopped.
             try {
                 offline.abort(activeIds)

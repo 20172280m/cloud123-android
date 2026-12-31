@@ -17,7 +17,7 @@ internal val pan115Smileys = linkedMapOf(
     "坏笑" to "😏", "愉快" to "😄", "睡" to "😴", "困" to "🥱", "发怒" to "😡", "白眼" to "🙄",
     "OK" to "👌", "谢谢" to "🙏", "抱拳" to "🤝", "心碎" to "💔", "嘘" to "🤫", "吐" to "🤮",
 )
-// Public 115 default smiley catalog. Keep media remote and let Coil cache the images.
+// Public 115 default smiley catalog. ChatFaceCache uses the versioned filenames below.
 internal val default115Faces = linkedMapOf(
     "开心" to "https://yun.115.com/0/face/1bd4061373e13420b5eb46b083922aba.png?t=1475121908",
     "大笑" to "https://yun.115.com/0/face/d9e9dd9cb27214a82022ec3ef2fe855f.png?t=1475121899",
