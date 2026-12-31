@@ -43,9 +43,43 @@ data class SharedLinkFile(
     val s3KeyFlag: String = "",
     val downloadUrl: String = "",
     val parentId: Long? = null,
+    val thumbnail: String = "",
 ) {
     override fun toString(): String = "SharedLinkFile(id=$id, isFolder=$isFolder, size=$size)"
 }
+
+/** 云端接口返回的已转存文件/文件夹条目（如光鸭 get_restore_list、夸克 SAVE_AS_TOP_LAYER、PikPak events）。 */
+data class CloudTransferredItem(
+    val id: String,
+    val provider: com.cloud123.app.core.CloudProvider,
+    val name: String,
+    val isFolder: Boolean,
+    val size: Long,
+    val savedAt: Long,
+    val targetFolderId: String,
+    val targetFolderLabel: String,
+    val thumbnail: String = "",
+    val etag: String = "",
+    val cloudRecordId: String = "",
+)
+
+/** 云端接口返回的已转存分享更新记录（如夸克 share/update_list、光鸭 get_subscription_list）。 */
+data class CloudShareUpdateRecord(
+    val cloudRecordId: String,
+    val provider: com.cloud123.app.core.CloudProvider,
+    val shareKey: String,
+    val sharePwd: String = "",
+    val shareUrl: String = "",
+    val title: String,
+    val sharerName: String = "",
+    val expiration: String = "",
+    val targetFolderId: String = "0",
+    val targetFolderLabel: String = "全部文件",
+    val updatedAt: Long = 0L,
+    val updateCount: Int = 0,
+    val expired: Boolean = false,
+    val updateFiles: List<SharedLinkFile> = emptyList(),
+)
 
 data class SharedLinkPage(val files: List<SharedLinkFile>, val nextPage: Int)
 

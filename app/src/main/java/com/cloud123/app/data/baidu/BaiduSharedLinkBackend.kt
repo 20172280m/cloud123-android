@@ -3,7 +3,10 @@ package com.cloud123.app.data.baidu
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.core.AuthExpiredException
 import com.cloud123.app.core.BaiduConfig
+import com.cloud123.app.core.CloudProvider
+import com.cloud123.app.data.CloudShareUpdateRecord
 import com.cloud123.app.data.CloudSharedLinkBackend
+import com.cloud123.app.data.CloudTransferredItem
 import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.data.SharedLinkInfo
 import com.cloud123.app.data.SharedLinkPage
@@ -11,6 +14,8 @@ import com.cloud123.app.data.SharedLinkRef
 import com.cloud123.app.data.remote.BaiduHttpClient
 import com.cloud123.app.data.remote.JsonDeep
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.ConcurrentHashMap
 
 /** 百度网盘他人分享解析与转存后端（`share/verify` + `share/list` + `share/transfer`）。 */
@@ -35,11 +40,15 @@ class BaiduSharedLinkBackend(
     private val shareContexts = ConcurrentHashMap<String, ShareContext>()
     private val folderPaths = ConcurrentHashMap<String, String>()
     private val pendingSaves = ConcurrentHashMap<String, Boolean>()
+    @Volatile private var transferParentBySec: Map<Long, String> = emptyMap()
+    @Volatile private var transferParentByName: Map<String, String> = emptyMap()
 
     fun clearSession() {
         shareContexts.clear()
         folderPaths.clear()
         pendingSaves.clear()
+        transferParentBySec = emptyMap()
+        transferParentByName = emptyMap()
     }
 
     private fun pendingKey(shareKey: String, account: String): String =
@@ -62,6 +71,242 @@ class BaiduSharedLinkBackend(
 
     override fun clearSavePending(shareKey: String, account: String): Boolean =
         pendingSaves.remove(pendingKey(shareKey, account)) != null
+
+    override val supportsCloudTransferredHistory: Boolean = true
+    override val supportsCloudShareUpdateHistory: Boolean = true
+
+    override suspend fun fetchCloudTransferred(limit: Int): List<CloudTransferredItem> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val resp = try {
+            http.postForm(
+                url = BaiduConfig.API_TRANSFER_LIST,
+                query = mapOf(
+                    "clienttype" to "1",
+                    "app_id" to BaiduConfig.APP_ID,
+                    "limit" to safeLimit.coerceAtMost(50).toString(),
+                    "type" to "0",
+                    "page" to "1",
+                ),
+                userAgent = BaiduConfig.MOBILE_USER_AGENT,
+            )
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (expired: AuthExpiredException) {
+            throw expired
+        } catch (_: Exception) {
+            try {
+                http.getJson(
+                    url = BaiduConfig.API_TRANSFER_CARD,
+                    query = mapOf(
+                        "clienttype" to "1",
+                        "app_id" to BaiduConfig.APP_ID,
+                    ),
+                    userAgent = BaiduConfig.MOBILE_USER_AGENT,
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (expired: AuthExpiredException) {
+                throw expired
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val parsed = resp?.let { parseBaiduTransferList(it) }.orEmpty()
+        if (parsed.isNotEmpty()) {
+            return parsed.take(safeLimit)
+        }
+        // 兜底：若当前 Cookie 权限无法访问移动端 transfer/list，退回列举 /我的资源 与根目录近期文件
+        val rootRows = listBaiduRecentDir("/", num = 40)
+        val hasDefaultSaveDir = rootRows.any { it.isFolder && it.name == "我的资源" }
+        val defaultDirRows = if (hasDefaultSaveDir) {
+            runCatching { listBaiduRecentDir("/我的资源", num = 40) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val combined = LinkedHashMap<String, CloudTransferredItem>()
+        (defaultDirRows + rootRows)
+            .sortedByDescending { it.savedAt }
+            .forEach { item ->
+                if (item.id !in combined) combined[item.id] = item
+            }
+        return combined.values.take(safeLimit)
+    }
+
+    override suspend fun fetchCloudShareUpdates(limit: Int): List<CloudShareUpdateRecord> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val resp = http.getJson(
+            url = BaiduConfig.API_SHARE_SUBSCRIBE,
+            query = mapOf(
+                "method" to "list",
+                "subscribe_type" to "1",
+                "start" to "0",
+                "limit" to safeLimit.toString(),
+                "clienttype" to "1",
+                "app_id" to BaiduConfig.APP_ID,
+            ),
+            userAgent = BaiduConfig.MOBILE_USER_AGENT,
+        )
+        return parseBaiduSubscribeList(resp, transferParentBySec, transferParentByName).take(safeLimit)
+    }
+
+    internal fun parseBaiduTransferList(resp: JsonObject): List<CloudTransferredItem> {
+        val data = (resp["data"] as? JsonObject) ?: resp
+        val rows = BaiduMappers.extractJsonObjects(data["transfer_list"] ?: data["list"])
+        val bySec = LinkedHashMap<Long, String>()
+        val byName = LinkedHashMap<String, String>()
+        val items = rows.mapNotNull { obj ->
+            val rawParent = BaiduMappers.directString(obj, "parent_path").orEmpty().ifBlank { "/" }
+            val parentPath = BaiduMappers.normalizeDirPath(rawParent)
+            val pan = BaiduMappers.toPanFile(obj, parentPath) ?: return@mapNotNull null
+            val transferTimeSec = BaiduMappers.directLong(obj, "transfer_time") ?: 0L
+            val savedAt = when {
+                transferTimeSec > 9_999_999_999L -> transferTimeSec
+                transferTimeSec > 0L -> transferTimeSec * 1000L
+                else -> maxOf(pan.modifiedAt, pan.createdAt)
+            }
+            if (transferTimeSec > 0L) {
+                val secKey = if (transferTimeSec > 9_999_999_999L) transferTimeSec / 1000L else transferTimeSec
+                bySec.putIfAbsent(secKey, parentPath)
+            }
+            byName.putIfAbsent(pan.name.trim().lowercase(), parentPath)
+            val folderLabel = if (parentPath == "/") "全部文件" else parentPath.trimEnd('/').substringAfterLast('/').ifBlank { "全部文件" }
+            CloudTransferredItem(
+                id = pan.id,
+                provider = CloudProvider.BAIDU,
+                name = pan.name,
+                isFolder = pan.isFolder,
+                size = pan.size,
+                savedAt = savedAt,
+                targetFolderId = parentPath,
+                targetFolderLabel = folderLabel,
+                thumbnail = pan.thumbnail,
+                etag = pan.etag,
+                cloudRecordId = pan.id,
+            )
+        }
+        if (bySec.isNotEmpty()) transferParentBySec = bySec
+        if (byName.isNotEmpty()) transferParentByName = byName
+        return items
+    }
+
+    internal fun parseBaiduSubscribeList(
+        resp: JsonObject,
+        parentBySec: Map<Long, String> = emptyMap(),
+        parentByName: Map<String, String> = emptyMap(),
+    ): List<CloudShareUpdateRecord> {
+        val data = (resp["data"] as? JsonObject) ?: resp
+        val rows = BaiduMappers.extractJsonObjects(data["list"])
+        return rows.mapNotNull { row ->
+            val linkInfo = row["share_link_info"] as? JsonObject ?: return@mapNotNull null
+            val rawShortUrl = BaiduMappers.directString(linkInfo, "short_url").orEmpty()
+            val rawShortLink = BaiduMappers.directString(linkInfo, "short_link").orEmpty()
+            val command = BaiduMappers.directString(linkInfo, "sharelink_command").orEmpty()
+            val shareKey = BaiduConfig.normalizeShareKey(
+                rawShortUrl.ifBlank {
+                    RE_SHORT_URL_IN_LINK.find(rawShortLink)?.groupValues?.getOrNull(1).orEmpty()
+                },
+            )
+            if (shareKey.isBlank()) return@mapNotNull null
+            val shareUrl = rawShortLink.ifBlank { BaiduConfig.sharePageUrl(shareKey) }
+            val pwd = extractPwdFromCommand(command)
+            val linkStatus = BaiduMappers.directInt(linkInfo, "status") ?: 0
+            val statusTips = BaiduMappers.directString(linkInfo, "status_tips").orEmpty()
+            val expired = linkStatus != 0 || statusTips.contains("过期") || statusTips.contains("失效") || statusTips.contains("删除")
+            val expiredType = BaiduMappers.directInt(linkInfo, "expired_type") ?: 0
+            val expiration = when {
+                expired -> statusTips.ifBlank { "分享已过期" }
+                expiredType == 1 -> "永久有效"
+                else -> statusTips
+            }
+            val typicalPath = BaiduMappers.directString(linkInfo, "typical_path").orEmpty().trim()
+            val firstFilePath = (linkInfo["share_file_list"] as? JsonArray)
+                ?.firstOrNull()
+                ?.let { it as? JsonObject }
+                ?.let { BaiduMappers.directString(it, "PathName") }
+                .orEmpty()
+            val rawTitlePath = typicalPath.takeIf { it.isNotBlank() && it != "分享已过期" } ?: firstFilePath
+            val title = rawTitlePath.trimEnd('/').substringAfterLast('/').ifBlank {
+                if (expired) "已过期百度分享" else "百度网盘分享"
+            }
+            val userInfo = row["share_user_info"] as? JsonObject
+            val sharerName = userInfo?.let { BaiduMappers.directString(it, "uname", "nick_name") }.orEmpty()
+            val ctimeSec = BaiduMappers.directLong(row, "ctime") ?: 0L
+            val lastUpdateSec = BaiduMappers.directLong(row, "last_update_time") ?: 0L
+            val mtimeSec = BaiduMappers.directLong(row, "mtime") ?: 0L
+            val bestSec = maxOf(lastUpdateSec, mtimeSec, ctimeSec)
+            val updatedAt = if (bestSec > 9_999_999_999L) bestSec else bestSec * 1000L
+            val hasUpdate = JsonDeep.findBoolean(row, listOf("has_update")) == true
+            val shareId = BaiduMappers.directString(row, "share_id")
+                ?: BaiduMappers.directString(linkInfo, "share_id")
+                ?: shareKey
+            val matchedParent = (if (ctimeSec > 0L) parentBySec[ctimeSec] else null)
+                ?: parentByName[title.trim().lowercase()]
+                ?: "/"
+            val targetLabel = if (matchedParent == "/") {
+                "全部文件"
+            } else {
+                matchedParent.trimEnd('/').substringAfterLast('/').ifBlank { "全部文件" }
+            }
+            CloudShareUpdateRecord(
+                cloudRecordId = shareId,
+                provider = CloudProvider.BAIDU,
+                shareKey = shareKey,
+                sharePwd = pwd,
+                shareUrl = shareUrl,
+                title = title,
+                sharerName = sharerName,
+                expiration = expiration,
+                targetFolderId = matchedParent,
+                targetFolderLabel = targetLabel,
+                updatedAt = updatedAt,
+                updateCount = if (hasUpdate) 1 else 0,
+                expired = expired,
+            )
+        }
+    }
+
+    private fun extractPwdFromCommand(command: String): String {
+        if (command.isBlank()) return ""
+        RE_CMD_PWD_QUERY.find(command)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { return it }
+        RE_CMD_PWD_TEXT.find(command)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { return it }
+        return ""
+    }
+
+    private suspend fun listBaiduRecentDir(dirPath: String, num: Int): List<CloudTransferredItem> {
+        val resp = http.getJson(
+            url = BaiduConfig.API_LIST,
+            query = mapOf(
+                "dir" to dirPath,
+                "order" to "time",
+                "desc" to "1",
+                "page" to "1",
+                "num" to num.toString(),
+                "web" to "1",
+                "folder" to "0",
+                "showempty" to "1",
+                "app_id" to BaiduConfig.APP_ID,
+                "clienttype" to "0",
+            ),
+        )
+        val rows = BaiduMappers.extractJsonObjects(resp["list"])
+        val folderLabel = if (dirPath == "/") "全部文件" else dirPath.substringAfterLast('/').ifBlank { "全部文件" }
+        return rows.mapNotNull { obj ->
+            val pan = BaiduMappers.toPanFile(obj, dirPath) ?: return@mapNotNull null
+            CloudTransferredItem(
+                id = pan.id,
+                provider = CloudProvider.BAIDU,
+                name = pan.name,
+                isFolder = pan.isFolder,
+                size = pan.size,
+                savedAt = maxOf(pan.modifiedAt, pan.createdAt),
+                targetFolderId = dirPath,
+                targetFolderLabel = folderLabel,
+                thumbnail = pan.thumbnail,
+                etag = pan.etag,
+                cloudRecordId = pan.id,
+            )
+        }
+    }
 
     override suspend fun info(ref: SharedLinkRef): SharedLinkInfo {
         val ctx = resolveContext(ref, forceRefresh = true)
@@ -391,6 +636,9 @@ class BaiduSharedLinkBackend(
         private val RE_TITLE = Regex("""["']title["']\s*:\s*["']([^"']+)["']""")
         private val RE_UNAME = Regex("""["'](?:uname|username)["']\s*:\s*["']([^"']+)["']""")
         private val RE_AVATAR = Regex("""["']photo["']\s*:\s*["'](https?:\\?/\\?/[^"']+)["']""")
+        private val RE_SHORT_URL_IN_LINK = Regex("""/s/([A-Za-z0-9_-]+)""")
+        private val RE_CMD_PWD_QUERY = Regex("""[?&]pwd=([A-Za-z0-9]{4})""", RegexOption.IGNORE_CASE)
+        private val RE_CMD_PWD_TEXT = Regex("""提取码[：:\s]*([A-Za-z0-9]{4})""")
 
         internal fun parseShareHtmlMeta(html: String): HtmlShareMeta {
             val expired = html.contains("链接不存在") ||

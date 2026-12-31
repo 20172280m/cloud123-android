@@ -43,6 +43,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import com.cloud123.app.data.LocalLibraryStore
+import com.cloud123.app.ui.components.TopBarProviderSwitcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -220,8 +221,11 @@ internal fun AccountDataGate(
                         }
                     }
                 }
-            } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            } else Box(Modifier.fillMaxSize()) {
+                Box(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 20.dp, top = 12.dp)) {
+                    TopBarProviderSwitcher()
+                }
+                Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (busy) {
                         CircularProgressIndicator()
                         AnimatedVisibility(

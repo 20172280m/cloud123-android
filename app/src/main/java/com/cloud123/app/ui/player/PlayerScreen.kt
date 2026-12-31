@@ -313,7 +313,7 @@ fun PlayerScreen(
     sharedPlaylist: com.cloud123.app.data.SharedPlaybackPlaylist? = null,
     onStartup: (Boolean) -> Unit = {},
 ) {
-    var current by remember(initial.id) { mutableStateOf(initial) }
+    var current by remember(initial.id, provider, account) { mutableStateOf(initial) }
     PlayerRuntime(
         file = current,
         providerNow = provider,
@@ -462,9 +462,9 @@ private fun PlayerRuntime(
         }
     }
     val libraryItem = remember(fileIdentity, account, sharedPlaylist) {
-        if (sharedPlaylist != null || account != com.cloud123.app.core.AccountStorage.namespace) return@remember null
+        if (sharedPlaylist != null || account.isBlank() || account == "guest") return@remember null
         runCatching {
-            AppGraph.mediaLibraryStore.load().firstOrNull { item ->
+            AppGraph.mediaLibraryStoreFor(account).load().firstOrNull { item ->
                 item.files.any { it.id == file.id } || (item.folderId.isNotEmpty() && item.folderId == file.parentId)
             }
         }.getOrNull()

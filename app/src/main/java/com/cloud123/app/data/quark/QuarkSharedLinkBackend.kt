@@ -2,8 +2,11 @@ package com.cloud123.app.data.quark
 
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.core.AuthExpiredException
+import com.cloud123.app.core.CloudProvider
 import com.cloud123.app.core.QuarkConfig
+import com.cloud123.app.data.CloudShareUpdateRecord
 import com.cloud123.app.data.CloudSharedLinkBackend
+import com.cloud123.app.data.CloudTransferredItem
 import com.cloud123.app.data.SaveResultPending
 import com.cloud123.app.data.SharedLinkFile
 import com.cloud123.app.data.SharedLinkInfo
@@ -258,6 +261,155 @@ class QuarkSharedLinkBackend(
         throw SaveResultPending(taskId)
     }
 
+    override val supportsCloudTransferredHistory: Boolean = true
+    override val supportsCloudShareUpdateHistory: Boolean = true
+
+    override suspend fun fetchCloudTransferred(limit: Int): List<CloudTransferredItem> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val resp = http.getJson(
+            url = QuarkConfig.API_FILE_CATEGORY,
+            query = mapOf(
+                "labels" to "SAVE_AS_TOP_LAYER",
+                "_page" to "1",
+                "_size" to safeLimit.toString(),
+                "fetch_total" to "1",
+                "_sort" to "updated_at:desc",
+            ),
+        )
+        val data = resp["data"] as? JsonObject ?: return emptyList()
+        val rows = data["list"] as? JsonArray ?: return emptyList()
+        return rows.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val pan = QuarkMappers.toPanFile(obj) ?: return@mapNotNull null
+            val parentId = pan.parentId.ifBlank { "0" }
+            val parentLabel = QuarkMappers.str(obj, "pdir_name", "parent_dir_name")
+                ?: if (parentId == "0") "全部文件" else "网盘目录"
+            val savedAt = maxOf(pan.modifiedAt, pan.createdAt)
+            CloudTransferredItem(
+                id = pan.id,
+                provider = CloudProvider.QUARK,
+                name = pan.name,
+                isFolder = pan.isFolder,
+                size = pan.size,
+                savedAt = savedAt,
+                targetFolderId = parentId,
+                targetFolderLabel = parentLabel,
+                thumbnail = pan.thumbnail,
+                etag = pan.etag,
+                cloudRecordId = pan.id,
+            )
+        }
+    }
+
+    override suspend fun fetchCloudShareUpdates(limit: Int): List<CloudShareUpdateRecord> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val body = buildJsonObject {
+            put("page", 1)
+            put("page_size", safeLimit)
+            put("fetch_total", 1)
+            put("fetch_max_file_update_pos", 1)
+            put("fetch_update_files", 1)
+            put("needTotalNum", 1)
+            put("share_read_statues", buildJsonArray { add(0); add(1) })
+        }
+        val resp = http.postJson(
+            url = QuarkConfig.API_SHARE_UPDATE_LIST,
+            body = body,
+        )
+        val data = resp["data"] as? JsonObject ?: return emptyList()
+        val rows = data["list"] as? JsonArray ?: return emptyList()
+        return rows.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            parseQuarkShareUpdateRow(obj)
+        }
+    }
+
+    override suspend fun deleteCloudShareUpdate(cloudRecordId: String) {
+        val clean = cloudRecordId.trim()
+        if (clean.isEmpty()) return
+        http.postJson(
+            url = QuarkConfig.API_SHARE_UPDATE_DELETE,
+            body = buildJsonObject {
+                put("share_ids", buildJsonArray { add(clean) })
+            },
+        )
+    }
+
+    internal fun parseQuarkShareUpdateRow(obj: JsonObject): CloudShareUpdateRecord? {
+        val cloudId = QuarkMappers.str(obj, "share_id", "id").orEmpty()
+        val rawUrl = QuarkMappers.str(obj, "share_url", "url").orEmpty()
+        val parsed = QuarkConfig.parseShareLinkMatch(rawUrl)
+        val pwdId = QuarkMappers.str(obj, "pwd_id") ?: parsed?.second.orEmpty()
+        if (pwdId.isBlank()) return null
+        val passcode = QuarkMappers.str(obj, "passcode", "pwd") ?: parsed?.third.orEmpty()
+        val shareUrl = rawUrl.ifBlank { QuarkConfig.sharePageUrl(pwdId) }
+        val title = QuarkMappers.str(obj, "title", "share_title", "file_name").orEmpty().ifBlank { "夸克网盘分享" }
+        val authorObj = obj["author"] as? JsonObject
+        val sharerName = authorObj?.let { QuarkMappers.str(it, "nick_name", "nickname", "name") }
+            ?: QuarkMappers.str(obj, "sharer_name", "nick_name", "author_name").orEmpty()
+        val targetFolderId = QuarkMappers.str(obj, "pdir_fid", "save_as_pdir_fid", "target_pdir_fid", "to_pdir_fid")
+            .orEmpty().ifBlank { "0" }
+        val targetFolderLabel = QuarkMappers.str(obj, "pdir_name", "save_as_dir", "save_as_pdir_name", "target_pdir_name")
+            .orEmpty().ifBlank { if (targetFolderId == "0") "全部文件" else "网盘目录" }
+        val rawUpdated = QuarkMappers.long(obj, "file_update_at", "updated_at", "last_update_at", "created_at") ?: 0L
+        val updatedAt = when {
+            rawUpdated <= 0L -> 0L
+            rawUpdated < 10_000_000_000L -> rawUpdated * 1000L
+            else -> rawUpdated
+        }
+        val statusVal = QuarkMappers.long(obj, "status")?.toInt()
+        val expired = (statusVal != null && statusVal != 0 && statusVal != 1) ||
+            QuarkMappers.bool(obj, "expired") == true ||
+            QuarkMappers.bool(obj, "is_expired") == true
+        val expiredType = QuarkMappers.long(obj, "expired_type")?.toInt()
+        val expiration = when {
+            expired -> "已失效"
+            expiredType == 1 -> "永久有效"
+            else -> ""
+        }
+        val rawFiles = (obj["update_files"] as? JsonArray).orEmpty()
+        val updateFiles = rawFiles.mapNotNull { fElem ->
+            val fObj = fElem as? JsonObject ?: return@mapNotNull null
+            val fid = QuarkMappers.str(fObj, "fid", "id") ?: return@mapNotNull null
+            val fname = QuarkMappers.str(fObj, "file_name", "name") ?: return@mapNotNull null
+            val ftype = QuarkMappers.long(fObj, "file_type")
+            val isDir = QuarkMappers.bool(fObj, "dir") ?: (ftype == 0L)
+            val size = if (isDir) 0L else (QuarkMappers.long(fObj, "size") ?: 0L).coerceAtLeast(0L)
+            val token = QuarkMappers.str(fObj, "share_fid_token").orEmpty()
+            val pdir = QuarkMappers.str(fObj, "pdir_fid").orEmpty().ifBlank { "0" }
+            if (token.isNotBlank()) {
+                capFileTokens()
+                fileTokens[fileTokenKey(pwdId, fid)] = FileTokenEntry(shareFidToken = token, pdirFid = pdir)
+            }
+            SharedLinkFile(
+                id = fid,
+                name = fname,
+                isFolder = isDir,
+                size = size,
+                etag = QuarkMappers.str(fObj, "md5", "sha1").orEmpty(),
+                thumbnail = QuarkMappers.str(fObj, "preview_url", "thumbnail", "big_thumbnail").orEmpty(),
+            )
+        }.distinctBy { it.id }
+        val updateCount = (QuarkMappers.long(obj, "update_file_cnt", "update_count") ?: updateFiles.size.toLong())
+            .toInt().coerceAtLeast(updateFiles.size)
+        return CloudShareUpdateRecord(
+            cloudRecordId = cloudId.ifBlank { pwdId },
+            provider = CloudProvider.QUARK,
+            shareKey = pwdId,
+            sharePwd = passcode,
+            shareUrl = shareUrl,
+            title = title,
+            sharerName = sharerName,
+            expiration = expiration,
+            targetFolderId = targetFolderId,
+            targetFolderLabel = targetFolderLabel,
+            updatedAt = updatedAt,
+            updateCount = updateCount,
+            expired = expired,
+            updateFiles = updateFiles,
+        )
+    }
+
     private suspend fun resolveContext(ref: SharedLinkRef, forceRefresh: Boolean): ShareContext {
         val key = cacheKey(ref)
         if (!forceRefresh) {
@@ -327,9 +479,9 @@ class QuarkSharedLinkBackend(
 
     internal companion object {
         private const val MAX_CONTEXTS = 64
-        private const val MAX_FILE_TOKENS = 2_000
+        private const val MAX_FILE_TOKENS = 10_000
         private const val MAX_TASK_OWNERS = 128
-        private const val MAX_TASK_POLLS = 20
+        private const val MAX_TASK_POLLS = 40
         private const val TASK_POLL_INTERVAL_MS = 500L
         private const val TASK_STATUS_DONE = 2
         private const val TASK_STATUS_FAILED = 3

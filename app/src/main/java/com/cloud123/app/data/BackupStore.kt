@@ -25,7 +25,7 @@ object BackupStore {
     val ACCOUNT_SECTIONS = listOf(
         "search_history", "local_library", "cloud123_playback", "cloud123_organize_prefs",
         "cloud123_organize_records", "cloud123_rename_presets", "cloud123_browser",
-        "cloud123_media_library", "cloud123_music", "cloud123_zy",
+        "cloud123_media_library", "cloud123_music", "cloud123_zy", "yunhe_saved_share_links",
     )
     // 严格白名单：永不导出登录 token、Cookie、WebDAV 密码、设备身份、API Key 或上传会话。
     val SECTIONS = (GLOBAL_SECTIONS + ACCOUNT_SECTIONS).distinct()
@@ -452,5 +452,6 @@ object BackupStore {
         ResourceSourcePrefs.notifyChanged()
         com.cloud123.app.core.DisplayPrefs.notifyHomeNavChanged()
         MediaLibraryStore.externalWrite()
+        com.cloud123.app.AppGraph.reloadSavedShareLinks(account)
     }
 }

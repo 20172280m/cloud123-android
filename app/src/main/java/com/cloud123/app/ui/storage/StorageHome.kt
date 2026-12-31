@@ -38,11 +38,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.*
+import com.cloud123.app.data.supportsIncrementalShareSave
+import com.cloud123.app.model.Crumb
+import com.cloud123.app.ui.share.relativeShareAge
+import com.cloud123.app.ui.share.shortFolderTail
+import com.cloud123.app.ui.share.toPreviewPanFile
 import com.cloud123.app.model.PanFile
 import com.cloud123.app.model.FileTypeFilter
 import com.cloud123.app.model.ProviderFileFilters
@@ -156,8 +162,10 @@ internal fun StorageHome(
     onFileFilter: (FileTypeFilter) -> Unit,
     page: StoragePage, active: Boolean, bottom: Dp, safeBox: Boolean, topRequest: Int,
     onPage: (StoragePage) -> Unit, onRoute: (String) -> Unit, onOpen: (PanFile) -> Unit,
-    onPlayDirect: (PanFile) -> Unit = onOpen,
+    onPlayDirect: (PanFile, CloudProvider, String) -> Unit = { file, _, _ -> onOpen(file) },
     onSwitchProviderAndOpen: (CloudProvider, String, PanFile) -> Unit = { _, _, file -> onOpen(file) },
+    onOpenSavedTransfers: (Int) -> Unit = {},
+    onOpenFolder: (Crumb) -> Unit = {},
     content: @Composable (StoragePage) -> Unit,
 ) {
     val context = LocalContext.current
@@ -165,15 +173,38 @@ internal fun StorageHome(
     val prefs = remember { context.getSharedPreferences("yunhe_storage_home", 0) }
     var warm by remember { mutableStateOf(prefs.getBoolean("warm", false)) }
     var showRecent by remember { mutableStateOf(prefs.getBoolean("recent", true)) }
+    var showSavedTransfers by remember { mutableStateOf(prefs.getBoolean("saved_transfers", true)) }
+    var transferCardTab by remember { mutableIntStateOf(0) }
     var sheet by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val owner = AccountStorage.namespace
+    val savedShareStore = remember(provider, owner) { AppGraph.savedShareLinksFor(owner) }
+    val allSavedLinks by savedShareStore.items.collectAsStateWithLifecycle()
+    val allSavedTransferred by savedShareStore.transferred.collectAsStateWithLifecycle()
+    val updateSnapshots by AppGraph.incrementalShareSync.updateCache.snapshots.collectAsStateWithLifecycle()
+    val cloudTransferredMap by AppGraph.incrementalShareSync.updateCache.cloudTransferred.collectAsStateWithLifecycle()
+    val cloudSyncingProviders by AppGraph.incrementalShareSync.updateCache.cloudSyncing.collectAsStateWithLifecycle()
     var opening by remember(owner) { mutableStateOf(false) }
+
+    LaunchedEffect(active, provider, owner) {
+        if (active && provider.supportsIncrementalShareSave()) {
+            runCatching {
+                AppGraph.incrementalShareSync.refreshCloudHistory(
+                    provider = provider,
+                    store = savedShareStore,
+                    account = owner,
+                    force = false,
+                )
+            }
+        }
+    }
     fun openRecent(item: OpenedFile) {
         if (opening) return
         val file = item.file
         val targetProvider = item.provider ?: provider
         val targetOwner = item.owner
+        val category = fileCategoryOf(file.name)
+        val isDirectPlayableMedia = category == FileCategory.VIDEO || category == FileCategory.AUDIO
         if (targetProvider != provider) {
             val hasSession = AppGraph.authFor(targetProvider).currentTokenOrNull() != null
             if (!hasSession) {
@@ -193,7 +224,28 @@ internal fun StorageHome(
                 ).show()
                 return
             }
-            onSwitchProviderAndOpen(targetProvider, targetOwner, file)
+            if (!isDirectPlayableMedia) {
+                onSwitchProviderAndOpen(targetProvider, targetOwner, file)
+                return
+            }
+            // 视频/音频直接按原记录所属网盘起播，不切换当前浏览页面所在网盘。
+            val playOwner = verifiedNs ?: targetOwner.ifBlank { owner }
+            opening = true
+            scope.launch {
+                try {
+                    val resolved = com.cloud123.app.ui.components.resolveHistoryFile(
+                        file = file,
+                        owner = playOwner,
+                        provider = targetProvider,
+                        allowBackground = true,
+                    )
+                    if (owner == AccountStorage.namespace) {
+                        val target = resolved ?: file
+                        RecentFiles.record(target, targetProvider, playOwner)
+                        onPlayDirect(target, targetProvider, playOwner)
+                    }
+                } finally { opening = false }
+            }
             return
         }
         if (targetOwner.isNotBlank() && targetOwner != owner) {
@@ -211,11 +263,11 @@ internal fun StorageHome(
                 if (owner == AccountStorage.namespace) {
                     val target = resolved ?: file
                     val canOpen = resolved != null || file.downloadUrl.isNotEmpty() ||
-                        file.s3KeyFlag.isNotEmpty() || fileCategoryOf(file.name) == FileCategory.VIDEO
+                        file.s3KeyFlag.isNotEmpty() || isDirectPlayableMedia
                     if (canOpen) {
-                        if (fileCategoryOf(target.name) == FileCategory.VIDEO) {
+                        if (isDirectPlayableMedia) {
                             RecentFiles.record(target, provider, owner)
-                            onPlayDirect(target)
+                            onPlayDirect(target, provider, owner)
                         } else {
                             onOpen(target)
                         }
@@ -229,6 +281,10 @@ internal fun StorageHome(
     fun toggleRecent() {
         showRecent = !showRecent
         prefs.edit().putBoolean("recent", showRecent).apply()
+    }
+    fun toggleSavedTransfers() {
+        showSavedTransfers = !showSavedTransfers
+        prefs.edit().putBoolean("saved_transfers", showSavedTransfers).apply()
     }
     var downloads by remember { mutableIntStateOf(0) }
     val uploads by remember { derivedStateOf { AppGraph.uploads.tasks.count { it.active } } }
@@ -335,6 +391,178 @@ internal fun StorageHome(
                                 .background(ink.copy(alpha = .035f), RoundedCornerShape(12.dp)).padding(vertical = 12.dp))
                         recent.take(3).forEach { item -> RecentRow(item, onOpen = ::openRecent) }
                     }
+                    if (provider.supportsIncrementalShareSave()) {
+                        val localProviderTransfers = remember(allSavedTransferred, provider) {
+                            allSavedTransferred.filter { it.provider == provider }
+                        }
+                        val cloudProviderTransfers = remember(cloudTransferredMap, provider) {
+                            cloudTransferredMap[provider].orEmpty()
+                        }
+                        val providerTransfers = remember(localProviderTransfers, cloudProviderTransfers) {
+                            com.cloud123.app.data.mergeTransferredItems(localProviderTransfers, cloudProviderTransfers)
+                        }
+                        val isCloudLoading = provider in cloudSyncingProviders
+                        val providerLinks = remember(allSavedLinks, provider, updateSnapshots) {
+                            allSavedLinks.filter { it.provider == provider }.sortedWith(
+                                compareByDescending<com.cloud123.app.data.SavedShareLink> {
+                                    (updateSnapshots[it.id]?.remainingCount ?: 0) > 0
+                                }.thenByDescending { maxOf(it.lastSyncAt, it.createdAt) },
+                            )
+                        }
+                        val pendingUpdateCount = remember(providerLinks, updateSnapshots) {
+                            providerLinks.sumOf { updateSnapshots[it.id]?.remainingCount ?: 0 }
+                        }
+                        Column(Modifier.fillMaxWidth().background(panel, cardShape).padding(horizontal = 11.dp, vertical = 10.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                ) {
+                                    Text(
+                                        text = "转存",
+                                        color = if (transferCardTab == 0) ink else muted,
+                                        fontWeight = if (transferCardTab == 0) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 18.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { transferCardTab = 0 }
+                                            .padding(vertical = 2.dp),
+                                    )
+                                    Text(
+                                        text = if (pendingUpdateCount > 0) "有更新 $pendingUpdateCount" else "有更新",
+                                        color = if (transferCardTab == 1) ink else muted,
+                                        fontWeight = if (transferCardTab == 1) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 18.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { transferCardTab = 1 }
+                                            .padding(vertical = 2.dp),
+                                    )
+                                }
+                                HeaderButton(
+                                    if (showSavedTransfers) S.show else S.hide,
+                                    if (showSavedTransfers) "隐藏转存卡片" else "显示转存卡片",
+                                    ::toggleSavedTransfers,
+                                )
+                                HeaderButton(S.chevronForward, "查看全部转存") { onOpenSavedTransfers(transferCardTab) }
+                            }
+                            if (!showSavedTransfers) {
+                                Text(
+                                    "转存内容已隐藏",
+                                    fontSize = 14.sp,
+                                    color = muted,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier
+                                        .padding(horizontal = 9.dp, vertical = 7.dp)
+                                        .fillMaxWidth()
+                                        .background(ink.copy(alpha = .035f), RoundedCornerShape(12.dp))
+                                        .padding(vertical = 12.dp),
+                                )
+                            } else if (transferCardTab == 0) {
+                                if (providerTransfers.isEmpty()) {
+                                    Text(
+                                        if (isCloudLoading) "正在同步${provider.displayName}转存记录…" else "通过链接转存的内容会显示在这里",
+                                        fontSize = 14.sp,
+                                        color = muted,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier
+                                            .padding(horizontal = 9.dp, vertical = 7.dp)
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(ink.copy(alpha = .035f))
+                                            .clickable { onOpenSavedTransfers(0) }
+                                            .padding(vertical = 12.dp),
+                                    )
+                                } else {
+                                    providerTransfers.take(3).forEach { item ->
+                                        val previewFile = remember(item) { item.toPreviewPanFile() }
+                                        val meta = listOf(
+                                            formatShortDateTime(item.savedAt),
+                                            if (item.isFolder) "文件夹" else if (item.size > 0L) formatSize(item.size) else "",
+                                        ).filter { it.isNotBlank() }.joinToString("  ")
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    onOpenFolder(Crumb(item.targetFolderId, shortFolderTail(item.targetFolderLabel)))
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            com.cloud123.app.ui.components.FileTypeIcon(file = previewFile, size = 40.dp)
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(item.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(meta, fontSize = 12.sp, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                if (providerLinks.isEmpty()) {
+                                    Text(
+                                        if (isCloudLoading) "正在同步${provider.displayName}更新列表…" else "已存分享链接的更新会显示在这里",
+                                        fontSize = 14.sp,
+                                        color = muted,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier
+                                            .padding(horizontal = 9.dp, vertical = 7.dp)
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(ink.copy(alpha = .035f))
+                                            .clickable { onOpenSavedTransfers(1) }
+                                            .padding(vertical = 12.dp),
+                                    )
+                                } else {
+                                    val isDarkCard = ink.luminance() > 0.45f
+                                    val linkTint = if (isDarkCard) accent else Color(0xFFE08538)
+                                    val linkBg = if (isDarkCard) accent.copy(alpha = 0.14f) else Color(0xFFFFF4E6)
+                                    providerLinks.take(3).forEach { link ->
+                                        val snap = updateSnapshots[link.id]
+                                        val remain = snap?.remainingCount ?: 0
+                                        val sub = when {
+                                            snap?.expired == true || link.lastStatus == com.cloud123.app.data.SavedShareSyncStatus.EXPIRED -> "链接已失效"
+                                            remain > 0 -> "发现 $remain 项新增 · 存至 ${shortFolderTail(link.targetFolderLabel)}"
+                                            else -> "${relativeShareAge(if (link.lastSyncAt > 0L) link.lastSyncAt else link.createdAt)} · 存至 ${shortFolderTail(link.targetFolderLabel)}"
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { onOpenSavedTransfers(1) }
+                                                .padding(horizontal = 9.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(linkBg),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(S.link, null, Modifier.size(19.dp), tint = linkTint)
+                                            }
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(link.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    text = sub,
+                                                    fontSize = 12.sp,
+                                                    color = if (remain > 0) linkTint else muted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } else Box(Modifier.fillMaxSize()) { content(targetPage) }
         }
@@ -402,6 +630,12 @@ internal fun StorageHome(
                 entry("显示最近打开", if (showRecent) S.show else S.hide, if (showRecent) "已开启" else "已关闭") {
                     toggleRecent()
                     close()
+                }
+                if (provider.supportsIncrementalShareSave()) {
+                    entry("显示转存卡片", if (showSavedTransfers) S.show else S.hide, if (showSavedTransfers) "已开启" else "已关闭") {
+                        toggleSavedTransfers()
+                        close()
+                    }
                 }
                 entry("底栏设置", S.tune) { close(); onRoute("homeNav") }
                 entry("设置", S.settings) { close(); onRoute("settings") }

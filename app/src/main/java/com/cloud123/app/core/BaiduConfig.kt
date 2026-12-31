@@ -6,6 +6,7 @@ object BaiduConfig {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     const val DOWNLOAD_USER_AGENT =
         "netdisk;P2SP;3.0.0.8;netdisk;11.12.3;ANG-AN00;android-android;10.0;JSbridge4.4.0;jointBridge;1.1.0;"
+    const val MOBILE_USER_AGENT = "netdisk;13.40.5;iPhone;ios-iphone;18.7;zh-Hans_CN"
     const val PAN_USER_AGENT = "pan.baidu.com"
     const val REFERER = "https://pan.baidu.com/disk/main"
     const val DLINK_REFERER = "https://pan.baidu.com/"
@@ -52,6 +53,9 @@ object BaiduConfig {
     const val API_SHARE_VERIFY = "https://pan.baidu.com/share/verify"
     const val API_SHARE_LIST = "https://pan.baidu.com/share/list"
     const val API_SHARE_TRANSFER = "https://pan.baidu.com/share/transfer"
+    const val API_SHARE_SUBSCRIBE = "https://pan.baidu.com/share/subscribe"
+    const val API_TRANSFER_LIST = "https://pan.baidu.com/transfer/list"
+    const val API_TRANSFER_CARD = "https://pan.baidu.com/transfer/card"
     const val API_SHARE_PAGE_FMT = "https://pan.baidu.com/s/%s"
 
     const val MIN_REQUEST_INTERVAL_MS = 100L

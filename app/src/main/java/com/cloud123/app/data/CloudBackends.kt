@@ -92,6 +92,12 @@ interface CloudSharedLinkBackend {
         account: String = AccountStorage.namespace,
     ): String
     suspend fun awaitSave(taskId: String)
+
+    val supportsCloudTransferredHistory: Boolean get() = false
+    val supportsCloudShareUpdateHistory: Boolean get() = false
+    suspend fun fetchCloudTransferred(limit: Int = 100): List<CloudTransferredItem> = emptyList()
+    suspend fun fetchCloudShareUpdates(limit: Int = 100): List<CloudShareUpdateRecord> = emptyList()
+    suspend fun deleteCloudShareUpdate(cloudRecordId: String) {}
 }
 
 interface CloudOfflineBackend {
@@ -246,6 +252,11 @@ class RoutingSharedLinkBackend(
     override suspend fun save(ref: SharedLinkRef, items: List<SharedLinkFile>, targetParentId: String, account: String) =
         active().save(ref, items, targetParentId, account)
     override suspend fun awaitSave(taskId: String) = active().awaitSave(taskId)
+    override val supportsCloudTransferredHistory: Boolean get() = active().supportsCloudTransferredHistory
+    override val supportsCloudShareUpdateHistory: Boolean get() = active().supportsCloudShareUpdateHistory
+    override suspend fun fetchCloudTransferred(limit: Int) = active().fetchCloudTransferred(limit)
+    override suspend fun fetchCloudShareUpdates(limit: Int) = active().fetchCloudShareUpdates(limit)
+    override suspend fun deleteCloudShareUpdate(cloudRecordId: String) = active().deleteCloudShareUpdate(cloudRecordId)
 }
 
 class RoutingOfflineBackend(

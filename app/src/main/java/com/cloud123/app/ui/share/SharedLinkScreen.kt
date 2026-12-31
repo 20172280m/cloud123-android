@@ -6,9 +6,16 @@ import com.cloud123.app.data.FastlinkImportResult
 import com.cloud123.app.data.FastlinkImportStatus
 import com.cloud123.app.data.FastlinkShareSelection
 import com.cloud123.app.data.ParsedFastlink
+import com.cloud123.app.data.IncrementalShareExpiredException
+import com.cloud123.app.data.SavedShareLink
+import com.cloud123.app.data.SavedShareSyncStatus
+import com.cloud123.app.data.SavedTransferItem
 import com.cloud123.app.data.SharedLinkInfo
+import com.cloud123.app.data.canonicalShareUrl
 import com.cloud123.app.data.detectSharedLinkProvider
+import com.cloud123.app.data.normalizeShareKeyForProvider
 import com.cloud123.app.data.parseSharedLinkForProvider
+import com.cloud123.app.data.supportsIncrementalShareSave
 import com.cloud123.app.data.guangya.GuangyaFastTransferEntry
 import com.cloud123.app.ui.components.PageMessage
 import com.cloud123.app.ui.components.SelectionCheck
@@ -28,6 +35,7 @@ import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
@@ -119,6 +127,16 @@ fun SharedLinkScreen(
     onSwitchProviderWithLink: (CloudProvider, String) -> Unit = { _, _ -> },
 ) {
     val activeProvider by AppGraph.provider.state.collectAsStateWithLifecycle()
+    val accountNamespace = com.cloud123.app.core.AccountStorage.namespace
+    val savedShareStore = remember(activeProvider, accountNamespace) { AppGraph.savedShareLinksFor(accountNamespace) }
+    val allSavedLinks by savedShareStore.items.collectAsStateWithLifecycle()
+    val providerSavedLinks = remember(allSavedLinks, activeProvider) {
+        if (activeProvider.supportsIncrementalShareSave()) {
+            allSavedLinks.filter { it.provider == activeProvider }
+        } else {
+            emptyList()
+        }
+    }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     var lastProvider by remember { mutableStateOf(activeProvider) }
@@ -164,6 +182,9 @@ fun SharedLinkScreen(
     var importProgress by remember { mutableStateOf("") }
     var importTargetFolderId by remember { mutableStateOf("0") }
     var pickerForImport by remember { mutableStateOf(false) }
+    var rememberSavedLink by remember { mutableStateOf(true) }
+    var incrementalSaveMode by remember { mutableStateOf(false) }
+    var syncingMatched by remember { mutableStateOf(false) }
     var guangyaFastInput by remember { mutableStateOf("") }
     var requestVersion by remember { mutableStateOf(0) }
     var pickerVersion by remember { mutableStateOf(0) }
@@ -309,6 +330,9 @@ fun SharedLinkScreen(
             pickerLoading = false
             pickerError = ""
             pickerForImport = false
+            rememberSavedLink = true
+            incrementalSaveMode = false
+            syncingMatched = false
             pickerFolders = emptyList()
             saveTarget = "0"
             importTargetFolderId = "0"
@@ -392,7 +416,144 @@ fun SharedLinkScreen(
         }
     }
 
-    fun save() {
+    fun buildSavedShareRecord(
+        target: SharedLinkRef,
+        picked: List<SharedLinkFile>,
+        destinationId: String,
+        destinationLabel: String,
+        addedCount: Int,
+        skippedCount: Int,
+        message: String,
+    ): SavedShareLink {
+        val currentSourceDirId = if (searchMode) "0" else (crumbs.lastOrNull()?.first ?: "0")
+        val sourcePathIds = if (searchMode) emptyList() else crumbs.drop(1).map { it.first }
+        val sourcePathLabel = if (searchMode) {
+            "分享根目录"
+        } else {
+            crumbs.joinToString(" / ") { it.second }.ifBlank { "分享根目录" }
+        }
+        val strictFolderSubset = !searchMode &&
+            picked.isNotEmpty() &&
+            picked.all { it.isFolder } &&
+            files.isNotEmpty() &&
+            picked.size < files.size
+        val trackedNames = if (strictFolderSubset) picked.map { it.name }.distinct() else emptyList()
+        val shareTitle = info?.shareName?.takeIf { it.isNotBlank() }
+            ?: picked.singleOrNull()?.name?.takeIf { it.isNotBlank() }
+            ?: "${activeProvider.displayName}分享"
+        val now = System.currentTimeMillis()
+        return SavedShareLink(
+            id = "",
+            provider = activeProvider,
+            shareKey = normalizeShareKeyForProvider(activeProvider, target.shareKey),
+            sharePwd = target.sharePwd.trim(),
+            shareUrl = canonicalShareUrl(activeProvider, target.shareKey),
+            title = shareTitle,
+            sharerName = info?.sharerName.orEmpty(),
+            expiration = info?.expiration.orEmpty(),
+            sourceDirId = currentSourceDirId,
+            sourcePathIds = sourcePathIds,
+            sourcePathLabel = sourcePathLabel,
+            trackedItemNames = trackedNames,
+            targetFolderId = destinationId,
+            targetFolderLabel = destinationLabel.ifBlank { "全部文件" },
+            createdAt = now,
+            lastSyncAt = now,
+            lastAddedCount = addedCount,
+            lastSkippedCount = skippedCount,
+            lastStatus = SavedShareSyncStatus.OK,
+            lastMessage = message,
+        )
+    }
+
+    fun recordTransferredBatch(
+        sourceLinkId: String,
+        sourceTitle: String,
+        destinationId: String,
+        destinationLabel: String,
+        items: List<SharedLinkFile>,
+    ) {
+        if (!activeProvider.supportsIncrementalShareSave() || items.isEmpty()) return
+        val now = System.currentTimeMillis()
+        savedShareStore.recordTransferred(
+            items.map { item ->
+                SavedTransferItem(
+                    id = "",
+                    provider = activeProvider,
+                    name = item.name,
+                    isFolder = item.isFolder,
+                    size = item.size,
+                    savedAt = now,
+                    targetFolderId = destinationId,
+                    targetFolderLabel = destinationLabel.ifBlank { "全部文件" },
+                    sourceLinkId = sourceLinkId,
+                    sourceTitle = sourceTitle,
+                    etag = item.etag,
+                )
+            },
+        )
+    }
+
+    fun syncMatchedSavedLink(record: SavedShareLink) {
+        if (syncingMatched || saving) return
+        syncingMatched = true
+        val saveAccount = com.cloud123.app.core.AccountStorage.namespace
+        scope.launch {
+            runCatching {
+                AppGraph.incrementalShareSync.sync(record, saveAccount) { p ->
+                    toast = p.stage
+                }
+            }.onSuccess { result ->
+                AppGraph.incrementalShareSync.updateCache.putPlan(result.plan)
+                if (!result.hasFailure) {
+                    AppGraph.incrementalShareSync.updateCache.markAllSaved(record.id)
+                }
+                val now = System.currentTimeMillis()
+                if (result.totalAcceptedCount > 0) {
+                    result.plan.batches.forEach { batch ->
+                        val destLabel = if (batch.relativeDirPath.isBlank()) {
+                            record.targetFolderLabel
+                        } else {
+                            "${record.targetFolderLabel} / ${batch.relativeDirPath}"
+                        }
+                        recordTransferredBatch(record.id, record.title, batch.targetParentDirId, destLabel, batch.items)
+                    }
+                }
+                savedShareStore.updateById(record.id) { existing ->
+                    existing.copy(
+                        title = result.plan.info.shareName.takeIf { it.isNotBlank() } ?: existing.title,
+                        sharerName = result.plan.info.sharerName.takeIf { it.isNotBlank() } ?: existing.sharerName,
+                        expiration = result.plan.info.expiration.takeIf { it.isNotBlank() } ?: existing.expiration,
+                        lastSyncAt = now,
+                        lastAddedCount = result.totalAcceptedCount,
+                        lastSkippedCount = result.skippedCount,
+                        lastStatus = if (result.hasFailure) SavedShareSyncStatus.ERROR else SavedShareSyncStatus.OK,
+                        lastMessage = result.summaryMessage(),
+                    )
+                }
+                toast = result.summaryMessage()
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                val isExp = err is IncrementalShareExpiredException
+                savedShareStore.updateById(record.id) { existing ->
+                    existing.copy(
+                        lastSyncAt = System.currentTimeMillis(),
+                        lastStatus = if (isExp) SavedShareSyncStatus.EXPIRED else SavedShareSyncStatus.ERROR,
+                        lastMessage = err.message ?: "增量转存失败",
+                    )
+                }
+                toast = "${record.title}：${err.message ?: "增量转存失败"}"
+            }
+            syncingMatched = false
+        }
+    }
+
+    fun save(
+        destinationId: String = saveTarget,
+        destinationLabel: String = pickerCrumbs.joinToString(" / ") { it.second }.ifBlank { "全部文件" },
+        incrementalOnly: Boolean = false,
+        saveToTracking: Boolean = activeProvider.supportsIncrementalShareSave() && rememberSavedLink,
+    ) {
         if (saving) return
         if (saveOutcomeUnknown) {
             toast = "上次转存结果尚未确认；请先检查目标目录，重新打开分享后再操作"
@@ -407,19 +568,111 @@ fun SharedLinkScreen(
         saving = true
         val saveAccount = com.cloud123.app.core.AccountStorage.namespace
         scope.launch {
+            if (incrementalOnly && !searchMode && activeProvider.supportsIncrementalShareSave()) {
+                runCatching {
+                    val picked = AppGraph.sharedLinks.normalizeSelection(target, snapshot.map { it.file })
+                    require(picked.isNotEmpty()) { "没有可转存的选中项" }
+                    val currentSourceDirId = crumbs.lastOrNull()?.first ?: "0"
+                    val adhocRecord = SavedShareLink(
+                        id = "",
+                        provider = activeProvider,
+                        shareKey = normalizeShareKeyForProvider(activeProvider, target.shareKey),
+                        sharePwd = target.sharePwd.trim(),
+                        shareUrl = canonicalShareUrl(activeProvider, target.shareKey),
+                        title = info?.shareName?.takeIf { it.isNotBlank() } ?: "${activeProvider.displayName}分享",
+                        sourceDirId = currentSourceDirId,
+                        sourcePathIds = crumbs.drop(1).map { it.first },
+                        sourcePathLabel = crumbs.joinToString(" / ") { it.second }.ifBlank { "分享根目录" },
+                        trackedItemNames = picked.map { it.name }.distinct(),
+                        targetFolderId = destinationId,
+                        targetFolderLabel = destinationLabel.ifBlank { "全部文件" },
+                    )
+                    val result = AppGraph.incrementalShareSync.sync(adhocRecord, saveAccount) { p ->
+                        toast = p.stage
+                    }
+                    picked to result
+                }.onSuccess { (picked, result) ->
+                    toast = result.summaryMessage()
+                    selected.clear()
+                    saveOutcomeUnknown = false
+                    val savedRecord = if (saveToTracking) {
+                        savedShareStore.upsert(
+                            buildSavedShareRecord(
+                                target = target,
+                                picked = picked,
+                                destinationId = destinationId,
+                                destinationLabel = destinationLabel,
+                                addedCount = result.totalAcceptedCount,
+                                skippedCount = result.skippedCount,
+                                message = result.summaryMessage(),
+                            ),
+                        )
+                    } else null
+                    if (result.totalAcceptedCount > 0) {
+                        result.plan.batches.forEach { batch ->
+                            val destLabel = if (batch.relativeDirPath.isBlank()) {
+                                destinationLabel
+                            } else {
+                                "$destinationLabel / ${batch.relativeDirPath}"
+                            }
+                            recordTransferredBatch(
+                                sourceLinkId = savedRecord?.id.orEmpty(),
+                                sourceTitle = savedRecord?.title ?: info?.shareName.orEmpty(),
+                                destinationId = batch.targetParentDirId,
+                                destinationLabel = destLabel,
+                                items = batch.items,
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    toast = "增量转存失败：${err.message ?: "请稍后重试"}"
+                }
+                saving = false
+                return@launch
+            }
             var requestAccepted = false
             runCatching {
                 val picked = AppGraph.sharedLinks.normalizeSelection(target, snapshot.map { it.file })
                 require(picked.isNotEmpty()) { "没有可转存的选中项" }
-                val taskId = AppGraph.sharedLinks.save(target, picked, saveTarget, saveAccount)
+                val taskId = AppGraph.sharedLinks.save(target, picked, destinationId, saveAccount)
                 requestAccepted = true
-                AppGraph.sharedLinks.awaitSave(taskId)
+                val baiduAsync = activeProvider == CloudProvider.BAIDU && taskId.isNotBlank()
+                if (!baiduAsync) {
+                    AppGraph.sharedLinks.awaitSave(taskId)
+                }
                 AppGraph.sharedLinks.clearSavePending(target.shareKey, saveAccount)
-                picked
-            }.onSuccess { picked ->
-                toast = "已转存 ${picked.size} 项到我的云盘"
+                picked to baiduAsync
+            }.onSuccess { (picked, baiduAsync) ->
+                toast = when {
+                    baiduAsync && saveToTracking -> "百度已提交后台转存（${picked.size} 项）并加入已存链接"
+                    baiduAsync -> "百度已提交后台转存（${picked.size} 项），请稍后刷新目标目录"
+                    saveToTracking && activeProvider.supportsIncrementalShareSave() ->
+                        "已转存 ${picked.size} 项并加入已存链接"
+                    else -> "已转存 ${picked.size} 项到我的云盘"
+                }
                 selected.clear()
                 saveOutcomeUnknown = false
+                val savedRecord = if (saveToTracking && activeProvider.supportsIncrementalShareSave()) {
+                    savedShareStore.upsert(
+                        buildSavedShareRecord(
+                            target = target,
+                            picked = picked,
+                            destinationId = destinationId,
+                            destinationLabel = destinationLabel,
+                            addedCount = picked.size,
+                            skippedCount = 0,
+                            message = if (baiduAsync) "已提交 ${picked.size} 项后台转存" else "已转存 ${picked.size} 项",
+                        ),
+                    )
+                } else null
+                recordTransferredBatch(
+                    sourceLinkId = savedRecord?.id.orEmpty(),
+                    sourceTitle = savedRecord?.title ?: info?.shareName.orEmpty(),
+                    destinationId = destinationId,
+                    destinationLabel = destinationLabel,
+                    items = picked,
+                )
                 if (activeProvider == CloudProvider.CLOUD123) {
                     communityTid?.let { tid ->
                         scope.launch {
@@ -632,6 +885,12 @@ fun SharedLinkScreen(
     }
 
     Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
+        val matchedSavedLink = remember(ref, providerSavedLinks, activeProvider) {
+            val activeRef = ref ?: return@remember null
+            if (!activeProvider.supportsIncrementalShareSave()) return@remember null
+            val normKey = normalizeShareKeyForProvider(activeProvider, activeRef.shareKey)
+            providerSavedLinks.firstOrNull { it.normalizedShareKey == normKey }
+        }
         SharedLinkContent(
             activeProvider = activeProvider,
             input = input,
@@ -655,6 +914,9 @@ fun SharedLinkScreen(
             importProgress = importProgress,
             importResult = importResult,
             guangyaFastInput = guangyaFastInput,
+            matchedSavedLink = matchedSavedLink,
+            syncingMatched = syncingMatched,
+            onSyncMatchedSavedLink = { record -> syncMatchedSavedLink(record) },
             onGuangyaFastInput = { guangyaFastInput = it },
             onShowToast = { toast = it },
             onSwitchMismatchProvider = { target ->
@@ -741,6 +1003,8 @@ fun SharedLinkScreen(
                     toast = "请先选择要转存的内容"
                 } else {
                     pickerForImport = false
+                    rememberSavedLink = true
+                    incrementalSaveMode = matchedSavedLink != null && !searchMode
                     pickerOpen = true
                     pickerCrumbs.clear(); pickerCrumbs.add("0" to "全部文件")
                     loadPicker("0")
@@ -815,8 +1079,14 @@ fun SharedLinkScreen(
         }
 
         if (pickerOpen) {
+            val isNormalSave = !pickerForImport
             AppSheet(onDismiss = { if (!saving) pickerOpen = false }, allowDismiss = !saving) {
-                Text(if (pickerForImport) "选择秒传导入位置" else "选择转存位置", fontSize = 17.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                Text(
+                    if (pickerForImport) "选择秒传导入位置" else "选择转存位置",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
                 if (pickerForImport) {
                     parsedImport?.let { parsed ->
                         Spacer(Modifier.height(Space.xs))
@@ -872,17 +1142,58 @@ fun SharedLinkScreen(
                         }
                     }
                 }
+                if (isNormalSave && activeProvider.supportsIncrementalShareSave()) {
+                    Spacer(Modifier.height(Space.xs))
+                    if (!searchMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "仅增量转存（跳过目标已有文件）",
+                                fontSize = FontSize.caption,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = incrementalSaveMode,
+                                onCheckedChange = { incrementalSaveMode = it },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "记住链接用于后续增量转存",
+                            fontSize = FontSize.caption,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = rememberSavedLink,
+                            onCheckedChange = { rememberSavedLink = it },
+                        )
+                    }
+                }
                 Spacer(Modifier.height(Space.sm))
                 Button(
                     onClick = {
                         val destination = pickerCrumbs.last().first
+                        val destinationLabel = pickerCrumbs.joinToString(" / ") { it.second }.ifBlank { "全部文件" }
                         pickerOpen = false
                         if (pickerForImport) {
                             pickerForImport = false
-                            runImport(destination.toString())
+                            runImport(destination)
                         } else {
                             saveTarget = destination
-                            save()
+                            save(
+                                destinationId = destination,
+                                destinationLabel = destinationLabel,
+                                incrementalOnly = incrementalSaveMode && !searchMode,
+                                saveToTracking = activeProvider.supportsIncrementalShareSave() && rememberSavedLink,
+                            )
                         }
                     },
                     enabled = !saving && !importing && !pickerLoading && pickerError.isEmpty(),
@@ -890,7 +1201,17 @@ fun SharedLinkScreen(
                     colors = ButtonDefaults.buttonColorsPrimary(),
                     insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
-                    Text(when { importing -> "正在导入…"; pickerForImport -> "导入到这里"; saving -> "正在转存…"; else -> "转存到这里" }, fontSize = FontSize.body, color = MiuixTheme.colorScheme.onPrimary)
+                    Text(
+                        when {
+                            importing -> "正在导入…"
+                            pickerForImport -> "导入到这里"
+                            saving -> "正在转存…"
+                            incrementalSaveMode && !searchMode && activeProvider.supportsIncrementalShareSave() -> "增量转存到这里"
+                            else -> "转存到这里"
+                        },
+                        fontSize = FontSize.body,
+                        color = MiuixTheme.colorScheme.onPrimary,
+                    )
                 }
             }
         }
@@ -1042,6 +1363,9 @@ internal fun SharedLinkContent(
     importProgress: String,
     importResult: FastlinkImportResult?,
     guangyaFastInput: String = "",
+    matchedSavedLink: SavedShareLink? = null,
+    syncingMatched: Boolean = false,
+    onSyncMatchedSavedLink: (SavedShareLink) -> Unit = {},
     onGuangyaFastInput: (String) -> Unit = {},
     onShowToast: (String) -> Unit = {},
     onSwitchMismatchProvider: (CloudProvider) -> Unit = {},
@@ -1270,6 +1594,14 @@ internal fun SharedLinkContent(
                         Text(meta.sharerName, fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     }
                 }
+            }
+
+            if (!pwdRequired && matchedSavedLink != null) {
+                MatchedSavedShareBanner(
+                    record = matchedSavedLink,
+                    busy = syncingMatched || saving,
+                    onIncrementalSync = { onSyncMatchedSavedLink(matchedSavedLink) },
+                )
             }
 
             if (!pwdRequired) {

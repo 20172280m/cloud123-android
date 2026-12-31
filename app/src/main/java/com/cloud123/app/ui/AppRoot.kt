@@ -150,6 +150,7 @@ import com.cloud123.app.ui.settings.ChangePhoneScreen
 import com.cloud123.app.ui.settings.PasswordSettingsScreen
 import com.cloud123.app.ui.share.ShareListScreen
 import com.cloud123.app.ui.share.SharedLinkScreen
+import com.cloud123.app.ui.share.TransferSaveScreen
 import com.cloud123.app.ui.trash.TrashScreen
 import com.cloud123.app.ui.theme.Control
 import com.cloud123.app.ui.theme.FontSize
@@ -393,6 +394,7 @@ private fun MainScreen(
     var overlay by rememberSaveable { mutableStateOf(initialOverlay) }
     var pendingSharedLink by rememberSaveable { mutableStateOf<String?>(null) }
     var sharedLinkReturnOverlay by rememberSaveable { mutableStateOf("") }
+    var savedTransfersInitialTab by rememberSaveable { mutableIntStateOf(0) }
     var pendingSearchCommunityQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCommunityQuery by rememberSaveable { mutableStateOf("") }
     var pan115ChatDraft by rememberSaveable { mutableStateOf("") }
@@ -557,6 +559,8 @@ private fun MainScreen(
     var playerFile by remember { mutableStateOf<PanFile?>(null) }
     var playerParent by remember { mutableStateOf("0") }
     var playerAudio by remember { mutableStateOf(false) }
+    var playerProvider by remember { mutableStateOf(AppGraph.provider.current) }
+    var playerAccount by remember { mutableStateOf(com.cloud123.app.core.AccountStorage.namespace) }
     var sharedPlaylist by remember { mutableStateOf<com.cloud123.app.data.SharedPlaybackPlaylist?>(null) }
     var pluginOpen by remember { mutableStateOf(com.cloud123.app.ui.resource.ResourceLibrarySessionState.pluginOpen) }
     var mediaImmersive by remember { mutableStateOf(false) }
@@ -576,6 +580,8 @@ private fun MainScreen(
             com.cloud123.app.ui.storage.RecentFiles.record(file, currentProvider, currentOwner)
             playerParent = file.parentId.ifBlank { "0" }
             playerAudio = false
+            playerProvider = currentProvider
+            playerAccount = currentOwner
             playerFile = file
         } else {
             pendingOpenFile = file
@@ -998,6 +1004,20 @@ private fun MainScreen(
                         pendingSharedLink = null
                     },
                 )
+                "savedTransfers" -> TransferSaveScreen(
+                    initialTab = savedTransfersInitialTab,
+                    onClose = { overlay = "" },
+                    onOpenSharedLink = { link ->
+                        pendingSharedLink = link
+                        sharedLinkReturnOverlay = "savedTransfers"
+                        overlay = "sharedLink"
+                    },
+                    onOpenFolder = { folder ->
+                        overlay = ""
+                        pendingFolderTarget = FolderNavigationTarget(folderId = folder.id, folderName = folder.name)
+                        navigateTo(HomeTab.FILES, "files")
+                    },
+                )
                 "organizeSettings" -> OrganizeScreen(
                     onClose = { overlay = organizeSettingsReturn; mediaLibraryRefresh++ },
                     settingsMode = true,
@@ -1058,6 +1078,8 @@ private fun MainScreen(
                         overlay = ""
                         playerParent = parent
                         playerAudio = false
+                        playerProvider = AppGraph.provider.current
+                        playerAccount = com.cloud123.app.core.AccountStorage.namespace
                         playerFile = file
                     },
                 )
@@ -1157,6 +1179,8 @@ private fun MainScreen(
                         onPlayMedia = { file, parent ->
                             playerParent = parent
                             playerAudio = fileCategoryOf(file.name) == FileCategory.AUDIO
+                            playerProvider = AppGraph.provider.current
+                            playerAccount = com.cloud123.app.core.AccountStorage.namespace
                             playerFile = file
                         },
                         showSafeBoxEntry = safeBoxEntryVisible && AppGraph.provider.current == com.cloud123.app.core.CloudProvider.CLOUD123,
@@ -1178,12 +1202,25 @@ private fun MainScreen(
                             pendingOpenFile = file
                             storagePage = StoragePage.FILES
                         },
-                        onPlayDirect = { file ->
+                        onPlayDirect = { file, targetProvider, targetOwner ->
                             playerParent = file.parentId.ifBlank { "0" }
-                            playerAudio = false
+                            playerAudio = fileCategoryOf(file.name) == FileCategory.AUDIO
+                            playerProvider = targetProvider
+                            playerAccount = targetOwner.ifBlank {
+                                AppGraph.verifiedNamespace(targetProvider)
+                                    ?: com.cloud123.app.core.AccountStorage.namespace
+                            }
                             playerFile = file
                         },
                         onSwitchProviderAndOpen = onSwitchProviderAndOpenFile,
+                        onOpenSavedTransfers = { initialTab ->
+                            savedTransfersInitialTab = initialTab
+                            overlay = "savedTransfers"
+                        },
+                        onOpenFolder = { folder ->
+                            pendingFolderTarget = FolderNavigationTarget(folderId = folder.id, folderName = folder.name)
+                            storagePage = StoragePage.FILES
+                        },
                         onRoute = { route ->
                             when (route) {
                                 "addOffline", "addUpload", "downloads" -> {
@@ -1245,6 +1282,8 @@ private fun MainScreen(
                     onPlayMedia = { file, parent ->
                         playerParent = parent
                         playerAudio = fileCategoryOf(file.name) == FileCategory.AUDIO
+                        playerProvider = AppGraph.provider.current
+                        playerAccount = com.cloud123.app.core.AccountStorage.namespace
                         playerFile = file
                     },
                     onOpenFolder = { folder ->
@@ -1461,11 +1500,13 @@ private fun MainScreen(
                     onClose = { sharedPlaylist = null },
                 )
             } else if (currentFile != null) {
-                LaunchedEffect(currentFile.id) { com.cloud123.app.data.music.MusicDeck.pause() }
+                LaunchedEffect(currentFile.id, playerProvider, playerAccount) { com.cloud123.app.data.music.MusicDeck.pause() }
                 PlayerScreen(
                     initial = currentFile,
                     parentId = playerParent,
                     audioOnly = playerAudio,
+                    provider = playerProvider,
+                    account = playerAccount,
                     onClose = { playerFile = null },
                 )
             }

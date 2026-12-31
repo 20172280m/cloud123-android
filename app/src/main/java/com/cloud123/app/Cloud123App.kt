@@ -132,6 +132,7 @@ object AppGraph {
             pikpakSharedLinks.clearSession()
             quarkFiles.clearSession()
             quarkSharedLinks.clearSession()
+            incrementalShareSync.updateCache.clear()
             com.cloud123.app.data.AudioTagRepository.clearSession()
             com.cloud123.app.data.MediaMetaRepository.clearSession()
             com.cloud123.app.data.InstallerIconRepository.clearSession()
@@ -364,6 +365,42 @@ object AppGraph {
     val pikpakSharedLinks: PikPakSharedLinkBackend by lazy { PikPakSharedLinkBackend(pikpakAuth) }
     val quarkSharedLinks: QuarkSharedLinkBackend by lazy { QuarkSharedLinkBackend(quarkHttp) }
     val sharedLinks: CloudSharedLinkBackend by lazy { RoutingSharedLinkBackend(provider, cloud123SharedLinks, guangyaSharedLinks, pan115SharedLinks, baiduSharedLinks, pikpakSharedLinks, quarkSharedLinks) }
+    private val savedShareLinkStores = mutableMapOf<String, com.cloud123.app.data.SavedShareLinkStore>()
+    val savedShareLinks: com.cloud123.app.data.SavedShareLinkStore
+        get() = savedShareLinksFor(com.cloud123.app.core.AccountStorage.namespace)
+    fun savedShareLinksFor(namespace: String): com.cloud123.app.data.SavedShareLinkStore =
+        synchronized(savedShareLinkStores) {
+            savedShareLinkStores.getOrPut(namespace) {
+                com.cloud123.app.data.SavedShareLinkStore(appContext, namespace)
+            }
+        }
+    fun reloadSavedShareLinks(namespace: String) {
+        synchronized(savedShareLinkStores) { savedShareLinkStores[namespace] }?.reload()
+    }
+    val incrementalShareSync: com.cloud123.app.data.IncrementalShareSync by lazy {
+        com.cloud123.app.data.IncrementalShareSync(
+            sharedLinksFor = { targetProvider ->
+                when (targetProvider) {
+                    com.cloud123.app.core.CloudProvider.CLOUD123 -> cloud123SharedLinks
+                    com.cloud123.app.core.CloudProvider.GUANGYA -> guangyaSharedLinks
+                    com.cloud123.app.core.CloudProvider.PAN115 -> pan115SharedLinks
+                    com.cloud123.app.core.CloudProvider.BAIDU -> baiduSharedLinks
+                    com.cloud123.app.core.CloudProvider.PIKPAK -> pikpakSharedLinks
+                    com.cloud123.app.core.CloudProvider.QUARK -> quarkSharedLinks
+                }
+            },
+            filesFor = { targetProvider ->
+                when (targetProvider) {
+                    com.cloud123.app.core.CloudProvider.CLOUD123 -> cloud123Files
+                    com.cloud123.app.core.CloudProvider.GUANGYA -> guangyaFiles
+                    com.cloud123.app.core.CloudProvider.PAN115 -> pan115Files
+                    com.cloud123.app.core.CloudProvider.BAIDU -> baiduFiles
+                    com.cloud123.app.core.CloudProvider.PIKPAK -> pikpakFiles
+                    com.cloud123.app.core.CloudProvider.QUARK -> quarkFiles
+                }
+            },
+        )
+    }
     val tmdb: com.cloud123.app.data.TmdbApi by lazy { com.cloud123.app.data.TmdbApi() }
     val strategySources: com.cloud123.app.data.remote.StrategySourceApi by lazy {
         com.cloud123.app.data.remote.StrategySourceApi()

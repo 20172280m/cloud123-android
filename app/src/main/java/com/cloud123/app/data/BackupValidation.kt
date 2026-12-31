@@ -85,7 +85,7 @@ internal object BackupValidation {
             "cloud123_online_subtitle" -> when (key) { in booleanOnlineSub -> "boolean"; "subhd_domain" -> "string"; else -> null }
             "cloud123_resource_sources" -> when (key) { in booleanResourceSources -> "boolean"; in stringResourceSources -> "string"; else -> null }
             "yunhe_resource_modules" -> when { key == "order" -> "string"; key.startsWith("enabled_") -> "boolean"; else -> null }
-            "yunhe_storage_home" -> when { key in setOf("warm", "recent") -> "boolean"; key.startsWith("tools_") -> "string"; else -> null }
+            "yunhe_storage_home" -> when { key in setOf("warm", "recent", "saved_transfers") -> "boolean"; key.startsWith("tools_") -> "string"; else -> null }
             "yunhe_recent_files" -> if (key == "list") "string" else null
             "cloud_provider_individual_prefs" -> when {
                 key.endsWith(":upload_conflict_policy") -> "string"
@@ -94,6 +94,7 @@ internal object BackupValidation {
             }
             "cloud123_offline_target" -> if (key in setOf("folder", "label")) "string" else null
             "pan115_local_groups" -> if (key == "groups_v1") "string" else null
+            "yunhe_saved_share_links" -> if (key in setOf("items_v1", "transferred_v1", "dismissed_cloud_v1")) "string" else null
             "cloud123_music" -> if (key in setOf("playMode", "id", "name")) "string" else null
             "cloud123_zy" -> when (key) {
                 "points" -> "int"

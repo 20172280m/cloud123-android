@@ -27,6 +27,7 @@ object QuarkConfig {
 
     // 文件与目录
     const val API_FILE_SORT = "$API_BASE/file/sort"
+    const val API_FILE_CATEGORY = "$API_BASE/file/category"
     const val API_FILE_SEARCH = "$API_BASE/file/search"
     const val API_FILE_INFO = "$API_BASE/file/info"
     const val API_FILE_CREATE = "$API_BASE/file"
@@ -53,6 +54,8 @@ object QuarkConfig {
     const val API_SHARE_TOKEN = "$API_BASE/share/sharepage/token"
     const val API_SHARE_DETAIL = "$API_BASE/share/sharepage/detail"
     const val API_SHARE_SAVE = "$API_BASE/share/sharepage/save"
+    const val API_SHARE_UPDATE_LIST = "$API_BASE/share/update_list"
+    const val API_SHARE_UPDATE_DELETE = "$API_BASE/share/update_record/delete"
     const val API_SHARE_PAGE_FMT = "https://pan.quark.cn/s/%s"
 
     const val MIN_REQUEST_INTERVAL_MS = 100L

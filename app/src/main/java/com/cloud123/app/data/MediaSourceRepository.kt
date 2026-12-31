@@ -214,22 +214,29 @@ object MediaSourceRepository {
      * 解析失败时按 fileId 重新取元数据再换直链，不要求用户重新扫库。
      * forceRefresh 用于播放 IO 失败后绕过可能已失效的列表直链。
      */
-    suspend fun freshDownloadUrl(file: PanFile, forceRefresh: Boolean = false): String =
-        playbackUrls(file, forceRefresh).first()
+    suspend fun freshDownloadUrl(
+        file: PanFile,
+        forceRefresh: Boolean = false,
+        provider: CloudProvider = AppGraph.provider.current,
+    ): String = playbackUrls(file, forceRefresh, provider).first()
 
     /**
      * 播放候选直链，按可靠性排序：列表/详情的 https 直链在前（扫库后能播的就是它），
      * download_info 调度节点在后。真机出现过缓存曲目只有调度节点时播放失败、重新扫库
      * 拿到列表直链才恢复，所以不能只靠 download_info 一个地址。
      */
-    suspend fun playbackUrls(file: PanFile, forceRefresh: Boolean = false): List<String> {
+    suspend fun playbackUrls(
+        file: PanFile,
+        forceRefresh: Boolean = false,
+        provider: CloudProvider = AppGraph.provider.current,
+    ): List<String> {
         val urls = linkedSetOf<String>()
         if (!forceRefresh) file.downloadUrl.takeIf(::isDirectMediaUrl)?.let(urls::add)
         var failure: Exception? = null
         var current: PanFile? = null
         if (urls.isEmpty() || forceRefresh) {
             current = try {
-                AppGraph.files.info(file.id)?.takeIf { it.id == file.id && !it.trashed && !it.isFolder }
+                AppGraph.filesFor(provider).info(file.id)?.takeIf { it.id == file.id && !it.trashed && !it.isFolder }
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) { failure = error; null }
             current?.downloadUrl?.takeIf(::isDirectMediaUrl)?.let(urls::add)
@@ -237,22 +244,22 @@ object MediaSourceRepository {
         if (urls.isEmpty() && file.parentId.isNotBlank()) {
             // 详情不带直链时列同目录取列表直链，和重新扫库拿到的是同一种地址。
             try {
-                listAllEntries(file.parentId, AppGraph.provider.current).firstOrNull { it.id == file.id }
+                listAllEntries(file.parentId, provider).firstOrNull { it.id == file.id }
                     ?.downloadUrl?.takeIf(::isDirectMediaUrl)?.let(urls::add)
             } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) { failure = failure ?: error }
         }
         val meta = current ?: file
-        if (AppGraph.provider.current != com.cloud123.app.core.CloudProvider.CLOUD123 ||
+        if (provider != com.cloud123.app.core.CloudProvider.CLOUD123 ||
             (meta.etag.isNotBlank() && meta.s3KeyFlag.isNotBlank())
         ) {
-            try { urls += downloadCandidates(meta) }
+            try { urls += downloadCandidates(meta, provider) }
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (error: Exception) { failure = failure ?: error }
         }
-        if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.BAIDU) {
+        if (provider == com.cloud123.app.core.CloudProvider.BAIDU) {
             urls += AppGraph.baiduFiles.videoStreamingFallbackUrls(meta)
-        } else if (AppGraph.provider.current == com.cloud123.app.core.CloudProvider.QUARK &&
+        } else if (provider == com.cloud123.app.core.CloudProvider.QUARK &&
             (urls.isEmpty() || (fileCategoryOf(meta.name) == FileCategory.VIDEO && meta.size > 90L * 1024 * 1024))
         ) {
             try { urls += AppGraph.quarkFiles.videoStreamingFallbackUrls(meta) }

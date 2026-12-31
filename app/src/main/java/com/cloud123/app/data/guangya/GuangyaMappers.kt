@@ -28,6 +28,7 @@ import java.util.TimeZone
 internal object GuangyaMappers {
     private val LIST_ARRAY_KEYS = listOf(
         "list", "files", "fileList", "items", "records", "rows", "dataList", "resList", "resourceList", "taskList",
+        "subscriptions", "subscriptionList", "subscribeList", "shareList", "updateList", "shares",
     )
 
     fun extractRows(root: JsonObject): List<JsonObject> {
