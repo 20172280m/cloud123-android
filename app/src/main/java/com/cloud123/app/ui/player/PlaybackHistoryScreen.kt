@@ -142,7 +142,7 @@ fun PlaybackHistoryScreen(onClose: () -> Unit, onPlay: (PanFile, String) -> Unit
                             }
                             removeTarget = null
                         },
-                            colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
+                            colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onError),
                             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             minWidth = 0.dp,
                         )
@@ -189,7 +189,7 @@ fun PlaybackHistoryScreen(onClose: () -> Unit, onPlay: (PanFile, String) -> Unit
                                 Toast.makeText(context, store.storageError.ifBlank { "播放记录未修改" }, Toast.LENGTH_LONG).show()
                             }
                         },
-                            colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
+                            colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onError),
                             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             minWidth = 0.dp,
                         )
@@ -222,7 +222,7 @@ fun PlaybackHistoryScreen(onClose: () -> Unit, onPlay: (PanFile, String) -> Unit
                             }
                             confirmClearCorrupt = false
                         },
-                        colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary),
+                        colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onError),
                         insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp), minWidth = 0.dp,
                     )
                 }
@@ -280,12 +280,12 @@ private fun HistoryCard(record: PlaybackRecord, onPlay: () -> Unit, onLongPress:
                     Text(
                         remainingText(record),
                         fontSize = FontSize.caption,
-                        color = MiuixTheme.colorScheme.onPrimary,
+                        color = Color.White,
                         maxLines = 1,
                     )
                     Spacer(Modifier.weight(1f))
                     if (record.durationMs > 0) {
-                        Text(formatClock(record.durationMs), fontSize = FontSize.caption, color = MiuixTheme.colorScheme.onPrimary)
+                        Text(formatClock(record.durationMs), fontSize = FontSize.caption, color = Color.White)
                     }
                 }
                 if (record.durationMs > 0) {
@@ -384,7 +384,7 @@ internal fun HistoryContent(
                     if (recoveryAvailable) {
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                             TextButton(text = "复制原始 JSON", onClick = onCopyRecovery)
-                            TextButton(text = "清除损坏记录…", onClick = onClearCorrupt, colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onPrimary))
+                            TextButton(text = "清除损坏记录…", onClick = onClearCorrupt, colors = ButtonDefaults.textButtonColors(color = MiuixTheme.colorScheme.error, textColor = MiuixTheme.colorScheme.onError))
                         }
                     }
                 }

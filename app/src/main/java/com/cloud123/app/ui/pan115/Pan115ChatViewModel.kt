@@ -543,6 +543,11 @@ class Pan115ChatViewModel(
 
     // —— 本地群发组 ——
 
+    fun reloadLocalGroups(message: String = "") {
+        val store = localGroupStore ?: return
+        state = state.copy(localGroups = store.load(), toast = store.storageError.ifBlank { message })
+    }
+
     fun availableBroadcastMembers(): List<Pan115LocalGroupMember> {
         val map = linkedMapOf<String, Pan115LocalGroupMember>()
         state.friends.forEach { f ->

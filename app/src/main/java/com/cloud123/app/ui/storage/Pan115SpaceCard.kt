@@ -15,7 +15,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,7 +60,7 @@ internal fun Pan115SpaceCard(active: Boolean, uploads: Int, profile: UserProfile
     }
     val ink = MiuixTheme.colorScheme.onSurface
     val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
-    val panel = if (ink.luminance() > .45f) Color(0xff1d1e22) else Color.White
+    val panel = MiuixTheme.colorScheme.surfaceContainer
     val used = summary?.used ?: profile?.spaceUsed ?: 0L
     val total = summary?.total?.takeIf { it > 0 } ?: profile?.spaceTotal ?: 0L
     val groups = summary?.byType.orEmpty()

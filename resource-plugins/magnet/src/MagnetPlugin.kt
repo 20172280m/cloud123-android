@@ -112,7 +112,14 @@ internal object MagnetSession {
         errorText = ""
     }
 }
-class MagnetResourcePlugin : ResourcePlugin {
+class MagnetResourcePlugin : ResourcePlugin, ResourceFeed {
+    override suspend fun find(query: String): List<ShelfItem> {
+        val enabled = ResourceSourcePrefs.loadAll().filter { it.enabled }
+        check(enabled.isNotEmpty()) { "请先启用搜索站点" }
+        val result = ResourceSearchService.batchSearch(enabled, listOf(query))
+        return result.items.take(30).map { ShelfItem("magnet", it.id, it.title, status = it.sizeText, link = it) }
+    }
+
     @Composable override fun Settings(close: () -> Unit) = MagnetOptions(onClose = close)
     @Composable override fun Content(host: ResourcePluginHost) = MagnetBrowser(host)
 }
@@ -129,7 +136,11 @@ private fun MagnetBrowser(host: ResourcePluginHost) {
     val scope = rememberCoroutineScope()
 
     val sourceRevision = ResourceSourcePrefs.revision
-    val sources = remember(sourceRevision) { ResourceSourcePrefs.loadEnabled() }
+    val sources = remember(sourceRevision) { ResourceSourcePrefs.loadAll().filter { it.enabled } }
+    if (sources.isEmpty()) {
+        PluginNote("所有搜索站点均已停用，请在插件设置中启用站点。")
+        return
+    }
     var selectedSourceId by remember(sourceRevision) {
         val saved = ResourceSourcePrefs.loadSelectedId()
         mutableStateOf(

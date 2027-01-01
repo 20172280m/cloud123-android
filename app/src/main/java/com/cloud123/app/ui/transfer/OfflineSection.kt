@@ -42,11 +42,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -58,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.AppGraph
@@ -117,6 +123,10 @@ internal fun OfflineList(
     error: String,
     statusMessage: String = "",
     busy: Boolean = false,
+    partial: Boolean = false,
+    loadingMore: Boolean = false,
+    moreError: String = "",
+    onLoadMore: () -> Unit = {},
     onDismissStatusMessage: () -> Unit = {},
     onAdd: () -> Unit,
     onRetry: (OfflineTask) -> Unit,
@@ -132,7 +142,35 @@ internal fun OfflineList(
     var filter by androidx.compose.runtime.saveable.rememberSaveable(provider) { mutableStateOf(OfflineFilter.ACTIVE) }
     val tasks = overview?.items(filter).orEmpty()
     val haptic = LocalHapticFeedback.current
-    val listState = rememberLazyListState()
+    val listState = androidx.compose.runtime.key(filter) { rememberLazyListState() }
+
+    // 只响应用户向后翻页的手势。短列表、切分类和重新布局都不会自动续页。
+    val loadOnScroll by rememberUpdatedState(
+        onLoadMore.takeIf { partial && !busy && !loadingMore && moreError.isBlank() && error.isBlank() },
+    )
+    val paging = remember(listState) {
+        object : NestedScrollConnection {
+            private var armed = false
+            private var triggered = false
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < 0f && !triggered) armed = true
+                return Offset.Zero
+            }
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (armed && (available.y < 0f || consumed.y < 0f && !listState.canScrollForward)) {
+                    armed = false
+                    triggered = true
+                    loadOnScroll?.invoke()
+                }
+                return Offset.Zero
+            }
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                armed = false
+                triggered = false
+                return Velocity.Zero
+            }
+        }
+    }
 
     var openSwipeTaskId by remember { mutableStateOf(initialOpenSwipeId) }
     var selectedIds by remember { mutableStateOf(initialSelectionIds) }
@@ -157,7 +195,6 @@ internal fun OfflineList(
     }
     var showMovePicker by remember { mutableStateOf(false) }
     var clearChoice by remember { mutableStateOf<Pair<OfflineFilter?, List<OfflineTask>>?>(null) }
-    LaunchedEffect(filter) { listState.scrollToItem(0) }
     var localNotice by remember { mutableStateOf("") }
 
     // Keep selection coherent when tasks refresh or get deleted.
@@ -181,7 +218,7 @@ internal fun OfflineList(
 
     val selectionMode = selectedIds.isNotEmpty()
     val selectedTasks = remember(tasks, selectedIds) {
-        tasks.filter { it.id in selectedIds }
+        if (selectedIds.isEmpty()) emptyList() else tasks.filter { it.id in selectedIds }
     }
     val allSelected = tasks.isNotEmpty() && selectedIds.size == tasks.size
 
@@ -320,14 +357,14 @@ internal fun OfflineList(
     }
 
     if (showMenu) {
-        OfflineClearMenu(overview, enabled = !busy && !selectionMode && error.isBlank(), onDismiss = dismissMenu) { choice ->
+        OfflineClearMenu(overview, partial, enabled = !busy && !loadingMore && !selectionMode && error.isBlank(), onDismiss = dismissMenu) { choice ->
             val targets = overview?.items(choice).orEmpty()
             if (targets.isNotEmpty() && !busy) clearChoice = choice to targets
             dismissMenu()
         }
     }
     clearChoice?.let { (choice, targets) ->
-        ConfirmOfflineClear(choice, targets, onCancel = { clearChoice = null }) {
+        ConfirmOfflineClear(choice, targets, partial, onCancel = { clearChoice = null }) {
             clearChoice = null
             onClear(targets, choice)
         }
@@ -347,7 +384,7 @@ internal fun OfflineList(
         )
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().nestedScroll(paging)) {
         Column(Modifier.fillMaxSize()) {
             if (selectionMode) {
                 OfflineSelectionHeader(
@@ -359,12 +396,12 @@ internal fun OfflineList(
                     },
                 )
             } else {
-                OfflineSummary(provider, standalone, overview, quota, filter, onRefresh) { next ->
+                OfflineSummary(provider, standalone, overview, quota, filter, onRefresh, partial) { next ->
                     openSwipeTaskId = null
                     filter = next
                 }
             }
-            if (error.isNotBlank() && overview != null) {
+            if (error.isNotBlank() && overview != null && (!partial || tasks.isNotEmpty())) {
                 OfflineLoadError(error, onRefresh)
             }
 
@@ -409,8 +446,9 @@ internal fun OfflineList(
                 Box(Modifier.weight(1f).fillMaxWidth().padding(bottom = bottomClearance).verticalScroll(rememberScrollState()),
                     contentAlignment = Alignment.Center) {
                     when {
-                        overview != null -> OfflineEmpty()
+                        overview != null && !partial -> OfflineEmpty()
                         error.isNotBlank() -> OfflineLoadError(error, onRefresh)
+                        partial -> OfflinePageFooter(loadingMore, moreError, !busy, true, onLoadMore)
                         else -> top.yukonga.miuix.kmp.basic.CircularProgressIndicator()
                     }
                 }
@@ -421,6 +459,7 @@ internal fun OfflineList(
                 ) {
                     items(tasks, key = { it.id }) { task ->
                         OfflineSwipeRow(
+                            modifier = Modifier.animateItem(),
                             task = task, isRecordSection = task.success,
                             swipeEnabled = !selectionMode && !busy, isOpen = openSwipeTaskId == task.id,
                             selectionMode = selectionMode, selected = task.id in selectedIds,
@@ -438,6 +477,9 @@ internal fun OfflineList(
                             onDeleteOnly = { requestDelete(listOf(task), false, task.success, false) },
                             onDeleteWithFiles = { requestDelete(listOf(task), true, task.success, false) },
                         )
+                    }
+                    if (partial) item {
+                        OfflinePageFooter(loadingMore, moreError, !busy, false, onLoadMore)
                     }
                 }
             }
@@ -596,6 +638,7 @@ private fun RowScope.OfflineBarAction(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun OfflineSwipeRow(
+    modifier: Modifier,
     task: OfflineTask,
     isRecordSection: Boolean,
     swipeEnabled: Boolean,
@@ -639,7 +682,7 @@ private fun OfflineSwipeRow(
     val cardShape = RoundedCornerShape(Radius.md)
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = Space.xxs)
             .clip(cardShape),

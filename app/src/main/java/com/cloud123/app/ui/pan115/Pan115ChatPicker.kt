@@ -47,7 +47,6 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private val Blue = Color(0xFF2975F6)
 private enum class PickerOrder(val label: String, val key: SortKey, val asc: Boolean) {
     NAME("A→Z", SortKey.NAME, true), NEW("新→旧", SortKey.CREATED, false), SMALL("小→大", SortKey.SIZE, true),
     REVERSE("Z→A", SortKey.NAME, false), OLD("旧→新", SortKey.CREATED, true), LARGE("大→小", SortKey.SIZE, false),
@@ -146,7 +145,7 @@ internal fun Pan115PickFilesSheet(
     FullScreenLayer(onClose = ::back) {
         val colors = MiuixTheme.colorScheme
         val dark = colors.background.luminance() < 0.45f
-        val bg = if (dark) Color(0xFF101418) else colors.surface
+        val bg = colors.surface
         val focus = LocalFocusManager.current
         Box(Modifier.fillMaxSize().background(bg).statusBarsPadding().navigationBarsPadding().imePadding()) {
             Column(Modifier.fillMaxSize()) {
@@ -172,7 +171,7 @@ internal fun Pan115PickFilesSheet(
                         Modifier.clickable(enabled = enabled) {
                             if (folderOnly) onConfirmFolder(current.id) else onConfirmFiles(selected.values.toList())
                         }.padding(horizontal = 10.dp, vertical = 12.dp), fontSize = 18.sp, fontWeight = FontWeight.Medium,
-                        color = if (enabled) Blue else colors.onSurfaceVariantSummary)
+                        color = if (enabled) colors.primary else colors.onSurfaceVariantSummary)
                     if (!review) {
                         PickerIcon(if (search) MiuixSymbols.close1 else MiuixSymbols.search, if (search) "关闭搜索" else "搜索", {
                             if (search) closeSearch() else search = true
@@ -198,9 +197,9 @@ internal fun Pan115PickFilesSheet(
                     }
                     if (options.filter != null && !review) Text(options.filter!!.label + " ×", Modifier.clickable {
                         options = options.copy(filter = null)
-                    }.padding(horizontal = 8.dp, vertical = 10.dp), color = Blue, fontSize = 13.sp)
+                    }.padding(horizontal = 8.dp, vertical = 10.dp), color = colors.primary, fontSize = 13.sp)
                     if (selected.isNotEmpty() && !fetchAll) Text(if (review) "继续选择" else "查看已选 ›",
-                        Modifier.clickable { review = !review }.padding(8.dp), fontSize = 13.sp, color = Blue)
+                        Modifier.clickable { review = !review }.padding(8.dp), fontSize = 13.sp, color = colors.primary)
                 }
                 LazyVerticalGrid(columns = GridCells.Fixed(if (options.grid) 3 else 1), state = state,
                     modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 14.dp)) {
@@ -224,7 +223,7 @@ internal fun Pan115PickFilesSheet(
                                 error.isNotEmpty() -> Text("$error  ·  点击重试", Modifier.clickable { loading = true; request++ }.padding(12.dp), color = colors.error)
                                 next > 0 -> {
                                     if (!manualNext) LaunchedEffect(next) { loading = true; request++ }
-                                    else Text("继续查找", Modifier.clickable { loading = true; request++ }.padding(12.dp), color = Blue)
+                                    else Text("继续查找", Modifier.clickable { loading = true; request++ }.padding(12.dp), color = colors.primary)
                                 }
                                 rows.isEmpty() -> Text(if (keyword.isEmpty() && options.filter == null) "当前目录为空" else "没有符合条件的文件", color = colors.onSurfaceVariantSummary)
                             }
@@ -258,9 +257,9 @@ private fun PickerFile(file: PanFile, grid: Boolean, selectable: Boolean, checke
         if (selectable) Box(Modifier.size(46.dp).semantics { contentDescription = "选择 " + file.name }
             .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = { onToggle() }),
             contentAlignment = Alignment.Center) {
-            Box(Modifier.size(21.dp).clip(CircleShape).background(if (checked) Blue else Color.Transparent)
-                .border(2.5.dp, if (checked) Blue else colors.onSurface.copy(alpha = 0.82f), CircleShape), contentAlignment = Alignment.Center) {
-                if (checked) Icon(MiuixSymbols.ok, null, Modifier.size(14.dp), tint = Color.White)
+            Box(Modifier.size(21.dp).clip(CircleShape).background(if (checked) colors.primary else Color.Transparent)
+                .border(2.5.dp, if (checked) colors.primary else colors.onSurface.copy(alpha = 0.82f), CircleShape), contentAlignment = Alignment.Center) {
+                if (checked) Icon(MiuixSymbols.ok, null, Modifier.size(14.dp), tint = colors.onPrimary)
             }
         }
     }
@@ -269,7 +268,7 @@ private fun PickerFile(file: PanFile, grid: Boolean, selectable: Boolean, checke
         if (file.isFolder) Icon(MiuixSymbols.folderFill, "文件夹", Modifier.size(size), tint = Color(0xFFFFC94D))
         else FileRowThumb(file, size)
     }
-    Box(Modifier.fillMaxWidth().background(if (checked) Blue.copy(alpha = 0.08f) else Color.Transparent)
+    Box(Modifier.fillMaxWidth().background(if (checked) colors.primary.copy(alpha = 0.08f) else Color.Transparent)
         .clickable(enabled = enabled, onClick = onOpen)) {
         if (grid) {
             Column(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 10.dp, start = 6.dp, end = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -303,8 +302,8 @@ private fun PickerSettings(
     onBusy: (Boolean) -> Unit, onChange: (PickerOptions) -> Unit, onClose: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
-    val panel = if (dark) Color(0xFF1B2026) else colors.surface
-    val tile = if (dark) Color(0xFF252B33) else colors.secondaryContainer
+    val panel = if (dark) colors.surfaceContainer else colors.surface
+    val tile = colors.secondaryContainer
     val scope = rememberCoroutineScope()
     var hidden by remember { mutableStateOf<Boolean?>(null) }
     var busy by remember { mutableStateOf(true) }
@@ -340,10 +339,10 @@ private fun PickerSettings(
                 Row(Modifier.clip(RoundedCornerShape(5.dp)).border(1.dp, line, RoundedCornerShape(5.dp))) {
                     listOf(false, true).forEach { grid ->
                         val selected = options.grid == grid
-                        Box(Modifier.size(52.dp, 46.dp).background(if (selected) Color(0xFF5A99FC) else tile)
+                        Box(Modifier.size(52.dp, 46.dp).background(if (selected) colors.primary else tile)
                             .clickable { onChange(options.copy(grid = grid)) }, contentAlignment = Alignment.Center) {
                             Icon(if (grid) MiuixSymbols.gridView else MiuixSymbols.listView, if (grid) "网格视图" else "列表视图",
-                                Modifier.size(21.dp), tint = if (selected) Color.White else colors.onSurface)
+                                Modifier.size(21.dp), tint = if (selected) colors.onPrimary else colors.onSurface)
                         }
                     }
                 }
@@ -429,8 +428,9 @@ private fun PickerSettings(
 
 @Composable
 private fun Choice(modifier: Modifier, tile: Color, active: Boolean, label: String, icon: ImageVector?, onClick: () -> Unit) {
-    val foreground = if (active) Color.White else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.82f)
-    Row(modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(5.dp)).background(if (active) Blue else tile)
+    val colors = MiuixTheme.colorScheme
+    val foreground = if (active) colors.onPrimary else colors.onSurface.copy(alpha = 0.82f)
+    Row(modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(5.dp)).background(if (active) colors.primary else tile)
         .clickable(onClick = onClick).padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
             Icon(icon, null, Modifier.size(15.dp), tint = foreground)

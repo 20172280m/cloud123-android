@@ -34,8 +34,23 @@ class ResourcePackageTest {
         assertEquals(112, result.dex.size)
     }
 
+    @Test fun catalogUsesAVDBWithoutRewritingInstalledPackageMetadata() {
+        val legacy = ResourcePackage("catalog", "扩展片库", "", "1.0.0", 1)
+        assertEquals("AVDB", legacy.displayName)
+        assertEquals("扩展片库", legacy.name)
+        assertEquals("观影", legacy.copy(id = "hgeme", name = "观影").displayName)
+        assertEquals("AVDB", legacy.copy(name = "AVDB").displayName)
+    }
+
+    @Test fun acceptsBothLegacyAndSharedSettingsPackages() {
+        val legacy = verifyResourcePackage(signed("catalog", api = 1), pair.public)
+        val updated = verifyResourcePackage(signed("catalog", api = 2, version = 2), pair.public)
+        assertEquals(legacy.info.id, updated.info.id)
+        assertTrue(updated.info.code > legacy.info.code)
+    }
+
     @Test fun rejectsInvalidMetadataAndIncompatibleVersions() {
-        for (data in listOf(signed("../demo"), signed(api = 2), signed(version = 0))) {
+        for (data in listOf(signed("../demo"), signed(api = 0), signed(api = 3), signed(version = 0))) {
             assertThrows(IllegalArgumentException::class.java) { verifyResourcePackage(data, pair.public) }
         }
     }

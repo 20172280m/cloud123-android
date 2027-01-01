@@ -27,5 +27,6 @@ class ResourcePluginHost(
 
 internal object ResourceLibrarySessionState {
     var pluginOpen = false
+    var managing = false
     var selectedId = ""
 }

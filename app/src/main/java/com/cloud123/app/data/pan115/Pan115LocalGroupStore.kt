@@ -111,12 +111,12 @@ class Pan115LocalGroupStore(
     private val readRaw: () -> String?,
     private val writeRaw: (String) -> Boolean,
 ) {
-    constructor(context: Context) : this(
+    constructor(context: Context, owner: String = AccountStorage.namespace) : this(
         readRaw = {
-            AccountStorage.preferences(context, PREF_NAME).getString(KEY_GROUPS, null)
+            AccountStorage.preferences(context, PREF_NAME, owner).getString(KEY_GROUPS, null)
         },
         writeRaw = { jsonText ->
-            AccountStorage.preferences(context, PREF_NAME).edit().putString(KEY_GROUPS, jsonText).commit()
+            AccountStorage.preferences(context, PREF_NAME, owner).edit().putString(KEY_GROUPS, jsonText).commit()
         },
     )
 

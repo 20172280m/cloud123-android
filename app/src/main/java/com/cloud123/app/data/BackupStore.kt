@@ -1,6 +1,8 @@
 package com.cloud123.app.data
 
 import android.content.Context
+import com.cloud123.app.ui.resource.ResourcePluginStore
+import com.cloud123.app.data.pan115.LegacyGroups
 import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.AiSubtitlePrefs
 import com.cloud123.app.core.AppearanceStore
@@ -19,13 +21,14 @@ object BackupStore {
         "appearance", "miuix_ui", "cloud123_display_prefs", "cloud123_player_settings",
         "cloud123_ai_subtitle", "cloud123_online_subtitle", "cloud123_resource_sources",
         "yunhe_resource_modules", "yunhe_storage_home", "cloud_provider_individual_prefs",
-        "yunhe_recent_files", "cloud123_offline_target", "pan115_local_groups",
+        "yunhe_recent_files", "cloud123_offline_target", "pan115_pending_groups",
+        "resource_shelf", "plugin_shelves", "resource_packages", "lumen_settings",
     )
     // 随账号分区隔离的数据（123 / 光鸭 / 115 / 百度 / PikPak / 夸克各自独立）。
     val ACCOUNT_SECTIONS = listOf(
         "search_history", "local_library", "cloud123_playback", "cloud123_organize_prefs",
         "cloud123_organize_records", "cloud123_rename_presets", "cloud123_browser",
-        "cloud123_media_library", "cloud123_music", "cloud123_zy", "yunhe_saved_share_links",
+        "cloud123_media_library", "cloud123_music", "cloud123_zy", "yunhe_saved_share_links", "pan115_local_groups",
     )
     // 严格白名单：永不导出登录 token、Cookie、WebDAV 密码、设备身份、API Key 或上传会话。
     val SECTIONS = (GLOBAL_SECTIONS + ACCOUNT_SECTIONS).distinct()
@@ -36,8 +39,8 @@ object BackupStore {
         "cloud123_online_subtitle" to setOf("assrt_api_token", "subhd_cookie"),
         "cloud123_resource_sources" to setOf("site_verification_json", "ext_title_cache_json"),
     )
-    private val SHARED_AND_SCOPED_SECTIONS = setOf("cloud123_organize_prefs", "cloud123_rename_presets")
-    const val CURRENT_SCHEMA = 3
+    internal val SHARED_AND_SCOPED_SECTIONS = setOf("cloud123_organize_prefs", "cloud123_rename_presets")
+    const val CURRENT_SCHEMA = 4
     const val MAX_BACKUP_BYTES = 32 * 1024 * 1024
     const val MAX_ENTRIES = 20_000
     const val MAX_KEY_LENGTH = 512
@@ -47,6 +50,7 @@ object BackupStore {
         require(key.length <= MAX_KEY_LENGTH) { "备份字段名过长" }
         require(value == null || value is String || value is Boolean || value is Int || value is Long || value is Float || value is Double || value is Set<*> && value.all { it is String }) { "不支持的备份字段类型：$name/$key" }
         if (value is Number) require(value.toDouble().isFinite()) { "备份包含无效数字" }
+        PortablePluginData.validate(name, key, value)
         BackupValidation.validate(name, key, value)
         if (name == "appearance" && key == "theme_mode" && value != null) require(value in listOf("SYSTEM", "LIGHT", "DARK")) { "外观设置无效" }
         if (name == "cloud123_browser" && key == "tiled" && value != null) require(value is Boolean) { "浏览显示方式类型无效" }
@@ -71,7 +75,7 @@ object BackupStore {
         val accountCount: Int get() = accountBundles.size
         val summaryLabel: String
             get() = if (accountBundles.isNotEmpty()) {
-                "$totalEntries 项配置/当前数据 + ${accountBundles.size} 个账号分区"
+                "${accountBundles.size} 个账号分区，共 ${totalEntries + accountBundles.values.flatten().sumOf { it.values.size }} 项"
             } else {
                 "$totalEntries 项本机设置"
             }
@@ -114,30 +118,49 @@ object BackupStore {
         return Triple(sectionsObj, typesObj, count)
     }
 
+    /** 预览只读配置和包名，不需要编码插件，也不会因超出导出上限而无法取消选择。 */
+    internal fun preview(context: Context, account: String) = synchronized(MediaLibraryStore.FILE_LOCK) {
+        fun row(name: String, ns: String, bundle: Boolean) : Section? {
+            val data = if (name == "resource_packages") ResourcePluginStore.packageNames(context).associateWith { true }
+                else snapshot(context, name, ns, bundle && name in SHARED_AND_SCOPED_SECTIONS)
+            val safe = data.filterKeys { it !in PRESERVED_LOCAL_KEYS[name].orEmpty() }
+            return if (safe.isEmpty()) null else Section(name, safe)
+        }
+        val accounts = (AccountStorage.readyAccounts(context) + account).distinct().filter { it.matches(AccountStorage.NAMESPACE_HEX) }
+        val top = (if (accounts.isEmpty()) SECTIONS - "pan115_local_groups" else GLOBAL_SECTIONS + SHARED_AND_SCOPED_SECTIONS)
+            .mapNotNull { row(it, account, false) }
+        val scoped = accounts.associateWith { ns -> ACCOUNT_SECTIONS.mapNotNull { row(it, ns, true) } }.filterValues { it.isNotEmpty() }
+        Document(0L, top, accountBundles = scoped).counts()
+    }
+
     fun export(
         context: Context,
         account: String = AccountStorage.namespace,
         includeAllAccounts: Boolean = true,
+        parts: Set<BackupPart> = BackupPart.load(context),
     ): String = synchronized(MediaLibraryStore.FILE_LOCK) {
+        val names = parts.sections()
         val root = JSONObject()
         root.put("schema", CURRENT_SCHEMA)
         // 注意：勿使用 "app" 作为根字段，旧解析器用 root.has("app") 识别鸿蒙备份。
         root.put("format", "yunhe-android")
         root.put("createdAt", System.currentTimeMillis())
 
-        val (sections, types, topCount) = serializeSections(SECTIONS) { name ->
+        val top = if ((includeAllAccounts || "pan115_local_groups" in names) && account.matches(AccountStorage.NAMESPACE_HEX)) GLOBAL_SECTIONS + SHARED_AND_SCOPED_SECTIONS
+            else SECTIONS - "pan115_local_groups"
+        val (sections, types, topCount) = serializeSections(top.filter { it in names }) { name ->
             snapshot(context, name, account, scopedOnly = false)
         }
         var total = topCount
         require(total <= MAX_ENTRIES) { "备份条目超过上限" }
 
         val accountsObj = JSONObject()
-        if (includeAllAccounts) {
-            val targets = (AccountStorage.readyAccounts(context) + account)
+        if (includeAllAccounts || "pan115_local_groups" in names) {
+            val targets = ((if (includeAllAccounts) AccountStorage.readyAccounts(context) else emptyList()) + account)
                 .filter { it.matches(AccountStorage.NAMESPACE_HEX) }
                 .distinct()
             for (ns in targets) {
-                val (accSections, accTypes, accCount) = serializeSections(ACCOUNT_SECTIONS) { name ->
+                val (accSections, accTypes, accCount) = serializeSections(ACCOUNT_SECTIONS.filter { it in names }) { name ->
                     snapshot(context, name, ns, scopedOnly = name in SHARED_AND_SCOPED_SECTIONS)
                 }
                 if (accCount == 0) continue
@@ -151,7 +174,7 @@ object BackupStore {
                 )
             }
         }
-        if (topCount == 0 && accountsObj.length() == 0) throw IllegalStateException("本机暂无可备份的数据")
+        if (topCount == 0 && accountsObj.length() == 0) throw IllegalStateException("所选范围暂无可备份的数据")
         root.put("sections", sections)
         root.put("types", types)
         if (accountsObj.length() > 0) root.put("accounts", accountsObj)
@@ -176,7 +199,7 @@ object BackupStore {
             val values = linkedMapOf<String, Any?>()
             for (key in obj.keys()) {
                 require(key.length <= MAX_KEY_LENGTH) { "备份字段名过长" }
-                if (key in excluded) continue
+                if (key in excluded || !PortablePluginData.allowed(name, key)) continue
                 val value = obj.opt(key)
                 val type = types?.optString(key).orEmpty()
                 require(type in setOf("", "long", "int", "float", "string", "boolean", "set")) { "未知备份类型：$key" }
@@ -210,7 +233,7 @@ object BackupStore {
             }
             values.keys.toList().forEach { key ->
                 validateValue(name, key, values[key])
-                values[key] = if (name == "cloud123_media_library" && key == "last_scan_at" && values[key] is Number) (values[key] as Number).toLong()
+                values[key] = if (((name == "cloud123_media_library" && key == "last_scan_at") || (name == "resource_shelf" && key in setOf("checked", "catalogTime"))) && values[key] is Number) (values[key] as Number).toLong()
                 else BackupValidation.portable(name, key, values[key])
             }
             if (name == "cloud123_organize_prefs" && values["recognition_word_rules"] is String) {
@@ -235,7 +258,10 @@ object BackupStore {
         require(root.opt("schema") is Int && root.getInt("schema") in 1..CURRENT_SCHEMA) { "备份文件版本不受支持" }
         val createdAt = root.optLong("createdAt", 0L)
         val sectionsObj = root.optJSONObject("sections") ?: throw IllegalArgumentException("备份文件缺少 sections")
-        val sections = parseSectionMap(sectionsObj, root.optJSONObject("types"), LEGACY_SECTIONS)
+        // 历史版本的群组位于顶层，无法推断其所属的 115 账号。
+        val sections = parseSectionMap(sectionsObj, root.optJSONObject("types"), LEGACY_SECTIONS).map {
+            if (it.name == "pan115_local_groups") it.copy(name = "pan115_pending_groups") else it
+        }
         val accountBundles = linkedMapOf<String, List<Section>>()
         val accountsObj = root.optJSONObject("accounts")
         var totalEntries = sections.sumOf { it.values.size }
@@ -257,6 +283,7 @@ object BackupStore {
             createdAt = createdAt,
             sections = sections,
             source = if (root.getInt("schema") >= 3) "云合 Android（多账号）" else "Android",
+            warnings = if (sections.any { it.name == "pan115_pending_groups" }) listOf("旧群组将在 115 老乡页确认归属后合并。") else emptyList(),
             accountBundles = accountBundles,
         )
     }
@@ -282,7 +309,7 @@ object BackupStore {
     }
 
     fun apply(context: Context, document: Document, account: String = AccountStorage.namespace) = synchronized(MediaLibraryStore.FILE_LOCK) {
-        require(document.sections.all { it.name in SECTIONS }) { "备份包含不允许还原的数据" }
+        require(document.sections.all { it.name in SECTIONS && it.name != "pan115_local_groups" }) { "备份包含不允许还原的数据" }
         require(document.sections.map { it.name }.distinct().size == document.sections.size) { "备份存在重复数据分区" }
         val allEntries = document.totalEntries + document.accountBundles.values.sumOf { list -> list.sumOf { it.values.size } }
         require(allEntries <= MAX_ENTRIES) { "备份条目超过上限" }
@@ -309,12 +336,15 @@ object BackupStore {
             document.sections
         }
 
-        checkTypeCompatibility(context, topLevelSections, account, scopedOnly = false)
+        val packages = topLevelSections.singleOrNull { it.name == "resource_packages" }?.values.orEmpty()
+        val preferences = topLevelSections.filterNot { it.name == "resource_packages" }
+        preferences.firstOrNull { it.name == "lumen_settings" }?.let { PortablePluginData.checkSite(it.values) }
+        checkTypeCompatibility(context, preferences, account, scopedOnly = false)
         document.accountBundles.forEach { (ns, list) ->
             checkTypeCompatibility(context, list, ns, scopedOnly = true)
         }
 
-        val topValues = topLevelSections.associate { section ->
+        val topValues = preferences.associate { section ->
             val current = snapshot(context, section.name, account, scopedOnly = false)
             val isSharedOnly = document.accountBundles.isNotEmpty() && section.name in SHARED_AND_SCOPED_SECTIONS
             val materialized = if (isSharedOnly) {
@@ -334,40 +364,49 @@ object BackupStore {
                 BackupValidation.portable(section.name, key, value)
             }
         }
-        val names = topLevelSections.map { it.name }
-        try {
-            if (names.isNotEmpty()) {
-                RestoreTransaction.apply(names, { name ->
-                    snapshot(context, name, account, scopedOnly = false).toMutableMap().also { before ->
-                        if (name == "cloud123_media_library" && topValues.getValue(name).containsKey("library_items") && !before.containsKey("library_items")) before["library_items"] = null
-                    }
-                }, { name, data -> writeSection(context, name, data, account, scopedOnly = false) }, topValues)
-            }
-            for ((ns, accSections) in document.accountBundles) {
-                val accValues = accSections.associate { section ->
-                    section.name to materialize(section, snapshot(context, section.name, ns, scopedOnly = true)).mapValues { (key, value) ->
-                        validateValue(section.name, key, value)
-                        BackupValidation.portable(section.name, key, value)
-                    }
+        // 让全局、所有账号及插件共用一次回滚边界，避免后一个账号失败时前一个已被覆盖。
+        val targets = linkedMapOf<String, Pair<String?, String>>()
+        val changes = linkedMapOf<String, Map<String, Any?>>()
+        for ((name, data) in topValues) {
+            targets[name] = null to name
+            changes[name] = data
+        }
+        for ((ns, sections) in document.accountBundles) {
+            for (section in sections) {
+                val id = ns + ":" + section.name
+                targets[id] = ns to section.name
+                changes[id] = materialize(section, snapshot(context, section.name, ns, true)).mapValues { (key, value) ->
+                    validateValue(section.name, key, value)
+                    BackupValidation.portable(section.name, key, value)
                 }
-                val accNames = accSections.map { it.name }
-                RestoreTransaction.apply(accNames, { name ->
-                    snapshot(context, name, ns, scopedOnly = true).toMutableMap().also { before ->
-                        if (name == "cloud123_media_library" && accValues.getValue(name).containsKey("library_items") && !before.containsKey("library_items")) before["library_items"] = null
-                    }
-                }, { name, data -> writeSection(context, name, data, ns, scopedOnly = true) }, accValues)
-                AccountStorage.markAccountReady(context, ns)
+            }
+        }
+        try {
+            ResourcePluginStore.withRestoredPackages(context, packages) {
+                RestoreTransaction.apply(changes.keys.toList(), { id ->
+                    val (ns, name) = targets.getValue(id)
+                    snapshot(context, name, ns ?: account, ns != null).toMutableMap().also { before ->
+                        if (name == "cloud123_media_library" && !before.containsKey("library_items")) before["library_items"] = null
+                    }.toMap()
+                }, { id, data ->
+                    val (ns, name) = targets.getValue(id)
+                    writeSection(context, name, data, ns ?: account, ns != null)
+                }, changes)
             }
         } catch (error: Exception) {
             reload(context, account)
             if (error.suppressed.isNotEmpty()) throw IllegalStateException("还原失败，且部分旧数据未能回滚，请保留备份文件并重新导入", error)
             throw IllegalStateException("还原失败，已回滚旧数据：${error.message}", error)
         }
+        document.accountBundles.keys.forEach { AccountStorage.markAccountReady(context, it) }
         reload(context, account)
     }
 
     /** 纯数据合并，便于验证只导入备注不会清空收藏或标签。 */
     internal fun materialize(section: Section, current: Map<String, *>): Map<String, Any?> {
+        if (section.name == "pan115_pending_groups") {
+            return mapOf("groups_v1" to LegacyGroups.merge(current["groups_v1"] as? String, section.values.getValue("groups_v1") as String))
+        }
         val target = linkedMapOf<String, Any?>()
         val preserved = PRESERVED_LOCAL_KEYS[section.name].orEmpty()
         if (section.merge) current.forEach { (key, value) -> target[key] = value }
@@ -396,9 +435,12 @@ object BackupStore {
 
     /** library_items 是备份专用虚拟键，真正数据仍在独立 JSON 文件。 */
     private fun snapshot(context: Context, name: String, account: String, scopedOnly: Boolean = false): Map<String, Any?> {
+        if (name == "resource_packages") return ResourcePluginStore.backup(context)
+        if (name == "lumen_settings") return PortablePluginData.lumen(context).all.filterKeys { PortablePluginData.allowed(name, it) }
+        if (name == "pan115_pending_groups") return context.getSharedPreferences("pan115_local_groups", 0).all.filterKeys { it == "groups_v1" }
         if (name == "cloud123_organize_prefs") return com.cloud123.app.core.OrganizePrefs.snapshot(context, account, scopedOnly)
         if (name == "cloud123_rename_presets") return RenamePresetStore.snapshot(context, account, scopedOnly)
-        val data = AccountStorage.preferences(context, name, account).all.mapValues { (_, value) -> if (value is Set<*>) value.toSet() else value }.toMutableMap()
+        val data = AccountStorage.preferences(context, name, account).all.filterKeys { PortablePluginData.allowed(name, it) }.mapValues { (_, value) -> if (value is Set<*>) value.toSet() else value }.toMutableMap()
         if (name == "cloud123_media_library") {
             val file = AccountStorage.mediaLibraryFile(context, account)
             val atomic = AtomicFile(file)
@@ -428,7 +470,16 @@ object BackupStore {
             }
             MediaLibraryStore.externalWrite()
         }
-        val editor = AccountStorage.preferences(context, name, account).edit().clear()
+        val editor = when (name) {
+            "pan115_pending_groups" -> context.getSharedPreferences("pan115_local_groups", 0).edit().remove("groups_v1")
+            "lumen_settings" -> PortablePluginData.lumen(context).let { prefs ->
+                prefs.edit().also { edit ->
+                    prefs.all.keys.filter { PortablePluginData.allowed(name, it) && it != "base_url" }.forEach { edit.remove(it) }
+                }
+            }
+            else -> AccountStorage.preferences(context, name, account).edit().clear()
+        }
+        require(values.keys.all { PortablePluginData.allowed(name, it) })
         for ((key, value) in values.filterKeys { name != "cloud123_media_library" || it != "library_items" }) when (value) {
             null -> editor.remove(key)
             is String -> editor.putString(key, value)
@@ -450,6 +501,7 @@ object BackupStore {
         AiSubtitlePrefs.notifyChanged()
         OnlineSubtitlePrefs.notifyChanged()
         ResourceSourcePrefs.notifyChanged()
+        com.cloud123.app.core.LumenCredentialStore.notifyRestore()
         com.cloud123.app.core.DisplayPrefs.notifyHomeNavChanged()
         MediaLibraryStore.externalWrite()
         com.cloud123.app.AppGraph.reloadSavedShareLinks(account)

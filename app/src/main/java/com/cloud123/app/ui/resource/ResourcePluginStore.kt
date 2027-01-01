@@ -12,11 +12,16 @@ import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.security.PublicKey
+import java.util.Base64
 import java.security.Signature
 import java.security.cert.CertificateFactory
 import org.json.JSONObject
 
 internal data class ResourcePackage(val id: String, val name: String, val description: String, val version: String, val code: Int)
+// 旧插件的签名清单仍使用原名称，展示别名不参与签名和版本比较。
+internal val ResourcePackage.displayName: String
+    get() = if (id == "catalog") com.cloud123.app.core.ResourceSourcePrefs.DEFAULT_EXT_CATALOG_NAME else name
+
 internal data class VerifiedResource(val info: ResourcePackage, val dex: ByteArray)
 internal const val MAX_RESOURCE_BYTES = 16 * 1024 * 1024
 internal fun readPackageBytes(stream: InputStream): ByteArray {
@@ -45,7 +50,7 @@ internal fun verifyResourcePackage(bytes: ByteArray, key: PublicKey): VerifiedRe
     verifier.update(bytes, 0, signedLength)
     require(verifier.verify(bytes, signedLength, bytes.size - signedLength)) { "签名不匹配，已拒绝加载" }
     val json = JSONObject(raw.decodeToString())
-    require(json.getInt("api") == 1) { "接口版本不兼容，请检查云合版本" }
+    require(json.getInt("api") in 1..2) { "接口版本不兼容，请检查云合版本" }
     val info = ResourcePackage(json.getString("id"), json.getString("name"), json.getString("description"),
         json.getString("version"), json.getInt("versionCode"))
     require(info.id.matches(Regex("[a-z][a-z0-9]{1,39}")) && info.code > 0 && info.name.isNotBlank() && info.name.length <= 40 &&
@@ -76,7 +81,8 @@ internal object ResourcePluginStore {
     fun order(ctx: Context, ids: List<String>) = prefs(ctx).edit().putString("order", ids.joinToString(",")).apply()
     @Synchronized fun list(ctx: Context): List<ResourcePackage> {
         val key = signer(ctx)
-        val order = prefs(ctx).getString("order", "").orEmpty().split(',')
+        val order = prefs(ctx).getString("order", null).orEmpty()
+            .ifBlank { "catalog,hgeme,lumen,mikan,magnet" }.split(',')
         return dir(ctx).listFiles().orEmpty().filter { it.name.endsWith(".yhp") }.mapNotNull { f ->
             runCatching { verifyResourcePackage(file(ctx, f.nameWithoutExtension).openRead().use(::readPackageBytes), key).info }
                 .getOrNull()?.takeIf { it.id == f.nameWithoutExtension }
@@ -98,7 +104,7 @@ internal object ResourcePluginStore {
         if (old != null) {
             val previous = runCatching { verifyResourcePackage(old, key).info }.getOrNull()
             require(previous == null || pkg.info.code >= previous.code) { "已安装更新版本，未降级" }
-            if (old.contentEquals(bytes)) { toggle(ctx, id, true); return pkg.info }
+            if (old.contentEquals(bytes)) return pkg.info
         }
         val instance = create(pkg)
         val stream = disk.startWrite()
@@ -108,6 +114,62 @@ internal object ResourcePluginStore {
         if (old == null) toggle(ctx,id,true)
         return pkg.info
     }
+    @Synchronized fun packageNames(ctx: Context) = dir(ctx).listFiles().orEmpty()
+        .filter { it.name.endsWith(".yhp") }.map { it.nameWithoutExtension }
+
+    @Synchronized fun backup(ctx: Context): Map<String, String> {
+        val key = signer(ctx)
+        var size = 0L
+        return dir(ctx).listFiles().orEmpty().filter { it.name.endsWith(".yhp") }.associate { f ->
+            size += f.length()
+            require(size <= 24L * 1024 * 1024) { "插件包过大，可在备份范围中取消插件包后再试" }
+            val bytes = file(ctx, f.nameWithoutExtension).openRead().use(::readPackageBytes)
+            val info = verifyResourcePackage(bytes, key).info
+            require(info.id == f.nameWithoutExtension) { "插件标识不匹配" }
+            info.id to Base64.getEncoder().encodeToString(bytes)
+        }
+    }
+
+    // 所有包先验签。只补装或升级，其他插件以及本机较新版本不动。
+    @Synchronized fun withRestoredPackages(ctx: Context, packages: Map<String, Any?>, restore: () -> Unit) {
+        if (packages.isEmpty()) return restore()
+        val key = signer(ctx)
+        val changes = mutableMapOf<String, ByteArray>()
+        val before = mutableMapOf<String, ByteArray?>()
+        packages.forEach { (id, value) ->
+            val bytes = Base64.getDecoder().decode(value as String)
+            val incoming = verifyResourcePackage(bytes, key).info
+            require(incoming.id == id) { "备份中的插件标识不匹配" }
+            val disk = file(ctx, id)
+            val old = if (disk.baseFile.exists()) disk.openRead().use(::readPackageBytes) else null
+            if (old != null && (old.contentEquals(bytes) || verifyResourcePackage(old, key).info.code > incoming.code)) return@forEach
+            before[id] = old
+            changes[id] = bytes
+        }
+        fun write(id: String, data: ByteArray?) {
+            val target = file(ctx, id)
+            if (data == null) {
+                target.delete()
+                check(!target.baseFile.exists()) { "无法撤销插件写入" }
+            } else {
+                val out = target.startWrite()
+                try { out.write(data); target.finishWrite(out) }
+                catch (error: Exception) { target.failWrite(out); throw error }
+            }
+            loaded.remove(id)
+        }
+        val attempted = mutableListOf<String>()
+        try {
+            changes.forEach { (id, bytes) -> attempted.add(id); write(id, bytes) }
+            restore()
+        } catch (error: Exception) {
+            attempted.asReversed().forEach { id ->
+                try { write(id, before[id]) } catch (rollback: Exception) { error.addSuppressed(rollback) }
+            }
+            throw error
+        }
+    }
+
     @Synchronized fun load(ctx: Context, info: ResourcePackage): ResourcePlugin {
         require(enabled(ctx, info.id)) { "插件已停用" }
         return loaded.getOrPut(info.id) {

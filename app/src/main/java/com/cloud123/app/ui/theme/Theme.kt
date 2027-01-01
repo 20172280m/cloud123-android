@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -70,9 +70,10 @@ fun Cloud123Theme(
     val palette = appearance.palette
     // A null seed delegates to Miuix's live Android palette (including its pre-Android 12 fallback).
     val seed = if (appearance.monet && palette != null) platformDynamicColors(darkTheme).primary else null
-    val light = remember { lightColorScheme() }
-    val dark = remember { darkColorScheme() }
-    val controller = remember(appearance.monet, darkTheme, seed, palette, appearance.spec) {
+    val preset = appearance.preset
+    val light = remember(preset) { preset.colors(lightColorScheme(), dark = false) }
+    val dark = remember(preset) { preset.colors(darkColorScheme(), dark = true) }
+    val controller = remember(appearance.monet, darkTheme, seed, palette, appearance.spec, preset) {
         ThemeController(
             colorSchemeMode = when {
                 appearance.monet && darkTheme -> ColorSchemeMode.MonetDark
@@ -97,12 +98,9 @@ fun Cloud123Theme(
             // Keep the controller's dynamic-color mode for the glass materials. Only change the
             // canvas, never the elevated card or input surfaces. Read live colors on every change.
             val scheme = MiuixTheme.colorScheme
-            val colors = when {
-                !darkTheme -> scheme
-                appearance.pureBlack -> scheme.copy(background = dark.surface, surface = dark.surface)
-                !appearance.monet -> scheme.copy(surface = lerp(dark.surface, dark.background, 0.45f))
-                else -> scheme
-            }
+            val colors = if (darkTheme && appearance.pureBlack) {
+                scheme.copy(background = Color.Black, surface = Color.Black)
+            } else scheme
             MiuixTheme(colors = colors) {
                 // Keep the popup host mounted across every appearance change.
                 Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0)) { content() }

@@ -16,6 +16,7 @@ import com.cloud123.app.core.DisplayPrefs
 import com.cloud123.app.core.ThemeMode
 import com.cloud123.app.ui.components.PageScaffold
 import com.cloud123.app.ui.components.PreferenceGroup
+import com.cloud123.app.ui.components.ThemeSwatches
 import com.cloud123.app.ui.theme.DockStyle
 import com.cloud123.app.ui.theme.HeaderStyle
 import com.cloud123.app.ui.theme.LocalAppearance
@@ -77,11 +78,7 @@ internal fun ThemeSettingsContent(
             )
         }
         PreferenceGroup("色彩") {
-            SwitchPreference(
-                title = "使用 Monet 取色",
-                checked = appearance.monet,
-                onCheckedChange = appearance::enableMonet,
-            )
+            ThemeSwatches()
             if (appearance.monet) {
                 val palette = appearance.palette
                 OverlayDropdownPreference(

@@ -80,7 +80,6 @@ private val OnlineCardBorder = Color(0x18000000)
 private val OnlineCardDivider = Color(0x12000000)
 private val OnlineTextPrimary = Color(0xFF15171C)
 private val OnlineTextSecondary = Color(0xFF6B7280)
-private val OnlineAccent = Color(0xFF1677FF)
 private val OnlineMatchGreen = Color(0xFF15803D)
 private val OnlineMatchGreenBg = Color(0x1A16A34A)
 private val OnlineTagBg = Color(0x0E000000)
@@ -243,7 +242,7 @@ internal fun OnlineSubtitleSearchOverlay(
                                 onValueChange = onQueryChange,
                                 singleLine = true,
                                 textStyle = TextStyle(color = OnlineTextPrimary, fontSize = 13.sp),
-                                cursorBrush = SolidColor(OnlineAccent),
+                                cursorBrush = SolidColor(PopoverAccent),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { onSearch(state.query) }),
                                 modifier = Modifier.fillMaxWidth().padding(end = if (state.query.isNotEmpty()) 20.dp else 0.dp),
@@ -271,7 +270,7 @@ internal fun OnlineSubtitleSearchOverlay(
                             modifier = Modifier
                                 .height(32.dp)
                                 .clip(RoundedCornerShape(Radius.pill))
-                                .background(if (state.searching) OnlineAccent.copy(alpha = 0.55f) else OnlineAccent)
+                                .background(if (state.searching) PopoverAccent.copy(alpha = 0.55f) else PopoverAccent)
                                 .clickable(enabled = !state.searching) { onSearch(state.query) }
                                 .padding(horizontal = 13.dp),
                             contentAlignment = Alignment.Center,
@@ -304,12 +303,12 @@ internal fun OnlineSubtitleSearchOverlay(
                             val selected = sourceFilter == source
                             Text(
                                 text = label,
-                                color = if (selected) OnlineAccent else OnlineTextPrimary,
+                                color = if (selected) PopoverAccent else OnlineTextPrimary,
                                 fontSize = 11.5.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(Radius.pill))
-                                    .background(if (selected) OnlineAccent.copy(alpha = 0.14f) else OnlineTagBg)
+                                    .background(if (selected) PopoverAccent.copy(alpha = 0.14f) else OnlineTagBg)
                                     .clickable { sourceFilter = source }
                                     .padding(horizontal = 10.dp, vertical = 3.dp),
                             )
@@ -459,10 +458,10 @@ internal fun OnlineSubtitleSearchOverlay(
                                                 modifier = Modifier
                                                     .size(28.dp)
                                                     .clip(CircleShape)
-                                                    .background(OnlineAccent.copy(alpha = 0.12f)),
+                                                    .background(PopoverAccent.copy(alpha = 0.12f)),
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                Icon(MiuixSymbols.download, "下载挂载", tint = OnlineAccent, modifier = Modifier.size(15.dp))
+                                                Icon(MiuixSymbols.download, "下载挂载", tint = PopoverAccent, modifier = Modifier.size(15.dp))
                                             }
                                         }
                                     }
@@ -481,7 +480,7 @@ internal fun OnlineSubtitleSearchOverlay(
 private fun SourcePill(source: OnlineSubtitleSource) {
     val (bg, fg) = when (source) {
         OnlineSubtitleSource.PIKPAK -> Color(0x140D9488) to Color(0xFF0F766E)
-        OnlineSubtitleSource.THUNDER -> OnlineAccent.copy(alpha = 0.12f) to OnlineAccent
+        OnlineSubtitleSource.THUNDER -> PopoverAccent.copy(alpha = 0.12f) to PopoverAccent
         OnlineSubtitleSource.SUBHD -> Color(0x14DC2626) to Color(0xFFB91C1C)
         OnlineSubtitleSource.ASSRT -> Color(0x168B5CF6) to Color(0xFF6D28D9)
     }

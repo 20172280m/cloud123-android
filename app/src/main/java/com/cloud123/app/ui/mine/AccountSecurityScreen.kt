@@ -68,7 +68,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,7 +76,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import coil.compose.AsyncImage
 import com.cloud123.app.AppGraph
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.ui.theme.Control
@@ -495,6 +493,16 @@ internal fun PersonalInfoContent(
                                         .background(MiuixTheme.colorScheme.tertiaryContainer),
                                     contentAlignment = Alignment.Center,
                                 ) {
+                                    if (state.avatar != null) {
+                                        ProfileAvatar(state.avatar)
+                                    } else if (!avatarBusy && !saving) {
+                                        Text(
+                                            profile.nickname.take(1).ifEmpty { "我" },
+                                            fontSize = FontSize.body,
+                                            color = MiuixTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
                                     if (avatarBusy || saving) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(18.dp),
@@ -504,21 +512,6 @@ internal fun PersonalInfoContent(
                                             ),
                                             size = 18.dp,
                                         )
-                                    } else {
-                                        Text(
-                                            profile.nickname.take(1).ifEmpty { "我" },
-                                            fontSize = FontSize.body,
-                                            color = MiuixTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        if (profile.avatarUrl.isNotEmpty()) {
-                                            AsyncImage(
-                                                model = profile.avatarUrl,
-                                                contentDescription = "头像",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize(),
-                                            )
-                                        }
                                     }
                                 }
                             },

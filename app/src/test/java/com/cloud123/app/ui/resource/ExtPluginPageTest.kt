@@ -20,8 +20,9 @@ class ExtPluginPageTest {
         assertEquals("", pluginOrigin("https://someone@catalog.example.test"))
     }
 
-    @Test fun orderMatchesCompactWebMode() {
-        assertEquals(listOf(ExtCatalogTab.HISTORY, ExtCatalogTab.RECOMMEND, ExtCatalogTab.RANKING), pluginHomeTabs)
+    @Test fun homeTabsMatchAvdbAndPreserveCollectionNavigation() {
+        assertEquals(listOf(ExtCatalogTab.RECOMMEND, ExtCatalogTab.RANKING, ExtCatalogTab.FOLLOWING, ExtCatalogTab.HISTORY), pluginHomeTabs)
+        assertEquals(listOf("推荐", "排行榜", "关注", "足迹"), pluginHomeTabs.map { it.label })
         assertEquals(listOf("有码", "无码", "欧美", "动漫", "FC2", "其它"),
             listOf("其它", "FC2", "无码", "动漫", "欧美", "有码").sortedBy(::sectionOrder))
         assertEquals(listOf("推荐", "有码", "无码", "欧美"), ExtActorsBrowseTab.entries.map { it.label })

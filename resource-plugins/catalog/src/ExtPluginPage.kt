@@ -47,7 +47,7 @@ internal fun PluginLaunchButton(open: () -> Unit) {
     }
 }
 
-private enum class PluginPanel { SETTINGS, ACCOUNT, MAGNET, DATA, CLOUD }
+private enum class PluginPanel { SETTINGS, SOURCE, ACCOUNT, DATA, CLOUD }
 
 /** 保持片库根页面在栈底。详情、账号和网页各自处理返回，不销毁已经浏览过的列表。 */
 @Composable
@@ -55,22 +55,29 @@ internal fun ExtPluginPage(
     onExit: () -> Unit,
     onPick: (ResourceSearchItem) -> Unit,
     onSave: (ResourceSearchItem) -> Unit,
-    onImport: () -> Unit,
     onGlobalSearch: (String) -> Unit,
     onShowToast: (String) -> Unit,
+    settingsOnly: Boolean = false,
 ) {
     val revision = ResourceSourcePrefs.revision
     val plugin = remember(revision) { ExtSourcePluginEngine.activeOrNull() }
     val base = plugin?.let { it.webBaseUrl.ifBlank { it.baseUrl } }.orEmpty()
     val title = plugin?.name?.ifBlank { null } ?: "插件"
     val sourceKey = plugin?.let { ExtCatalogSessionCache.buildSourceKey(it.baseUrl, it.id, it.rawJson) }.orEmpty()
-    var stack by remember(sourceKey) { mutableStateOf(
+    val target = LocalShelfTarget.current
+    val requested = remember(target) { target?.let { ExtCatalogItemCodec.decodeList(it.payload).firstOrNull() } }
+    var stack by remember(sourceKey) { mutableStateOf<List<ExtOverlayEntry>>(
+        if (!settingsOnly && requested != null) listOf(ExtOverlayEntry.Detail(requested)) else
         if (sourceKey.isNotEmpty() && CatalogSession.pluginKey == sourceKey)
             CatalogSession.extOverlayStack else emptyList(),
     ) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(stack.lastOrNull()?.key) {
+        if (!settingsOnly && stack.lastOrNull() is ExtOverlayEntry.Detail) ResourceShelf(context).touchCatalog()
+    }
     var reload by remember { mutableIntStateOf(CatalogSession.extCatalogReloadSignal) }
     var search by remember(sourceKey) { mutableStateOf("") }
-    var panel by remember(sourceKey) { mutableStateOf<PluginPanel?>(null) }
+    var panel by remember { mutableStateOf<PluginPanel?>(if (settingsOnly) PluginPanel.SETTINGS else null) }
     var loginTarget by remember(sourceKey) { mutableStateOf<PluginLoginTarget?>(null) }
     var verify by remember(sourceKey) { mutableStateOf("") }
     var accountFromGate by remember(sourceKey) { mutableStateOf("") }
@@ -100,10 +107,11 @@ internal fun ExtPluginPage(
     }
     fun pop() { if (stack.isNotEmpty()) stack = stack.dropLast(1) }
     fun closePanel() {
+        if (settingsOnly && panel == PluginPanel.SETTINGS) { onExit(); return }
         panel = if (panel == PluginPanel.SETTINGS || accountFromGate.isNotEmpty()) null else PluginPanel.SETTINGS
         accountFromGate = ""
     }
-    SideEffect {
+    if (!settingsOnly) SideEffect {
         CatalogSession.extOverlayStack = stack
         CatalogSession.pluginKey = sourceKey
         CatalogSession.extCatalogReloadSignal = reload
@@ -112,12 +120,13 @@ internal fun ExtPluginPage(
     Box(Modifier.fillMaxSize().background(colors.background).pointerInput(Unit) {
         awaitPointerEventScope { while (true) awaitPointerEvent() }
     }) {
+        if (!settingsOnly) {
         Box(Modifier.fillMaxSize().then(if (overlay) Modifier.clearAndSetSemantics {} else Modifier).graphicsLayer { translationX = size.width * shift }.statusBarsPadding()) {
             ExtCatalogSection(
                 siteName = title, baseUrl = base, bottomClearance = bottom, reloadSignal = reload,
                 externalSearchQuery = search, onConsumeExternalSearch = { search = "" },
                 onExit = onExit, onOpenSettings = { panel = PluginPanel.SETTINGS },
-                onOpenImportPlugin = onImport,
+                onOpenImportPlugin = { panel = PluginPanel.SOURCE },
                 onOpenDetail = { stack = listOf(ExtOverlayEntry.Detail(it)) },
                 onOpenActor = { actor, ref -> stack = listOf(ExtOverlayEntry.Actor(actor, ref)) },
                 onOpenCollection = { stack = listOf(ExtOverlayEntry.Collection(it)) },
@@ -151,22 +160,23 @@ internal fun ExtPluginPage(
                 }
             } else Spacer(Modifier.fillMaxSize())
         }
+        }
         AnimatedContent(targetState = panel, label = "pluginPanels", transitionSpec = {
             pluginTransition((targetState?.ordinal ?: -1) > (initialState?.ordinal ?: -1))
         }) { page ->
-            if (page != null && plugin != null) Box(Modifier.fillMaxSize().background(colors.background)) {
+            if (page != null) Box(Modifier.fillMaxSize().background(colors.background)) {
                 BackHandler { closePanel() }
                 when (page) {
                     PluginPanel.SETTINGS -> PluginSettings(plugin, ::closePanel,
-                        account = { panel = PluginPanel.ACCOUNT }, magnet = { panel = PluginPanel.MAGNET },
-                        data = { panel = PluginPanel.DATA }, cloud = { panel = PluginPanel.CLOUD }, onImport = onImport,
-                        refresh = { clearPages(); panel = null }, onShowToast = onShowToast)
-                    PluginPanel.ACCOUNT -> PluginAccountPage(plugin, accountFromGate, authRevision, ::closePanel,
+                        account = { panel = PluginPanel.ACCOUNT },
+                        data = { panel = PluginPanel.DATA }, cloud = { panel = PluginPanel.CLOUD }, onImport = { panel = PluginPanel.SOURCE },
+                        refresh = { clearPages(); if (!settingsOnly) panel = null }, onShowToast = onShowToast)
+                    PluginPanel.ACCOUNT -> if (plugin != null) PluginAccountPage(plugin, accountFromGate, authRevision, ::closePanel,
                         open = { url, fill -> loginTarget = fill; verify = url },
                         onClear = { clearPages(); onShowToast("已清除当前站点在本机的登录状态") }, onMessage = onShowToast)
-                    PluginPanel.MAGNET -> MagnetSettingsScreen(false, ::closePanel) { closePanel() }
+                    PluginPanel.SOURCE -> CatalogOptions(::closePanel)
                     PluginPanel.DATA -> PluginDataPage(::closePanel, onShowToast)
-                    PluginPanel.CLOUD -> PluginCloudBackup(plugin.id, ::closePanel)
+                    PluginPanel.CLOUD -> if (plugin != null) PluginCloudBackup(plugin.id, ::closePanel)
                 }
             } else Spacer(Modifier.fillMaxSize())
         }

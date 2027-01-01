@@ -67,6 +67,11 @@ import com.cloud123.app.core.WebDavSyncMode
 import com.cloud123.app.core.formatShortDateTime
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.BackupStore
+import com.cloud123.app.data.BackupPart
+import com.cloud123.app.data.select
+import com.cloud123.app.data.counts
+import top.yukonga.miuix.kmp.basic.Checkbox
+import androidx.compose.ui.state.ToggleableState
 import com.cloud123.app.data.Cloud123WebDavLinker
 import com.cloud123.app.data.RemoteBackupEntry
 import com.cloud123.app.data.WebdavAccount
@@ -83,6 +88,7 @@ import com.cloud123.app.ui.theme.MiuixSymbols
 import com.cloud123.app.ui.theme.Radius
 import com.cloud123.app.ui.theme.Space
 import com.cloud123.app.ui.userMessage
+import com.cloud123.app.ui.queryDisplayName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -136,6 +142,9 @@ fun BackupScreen(
     var pending by remember { mutableStateOf<BackupStore.Document?>(null) }
     var pendingName by remember { mutableStateOf("") }
 
+    var scopeDialog by remember { mutableStateOf(false) }
+    var parts by remember { mutableStateOf(BackupPart.load(context)) }
+    val scopeLabel = if (parts == BackupPart.all) "全部项目" else "已选 "+parts.size+" 类"
     var showCloudSyncPage by remember { mutableStateOf(false) }
     var showSetupChoiceSheet by remember { mutableStateOf(false) }
     var showCloud123Sheet by remember { mutableStateOf(false) }
@@ -173,7 +182,7 @@ fun BackupScreen(
                             ?: throw IllegalStateException("无法写入备份文件")
                     }
                 }.onSuccess {
-                    status = "已导出全量备份文件"
+                    status = "已导出所选备份文件"
                     error = ""
                 }.onFailure {
                     if (it is CancellationException) throw it
@@ -211,10 +220,12 @@ fun BackupScreen(
                             output.toString("UTF-8")
                         } ?: throw IllegalStateException("无法读取备份文件")
                     }
-                    withContext(Dispatchers.IO) { BackupStore.parse(text) }
-                }.onSuccess {
-                    pending = it
-                    pendingName = uri.lastPathSegment.orEmpty()
+                    withContext(Dispatchers.IO) {
+                        BackupStore.parse(text) to queryDisplayName(context, uri).ifBlank { "本地备份" }
+                    }
+                }.onSuccess { (document, name) ->
+                    pending = document
+                    pendingName = name
                     error = ""
                 }.onFailure {
                     if (it is CancellationException) throw it
@@ -377,6 +388,8 @@ fun BackupScreen(
                         error = ""
                     }
                 },
+                scopeLabel = scopeLabel,
+                onScope = { if (!busy) scopeDialog = true },
                 onOpenSyncOptions = { showOptionsSheet = true },
                 onOpenCloud123Link = {
                     if (!cloud123LoggedIn) {
@@ -400,6 +413,8 @@ fun BackupScreen(
                 status = status,
                 error = error,
                 onClose = { if (!busy) onClose() },
+                scopeLabel = scopeLabel,
+                onScope = { if (!busy) scopeDialog = true },
                 onOpenCloudSync = {
                     error = ""
                     showCloudSyncPage = true
@@ -694,16 +709,47 @@ fun BackupScreen(
         }
     }
 
+    if (scopeDialog) {
+        var checked by remember { mutableStateOf(parts) }
+        var counts by remember { mutableStateOf<Map<BackupPart, Int>?>(null) }
+        var failed by remember { mutableStateOf(false) }
+        LaunchedEffect(account) {
+            runCatching { withContext(Dispatchers.IO) { BackupStore.preview(context, account) } }
+                .onSuccess { counts = it }.onFailure { failed = true }
+        }
+        OverlayDialog(show = true, title = "备份范围", onDismissRequest = { scopeDialog = false }) {
+            Column(Modifier.fillMaxWidth()) {
+                Text("本地导出、WebDAV 上传和自动备份共用此设置。", fontSize = FontSize.sub,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                if (failed) Text("部分数据暂时无法统计，仍可调整备份范围。", fontSize = FontSize.caption)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    BackupChecks(BackupPart.all, checked, counts) { checked = it }
+                }
+                Row(Modifier.padding(top = Space.sm), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextButton(text = "取消", modifier = Modifier.weight(1f), onClick = { scopeDialog = false })
+                    TextButton(text = "保存", modifier = Modifier.weight(1f), enabled = checked.isNotEmpty(),
+                        colors = ButtonDefaults.textButtonColorsPrimary(), onClick = {
+                            BackupPart.save(context, checked)
+                            parts = checked
+                            scopeDialog = false
+                        })
+                }
+            }
+        }
+    }
     pending?.let { document ->
-        OverlayDialog(show = true, title = "确认还原备份", onDismissRequest = { if (!busy) pending = null }) {
+        val counts = remember(document) { document.counts() }
+        var checked by remember(document) { mutableStateOf(counts.keys.toSet()) }
+        OverlayDialog(show = true, title = "选择还原内容", onDismissRequest = { if (!busy) pending = null }) {
             Column(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text(
-                            "来源：${document.source}。将还原 ${document.summaryLabel}。新版多账号备份按原账号分区回写（不串号）；旧版 Android 备份覆盖所含分区；鸿蒙备份仅替换已转换字段及所含集合。",
+                            document.source + " · 只覆盖勾选的项目。账号数据按原账号恢复，插件保留本机较新版本。",
                             fontSize = FontSize.sub,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
+                        BackupChecks(counts.keys, checked, counts) { checked = it }
                         if (document.converted.isNotEmpty()) {
                             Spacer(Modifier.height(Space.sm))
                             Text("可转换：" + document.converted.joinToString("、"), fontSize = FontSize.caption)
@@ -732,10 +778,11 @@ fun BackupScreen(
                     Box(Modifier.weight(1f)) {
                         TextButton(
                             modifier = Modifier.fillMaxWidth(),
-                            text = "覆盖还原",
+                            text = "还原所选",
+                            enabled = checked.isNotEmpty(),
                             onClick = {
                                 if (busy) return@TextButton
-                                val restoring = document
+                                val restoring = document.select(checked)
                                 pending = null
                                 busy = true
                                 busyLabel = "正在还原…"
@@ -749,7 +796,9 @@ fun BackupScreen(
                                             }
                                             WebDavSyncConfigStore.recordRestoreSuccess()
                                         }.onSuccess {
-                                            status = "已还原 ${restoring.summaryLabel}${if (restoring.warnings.isNotEmpty()) "（部分内容未导入，见预览）" else ""}；部分页面如仍显示旧状态，重新进入即可"
+                                            val restored = checked.joinToString("、") { it.title }
+                                            status = "已还原" + restored + if (restoring.sections.any { it.name == "pan115_pending_groups" })
+                                                "。旧群组请在 115 老乡页确认归属。" else "。"
                                             error = ""
                                         }.onFailure {
                                             if (it is CancellationException) throw it
@@ -782,6 +831,8 @@ internal fun BackupContent(
     status: String,
     error: String,
     onClose: () -> Unit,
+    scopeLabel: String = "全部项目",
+    onScope: () -> Unit = {},
     onOpenCloudSync: () -> Unit = {},
     onExport: () -> Unit,
     onImport: () -> Unit,
@@ -792,7 +843,8 @@ internal fun BackupContent(
         scrollState = rememberScrollState(),
         modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
     ) {
-        PreferenceGroup("WebDAV 云同步") {
+        PreferenceGroup("备份管理") {
+            BackupScopeEntry(scopeLabel, onScope)
             val syncSummary = when {
                 config == null -> "支持直接联动 123 云盘或自定义添加"
                 meta.lastSyncAt > 0L -> "${config.displayTitle} · 上次同步 ${formatShortDateTime(meta.lastSyncAt)}"
@@ -810,7 +862,7 @@ internal fun BackupContent(
             PreferenceEntry(
                 symbol = MiuixIcons.Symbol.Backup,
                 title = "导出备份到本地",
-                summary = "生成多网盘多账号 JSON 备份文件",
+                summary = "按所选范围导出多账号 JSON 文件",
                 onClick = onExport,
             )
             PreferenceEntry(
@@ -823,7 +875,7 @@ internal fun BackupContent(
         Column(Modifier.fillMaxWidth().padding(horizontal = Space.md)) {
             Spacer(Modifier.height(Space.md))
             Text(
-                "已覆盖：深浅色与视觉样式、底栏与存储主页布局、播放与字幕开关、资源站源及扩展片库收藏/历史、媒体整理规则与记录、重命名预设、收藏/标签/备注、媒体库、音乐/臻影/115 分组偏好，以及所有已初始化的网盘账号分区。不含登录凭证/Cookie、WebDAV 密码、AI/字幕 API Key、Emby 令牌、光鸭小号 TOKEN、传输任务与临时缓存。备份可能含个人备注和 TMDB Key，请妥善保管。",
+                "导入时可再次选择还原内容。备份可能包含群发记录、个人备注和 TMDB Key，请妥善保管。网盘登录凭证、WebDAV 密码、传输任务和临时缓存留在本机。",
                 fontSize = FontSize.caption,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
@@ -847,6 +899,8 @@ private fun CloudSyncContent(
     onUpload: () -> Unit,
     onRestore: () -> Unit,
     onToggleAutoBackup: (Boolean) -> Unit,
+    scopeLabel: String,
+    onScope: () -> Unit,
     onOpenSyncOptions: () -> Unit,
     onOpenCloud123Link: () -> Unit,
     onOpenCustomWebDav: () -> Unit,
@@ -1041,6 +1095,7 @@ private fun CloudSyncContent(
 
         if (config != null) {
             PreferenceGroup("同步选项") {
+                BackupScopeEntry(scopeLabel, onScope)
                 SwitchPreference(
                     title = "启动时自动备份",
                     summary = "每 24 小时最多在后台静默上传一次",
@@ -1558,5 +1613,44 @@ private fun RemoteBackupsSheet(
             }
         }
         Spacer(Modifier.height(Space.sm))
+    }
+}
+
+@Composable
+private fun BackupScopeEntry(label: String, open: () -> Unit) {
+    PreferenceEntry(symbol = MiuixIcons.Symbol.Tune, title = "备份范围", value = label,
+        summary = "管理插件、资源库、115 群组等数据", onClick = open)
+}
+
+@Composable
+private fun BackupChecks(available: Set<BackupPart>, checked: Set<BackupPart>, counts: Map<BackupPart, Int>?,
+                         change: (Set<BackupPart>) -> Unit) {
+    val c = MiuixTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("已选 " + checked.size + " / " + available.size + " 类", Modifier.weight(1f), fontSize = FontSize.caption, color = c.onSurfaceVariantSummary)
+        val all = checked.size == available.size
+        Text(if (all) "取消全选" else "全选", color = c.primary, fontSize = FontSize.sub,
+            modifier = Modifier.clickable { change(if (all) emptySet() else available) }.padding(vertical = 10.dp))
+    }
+    available.forEach { part ->
+        val active = part in checked
+        val toggle = { change(if (active) checked - part else checked + part) }
+        Row(Modifier.fillMaxWidth().clickable(onClick = toggle).padding(vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Checkbox(state = ToggleableState(active), onClick = toggle)
+            Column(Modifier.weight(1f)) {
+                Text(part.title, fontSize = FontSize.callout, fontWeight = FontWeight.Medium)
+                Text(part.hint, fontSize = FontSize.caption, color = c.onSurfaceVariantSummary)
+            }
+            val unit = when (part) {
+                BackupPart.GROUPS -> " 个"
+                BackupPart.LISTS -> " 份"
+                BackupPart.PLUGINS -> " 个"
+                BackupPart.SHELF -> " 条"
+                else -> " 项"
+            }
+            Text(if (counts == null) "…" else (counts[part] ?: 0).toString() + unit,
+                fontSize = FontSize.caption, color = c.onSurfaceVariantSummary)
+        }
     }
 }

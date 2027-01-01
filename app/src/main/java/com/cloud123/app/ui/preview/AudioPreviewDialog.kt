@@ -101,18 +101,18 @@ fun AudioPreviewDialog(
                     loading -> CircularProgressIndicator(
                         strokeWidth = 2.5.dp,
                         modifier = Modifier.align(Alignment.Center).size(36.dp),
-                        colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.onPrimary),
+                        colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = Color.White),
                         size = 36.dp,
                     )
                     error.isNotEmpty() -> Column(
                         modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text(error, color = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.7f), textAlign = TextAlign.Center)
+                        Text(error, color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center)
                         TextButton(
                             text = "重试",
                             onClick = { attempt += 1 },
-                            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onPrimary),
+                            colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = Color.White),
                             insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             minWidth = 0.dp,
                         )
@@ -266,14 +266,14 @@ internal fun AudioContent(
                 Icon(
                     imageVector = MiuixSymbols.close1,
                     contentDescription = "关闭",
-                    tint = MiuixTheme.colorScheme.onPrimary,
+                    tint = Color.White,
                     modifier = Modifier.size(20.dp),
                 )
             }
             Spacer(Modifier.width(10.dp))
             Text(
                 text = file.name,
-                color = MiuixTheme.colorScheme.onPrimary,
+                color = Color.White,
                 fontSize = 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -289,7 +289,7 @@ internal fun AudioContent(
                     Icon(
                         imageVector = MiuixSymbols.download,
                         contentDescription = "下载",
-                        tint = MiuixTheme.colorScheme.onPrimary,
+                        tint = Color.White,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -336,7 +336,7 @@ internal fun AudioControls(
             } else Icon(
                 imageVector = MiuixSymbols.music1,
                 contentDescription = null,
-                tint = MiuixTheme.colorScheme.onPrimary,
+                tint = MiuixTheme.colorScheme.primary,
                 modifier = Modifier.size(88.dp),
             )
         }
@@ -344,7 +344,7 @@ internal fun AudioControls(
         Spacer(Modifier.height(34.dp))
         Text(
             text = tags.title.ifBlank { file.name },
-            color = MiuixTheme.colorScheme.onPrimary,
+            color = Color.White,
             fontSize = 17.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
@@ -355,13 +355,13 @@ internal fun AudioControls(
         val subtitle = listOf(tags.artist, tags.album, tags.year).filter { it.isNotBlank() }.joinToString(" · ")
         if (subtitle.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Text(subtitle, color = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.7f), fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(28.dp))
         if (playerError.isNotEmpty()) {
             Text(
                 text = playerError,
-                color = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.7f),
+                color = Color.White.copy(alpha = 0.7f),
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
             )
@@ -374,9 +374,9 @@ internal fun AudioControls(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(Modifier.fillMaxWidth()) {
-                Text(formatAudioTime(if (dragging) dragValue.toLong() else position), color = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.7f), fontSize = 11.sp)
+                Text(formatAudioTime(if (dragging) dragValue.toLong() else position), color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
                 Spacer(Modifier.weight(1f))
-                Text(formatAudioTime(duration), color = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.7f), fontSize = 11.sp)
+                Text(formatAudioTime(duration), color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp)
             }
         }
 
@@ -396,7 +396,7 @@ internal fun AudioControls(
 
         if (buffering) {
             Spacer(Modifier.height(16.dp))
-            Text("缓冲中", color = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.7f), fontSize = 12.sp)
+            Text("缓冲中", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
         }
     }
 }

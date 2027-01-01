@@ -463,8 +463,9 @@ object AppGraph {
     private val pan115LocalGroupStores = mutableMapOf<String, com.cloud123.app.data.pan115.Pan115LocalGroupStore>()
     val pan115LocalGroups: com.cloud123.app.data.pan115.Pan115LocalGroupStore
         get() = synchronized(pan115LocalGroupStores) {
-            pan115LocalGroupStores.getOrPut(com.cloud123.app.core.AccountStorage.namespace) {
-                com.cloud123.app.data.pan115.Pan115LocalGroupStore(appContext)
+            val owner = com.cloud123.app.core.AccountStorage.namespace
+            pan115LocalGroupStores.getOrPut(owner) {
+                com.cloud123.app.data.pan115.Pan115LocalGroupStore(appContext, owner)
             }
         }
     val offline: CloudOfflineBackend by lazy { RoutingOfflineBackend(provider, cloud123Offline, guangyaOffline, pan115Offline, baiduOffline, pikpakOffline, quarkOffline) }

@@ -55,10 +55,13 @@ import com.cloud123.app.model.ProviderFileFilters
 import com.cloud123.app.model.UserProfile
 import com.cloud123.app.ui.components.FileTypeFilterChipGrid
 import com.cloud123.app.ui.components.StorageCategoryGrid
+import com.cloud123.app.ui.components.ThemeShortcut
 import com.cloud123.app.ui.components.TopBarProviderSwitcher
 import com.cloud123.app.ui.files.AppSheet
 import com.cloud123.app.ui.mine.MineViewModel
 import com.cloud123.app.ui.theme.MiuixSymbols as S
+import com.cloud123.app.ui.theme.LocalAppearance
+import com.cloud123.app.ui.theme.ThemePreset
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.cloud123.app.ui.components.HistoryCover
@@ -155,7 +158,7 @@ private enum class Shortcut(val title: String, val symbol: ImageVector, val colo
 
 private val ink @Composable get() = MiuixTheme.colorScheme.onSurface
 private val muted @Composable get() = MiuixTheme.colorScheme.onSurfaceVariantSummary
-private val panel @Composable get() = if (ink.luminance() > .45f) Color(0xff1d1e22) else Color.White
+private val panel @Composable get() = MiuixTheme.colorScheme.surfaceContainer
 private val cardShape = RoundedCornerShape(21.dp)
 
 @Composable
@@ -172,7 +175,8 @@ internal fun StorageHome(
     val context = LocalContext.current
     val provider = AppGraph.provider.current
     val prefs = remember { context.getSharedPreferences("yunhe_storage_home", 0) }
-    var warm by remember { mutableStateOf(prefs.getBoolean("warm", false)) }
+    val appearance = LocalAppearance.current
+    val originalColors = !appearance.monet && appearance.preset == ThemePreset.BLUE
     var showRecent by remember { mutableStateOf(prefs.getBoolean("recent", true)) }
     var showSavedTransfers by remember { mutableStateOf(prefs.getBoolean("saved_transfers", true)) }
     var transferCardTab by remember { mutableIntStateOf(0) }
@@ -296,7 +300,8 @@ internal fun StorageHome(
             delay(if (downloads > 0) 2000 else 5000)
         }
     }
-    val accent by animateColorAsState(if (warm) Color(0xffbe8635) else Color(0xff397eff))
+    val accent = MiuixTheme.colorScheme.primary
+    val artwork = if (appearance.monet || ink.luminance() > .45f) accent else appearance.preset.swatch
     val scroll = rememberScrollState()
     LaunchedEffect(topRequest) { if (topRequest > 0) scroll.animateScrollTo(0) }
     val options = remember(provider) {
@@ -316,7 +321,7 @@ internal fun StorageHome(
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 6.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { TopBarProviderSwitcher() }
             HeaderButton(S.search, "搜索文件") { onRoute("search") }
-            HeaderButton(S.theme, "存储配色") { sheet = "color" }
+            ThemeShortcut { onRoute("themeSettings") }
             HeaderButton(S.more, "更多选项") { sheet = "more" }
         }
         StorageSectionBar(
@@ -370,7 +375,7 @@ internal fun StorageHome(
                                     Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable {
                                         if (tool == Shortcut.STARRED) onFileFilter(FileTypeFilter.STARRED) else onRoute(tool.route)
                                     }.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        ToolIcon(tool, if (warm) accent else tool.color)
+                                        ToolIcon(tool, if (originalColors) tool.color else artwork)
                                         Spacer(Modifier.height(8.dp))
                                         Text(tool.title, fontSize = 13.sp, color = ink.copy(alpha = .82f), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -578,15 +583,6 @@ internal fun StorageHome(
             }
         }
         when (sheet) {
-            "color" -> {
-                listOf(false to "云合蓝", true to "暖金").forEach { (selected, label) ->
-                    entry(label, S.theme, if (selected == warm) "使用中" else "") {
-                        warm = selected
-                        prefs.edit().putBoolean("warm", warm).apply()
-                        close()
-                    }
-                }
-            }
             "edit" -> {
                 Text("按选择顺序排列，最多 8 项", fontSize = 14.sp, color = muted, modifier = Modifier.padding(12.dp))
                 options.forEach { tool ->
@@ -658,11 +654,7 @@ private fun StorageSectionBar(
     val tabPages = remember { StoragePage.entries.filter { it != StoragePage.FILES } }
     val totalSlots = tabPages.size + if (safeBox) 1 else 0
     val selectedIndex = tabPages.indexOf(page).coerceAtLeast(0)
-    val indicatorColor = if (ink.luminance() > 0.45f) {
-        Color.White.copy(alpha = 0.13f)
-    } else {
-        ink.copy(alpha = 0.07f)
-    }
+    val indicatorColor = accent.copy(alpha = .12f)
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
@@ -729,7 +721,7 @@ private fun StorageSectionItem(
     )
     val labelColor by animateColorAsState(
         targetValue = when {
-            selected -> ink
+            selected -> accent
             pressed -> ink.copy(alpha = 0.78f)
             else -> muted
         },
@@ -887,16 +879,17 @@ private fun CapacityCard(
 
 @Composable
 internal fun CloudFolder(accent: Color, modifier: Modifier) {
+    val fill = if (accent.luminance() > .35f) lerp(accent, Color.Black, .28f) else accent
     Canvas(modifier) {
         scale(size.width / 108f, size.height / 90f, pivot = Offset.Zero) {
             drawOval(Brush.radialGradient(listOf(accent.copy(alpha = .22f), Color.Transparent), Offset(56f,80f),48f), Offset(7f,72f), Size(96f,14f))
             rotate(-7f, Offset(54f,46f)) {
-                val light = lerp(accent,Color(0xffbdeaff),.54f)
+                val light = lerp(fill, Color.White, .44f)
                 drawRoundRect(light, Offset(6f,8f), Size(43f,28f), CornerRadius(10f))
-                drawRoundRect(accent, Offset(6f,16f), Size(96f,61f), CornerRadius(11f))
+                drawRoundRect(fill, Offset(6f,16f), Size(96f,61f), CornerRadius(11f))
                 rotate(11f, Offset(50f,39f)) { drawRoundRect(lerp(light,Color.White,.54f), Offset(20f,10f),Size(70f,42f),CornerRadius(6f)) }
                 rotate(3f, Offset(50f,39f)) { drawRoundRect(Color.White, Offset(14f,14f),Size(80f,43f),CornerRadius(6f)) }
-                drawRoundRect(Brush.verticalGradient(listOf(light,accent),24f,75f),Offset(6f,25f),Size(95f,53f),CornerRadius(10f))
+                drawRoundRect(Brush.verticalGradient(listOf(light,fill),24f,75f),Offset(6f,25f),Size(95f,53f),CornerRadius(10f))
                 drawCircle(Color.White, 11f, Offset(53f,48f))
                 drawRoundRect(Color.White, Offset(34f,47f), Size(39f,16f), CornerRadius(10f))
             }
@@ -908,11 +901,12 @@ internal fun CloudFolder(accent: Color, modifier: Modifier) {
 private fun ToolIcon(tool: Shortcut, tint: Color) {
     val plain = tool in listOf(Shortcut.STARRED, Shortcut.FAVORITE, Shortcut.SAVE, Shortcut.SORT, Shortcut.TRASH, Shortcut.OFFLINE)
     val shape = if (tool in listOf(Shortcut.HISTORY, Shortcut.DOWNLOAD)) CircleShape else RoundedCornerShape(8.dp)
+    val glyph = if (tint.luminance() > .4f) Color(0xFF12202C) else Color.White
     Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
         if (!plain) Box(Modifier.size(28.dp).background(Brush.verticalGradient(listOf(lerp(tint, Color.White, .24f), tint)), shape))
-        Icon(tool.symbol, null, Modifier.size(if (plain) 32.dp else 19.dp), tint = if (plain) tint else Color.White)
-        if (tool == Shortcut.OFFLINE) Icon(S.download, null, Modifier.size(15.dp), tint = Color.White)
-        if (tool == Shortcut.SORT) Icon(S.visionSpark, null, Modifier.size(14.dp), tint = Color.White)
+        Icon(tool.symbol, null, Modifier.size(if (plain) 32.dp else 19.dp), tint = if (plain) tint else glyph)
+        if (tool == Shortcut.OFFLINE) Icon(S.download, null, Modifier.size(15.dp), tint = glyph)
+        if (tool == Shortcut.SORT) Icon(S.visionSpark, null, Modifier.size(14.dp), tint = glyph)
     }
 }
 

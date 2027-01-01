@@ -9,20 +9,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import com.cloud123.app.core.*
 import com.cloud123.app.data.ResourceSearchItem
 import com.cloud123.app.data.SharedPlaybackPlaylist
@@ -37,7 +36,6 @@ import java.util.zip.ZipInputStream
 private val primary @Composable get() = MiuixTheme.colorScheme.primary
 private val ink @Composable get() = MiuixTheme.colorScheme.onSurface
 private val muted @Composable get() = MiuixTheme.colorScheme.onSurfaceVariantSummary
-private val panel @Composable get() = MiuixTheme.colorScheme.background
 private val registry = ResourcePluginStore
 
 private fun importResource(ctx: Context, uri: Uri, accept: (String) -> Unit) {
@@ -46,7 +44,7 @@ private fun importResource(ctx: Context, uri: Uri, accept: (String) -> Unit) {
         val zip = stream.read() == 80 && stream.read() == 75
         stream.reset()
         if (!zip) {
-            accept(registry.install(ctx, readPackageBytes(stream)).name)
+            accept(registry.install(ctx, readPackageBytes(stream)).displayName)
             return
         }
         ZipInputStream(stream).use { archive ->
@@ -61,7 +59,7 @@ private fun importResource(ctx: Context, uri: Uri, accept: (String) -> Unit) {
                 val bytes = readPackageBytes(archive)
                 size += bytes.size
                 require(++count <= 20 && size <= 64 * 1024 * 1024) { "插件合集过大" }
-                accept(registry.install(ctx, bytes).name)
+                accept(registry.install(ctx, bytes).displayName)
             }
             require(count > 0) { "压缩包里没有插件" }
         }
@@ -69,17 +67,61 @@ private fun importResource(ctx: Context, uri: Uri, accept: (String) -> Unit) {
 }
 
 @Composable
-private fun PluginIcon(info: ResourcePackage) {
-    val (icon, tint) = when(info.id) {
-        "mikan" -> S.tv to Color(0xffef9145)
-        "hgeme" -> S.movie to Color(0xff5089f5)
-        "lumen" -> S.visionSpark to Color(0xff9869ed)
-        "magnet" -> S.search to Color(0xff11a98e)
-        "catalog" -> S.gridView to Color(0xffd9618d)
-        else -> S.appData to primary
-    }
-    Box(Modifier.size(46.dp).background(tint.copy(alpha = .13f), RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
-        Icon(icon, null, Modifier.size(25.dp), tint = tint)
+private fun PluginManager(
+    installed: List<ResourcePackage>, enabled: List<ResourcePackage>, busy: Boolean,
+    back: () -> Unit, choose: () -> Unit, more: (ResourcePackage) -> Unit, openSettings: (ResourcePackage) -> Unit,
+    toggle: (ResourcePackage, Boolean) -> Unit, move: (Int, Int) -> Unit,
+) {
+    var sorting by remember { mutableStateOf(false) }
+    fun exit() { if (sorting) sorting = false else back() }
+    BackHandler { exit() }
+    PluginSurface(if (sorting) "调整顺序" else "插件管理", ::exit, action = {
+        if (installed.size > 1) Row(Modifier.heightIn(min = 44.dp).clip(CircleShape)
+            .clickable(enabled = !busy) { sorting = !sorting }.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!sorting) Icon(S.sort1, null, Modifier.padding(end = 5.dp).size(18.dp), tint = muted)
+            Text(if (sorting) "完成" else "排序", fontSize = 15.sp, color = if (sorting) primary else ink)
+        }
+    }) {
+        if (busy) Box(Modifier.fillMaxWidth().height(65.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        if (installed.isNotEmpty()) PluginGroup(if (sorting) "资源库显示顺序" else "已安装 "+installed.size+" 个   ·   已启用 "+enabled.size+" 个") {
+            installed.forEachIndexed { index, pkg -> key(pkg.id) {
+                if (index > 0) PluginDivider(78)
+                val on = pkg in enabled
+                Row(Modifier.fillMaxWidth().heightIn(min = 86.dp).combinedClickable(enabled = !busy && !sorting, onLongClickLabel = "更多操作",
+                    onLongClick = { more(pkg) }, onClick = { openSettings(pkg) })
+                    .padding(start = 16.dp, end = if (sorting) 8.dp else 17.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PluginLogo(pkg.id)
+                    Column(Modifier.weight(1f).padding(horizontal = 15.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(pkg.displayName, fontSize = 17.sp, color = ink, fontWeight = FontWeight.SemiBold,
+                                maxLines = 2, modifier = Modifier.weight(1f, fill = false))
+                            if (!sorting) Icon(S.chevronForward, "设置", Modifier.padding(start = 5.dp).size(12.dp), tint = ink.copy(.36f))
+                        }
+                        Text("v" + pkg.version, color = muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    if (sorting) {
+                        PluginAction(S.chevronDown, "上移" + pkg.displayName, index > 0, flip = true) { move(index, -1) }
+                        PluginAction(S.chevronDown, "下移" + pkg.displayName, index < installed.lastIndex) { move(index, 1) }
+                    } else Switch(checked = on, onCheckedChange = { if (!busy) toggle(pkg, it) },
+                        modifier = Modifier.semantics { contentDescription = "启用" + pkg.displayName })
+                }
+            } }
+        }
+        if (!sorting) {
+            Spacer(Modifier.height(21.dp))
+            PluginGroup {
+                Row(Modifier.fillMaxWidth().heightIn(min = 81.dp).clickable(enabled = !busy, onClick = choose).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(S.add, null, Modifier.size(46.dp).background(primary.copy(.10f), RoundedCornerShape(15.dp)).padding(11.dp), tint = primary)
+                    Column(Modifier.weight(1f).padding(horizontal = 15.dp)) {
+                        Text("导入插件", fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = ink)
+                        Text("选择 .yhp 文件或 ZIP 合集", color = muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    Icon(S.chevronForward, null, Modifier.size(15.dp), tint = muted)
+                }
+            }
+            PluginNote("长按插件可更新或卸载。")
+        }
     }
 }
 
@@ -106,23 +148,35 @@ internal fun PluginLibrary(
     var busy by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
     var installed by remember { mutableStateOf(emptyList<ResourcePackage>()) }
-    var managing by remember { mutableStateOf(false) }
+    var managing by remember { mutableStateOf(open && ResourceLibrarySessionState.managing) }
     var selected by remember { mutableStateOf(if (open) ResourceLibrarySessionState.selectedId else "") }
-    var configuring by remember { mutableStateOf(false) }
+    var configuring by remember { mutableStateOf(managing && selected.isNotEmpty()) }
     var menu by remember { mutableStateOf<ResourcePackage?>(null) }
     var confirm by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf<ResourceSearchItem?>(null) }
     var message by remember { mutableStateOf("") }
-    val enabled = remember(installed, change) { installed.filter { registry.enabled(app,it.id) } }
+    var switches by remember { mutableIntStateOf(0) }
+    var target by remember { mutableStateOf<ShelfItem?>(null) }
+    val home = remember { ResourceHomeState() }
+    val enabled = remember(installed, switches, change) { installed.filter { registry.enabled(app,it.id) } }
     fun notice(text: String) { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
-    fun enter(id: String) {
+    fun enter(id: String, item: ShelfItem? = null) {
+        target = item
         selected = id
         ResourceLibrarySessionState.selectedId = id
-        ResourceLibrarySessionState.pluginOpen = id.isNotEmpty()
-        show(id.isNotEmpty())
+        ResourceLibrarySessionState.managing = managing
+        ResourceLibrarySessionState.pluginOpen = id.isNotEmpty() || managing
+        show(ResourceLibrarySessionState.pluginOpen)
     }
     fun close() { configuring = false; search = ""; enter("") }
+    fun manage(value: Boolean) { managing = value; close() }
+    fun toggle(pkg: ResourcePackage, on: Boolean) {
+        registry.toggle(app, pkg.id, on)
+        if (!on && selected == pkg.id) close()
+        switches++
+    }
+    fun finishSettings() { if (managing) close() else configuring = false }
     LaunchedEffect(change) {
         val packages = withContext(Dispatchers.IO) { registry.list(app) }
         installed = packages
@@ -145,6 +199,7 @@ internal fun PluginLibrary(
                         catch (_: LinkageError) { errors.add("插件与此版本不兼容") }
                     }
                 }
+                if (selected.isNotEmpty() && imported.isNotEmpty()) close()
                 change++
                 message = listOfNotNull(if (imported.isNotEmpty()) "已导入 ${imported.size} 个插件" else null, errors.firstOrNull()).joinToString("，")
                 notice(message)
@@ -163,8 +218,8 @@ internal fun PluginLibrary(
             catch (_: LinkageError) { notice("插件与当前云合不兼容"); close() }
         }
     }
-    BackHandler(enabled = (managing || open) && menu == null && saving == null) {
-        if (configuring) configuring = false else if (open) close() else managing = false
+    BackHandler(enabled = selected.isNotEmpty() && menu == null && saving == null) {
+        if (configuring) finishSettings() else close()
     }
     if (active != null && open) {
         val module = runtime
@@ -177,83 +232,45 @@ internal fun PluginLibrary(
                 if (enabled.any { it.id == "magnet" }) { search = query; enter("magnet") }
                 else notice("请先导入并启用磁力搜索插件")
             }, searchQuery = search, consumeQuery = { search = "" }, playShared = playShared)
-        key(active.id, active.code) {
+        val controls = PluginControls(active, disable = { toggle(active, false) }, more = { menu = active })
+        CompositionLocalProvider(LocalPluginControls provides controls, LocalShelfTarget provides target) { key(active.id, active.code) {
             if (module == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            else if (configuring) module.Settings { configuring = false }
+            else if (configuring) module.Settings(::finishSettings)
             else if (active.id == "catalog") module.Content(host)
             else Column(Modifier.fillMaxSize().statusBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     SmallAction(S.chevronBackward, "返回资源库", ::close)
-                    Text(active.name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = ink, modifier = Modifier.weight(1f))
+                    Text(active.displayName, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = ink, modifier = Modifier.weight(1f))
                     SmallAction(S.settings, "插件设置") { configuring = true }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) { module.Content(host) }
             }
-        }
-        saving?.let { item -> SaveMagnetSheet(item = item, onDismiss = { saving = null }, onSaved = { p, msg ->
-            saving = null; notice(msg); transfer(p)
-        }) }
-        return
-    }
-    val items = if (managing) installed else enabled
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 62.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (managing) SmallAction(S.chevronBackward, "返回资源库") { managing = false }
-            Text(if (managing) "插件管理" else "资源库", color = ink, fontSize = if (managing) 21.sp else 26.sp,
-                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 4.dp))
-            SmallAction(S.add, "导入插件", ::choose)
-            if (!managing) SmallAction(S.tune, "插件管理") { managing = true }
-        }
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = bottom)) {
-            if (!ready || busy) Box(Modifier.fillMaxWidth().height(86.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            if (ready && items.isEmpty()) {
-                val none = installed.isEmpty()
-                Column(Modifier.fillMaxWidth().padding(top = 56.dp, bottom = 36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(S.appData, null, Modifier.size(88.dp).background(primary.copy(alpha = .1f), RoundedCornerShape(28.dp)).padding(22.dp), tint = primary)
-                    Text(if (none) "添加你的第一个插件" else "插件已全部停用", fontSize = 21.sp, color = ink, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 24.dp))
-                    Text(if (none) "选择云合 .yhp 插件或 ZIP 合集，导入后即可使用" else "在插件管理中启用需要的插件", color = muted, fontSize = 14.sp,
-                        textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
-                    Text(if (none) "导入插件" else "插件管理", color = Color.White, fontSize = 16.sp,
-                        modifier = Modifier.padding(top = 12.dp).background(primary, CircleShape).clip(CircleShape)
-                            .clickable { if (none) choose() else managing = true }.padding(horizontal = 32.dp, vertical = 13.dp))
+        } }
+    } else if (managing) {
+        PluginManager(installed, enabled, busy || !ready, { manage(false) }, ::choose, more = { menu = it },
+            openSettings = { pkg ->
+                if (pkg !in enabled) menu = pkg
+                else { configuring = true; enter(pkg.id) }
+            }, toggle = ::toggle, move = { from, offset ->
+                if (from in installed.indices && from + offset in installed.indices) {
+                    val next = installed.toMutableList().apply { add(from + offset, removeAt(from)) }
+                    registry.order(app, next.map { it.id })
+                    installed = next
                 }
-            } else if (ready) {
-                Text(if (managing) "已安装 ${installed.size} 个 · 已启用 ${enabled.size} 个" else "我的插件", color = muted, fontSize = 14.sp,
-                    modifier = Modifier.padding(start = 6.dp, top = 12.dp, bottom = 11.dp))
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(panel)) {
-                    items.forEachIndexed { index, pkg ->
-                        val on = pkg in enabled
-                        Row(Modifier.fillMaxWidth().clickable(enabled = !busy) {
-                            if (managing) menu = pkg else enter(pkg.id)
-                        }.padding(start = 16.dp, end = 10.dp, top = 15.dp, bottom = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-                            PluginIcon(pkg)
-                            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                                Text(pkg.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = ink)
-                                Spacer(Modifier.height(4.dp))
-                                Text(if (managing) "v${pkg.version} · ${if (on) "已启用" else "已停用"}" else pkg.description, fontSize = 12.sp, color = muted)
-                            }
-                            if (managing) Switch(checked = on, onCheckedChange = { registry.toggle(app, pkg.id, it); change++ })
-                            else Icon(S.chevronForward, null, Modifier.padding(end = 5.dp).size(15.dp), tint = muted)
-                        }
-                        if (index < items.lastIndex) HorizontalDivider(Modifier.padding(start = 76.dp), color = MiuixTheme.colorScheme.dividerLine, thickness = .5.dp)
-                    }
-                }
-                if (managing) Text("点插件可调整顺序或卸载。导入新版文件即可更新。", color = muted, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
-            }
-            if (message.isNotBlank() && !busy) Text(message, color = muted, modifier = Modifier.padding(12.dp), fontSize = 13.sp)
-        }
+            })
+    } else {
+        ResourceHome(home, bottom, enabled, installed.isEmpty(), ready, busy, message, ::choose,
+            manage = { manage(true) }, openPlugin = { enter(it) }, openItem = { item ->
+                if (item.link != null) saving = item.link else enter(item.owner, item)
+            })
     }
+    saving?.let { item -> SaveMagnetSheet(item = item, onDismiss = { saving = null }, onSaved = { p, msg ->
+        saving = null; notice(msg); transfer(p)
+    }) }
     menu?.let { pkg ->
         fun dismiss() { menu = null; confirm = false }
-        val position = installed.indexOf(pkg)
-        fun move(delta: Int) {
-            if (position + delta !in installed.indices) return
-            val ordered = installed.toMutableList()
-            ordered.add(position + delta, ordered.removeAt(position))
-            registry.order(app, ordered.map { it.id }); installed = ordered; dismiss()
-        }
         AppSheet(onDismiss = ::dismiss) {
-            Text(pkg.name, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = ink, modifier = Modifier.padding(12.dp))
+            Text(pkg.displayName, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = ink, modifier = Modifier.padding(12.dp))
             @Composable fun action(title: String, destructive: Boolean = false, click: () -> Unit) {
                 Text(title, color = if (destructive) MiuixTheme.colorScheme.error else ink, fontSize = 16.sp,
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = click).padding(14.dp))
@@ -261,15 +278,13 @@ internal fun PluginLibrary(
             if (confirm) {
                 Text("只移除插件包，保留账号、站源和收藏。重新导入即可继续使用。", color = muted, modifier = Modifier.padding(12.dp))
                 action("确认卸载", true) {
-                    runCatching { registry.remove(app, pkg.id) }.onSuccess { change++ }.onFailure { notice("卸载失败") }
+                    runCatching { registry.remove(app, pkg.id) }.onSuccess { if (active == pkg) close(); change++ }.onFailure { notice("卸载失败") }
                     dismiss()
                 }
                 action("取消", click = ::dismiss)
             } else {
-                if (pkg in enabled) action("插件设置") { dismiss(); configuring = true; enter(pkg.id) }
+                if (pkg !in enabled) action("启用插件") { toggle(pkg, true); dismiss() }
                 action("导入更新") { dismiss(); choose() }
-                if (position > 0) action("上移") { move(-1) }
-                if (position < installed.lastIndex) action("下移") { move(1) }
                 action("卸载插件", true) { confirm = true }
             }
         }

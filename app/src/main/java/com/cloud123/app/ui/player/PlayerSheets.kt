@@ -126,9 +126,8 @@ private val PopoverBorder = Color(0x18000000)
 private val PopoverDivider = Color(0x12000000)
 private val PopoverText = Color(0xFF15171C)
 private val PopoverTextSecondary = Color(0xFF6B7280)
-private val PopoverAccent = Color(0xFF1677FF)
+internal val PopoverAccent: Color @Composable get() = com.cloud123.app.ui.theme.fixedSurfaceAccent(dark = false)
 private val PopoverTagBg = Color(0x0E000000)
-private val PopoverSelectedBg = Color(0x101677FF)
 
 private val DrawerSurface = Color(0xF21B1C22)
 private val DrawerBorder = Color.White.copy(alpha = 0.12f)
@@ -1330,7 +1329,7 @@ private fun ScaleCornerOverlay(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (selected) PopoverSelectedBg else Color.Transparent)
+                                .background(if (selected) accentColor.copy(alpha = .08f) else Color.Transparent)
                                 .clickable { onSelectPreset(preset) }
                                 .padding(horizontal = 14.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1959,7 +1958,7 @@ private fun CompactTrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 46.dp)
-            .background(if (selected) PopoverSelectedBg else Color.Transparent)
+            .background(if (selected) accentColor.copy(alpha = .08f) else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

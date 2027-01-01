@@ -23,7 +23,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.lerp
+import com.cloud123.app.ui.theme.fixedSurfaceAccent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -46,15 +47,12 @@ import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private val CloudBlue = Color(0xFF3077F7)
-
 @Composable
 internal fun OfflineSummary(
     provider: CloudProvider, standalone: Boolean, overview: OfflineOverview?, quota: OfflineQuota?,
-    current: OfflineFilter, refresh: () -> Unit, select: (OfflineFilter) -> Unit,
+    current: OfflineFilter, refresh: () -> Unit, partial: Boolean, select: (OfflineFilter) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
-    val dark = colors.background.luminance() < 0.2f
     val compact = !standalone || LocalConfiguration.current.screenHeightDp < 620
     val total = overview?.tasks?.size
     val done = overview?.items(OfflineFilter.DONE)?.size
@@ -63,12 +61,13 @@ internal fun OfflineSummary(
         quota == null && total != null && total > 0 -> (done ?: 0).toFloat() / total
         else -> 0f
     }.coerceIn(0f, 1f)
-    val accent = if (dark) Color(0xFF609BFF) else Color(0xFF1462D6)
+    val accent = colors.primary
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         if (!compact) {
+            val banner = fixedSurfaceAccent(dark = false)
             Spacer(Modifier.height(16.dp))
             Box(Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(13.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFF4051D9), Color(0xFF5266F5), Color(0xFF627BFF))))) {
+                .background(Brush.linearGradient(listOf(lerp(banner, Color.Black, .1f), banner, lerp(banner, Color.White, .23f))))) {
                 Canvas(Modifier.matchParentSize()) {
                     drawCircle(Color.White.copy(alpha = .055f), size.width * .41f, Offset(size.width * .83f, size.height * 1.4f))
                     drawCircle(Color.White.copy(alpha = .045f), size.width * .35f, Offset(size.width * .11f, -size.height * .69f))
@@ -76,16 +75,16 @@ internal fun OfflineSummary(
                 Column(Modifier.align(Alignment.CenterStart).padding(start = 20.dp).fillMaxWidth(.63f)) {
                     Text(provider.displayName, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     Spacer(Modifier.height(4.dp))
-                    Text("任务提交后可关闭云合", fontSize = 12.sp, color = Color(0xFFE6ECFF), maxLines = 1)
+                    Text("任务提交后可关闭云合", fontSize = 12.sp, color = Color.White.copy(alpha = .9f), maxLines = 1)
                 }
                 Canvas(Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).size(119.dp, 94.dp)) {
-                    scale(size.height / 94f, pivot = Offset.Zero) { cloudIllustration(false) }
+                    scale(size.height / 94f, pivot = Offset.Zero) { cloudIllustration(false, banner) }
                 }
             }
         }
         Spacer(Modifier.height(if (compact) 6.dp else 16.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(if (dark) Color(0xFF1C2129) else colors.surfaceContainer)
+            .background(colors.surfaceContainer)
             .padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (quota != null) "云下载配额" else "任务完成进度", fontSize = 16.sp,
@@ -96,8 +95,8 @@ internal fun OfflineSummary(
                 }
             }
             Spacer(Modifier.height(if (compact) 3.dp else 7.dp))
-            Box(Modifier.fillMaxWidth().height(if (compact) 9.dp else 17.dp).clip(CircleShape).background(Color(0xFFDDEEFF))) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Color(0xFF2A97EC)))
+            Box(Modifier.fillMaxWidth().height(if (compact) 9.dp else 17.dp).clip(CircleShape).background(accent.copy(alpha = .14f))) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(accent))
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -106,7 +105,7 @@ internal fun OfflineSummary(
                     total != null -> "已完成 $done / $total"
                     else -> "已完成 —"
                 }, fontSize = 12.sp, color = colors.onSurfaceVariantSummary, modifier = Modifier.weight(1f))
-                Text("任务总数 ${total ?: "—"} 个", fontSize = 12.sp, color = colors.onSurfaceVariantSummary)
+                Text(if (partial) "已加载 $total 条" else "任务总数 ${total ?: "—"} 个", fontSize = 12.sp, color = colors.onSurfaceVariantSummary)
             }
         }
     }
@@ -114,7 +113,7 @@ internal fun OfflineSummary(
         OfflineFilter.entries.forEach { filter ->
             val selected = current == filter
             val count = overview?.items(filter)?.size
-            Text(filter.title + if (count != null) "($count)" else "", textAlign = TextAlign.Center,
+            Text(filter.title + when { count == null -> ""; partial && count > 0 -> "($count+)"; else -> "($count)" }, textAlign = TextAlign.Center,
                 color = if (selected) accent else colors.onSurfaceVariantSummary,
                 fontSize = if (compact) 14.sp else 15.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
@@ -124,7 +123,7 @@ internal fun OfflineSummary(
 }
 
 // A matching pair of small scalable illustrations for the banner and the empty list.
-private fun DrawScope.cloudIllustration(empty: Boolean) {
+private fun DrawScope.cloudIllustration(empty: Boolean, accent: Color) {
     fun plane(color: Color, vararg points: Int) {
         drawPath(Path().apply {
             moveTo(points[0].toFloat(), points[1].toFloat())
@@ -132,22 +131,22 @@ private fun DrawScope.cloudIllustration(empty: Boolean) {
             close()
         }, color)
     }
-    drawOval(Color(0x33233690), Offset(9f,77f), Size(104f,11f))
-    val front = if (empty) Color(0xFFABC3EE) else Color(0xFFEBF2FF)
-    val edge = if (empty) Color(0xFF658EE1) else Color(0xFF9EB8FF)
+    drawOval(accent.copy(alpha = .2f), Offset(9f,77f), Size(104f,11f))
+    val front = lerp(accent, Color.White, if (empty) .55f else .91f)
+    val edge = lerp(accent, Color.White, if (empty) .21f else .55f)
     plane(edge, 25,52,60,44,95,52,60,65)
-    plane(Color(0xFF213EAB), 25,52,60,46,95,52,60,62)
-    plane(Color(0xFF4173EB), 60,62,95,52,95,76,60,85)
+    plane(lerp(accent, Color.Black, .25f), 25,52,60,46,95,52,60,62)
+    plane(lerp(accent, Color.White, .12f), 60,62,95,52,95,76,60,85)
     plane(edge, 25,52,60,62,60,85,25,76)
     plane(front, 25,52,60,62,50,72,13,61)
-    plane(Color(0xFFB8D3FF), 60,62,95,52,107,61,70,72)
+    plane(lerp(accent, Color.White, .69f), 60,62,95,52,107,61,70,72)
     if (!empty) {
         drawCircle(Color.White, 12f, Offset(45f,31f))
         drawCircle(Color.White, 18f, Offset(61f,25f))
         drawCircle(Color.White, 11f, Offset(77f,32f))
         drawRoundRect(Color.White, Offset(42f,27f), Size(36f,16f), CornerRadius(7f))
-        drawLine(CloudBlue, Offset(61f,22f), Offset(61f,39f), 5f, StrokeCap.Round)
-        for (dx in listOf(-7,7)) drawLine(CloudBlue, Offset(61f + dx,33f), Offset(61f,40f), 5f, StrokeCap.Round)
+        drawLine(accent, Offset(61f,22f), Offset(61f,39f), 5f, StrokeCap.Round)
+        for (dx in listOf(-7,7)) drawLine(accent, Offset(61f + dx,33f), Offset(61f,40f), 5f, StrokeCap.Round)
     } else {
         for (i in -1..1) drawCircle(edge.copy(alpha = .85f), 3f, Offset(60f + i*12,25f))
     }
@@ -159,8 +158,9 @@ private fun DrawScope.cloudIllustration(empty: Boolean) {
 
 @Composable
 internal fun OfflineEmpty() {
+    val accent = MiuixTheme.colorScheme.primary
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Canvas(Modifier.size(120.dp, 94.dp)) { scale(size.height / 94f, Offset.Zero) { cloudIllustration(true) } }
+        Canvas(Modifier.size(120.dp, 94.dp)) { scale(size.height / 94f, Offset.Zero) { cloudIllustration(true, accent) } }
         Spacer(Modifier.height(14.dp))
         Text("暂无内容", fontSize = FontSize.sub, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
@@ -177,25 +177,45 @@ internal fun OfflineLoadError(message: String, onRefresh: () -> Unit) {
 
 @Composable
 internal fun OfflineAddButton(modifier: Modifier, enabled: Boolean, onClick: () -> Unit) {
-    Box(modifier.size(60.dp).clip(CircleShape).background(CloudBlue)
+    Box(modifier.size(60.dp).clip(CircleShape).background(MiuixTheme.colorScheme.primary)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(MiuixSymbols.add, "新建离线任务", Modifier.size(25.dp), tint = Color.White)
+        Icon(MiuixSymbols.add, "新建离线任务", Modifier.size(25.dp), tint = MiuixTheme.colorScheme.onPrimary)
+    }
+}
+
+@Composable
+internal fun OfflinePageFooter(loading: Boolean, error: String, enabled: Boolean, empty: Boolean, load: () -> Unit) {
+    val colors = MiuixTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (empty && !loading && error.isEmpty()) {
+            Text("已加载的记录中暂无此类任务", fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
+        }
+        Text(when {
+            loading -> "正在加载更多…"
+            error.isNotEmpty() -> "加载失败，点此重试"
+            else -> "加载更多"
+        }, modifier = Modifier.clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled && !loading, role = Role.Button, onClick = load)
+            .padding(horizontal = 24.dp, vertical = 14.dp), fontSize = 14.sp,
+            color = if (loading || !enabled) colors.onSurfaceVariantSummary else colors.primary)
     }
 }
 
 @Composable
 internal fun OfflineClearMenu(
-    overview: OfflineOverview?, enabled: Boolean, onDismiss: () -> Unit, onSelect: (OfflineFilter?) -> Unit,
+    overview: OfflineOverview?, partial: Boolean, enabled: Boolean, onDismiss: () -> Unit, onSelect: (OfflineFilter?) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
     OverlayBottomSheet(show = true, onDismissRequest = onDismiss, insideMargin = DpSize(0.dp, 0.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
+            if (partial) Text("仅清理已加载的任务记录", modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                textAlign = TextAlign.Center, fontSize = 13.sp, color = colors.onSurfaceVariantSummary)
             for (filter in OfflineFilter.entries + listOf(null)) {
                 val canClear = enabled && !overview?.items(filter).isNullOrEmpty()
                 Box(Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(enabled = canClear, role = Role.Button) {
                     onSelect(filter)
                 }, contentAlignment = Alignment.Center) {
-                    Text(filter?.clearTitle ?: "清空全部", fontSize = 16.sp,
+                    Text(filter?.clearTitle ?: if (partial) "清空已加载记录" else "清空全部", fontSize = 16.sp,
                         color = if (canClear) colors.onSurface else colors.onSurfaceVariantSummary.copy(alpha = .68f))
                 }
                 if (filter != null) HorizontalDivider(thickness = 0.5.dp, color = colors.dividerLine)
@@ -208,10 +228,11 @@ internal fun OfflineClearMenu(
 }
 
 @Composable
-internal fun ConfirmOfflineClear(filter: OfflineFilter?, tasks: List<OfflineTask>, onCancel: () -> Unit, onConfirm: () -> Unit) {
+internal fun ConfirmOfflineClear(filter: OfflineFilter?, tasks: List<OfflineTask>, partial: Boolean, onCancel: () -> Unit, onConfirm: () -> Unit) {
     val active = tasks.count { it.active }
-    OverlayDialog(show = true, title = filter?.clearTitle ?: "清空全部", onDismissRequest = onCancel) {
-        Text("将清理 ${tasks.size} 条任务记录。" + (if (active > 0) "其中 $active 个进行中的任务会停止。" else "") +
+    OverlayDialog(show = true, title = filter?.clearTitle ?: if (partial) "清空已加载记录" else "清空全部", onDismissRequest = onCancel) {
+        val scope = if (partial) "仅清理已加载的" else "将清理"
+        Text("$scope ${tasks.size} 条任务记录。" + (if (active > 0) "其中 $active 个进行中的任务会停止。" else "") +
             "已保存的云盘文件会保留。", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
         Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(text = "取消", onClick = onCancel, modifier = Modifier.weight(1f))

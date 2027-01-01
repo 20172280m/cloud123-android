@@ -10,12 +10,13 @@ import java.io.File
 
 /** 云端fileId关联数据按已核验UID隔离；旧无归属库只经显式确认复制，绝不删原件。 */
 internal object AccountStorage {
-    private val scoped = setOf("search_history", "local_library", "cloud123_playback", "cloud123_organize_prefs",
+    private val scoped = setOf("pan115_local_groups", "search_history", "local_library", "cloud123_playback", "cloud123_organize_prefs",
         "cloud123_organize_records", "cloud123_rename_presets", "cloud123_browser", "cloud123_media_library", "folder_sizes",
         "cloud123_uploads", "cloud123_managed_downloads", "cloud123_downloads", "cloud123_music", "cloud123_zy",
         "cloud123_mount_create_pending", "cloud123_archive_uncompress_pending", "cloud123_shared_save_pending",
         "cloud123_offline_submit_pending")
     private val portableLegacy = scoped - setOf(
+        "pan115_local_groups", // 仅在 115 老乡页确认归属
         "cloud123_uploads", "cloud123_managed_downloads",
         "cloud123_mount_create_pending", "cloud123_archive_uncompress_pending", "cloud123_shared_save_pending",
         "cloud123_offline_submit_pending",

@@ -13,7 +13,7 @@ internal object BackupValidation {
     private val booleanOrganize = setOf("tmdb_api_key_explicit", "archive_mode", "collection_folder", "season_folder", "clean_cleanup_source")
     private val stringOrganize = setOf("tmdb_api_key", "tmdb_base_url", "library_root_id", "library_root_name", "clean_exclude_words", "clean_drop_suffixes", "recognition_word_rules", "recognition_word_mode", "recognition_special_groups", "recognition_special_kinds", "recognition_fixed_mappings", "naming_rules", "naming_customization", "recognition_category_rules")
     private val booleanMiuixUi = setOf("blur", "landscape_rail", "pure_black", "monet")
-    private val stringMiuixUi = setOf("header", "dock", "feedback", "palette", "spec")
+    private val stringMiuixUi = setOf("header", "dock", "feedback", "palette", "spec", "preset")
     private val booleanOnlineSub = setOf("thunder_enabled", "assrt_enabled", "subhd_enabled")
     private val booleanResourceSources = setOf("ext_catalog_enabled", "ext_image_xor_decode", "ext_plugin_enabled", "ext_title_auto_translate", "ext_catalog_grid_mode")
     private val stringResourceSources = setOf(

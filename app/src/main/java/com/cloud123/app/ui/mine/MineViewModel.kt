@@ -4,8 +4,11 @@ import com.cloud123.app.ui.userMessage
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.cloud123.app.AppGraph
+import com.cloud123.app.core.AccountStorage
 import com.cloud123.app.core.ApiException
 import com.cloud123.app.data.CloudUserBackend
 import com.cloud123.app.data.IdentifyProfile
@@ -17,18 +20,26 @@ data class MineUiState(
     val profile: UserProfile? = null,
     val loading: Boolean = false,
     val error: String = "",
+    val avatarRevision: Long = 0L,
+    val avatar: ImageBitmap? = null,
 ) {
     val accountLabel: String
         get() = profile?.vipLabel ?: if (loading) "正在获取账号信息…" else "账号信息暂不可用"
 }
 
 class MineViewModel(private val users: CloudUserBackend) : ViewModel() {
-    var state by mutableStateOf(MineUiState())
+    private val owner = AccountStorage.namespace
+    private val revisions = AppGraph.appContext.getSharedPreferences("avatar_revisions", android.content.Context.MODE_PRIVATE)
+    var state by mutableStateOf(MineUiState(avatarRevision = revisions.getLong(owner, 0L)))
         private set
 
     /** 昵称/邮箱/手机号等资料写操作进行中，页面据此禁用交互。 */
     var saving by mutableStateOf(false)
         private set
+
+    private val avatar = AccountAvatar<ImageBitmap>(viewModelScope, owner, { url, key ->
+        loadAvatar(AppGraph.appContext, url, key)
+    }) { image -> state = state.copy(avatar = image) }
 
     init {
         reload()
@@ -39,7 +50,7 @@ class MineViewModel(private val users: CloudUserBackend) : ViewModel() {
         state = state.copy(loading = true, error = "")
         viewModelScope.launch {
             runCatching { users.profile() }
-                .onSuccess { state = MineUiState(profile = it, loading = false) }
+                .onSuccess(::showProfile)
                 .onFailure {
                     state = state.copy(
                         loading = false,
@@ -49,17 +60,20 @@ class MineViewModel(private val users: CloudUserBackend) : ViewModel() {
         }
     }
 
+    private fun showProfile(profile: UserProfile) {
+        avatar.update(profile, state.avatarRevision)
+        state = state.copy(profile = profile, loading = false, error = "")
+    }
+
     /** 写操作后重拉资料；调用方已捕获异常时仍会刷新，保证页面展示最新状态。 */
     private suspend fun refreshProfile() {
-        state = state.copy(profile = users.profile(), loading = false, error = "")
+        showProfile(users.profile())
     }
 
     /** 子页面直接进入时兜底拉一次资料；已有资料不重复请求。 */
     suspend fun ensureProfile(): UserProfile {
         state.profile?.let { return it }
-        val profile = users.profile()
-        state = MineUiState(profile = profile, loading = false)
-        return profile
+        return users.profile().also(::showProfile)
     }
 
     suspend fun updateNickname(nickname: String) {
@@ -76,6 +90,10 @@ class MineViewModel(private val users: CloudUserBackend) : ViewModel() {
         saving = true
         try {
             users.uploadAvatar(data, fileName, contentType)
+            // 部分网盘更新头像后仍返回同一地址。
+            val revision = maxOf(System.currentTimeMillis(), state.avatarRevision + 1)
+            revisions.edit().putLong(owner, revision).apply()
+            state = state.copy(avatarRevision = revision)
             refreshProfile()
         } finally {
             saving = false

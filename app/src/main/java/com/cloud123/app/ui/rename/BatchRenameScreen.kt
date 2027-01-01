@@ -1,7 +1,7 @@
 package com.cloud123.app.ui.rename
 
 import android.net.Uri
-import android.provider.OpenableColumns
+import com.cloud123.app.ui.queryDisplayName
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -832,13 +832,6 @@ private fun BadgeTag(text: String, bg: Color, fg: Color) {
         Text(text, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = fg)
     }
 }
-
-private fun queryDisplayName(context: android.content.Context, uri: Uri): String =
-    runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else ""
-        }.orEmpty()
-    }.getOrDefault("")
 
 private fun readBoundedUtf8(context: android.content.Context, uri: Uri, maxChars: Int): String {
     val stream = context.contentResolver.openInputStream(uri) ?: error("无法打开所选 CSV 文件")

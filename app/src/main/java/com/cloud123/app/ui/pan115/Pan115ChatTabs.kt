@@ -150,7 +150,7 @@ internal fun ChatHomeTabs(pager: PagerState, badges: Map<Pan115ChatTab, Int>) {
             val center = if (layoutDirection == LayoutDirection.Ltr) x else size.width - x
             val width = 29.dp.toPx().coerceAtMost(cell)
             val height = 3.dp.toPx()
-            drawRect(Color(0xFF297FFF), Offset(center - width / 2, size.height - height), Size(width, height))
+            drawRect(colors.primary, Offset(center - width / 2, size.height - height), Size(width, height))
         },
     ) {
         tabs.forEachIndexed { index, tab ->

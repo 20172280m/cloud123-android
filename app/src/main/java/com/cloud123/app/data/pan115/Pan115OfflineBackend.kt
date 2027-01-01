@@ -27,16 +27,23 @@ class Pan115OfflineBackend(
 
     override suspend fun listAll() = listTasks(1000)
 
+    internal suspend fun centerPage(page: Int) = read115CenterPage(page) { params ->
+        fetchPage(params, useGet = false)
+    }
+
+    private suspend fun fetchPage(params: Map<String, String>, useGet: Boolean, onFallback: () -> Unit = {}): JsonObject {
+        suspend fun get() = http.getJson(Pan115Config.API_OFFLINE_WEB_LIST, query = params)
+        return if (useGet) get() else load115Page(
+            primary = { http.postForm(Pan115Config.API_OFFLINE_LIST, form = params.toList()) },
+            alternate = { onFallback(); get() },
+        )
+    }
+
     internal suspend fun listTasks(maxPages: Int = 1): List<OfflineTask> {
         var useGet = false
         return read115Tasks(maxPages) { page ->
             if (page > 1) delay(250)
-            val params = mapOf("page" to page.toString(), "page_size" to "100")
-            suspend fun get() = http.getJson(Pan115Config.API_OFFLINE_WEB_LIST, query = params)
-            if (useGet) get() else load115Page(
-                primary = { http.postForm(Pan115Config.API_OFFLINE_LIST, form = params.toList()) },
-                alternate = { useGet = true; get() },
-            )
+            fetchPage(mapOf("page" to page.toString(), "page_size" to "100"), useGet) { useGet = true }
         }
     }
 

@@ -23,7 +23,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Play
 import top.yukonga.miuix.kmp.icon.symbol.PlaybackSpeed
 import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Security2
-import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.icon.symbol.Tune
 import top.yukonga.miuix.kmp.icon.symbol.Tv
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
@@ -489,8 +488,10 @@ internal fun SettingsContent(
                     val currentLabel = if (maxRefreshHz > 0f) "当前屏幕最高 ${maxRefreshHz.roundToInt()}Hz；" else ""
                     "${currentLabel}在支持高刷的设备上开启后可锁定最高刷新率"
                 }
-                PreferenceEntry(
-                    symbol = MiuixIcons.Symbol.Theme,
+                ArrowPreference(
+                    startAction = {
+                        Icon(MiuixSymbols.themePalette, null, Modifier.size(Control.iconLg), tint = MiuixTheme.colorScheme.onBackground)
+                    },
                     title = "主题设置",
                     summary = "深浅色、缩放、取色与导航栏样式",
                     onClick = onOpenTheme,

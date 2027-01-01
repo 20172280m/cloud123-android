@@ -22,6 +22,7 @@ import java.util.Locale
 
 enum class ExtCatalogTab(val id: String, val label: String) {
     HISTORY("history", "足迹"),
+    FOLLOWING("following", "关注"),
     RECOMMEND("recommend", "推荐"),
     RANKING("ranking", "排行榜"),
     DISCOVER("discover", "全部"),
@@ -305,7 +306,7 @@ object ExtCatalogService {
         category: String = "",
     ): String {
         val cleanBase = baseUrl.trim().trimEnd('/')
-        require(isConfigured(cleanBase)) { "请先在「站源设置」中填写扩展片库站点地址" }
+        require(isConfigured(cleanBase)) { "请先在「站源设置」中填写 AVDB 站点地址" }
         val safePage = page.coerceAtLeast(1)
         val trimmedQuery = query.trim()
         val catParam = category.trim().takeIf { it.isNotEmpty() && it != "all" }
@@ -601,7 +602,7 @@ object ExtCatalogService {
                     val stills = if (plugin != null) {
                         ExtSourcePluginEngine.fetchStills(plugin, item, client)
                     } else {
-                        val html = fetchHtml("扩展片库", url, item.referer, client)
+                        val html = fetchHtml("AVDB", url, item.referer, client)
                         extractGallery(Jsoup.parse(html, url), url, item.coverUrl).second
                     }
                     ensureActive()

@@ -409,6 +409,11 @@ private fun MainScreen(
     var pendingCommunityQuery by rememberSaveable { mutableStateOf("") }
     var pan115ChatDraft by rememberSaveable { mutableStateOf("") }
     var homeNavReturn by rememberSaveable { mutableStateOf("settings") }
+    var themeReturn by rememberSaveable { mutableStateOf("settings") }
+    fun openThemeSettings(from: String = "") {
+        themeReturn = from
+        overlay = "themeSettings"
+    }
     var accountReturn by rememberSaveable { mutableStateOf("") }
     var tokenManagerReturn by rememberSaveable { mutableStateOf("") }
     var tokenManagerProviderId by rememberSaveable { mutableStateOf(initialTokenManagerProviderId) }
@@ -761,7 +766,7 @@ private fun MainScreen(
                 )
                 "homeNavSettings" -> HomeNavSettingsScreen(onClose = { overlay = homeNavReturn })
                 "themeSettings" -> ThemeSettingsScreen(
-                    onClose = { overlay = "settings" },
+                    onClose = { overlay = themeReturn },
                     onOpenHomeNav = {
                         homeNavReturn = "themeSettings"
                         overlay = "homeNavSettings"
@@ -948,7 +953,7 @@ private fun MainScreen(
                     },
                 )
                 "settings" -> SettingsScreen(
-                    onOpenTheme = { overlay = "themeSettings" },
+                    onOpenTheme = { openThemeSettings("settings") },
                     onOpenHomeNav = {
                         homeNavReturn = "settings"
                         overlay = "homeNavSettings"
@@ -1257,6 +1262,7 @@ private fun MainScreen(
                                 "pan115Chat" -> { pan115ChatDraft = ""; overlay = route }
                                 "shares" -> storagePage = StoragePage.SHARES
                                 "homeNav" -> { homeNavReturn = ""; overlay = "homeNavSettings" }
+                                "themeSettings" -> openThemeSettings()
                                 "organizeSettings" -> { organizeSettingsReturn = ""; overlay = route }
                                 "sharedLink" -> { pendingSharedLink = null; sharedLinkReturnOverlay = ""; overlay = route }
                                 else -> overlay = route
@@ -1352,6 +1358,7 @@ private fun MainScreen(
                     onLogout = onLogout,
                     onOpenTrash = { overlay = "trash" },
                     onOpenSettings = { overlay = "settings" },
+                    onOpenTheme = { openThemeSettings() },
                     onOpenAccount = {
                         accountReturn = ""
                         overlay = "account"
@@ -1465,7 +1472,8 @@ private fun MainScreen(
             overlay = when (overlay) {
                 "password", "changePhone" -> "account"
                 "homeNavSettings" -> homeNavReturn
-                "themeSettings", "settingsBackup", "renamePresets", "embySettings", "cloudDriveSettings", "about" -> "settings"
+                "themeSettings" -> themeReturn
+                "settingsBackup", "renamePresets", "embySettings", "cloudDriveSettings", "about" -> "settings"
                 "provider123Settings", "providerGuangyaSettings", "providerPan115Settings", "providerBaiduSettings", "providerPikPakSettings", "providerQuarkSettings" -> "cloudDriveSettings"
                 "playbackSettings" -> playbackReturn
                 "organizeSettings" -> {

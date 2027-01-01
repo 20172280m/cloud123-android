@@ -1,6 +1,7 @@
 package com.cloud123.app.ui.resource
 
 import androidx.activity.compose.BackHandler
+import com.cloud123.app.ui.theme.MiuixSymbols as S
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -44,18 +45,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun MikanOptions(
     bottomClearance: Dp = 0.dp,
     onClose: () -> Unit,
-    openPluginImportSignal: Int = 0,
 ) {
-    BackHandler { onClose() }
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
     val revision = ResourceSourcePrefs.revision
     val mikanBaseUrl = remember(revision) { ResourceSourcePrefs.loadMikanBaseUrl() }
-    val hgemeBaseUrl = remember(revision) { ResourceSourcePrefs.loadHgemeBaseUrl() }
     var editingPortal by remember { mutableStateOf<String?>(null) }
-    var showMagnetSettings by remember { mutableStateOf(false) }
-    var showEmbySettings by remember { mutableStateOf(false) }
+
     var sourceToast by remember { mutableStateOf("") }
 
     LaunchedEffect(sourceToast) {
@@ -65,42 +59,19 @@ internal fun MikanOptions(
         }
     }
 
-    if (showMagnetSettings) {
-        Box(Modifier.fillMaxSize().padding(bottom = bottomClearance)) {
-            MagnetSettingsScreen(forPlayback = false, onClose = { showMagnetSettings = false }) {
-                showMagnetSettings = false
-                sourceToast = "磁力设置已保存"
+    Box(Modifier.fillMaxSize()) {
+        PluginPreferences(onClose) {
+            PluginGroup("番剧封面墙") {
+                PluginLine(S.link, "镜像域名", mikanBaseUrl.substringAfter("://")) { editingPortal = "mikan" }
             }
-        }
-        return
-    }
-    if (showEmbySettings) {
-        com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { showEmbySettings = false })
-        return
-    }
-
-    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
-        PageScaffold(
-            title = "站源设置",
-            onBack = onClose,
-            compact = true,
-            scrollState = rememberScrollState(),
-            modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
-        ) {
-            MagnetSettingsEntry { showMagnetSettings = true }
-            PreferenceGroup("蜜柑计划") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { editingPortal = "mikan" }
-                        .padding(horizontal = Space.md, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("镜像域名", color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Text("番剧封面墙 ›", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
+            PluginGroup("快捷节点") {
+                ResourceSourcePrefs.MIKAN_MIRRORS.forEachIndexed { index, (name, url) ->
+                    if (index > 0) PluginDivider(16)
+                    PluginLine(null, name.substringBefore(" (").removePrefix("蜜柑"), hint = url.substringAfter("://"),
+                        selected = mikanBaseUrl.trimEnd('/').equals(url.trimEnd('/'), true)) {
+                        ResourceSourcePrefs.saveMikanBaseUrl(url)
+                        com.cloud123.app.data.MikanApi.clearPreferredBase()
                     }
-                    Text(mikanBaseUrl, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -116,15 +87,14 @@ internal fun MikanOptions(
     }
     val portal = editingPortal
     if (portal != null) {
-        val isMikan = portal == "mikan"
-        val presets = if (isMikan) ResourceSourcePrefs.MIKAN_MIRRORS else ResourceSourcePrefs.HGEME_MIRRORS
-        var url by remember(portal) { mutableStateOf(if (isMikan) mikanBaseUrl else hgemeBaseUrl) }
+        val presets = ResourceSourcePrefs.MIKAN_MIRRORS
+        var url by remember(portal) { mutableStateOf(mikanBaseUrl) }
         val trimmedUrl = url.trim()
         val isValidHttpUrl = trimmedUrl.startsWith("http://", ignoreCase = true) ||
             trimmedUrl.startsWith("https://", ignoreCase = true)
         OverlayDialog(
             show = true,
-            title = if (isMikan) "蜜柑计划域名设置" else "观影默认节点设置",
+            title = "蜜柑计划域名设置",
             onDismissRequest = { editingPortal = null },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
@@ -155,8 +125,8 @@ internal fun MikanOptions(
                         "保存",
                         enabled = isValidHttpUrl,
                         onClick = {
-                            if (isMikan) { ResourceSourcePrefs.saveMikanBaseUrl(trimmedUrl); com.cloud123.app.data.MikanApi.clearPreferredBase() }
-                            else ResourceSourcePrefs.saveHgemeBaseUrl(trimmedUrl)
+                            ResourceSourcePrefs.saveMikanBaseUrl(trimmedUrl)
+                            com.cloud123.app.data.MikanApi.clearPreferredBase()
                             editingPortal = null
                         },
                         colors = ButtonDefaults.textButtonColorsPrimary(),

@@ -97,7 +97,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Sort2
 import top.yukonga.miuix.kmp.icon.symbol.SubtractSetCircleBottom
 import top.yukonga.miuix.kmp.icon.symbol.Tags
 import top.yukonga.miuix.kmp.icon.symbol.Tasks
-import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.icon.symbol.Timer
 import top.yukonga.miuix.kmp.icon.symbol.Tune
 import top.yukonga.miuix.kmp.icon.symbol.Tv
@@ -516,6 +515,21 @@ internal object MiuixSymbols {
     // Miuix 原生 Profile 是卡通吉祥物头（带尖耳），Contacts 才是线框人形轮廓。
     val profileOutline by lazy { MiuixIcons.Symbol.Contacts.toImageVector() }
     val community by lazy { MiuixIcons.Symbol.Community.toImageVector() }
+    val autoAppearance by lazy {
+        ImageVector.Builder("AutoAppearance", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 2f) {
+                moveTo(12f, 2.5f)
+                arcToRelative(9.5f, 9.5f, 0f, true, true, 0f, 19f)
+                arcToRelative(9.5f, 9.5f, 0f, true, true, 0f, -19f)
+                close()
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 2.5f)
+                arcToRelative(9.5f, 9.5f, 0f, false, true, 0f, 19f)
+                close()
+            }
+        }.build()
+    }
     // 线框弯月（深色模式）：与浅色太阳 displayBrightness 配对。
     val moon by lazy {
         ImageVector.Builder("Moon", 24.dp, 24.dp, 24f, 24f).apply {
@@ -552,7 +566,30 @@ internal object MiuixSymbols {
     val sort2 by lazy { MiuixIcons.Symbol.Sort2.toImageVector() }
     val tags by lazy { MiuixIcons.Symbol.Tags.toImageVector() }
     val tasks by lazy { MiuixIcons.Symbol.Tasks.toImageVector() }
-    val theme by lazy { MiuixIcons.Symbol.Theme.toImageVector() }
+    // 存储、我的和设置共用调色盘，当前明暗模式由菜单的图标和选中项表示。
+    val themePalette by lazy {
+        ImageVector.Builder("ThemePalette", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.85f, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 2f)
+                curveTo(6.45f, 2f, 2f, 6.47f, 2f, 12f)
+                curveTo(2f, 17.55f, 6.48f, 22f, 12f, 22f)
+                curveTo(13.62f, 22f, 14.54f, 20.42f, 13.63f, 19f)
+                curveTo(12.37f, 17.05f, 13.56f, 15.05f, 15.75f, 15.05f)
+                lineTo(17.27f, 15.05f)
+                curveTo(20.25f, 15.05f, 22f, 13.06f, 22f, 10.55f)
+                curveTo(22f, 5.64f, 17.45f, 2f, 12f, 2f)
+                close()
+            }
+            path(fill = SolidColor(Color.Black)) {
+                for ((x, y) in listOf(6.5f to 12.5f, 8.55f to 7.93f, 13.22f to 6.36f, 17.48f to 9.12f)) {
+                    moveTo(x, y - 1.42f)
+                    arcToRelative(1.42f, 1.42f, 0f, true, true, 0f, 2.84f)
+                    arcToRelative(1.42f, 1.42f, 0f, true, true, 0f, -2.84f)
+                    close()
+                }
+            }
+        }.build()
+    }
     val timer by lazy { MiuixIcons.Symbol.Timer.toImageVector() }
     val tune by lazy { MiuixIcons.Symbol.Tune.toImageVector() }
     val tv by lazy { MiuixIcons.Symbol.Tv.toImageVector() }

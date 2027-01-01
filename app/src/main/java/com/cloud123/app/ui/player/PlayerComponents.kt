@@ -96,8 +96,8 @@ fun AudioArtwork(fileName: String) {
             modifier = Modifier
                 .size(180.dp)
                 .clip(CircleShape)
-                .background(MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.122f))
-                .border(1.dp, MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.149f), CircleShape),
+                .background(Color.White.copy(alpha = 0.122f))
+                .border(1.dp, Color.White.copy(alpha = 0.149f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(MiuixSymbols.music1, null, tint = MediaText, modifier = Modifier.size(64.dp))
@@ -192,7 +192,7 @@ fun PlayerTopBar(
                         PortraitBareIconButton(
                             icon = MiuixSymbols.castScreen,
                             label = if (castActive) "投屏中" else "投屏",
-                            tint = if (castActive) Color(0xFF4C9BFF) else MediaText,
+                            tint = if (castActive) com.cloud123.app.ui.theme.fixedSurfaceAccent(dark = true) else MediaText,
                             size = 52.dp,
                             iconSize = 27.dp,
                             onClick = onCast,
@@ -319,7 +319,7 @@ fun PlayerTopBar(
                         TopActionIcon(
                             icon = MiuixSymbols.castScreen,
                             label = if (castActive) "投屏中" else "投屏",
-                            tint = if (castActive) Color(0xFF4C9BFF) else MediaText,
+                            tint = if (castActive) com.cloud123.app.ui.theme.fixedSurfaceAccent(dark = true) else MediaText,
                             size = actionIconBtnSize,
                             iconSize = leftIconSize,
                             onClick = onCast,
@@ -1305,7 +1305,7 @@ fun SubtitleOverlay(
         ) {
             Text(
                 text = text,
-                color = MiuixTheme.colorScheme.onPrimary,
+                color = Color.White,
                 fontSize = (fontSize / 2f).coerceIn(11f, 34f).sp,
                 lineHeight = (fontSize / 1.6f).sp,
                 textAlign = TextAlign.Center,
@@ -1380,7 +1380,7 @@ fun HudCard(hud: HudState, modifier: Modifier = Modifier) {
             .width(200.dp)
             .clip(RoundedCornerShape(Radius.md))
             .background(MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.8f))
-            .border(1.dp, MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.122f), RoundedCornerShape(Radius.md))
+            .border(1.dp, Color.White.copy(alpha = 0.122f), RoundedCornerShape(Radius.md))
             .padding(horizontal = Space.md, vertical = Space.sm),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

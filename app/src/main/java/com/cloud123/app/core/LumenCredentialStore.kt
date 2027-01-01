@@ -66,6 +66,11 @@ object LumenCredentialStore {
 
     private fun prefsOrNull(): SharedPreferences? = if (::prefs.isInitialized) prefs else null
 
+    internal fun notifyRestore() {
+        revision += 1
+        authRevision += 1
+    }
+
     fun loadBaseUrl(): String =
         normalizeBaseUrl(prefsOrNull()?.getString(KEY_BASE_URL, DEFAULT_BASE_URL).orEmpty())
 

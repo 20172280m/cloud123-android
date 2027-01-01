@@ -62,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -138,8 +139,8 @@ internal fun rememberExtAccentPalette(): ExtAccentPalette {
     return remember(isDark, colors) {
         if (isDark) {
             ExtAccentPalette(
-                pink = Color(0xFFEC6F8C),
-                pinkSoft = Color(0xFFEC6F8C).copy(alpha = 0.18f),
+                pink = colors.primary,
+                pinkSoft = colors.primary.copy(alpha = 0.18f),
                 amber = Color(0xFFF6A241),
                 blue = Color(0xFF4CC2E0),
                 green = Color(0xFF34D399),
@@ -149,8 +150,8 @@ internal fun rememberExtAccentPalette(): ExtAccentPalette {
             )
         } else {
             ExtAccentPalette(
-                pink = Color(0xFF9F3D57),
-                pinkSoft = Color(0xFFFFD9DF),
+                pink = colors.primary,
+                pinkSoft = colors.primary.copy(.10f),
                 amber = Color(0xFFC97008),
                 blue = Color(0xFF2B91AF),
                 green = Color(0xFF059669),
@@ -376,7 +377,7 @@ internal fun ExtCatalogSection(
         ExtBrowseMode.ALL, ExtBrowseMode.CATEGORY, ExtBrowseMode.MAGNET -> ExtCatalogTab.DISCOVER
         ExtBrowseMode.ACTORS, ExtBrowseMode.FAVORITES -> null
         ExtBrowseMode.TAB -> when (activeTab) {
-            ExtCatalogTab.HISTORY -> null
+            ExtCatalogTab.HISTORY, ExtCatalogTab.FOLLOWING -> null
             ExtCatalogTab.RANKING -> ExtCatalogTab.RANKING
             else -> ExtCatalogTab.DISCOVER
         }
@@ -861,10 +862,11 @@ internal fun ExtCatalogSection(
         }
     }
     val currentItems = if (itemsContextKey == listRequestContextKey) items else emptyList()
-    val shownLatestItems = remember(currentItems, latestItems, latestFilter, latestRemoteResult, activePlugin) {
+    val shownLatestItems = remember(currentItems, latestItems, latestFilter, latestRemoteResult, activePlugin, sectionLinks) {
         if (activePlugin != null) {
-            // 插件模式下主请求已按分区参数拉取真实数据，直接展示主列表结果，避免本地关键词二次过滤误杀欧美/英文标题
-            currentItems.take(12)
+            // 已配置分区由站源筛选；缺少分区时才使用本地画质、字幕等筛选。
+            if (sectionLinks.isNotEmpty() || latestFilter == "全部") currentItems.take(12)
+            else ExtCatalogService.filterLatestItems(emptyList(), currentItems, latestFilter).take(12)
         } else if (latestFilter == "全部") {
             latestItems.ifEmpty { currentItems.take(8) }
         } else {
@@ -966,7 +968,9 @@ internal fun ExtCatalogSection(
     Column(modifier = Modifier.fillMaxSize()) {
 
         if (!configured) {
-            PluginBar("插件", onExit)
+            PluginBar(ResourceSourcePrefs.DEFAULT_EXT_CATALOG_NAME, onExit) {
+                PluginAction(MiuixSymbols.settings, "插件设置", click = onOpenSettings)
+            }
             ExtPluginRequiredState(
                 onOpenImportPlugin = onOpenImportPlugin,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -1226,6 +1230,14 @@ internal fun ExtCatalogSection(
         val contents: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         // 内容区分发
         when {
+            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.FOLLOWING -> {
+                ExtSimpleItemFeed(
+                    items = favoriteItems, emptyTitle = "暂无关注", emptyHint = "收藏的作品会显示在这里",
+                    favoriteKeys = favoriteKeys, accent = accent, bottomClearance = bottomClearance,
+                    showTranslated = showTranslated, titleCacheRev = titleCacheRev,
+                    onOpenDetail = onOpenDetail, onToggleFavorite = ::toggleFavorite,
+                )
+            }
             // 足迹 Tab
             browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.HISTORY -> {
                 ExtSimpleItemFeed(
@@ -1318,8 +1330,14 @@ internal fun ExtCatalogSection(
                     ),
                     verticalArrangement = Arrangement.spacedBy(Space.md),
                 ) {
-                    // 手机端四个快捷入口
+                    val featured = (shownLatestItems + currentItems).distinctBy { it.storageKey }
+                        .filter { it.coverUrl.isNotBlank() }.take(4)
+                    // 保持首项的 key 不变，异步到达的精选不会被列表锚定到屏幕外。
                     item(key = "quick_entries") {
+                        if (featured.isNotEmpty() && loginRequiredUrl.isBlank() && errorText.isBlank()) {
+                            FeaturedCatalog(featured, onOpenDetail)
+                            Spacer(Modifier.height(16.dp))
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1327,8 +1345,8 @@ internal fun ExtCatalogSection(
                             horizontalArrangement = Arrangement.spacedBy(15.dp),
                         ) {
                             ExtQuickEntryCard(
-                                icon = ImageVector.vectorResource(R.drawable.ic_catalog_versions),
-                                label = "全部",
+                                icon = MiuixSymbols.gridView,
+                                label = "全部作品",
                                 accent = accent,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
@@ -1341,8 +1359,8 @@ internal fun ExtCatalogSection(
                                 },
                             )
                             ExtQuickEntryCard(
-                                icon = ImageVector.vectorResource(R.drawable.ic_catalog_girl),
-                                label = "女优",
+                                icon = MiuixSymbols.profileOutline,
+                                label = "演员",
                                 accent = accent,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
@@ -1352,7 +1370,7 @@ internal fun ExtCatalogSection(
                                 },
                             )
                             ExtQuickEntryCard(
-                                icon = ImageVector.vectorResource(R.drawable.ic_catalog_magnet),
+                                icon = MiuixSymbols.link,
                                 label = "磁力",
                                 accent = accent,
                                 modifier = Modifier.weight(1f),
@@ -1367,7 +1385,7 @@ internal fun ExtCatalogSection(
                                 },
                             )
                             ExtQuickEntryCard(
-                                icon = ImageVector.vectorResource(R.drawable.ic_catalog_tag_starred),
+                                icon = MiuixSymbols.favorites,
                                 label = "收藏",
                                 accent = accent,
                                 modifier = Modifier.weight(1f),
@@ -2131,18 +2149,16 @@ internal fun ExtCatalogSection(
             }, loading, { localReload++ }, header = {
                 Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     ExtHeaderIconBtn(MiuixSymbols.chevronBackward, "返回资源库", colors.onSurface, onClick = onExit, boxSize = 40.dp)
-                    Text(siteName, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    Text(ResourceSourcePrefs.DEFAULT_EXT_CATALOG_NAME, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                         color = colors.onSurface, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (activeTab == ExtCatalogTab.HISTORY && historyItems.isNotEmpty()) {
                         ExtHeaderIconBtn(MiuixSymbols.delete, "清空足迹", colors.onSurface,
                             onClick = { ExtCatalogStore.clearHistory(); onShowToast("已清空浏览足迹") }, boxSize = 42.dp)
-                    } else translateToggle()
+                    }
                     ExtHeaderIconBtn(MiuixSymbols.search, "搜索", colors.onSurface, onClick = {
                         queryInput = ""; submittedQuery = ""; searchScope = ExtSearchScope.MOVIES
                         sort = ExtCatalogSort.DEFAULT; searchOpen = true; browseMode = ExtBrowseMode.SEARCH; page = 1
                     }, boxSize = 44.dp, iconSize = 23.dp)
-                    ExtHeaderIconBtn(MiuixSymbols.refresh, "刷新", colors.onSurface, enabled = !loading,
-                        onClick = { localReload++ }, boxSize = 42.dp, iconSize = 22.dp)
                     ExtHeaderIconBtn(MiuixSymbols.settings, "插件设置", colors.onSurface,
                         onClick = onOpenSettings, boxSize = 44.dp, iconSize = 23.dp)
                 }
@@ -2180,6 +2196,43 @@ internal fun ExtHeaderIconBtn(
 }
 
 @Composable
+private fun FeaturedCatalog(items: List<ExtCatalogItem>, onOpen: (ExtCatalogItem) -> Unit) {
+    val state = rememberPagerState(pageCount = { items.size })
+    val context = LocalContext.current
+    val loader = remember(context) { ExtImageLoader.get(context) }
+    val revision = ResourceSourcePrefs.revision
+    Box(Modifier.fillMaxWidth().padding(horizontal = 17.dp).aspectRatio(2.44f).clip(RoundedCornerShape(19.dp))
+        .background(MiuixTheme.colorScheme.primary.copy(.35f))) {
+        HorizontalPager(state, modifier = Modifier.fillMaxSize()) { index ->
+            val item = items[index]
+            val url = item.stillUrls.firstOrNull() ?: item.coverUrl
+            val request = remember(url, item.referer, revision) {
+                val address = ExtImageDecoder.rewriteWithMirrorPrefix(url, ResourceSourcePrefs.loadExtImageMirrorPrefix())
+                ImageRequest.Builder(context).data(address).apply {
+                    ExtCatalogService.imageHeadersFor(item.referer, address).forEach { (k, v) -> addHeader(k, v) }
+                    if (address != url) addHeader(ExtImageDecoder.HEADER_FALLBACK_URL, url)
+                }.build()
+            }
+            Box(Modifier.fillMaxSize().clickable { onOpen(item) }) {
+                AsyncImage(request, null, imageLoader = loader, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Color.Black.copy(.66f), Color.Transparent))))
+                Column(Modifier.align(Alignment.BottomStart).padding(start = 18.dp, end = 72.dp, bottom = 17.dp)) {
+                    Text("精选推荐", color = Color.White.copy(.9f), fontSize = 12.sp)
+                    Text(item.title.ifBlank { item.code }, color = Color.White, fontSize = 21.sp, lineHeight = 26.sp,
+                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
+                }
+            }
+        }
+        if (items.size > 1) Row(Modifier.align(Alignment.BottomEnd).padding(15.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            items.indices.forEach { n ->
+                val selected = n == state.currentPage
+                Box(Modifier.size(if (selected) 15.dp else 5.dp, 5.dp).background(Color.White.copy(if (selected) 1f else .5f), CircleShape))
+            }
+        }
+    }
+}
+
+@Composable
 private fun ExtQuickEntryCard(
     icon: ImageVector,
     label: String,
@@ -2187,33 +2240,18 @@ private fun ExtQuickEntryCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val colors = MiuixTheme.colorScheme
-    val isDark = colors.background.luminance() < 0.5f
-    val cardFill = if (isDark) Color(0xFF1F1F24) else Color.White
-    val outline = colors.onSurface.copy(alpha = if (isDark) 0.08f else 0.09f)
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(15.dp))
-            .background(cardFill)
-            .border(0.6.dp, outline, RoundedCornerShape(15.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.onSurface.copy(alpha = 1f),
-            modifier = Modifier.size(24.dp),
-        )
-        Text(
-            text = label,
-            color = colors.onSurface.copy(alpha = 0.90f),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
+    val tint = when (icon) {
+        MiuixSymbols.gridView -> MiuixTheme.colorScheme.primary
+        MiuixSymbols.profileOutline -> Color(0xffa573ee)
+        MiuixSymbols.link -> accent.green
+        else -> Color(0xffffa123)
+    }
+    Column(modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(41.dp).background(tint.copy(.115f), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(22.dp), tint = tint)
+        }
+        Text(label, color = MiuixTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -2238,9 +2276,8 @@ internal fun ExtFilterPill(
     )
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(9.dp))
+            .clip(CircleShape)
             .background(pillBg)
-            .border(0.8.dp, (if (selected) accent.pink else colors.onSurface).copy(alpha = 0.45f), RoundedCornerShape(9.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 11.dp else 15.dp, vertical = if (compact) 6.dp else 8.dp),
     ) {
@@ -2254,7 +2291,7 @@ internal fun ExtFilterPill(
     }
 }
 
-/** 3 列 x 2 行分页竖版海报网格（对齐官方移动端近期更新视觉）。 */
+/** 每页三张封面，左右滑动切换。 */
 @Composable
 private fun ExtLatestPosterSection(
     items: List<ExtCatalogItem>,
@@ -2275,7 +2312,7 @@ private fun ExtLatestPosterSection(
     onOpenDetail: (ExtCatalogItem) -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
-    val pages = remember(items) { items.chunked(6) }
+    val pages = remember(items) { items.chunked(3) }
     val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
     LaunchedEffect(activeFilter) {
         if (pagerState.currentPage != 0) pagerState.scrollToPage(0)
@@ -2285,62 +2322,16 @@ private fun ExtLatestPosterSection(
         modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Space.md),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "近期更新",
-                color = colors.onSurface,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            if (isLoading) {
-                CircularProgressIndicator(
-                    size = 13.dp,
-                    strokeWidth = 1.6.dp,
-                    modifier = Modifier.padding(end = 8.dp),
-                )
+        Row(Modifier.fillMaxWidth().padding(start = Space.md, end = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("近期更新", color = colors.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            if (isLoading) CircularProgressIndicator(size = 13.dp, strokeWidth = 1.6.dp, modifier = Modifier.padding(start = 5.dp))
+            Row(Modifier.weight(1f).padding(start = 10.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.End) {
+                filters.forEach { f ->
+                    ExtFilterPill(f, activeFilter == f, accent, { onSelectFilter(f) }, compact = true)
+                }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Radius.xs))
-                    .clickable(onClick = onSeeAll)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = "全部",
-                    color = colors.onSurfaceVariantSummary,
-                    fontSize = 12.5.sp,
-                )
-                Icon(
-                    MiuixSymbols.chevronForward,
-                    contentDescription = null,
-                    tint = colors.onSurfaceVariantSummary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = Space.md),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            filters.forEach { f ->
-                ExtFilterPill(
-                    text = f,
-                    selected = activeFilter == f,
-                    accent = accent,
-                    onClick = { onSelectFilter(f) },
-                )
-            }
+            PluginAction(MiuixSymbols.filter, "全部作品与筛选", click = onSeeAll)
         }
 
         AnimatedContent(
@@ -2351,9 +2342,8 @@ private fun ExtLatestPosterSection(
             if (hasPages) {
                 HorizontalPager(
                     state = pagerState,
-                    contentPadding = PaddingValues(horizontal = Space.md),
                     pageSpacing = 12.dp,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md),
                 ) { pageIdx ->
                     val pageItems = pages.getOrNull(pageIdx).orEmpty()
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2368,6 +2358,7 @@ private fun ExtLatestPosterSection(
                                         accent = accent,
                                         modifier = Modifier.weight(1f),
                                         highlightFilter = activeFilter,
+                                        home = true,
                                         translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
                                             ExtTitleTranslator.displayTitle(item.title, showTranslated)
                                         },
@@ -2487,6 +2478,8 @@ internal fun ExtPosterCard(
     modifier: Modifier = Modifier,
     highlightFilter: String = "",
     translatedTitle: String? = null,
+    home: Boolean = false,
+    unfollow: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -2509,8 +2502,8 @@ internal fun ExtPosterCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.69f)
-                .clip(RoundedCornerShape(8.dp))
+                .aspectRatio(.756f)
+                .clip(RoundedCornerShape(13.dp))
                 .background(accent.surfaceSoft),
         ) {
             if (activeCoverUrl.isNotBlank()) {
@@ -2525,7 +2518,7 @@ internal fun ExtPosterCard(
                                 }
                             }
                             .memoryCacheKey(activeCoverUrl)
-                            .crossfade(true)
+                            .crossfade(false)
                             .build()
                     },
                     imageLoader = extImageLoader,
@@ -2553,23 +2546,38 @@ internal fun ExtPosterCard(
                         .padding(4.dp),
                 )
             }
-            if (item.rating > 0f) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                ) {
-                    Text(
-                        text = String.format(Locale.US, "%.1f", item.rating),
-                        color = accent.amber,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+            if (unfollow != null) {
+                Box(Modifier.align(Alignment.TopEnd).size(42.dp).clickable(onClick = unfollow), contentAlignment = Alignment.Center) {
+                    Icon(MiuixSymbols.favoritesFill, "取消关注", Modifier.size(27.dp).background(Color.Black.copy(.4f), CircleShape).padding(6.dp), tint = Color.White)
+                }
+            } else if (home) {
+                val tag = when {
+                    item.is4k -> "4K"
+                    item.hasSub -> "中字"
+                    item.isHd -> "高清"
+                    else -> ""
+                }
+                if (tag.isNotEmpty()) Text(tag, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).background(Color.Black.copy(.62f), RoundedCornerShape(5.dp))
+                        .padding(horizontal = 5.dp, vertical = 2.dp))
+            } else if (item.rating > 0f) {
+                Text(String.format(Locale.US, "%.1f", item.rating), color = accent.amber, fontSize = 9.5.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color.Black.copy(.65f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp))
+            }
+        }
+        if (home) {
+            Text(translatedTitle?.takeIf { it.isNotBlank() } ?: item.title, color = colors.onSurface, fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
+            if (unfollow == null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(item.code.ifBlank { item.date }, color = colors.onSurfaceVariantSummary, fontSize = 11.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (item.rating > 0f) {
+                    Text("★ ", fontSize = 11.sp, color = accent.amber)
+                    Text(String.format(Locale.US, "%.1f", item.rating), fontSize = 11.sp, color = colors.onSurfaceVariantSummary)
                 }
             }
+            return@Column
         }
         Spacer(Modifier.height(1.dp))
         Text(
@@ -2686,55 +2694,14 @@ private fun ExtFollowSection(
         modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Space.md),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "我的关注",
-                color = colors.onSurface,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Radius.xs))
-                    .clickable(onClick = onManage)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = "管理",
-                    color = colors.onSurfaceVariantSummary,
-                    fontSize = 12.5.sp,
-                )
-                Icon(
-                    MiuixSymbols.chevronForward,
-                    contentDescription = null,
-                    tint = colors.onSurfaceVariantSummary,
-                    modifier = Modifier.size(14.dp),
-                )
+        Row(Modifier.fillMaxWidth().padding(start = Space.md, end = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("我的关注", color = colors.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.weight(1f).padding(start = 10.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.End) {
+                ExtFollowFilter.entries.forEach { f ->
+                    ExtFilterPill(f.label, activeFilter == f, accent, { onSelectFilter(f) }, compact = true)
+                }
             }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = Space.md),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ExtFollowFilter.entries.forEach { f ->
-                ExtFilterPill(
-                    text = f.label,
-                    selected = activeFilter == f,
-                    accent = accent,
-                    onClick = { onSelectFilter(f) },
-                )
-            }
+            PluginAction(MiuixSymbols.chevronForward, "管理我的关注", click = onManage)
         }
 
         if (items.isEmpty()) {
@@ -2755,23 +2722,14 @@ private fun ExtFollowSection(
                 )
             }
         } else {
-            Column(
-                modifier = Modifier.padding(horizontal = Space.md),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Space.md), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 items.take(3).forEach { item ->
-                    ExtDualPreviewCard(
-                        item = item,
-                        isFavorite = true,
-                        accent = accent,
-                        rankNumber = null,
+                    ExtPosterCard(item, accent, Modifier.weight(1f), home = true, unfollow = { onToggleFavorite(item) },
                         translatedTitle = remember(item.title, showTranslated, titleCacheRev) {
                             ExtTitleTranslator.displayTitle(item.title, showTranslated)
-                        },
-                        onClick = { onOpenDetail(item) },
-                        onToggleFavorite = { onToggleFavorite(item) },
-                    )
+                        }, onClick = { onOpenDetail(item) })
                 }
+                repeat((3 - items.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -2940,7 +2898,7 @@ internal fun ExtDualPreviewCard(
                                     }
                                 }
                                 .memoryCacheKey(activeCoverUrl)
-                                .crossfade(true)
+                                .crossfade(false)
                                 .build()
                         },
                         imageLoader = extImageLoader,
@@ -3549,7 +3507,7 @@ private fun ExtPluginRequiredState(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "站点地址、接口参数、图床与语言配置全部由插件包圆管理，不再支持手填域名直接访问。请导入对应的数据源插件（.json 文件或订阅链接）后使用。",
+            text = "导入 JSON 文件或订阅链接，启用站源后即可浏览 AVDB。",
             color = colors.onSurfaceVariantSummary,
             fontSize = 12.5.sp,
             lineHeight = 18.sp,

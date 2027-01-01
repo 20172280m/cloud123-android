@@ -1,6 +1,7 @@
 package com.cloud123.app.ui.resource
 
 import androidx.activity.compose.BackHandler
+import com.cloud123.app.ui.theme.MiuixSymbols as S
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -56,203 +57,84 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-internal fun CatalogOptions(
-    bottomClearance: Dp = 0.dp,
-    onClose: () -> Unit,
-    openPluginImportSignal: Int = 0,
-) {
-    BackHandler { onClose() }
+internal fun CatalogOptions(onClose: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val revision = ResourceSourcePrefs.revision
-    val extCatalogEnabled = remember(revision) { ResourceSourcePrefs.isExtCatalogEnabled() }
-    val extCatalogName = remember(revision) { ResourceSourcePrefs.loadExtCatalogName() }
-    val extCatalogBaseUrl = remember(revision) { ResourceSourcePrefs.loadExtCatalogBaseUrl() }
-    var showExtPluginDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(openPluginImportSignal) {
-        if (openPluginImportSignal > 0) showExtPluginDialog = true
-    }
-    var showMagnetSettings by remember { mutableStateOf(false) }
-    var showEmbySettings by remember { mutableStateOf(false) }
+    val savedRaw = remember(revision) { ResourceSourcePrefs.loadExtPluginJson() }
+    val savedUrl = remember(revision) { ResourceSourcePrefs.loadExtPluginUrl() }
+    val savedEnabled = remember(revision) { ResourceSourcePrefs.isExtPluginEnabled() }
+    val savedPlugin = remember(savedRaw) { runCatching { ExtSourcePluginEngine.parse(savedRaw) }.getOrNull() }
+    var importMode by remember { mutableIntStateOf(-1) }
+    var pluginBusy by remember { mutableStateOf(false) }
+    var remove by remember { mutableStateOf(false) }
     var sourceToast by remember { mutableStateOf("") }
-
+    var pluginError by remember { mutableStateOf("") }
     LaunchedEffect(sourceToast) {
-        if (sourceToast.isNotEmpty()) {
-            kotlinx.coroutines.delay(RESOURCE_TOAST_MS)
-            sourceToast = ""
+        if (sourceToast.isNotEmpty()) { android.widget.Toast.makeText(context, sourceToast, android.widget.Toast.LENGTH_SHORT).show(); sourceToast = "" }
+    }
+    BackHandler { if (!pluginBusy) onClose() }
+    fun applyImportedPlugin(plugin: ExtSourcePlugin, sourceUrl: String) {
+        ResourceSourcePrefs.saveExtPluginJson(plugin.rawJson)
+        ResourceSourcePrefs.saveExtPluginUrl(sourceUrl)
+        ResourceSourcePrefs.saveExtPluginEnabled(true)
+        ResourceSourcePrefs.saveExtCatalogEnabled(true)
+        ResourceSourcePrefs.saveExtCatalogName(plugin.name)
+        ResourceSourcePrefs.saveExtCatalogBaseUrl(plugin.baseUrl)
+        ResourceSourcePrefs.saveExtImageMirrorPrefix(plugin.image.mirrorPrefix)
+        ResourceSourcePrefs.saveExtImageXorDecodeEnabled(plugin.image.xorDecode)
+        importMode = -1
+        pluginError = ""
+        sourceToast = "已导入并启用「" + plugin.name + "」"
+    }
+    fun fetch(url: String) {
+        pluginBusy = true
+        pluginError = ""
+        scope.launch {
+            try { applyImportedPlugin(ExtSourcePluginEngine.fetchPluginFromUrl(url), url) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { pluginError = e.message ?: "拉取插件失败" }
+            finally { pluginBusy = false }
         }
     }
-
-    if (showMagnetSettings) {
-        Box(Modifier.fillMaxSize().padding(bottom = bottomClearance)) {
-            MagnetSettingsScreen(forPlayback = false, onClose = { showMagnetSettings = false }) {
-                showMagnetSettings = false
-                sourceToast = "磁力设置已保存"
+    PluginSurface("数据源插件", { if (!pluginBusy) onClose() }) {
+        if (savedPlugin != null) {
+            PluginGroup("当前站源") {
+                PluginLine(S.gridView, "启用数据源", hint = savedPlugin.summaryText, checked = savedEnabled) {
+                    if (!pluginBusy) ResourceSourcePrefs.saveExtPluginEnabled(!savedEnabled)
+                }
+                if (savedUrl.isNotBlank()) {
+                    PluginDivider()
+                    PluginLine(S.refresh, if (pluginBusy) "更新中…" else "更新订阅", enabled = !pluginBusy) { fetch(savedUrl) }
+                }
+                PluginDivider()
+                PluginLine(S.remove1, "移除数据源", enabled = !pluginBusy) { remove = true }
+            }
+            PluginNote(savedPlugin.baseUrl + "\n" + savedPlugin.endpointCoverageLabel)
+        }
+        PluginGroup("导入数据源") {
+            listOf("粘贴 JSON", "订阅链接", "本地文件").forEachIndexed { i, label ->
+                if (i > 0) PluginDivider()
+                PluginLine(listOf(S.paste, S.link, S.folder)[i], label, enabled = !pluginBusy) { importMode = i; pluginError = "" }
             }
         }
-        return
+        if (pluginError.isNotEmpty() && importMode < 0) PluginNote(pluginError, error = true)
     }
-    if (showEmbySettings) {
-        com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { showEmbySettings = false })
-        return
-    }
-
-    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
-        PageScaffold(
-            title = "站源设置",
-            onBack = onClose,
-            compact = true,
-            scrollState = rememberScrollState(),
-            modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
-        ) {
-            MagnetSettingsEntry { showMagnetSettings = true }
-            PreferenceGroup("扩展片库") {
-                val extAutoTranslate = remember(revision) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
-                val extImageXorDecode = remember(revision) { ResourceSourcePrefs.isExtImageXorDecodeEnabled() }
-                val extPluginRaw = remember(revision) { ResourceSourcePrefs.loadExtPluginJson() }
-                val extPluginEnabled = remember(revision) { ResourceSourcePrefs.isExtPluginEnabled() }
-                val extPlugin = remember(extPluginRaw) {
-                    if (extPluginRaw.isBlank()) null
-                    else runCatching { ExtSourcePluginEngine.parse(extPluginRaw) }.getOrNull()
-                }
-                SwitchPreference(
-                    title = "启用扩展片库板块",
-                    summary = "开启后在资源库顶部显示插件片库板块，站点参数全部由已导入插件提供",
-                    checked = extCatalogEnabled,
-                    onCheckedChange = {
-                        ResourceSourcePrefs.saveExtCatalogEnabled(it)
-                        sourceToast = if (it) "已开启「$extCatalogName」板块" else "已关闭扩展片库板块"
-                    },
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = Space.md),
-                    thickness = Control.hairline,
-                    color = MiuixTheme.colorScheme.dividerLine,
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showExtPluginDialog = true }
-                        .padding(horizontal = Space.md, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "数据源插件（站点参数由此导入）",
-                            color = MiuixTheme.colorScheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            if (extPlugin == null) "导入 ›" else "管理 ›",
-                            color = MiuixTheme.colorScheme.primary,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Text(
-                        text = when {
-                            extPlugin == null -> "未导入 · 导入后自动接管站点域名、接口、图床与解码"
-                            extPluginEnabled -> "已启用 · ${extPlugin.summaryText}"
-                            else -> "已停用 · ${extPlugin.summaryText}"
-                        },
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = Space.md),
-                    thickness = Control.hairline,
-                    color = MiuixTheme.colorScheme.dividerLine,
-                )
-                SwitchPreference(
-                    title = "自动翻译外文标题",
-                    summary = "优先复用「AI 字幕」配置，未配置时回退免费翻译并本地缓存",
-                    checked = extAutoTranslate,
-                    onCheckedChange = {
-                        ResourceSourcePrefs.saveExtTitleAutoTranslate(it)
-                        sourceToast = if (it) "已开启自动翻译外文标题" else "已关闭自动翻译外文标题"
-                    },
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = Space.md),
-                    thickness = Control.hairline,
-                    color = MiuixTheme.colorScheme.dividerLine,
-                )
-                SwitchPreference(
-                    title = "自动解码单字节混淆图片",
-                    summary = "仅作用于扩展片库：返回非标准图片字节时按首字节 XOR 尝试解码",
-                    checked = extImageXorDecode,
-                    onCheckedChange = {
-                        ResourceSourcePrefs.saveExtImageXorDecodeEnabled(it)
-                        sourceToast = if (it) "已开启单字节混淆图片解码" else "已关闭单字节混淆图片解码"
-                    },
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = Space.md),
-                    thickness = Control.hairline,
-                    color = MiuixTheme.colorScheme.dividerLine,
-                )
-                if (extPlugin != null) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = Space.md),
-                        thickness = Control.hairline,
-                        color = MiuixTheme.colorScheme.dividerLine,
-                    )
-                    Text(
-                        text = buildString {
-                            append("插件接口与图床已接管：")
-                            append(extPlugin.baseUrl)
-                        },
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = Space.md, vertical = 6.dp),
-                    )
-                }
+    if (remove) OverlayDialog(show = true, title = "移除数据源？", onDismissRequest = { remove = false }) {
+        Column {
+            Text("移除当前站源配置，之后需重新导入。")
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(text = "取消", modifier = Modifier.weight(1f), onClick = { remove = false })
+                TextButton(text = "移除", modifier = Modifier.weight(1f), onClick = {
+                    ResourceSourcePrefs.clearExtPlugin(); remove = false; pluginError = ""
+                })
             }
         }
-
-        if (sourceToast.isNotEmpty()) {
-            CompactToastPill(
-                message = sourceToast,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = Space.md, end = Space.md, bottom = bottomClearance + 14.dp),
-            )
-        }
     }
-    if (showExtPluginDialog) {
-        val savedRaw = remember(revision) { ResourceSourcePrefs.loadExtPluginJson() }
-        val savedUrl = remember(revision) { ResourceSourcePrefs.loadExtPluginUrl() }
-        val savedEnabled = remember(revision) { ResourceSourcePrefs.isExtPluginEnabled() }
-        val savedPlugin = remember(savedRaw) {
-            if (savedRaw.isBlank()) null
-            else runCatching { ExtSourcePluginEngine.parse(savedRaw) }.getOrNull()
-        }
-        var importMode by remember { mutableIntStateOf(if (savedUrl.isNotBlank()) 1 else 0) }
+    if (importMode >= 0) {
         var jsonInput by remember { mutableStateOf("") }
         var urlInput by remember { mutableStateOf(savedUrl) }
-        var pluginBusy by remember { mutableStateOf(false) }
-        var pluginError by remember { mutableStateOf("") }
-
-        fun applyImportedPlugin(plugin: ExtSourcePlugin, sourceUrl: String) {
-            ResourceSourcePrefs.saveExtPluginJson(plugin.rawJson)
-            ResourceSourcePrefs.saveExtPluginUrl(sourceUrl)
-            ResourceSourcePrefs.saveExtPluginEnabled(true)
-            ResourceSourcePrefs.saveExtCatalogEnabled(true)
-            ResourceSourcePrefs.saveExtCatalogName(plugin.name)
-            ResourceSourcePrefs.saveExtCatalogBaseUrl(plugin.baseUrl)
-            ResourceSourcePrefs.saveExtImageMirrorPrefix(plugin.image.mirrorPrefix)
-            ResourceSourcePrefs.saveExtImageXorDecodeEnabled(plugin.image.xorDecode)
-            showExtPluginDialog = false
-            sourceToast = "已导入并启用「${plugin.name}」"
-        }
-
         val docLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument(),
         ) { uri ->
@@ -279,8 +161,8 @@ internal fun CatalogOptions(
 
         OverlayDialog(
             show = true,
-            title = "数据源插件",
-            onDismissRequest = { if (!pluginBusy) showExtPluginDialog = false },
+            title = listOf("粘贴 JSON", "订阅链接", "本地文件")[importMode],
+            onDismissRequest = { if (!pluginBusy) importMode = -1 },
         ) {
             Column(
                 modifier = Modifier
@@ -288,115 +170,6 @@ internal fun CatalogOptions(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(Space.sm),
             ) {
-                if (savedPlugin != null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(Radius.sm))
-                            .background(MiuixTheme.colorScheme.secondaryContainer)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                savedPlugin.summaryText,
-                                color = MiuixTheme.colorScheme.onSurface,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                if (savedEnabled) "已启用" else "已停用",
-                                color = if (savedEnabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                        Text(
-                            savedPlugin.baseUrl,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "端点：${savedPlugin.endpointCoverageLabel}",
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.padding(top = 4.dp),
-                        ) {
-                            Text(
-                                if (savedEnabled) "停用" else "启用",
-                                color = MiuixTheme.colorScheme.primary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable {
-                                    ResourceSourcePrefs.saveExtPluginEnabled(!savedEnabled)
-                                    sourceToast = if (!savedEnabled) "已启用插件" else "已停用插件，恢复网页模式"
-                                },
-                            )
-                            if (savedUrl.isNotBlank()) {
-                                Text(
-                                    if (pluginBusy) "更新中…" else "更新订阅",
-                                    color = MiuixTheme.colorScheme.primary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.clickable(enabled = !pluginBusy) {
-                                        pluginBusy = true
-                                        pluginError = ""
-                                        scope.launch {
-                                            val res = runCatching { ExtSourcePluginEngine.fetchPluginFromUrl(savedUrl) }
-                                            pluginBusy = false
-                                            res.onSuccess { applyImportedPlugin(it, savedUrl) }
-                                                .onFailure { pluginError = it.message ?: "更新订阅失败" }
-                                        }
-                                    },
-                                )
-                            }
-                            Text(
-                                "移除",
-                                color = MiuixTheme.colorScheme.error,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable(enabled = !pluginBusy) {
-                                    ResourceSourcePrefs.clearExtPlugin()
-                                    sourceToast = "已移除数据源插件"
-                                },
-                            )
-                        }
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("粘贴 JSON", "订阅链接", "本地文件").forEachIndexed { idx, label ->
-                        val selected = importMode == idx
-                        Text(
-                            text = label,
-                            color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(Radius.pill))
-                                .background(
-                                    if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                    else MiuixTheme.colorScheme.secondaryContainer,
-                                )
-                                .clickable(enabled = !pluginBusy) {
-                                    importMode = idx
-                                    pluginError = ""
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-
                 when (importMode) {
                     0 -> TextField(
                         value = jsonInput,
@@ -452,7 +225,7 @@ internal fun CatalogOptions(
                     TextButton(
                         "关闭",
                         enabled = !pluginBusy,
-                        onClick = { showExtPluginDialog = false },
+                        onClick = { importMode = -1 },
                         colors = ButtonDefaults.textButtonColors(),
                         modifier = Modifier.weight(1f),
                     )
@@ -467,14 +240,7 @@ internal fun CatalogOptions(
                                         .onSuccess { applyImportedPlugin(it, "") }
                                         .onFailure { pluginError = it.message ?: "插件 JSON 解析失败" }
                                 } else {
-                                    val cleanUrl = urlInput.trim()
-                                    pluginBusy = true
-                                    scope.launch {
-                                        val res = runCatching { ExtSourcePluginEngine.fetchPluginFromUrl(cleanUrl) }
-                                        pluginBusy = false
-                                        res.onSuccess { applyImportedPlugin(it, cleanUrl) }
-                                            .onFailure { pluginError = it.message ?: "拉取插件失败" }
-                                    }
+                                    fetch(urlInput.trim())
                                 }
                             },
                             colors = ButtonDefaults.textButtonColorsPrimary(),

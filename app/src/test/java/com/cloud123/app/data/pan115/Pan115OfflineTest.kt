@@ -10,6 +10,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Pan115OfflineTest {
+    @Test fun centerRequestsOnePageOf115AndHonorsServerPaging() = runBlocking {
+        val calls = mutableListOf<Map<String, String>>()
+        val first = read115CenterPage(1) { params ->
+            calls += params
+            response("""{"state":true,"data":{"page":1,"page_count":2,"count":116,"tasks":[{"info_hash":"first"}]}}""")
+        }
+        assertEquals(listOf(mapOf("page" to "1", "page_size" to "115")), calls)
+        assertTrue(first.hasMore)
+        assertEquals(116L, first.total)
+        val second = read115CenterPage(2) { params ->
+            calls += params
+            response("""{"page_count":2,"tasks":[{"info_hash":"last"}]}""")
+        }
+        assertEquals(mapOf("page" to "2", "page_size" to "115"), calls.last())
+        assertFalse(second.hasMore)
+        assertEquals("last", second.tasks.single().id)
+    }
+
+    @Test fun centerUsesServerPageRowOrCountAndStopsOnShortOrEmptyLastPage() = runBlocking {
+        assertTrue(read115CenterPage(1) { response("""{"count":101,"page_row":100,"tasks":[{"info_hash":"a"}]}""") }.hasMore)
+        assertFalse(read115CenterPage(2) { response("""{"count":116,"tasks":[{"info_hash":"b"}]}""") }.hasMore)
+        assertFalse(read115CenterPage(3) { response("""{"tasks":[]}""") }.hasMore)
+        assertFalse(read115CenterPage(1) { response("""{"tasks":[{"info_hash":"a"}]}""") }.hasMore)
+        assertTrue(runCatching { read115CenterPage(2) { response("""{"page":1,"tasks":[{"info_hash":"a"}]}""") } }.isFailure)
+    }
+
     private fun response(s: String) = Json.parseToJsonElement(s).jsonObject
 
     @Test fun quotaIsIndependentOfTaskCountAndRejectsInvalidData() {

@@ -83,7 +83,7 @@ object ResourceSourcePrefs {
     const val DEFAULT_MIKAN_URL = "https://mikanime.tv"
     const val DEFAULT_HGEME_URL = "https://www.xn--ykq321c.com/"
     const val DEFAULT_WHATSLINK_URL = "https://whatslink.info"
-    const val DEFAULT_EXT_CATALOG_NAME = "扩展片库"
+    const val DEFAULT_EXT_CATALOG_NAME = "AVDB"
 
     val MIKAN_MIRRORS: List<Pair<String, String>> = listOf(
         "蜜柑国内直连 (mikanime.tv)" to "https://mikanime.tv",
@@ -504,6 +504,12 @@ object ResourceSourcePrefs {
         if (!root.has(host)) return
         root.remove(host)
         prefs.edit().putString(KEY_SITE_VERIFICATION, root.toString()).apply()
+        revision += 1
+    }
+
+    fun resetMagnetSites() {
+        if (!::prefs.isInitialized) return
+        prefs.edit().remove(KEY_OVERRIDES).apply()
         revision += 1
     }
 

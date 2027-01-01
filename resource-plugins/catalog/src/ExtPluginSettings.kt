@@ -84,23 +84,39 @@ private fun PluginRow(title: String, help: String = "", onClick: () -> Unit) {
 }
 
 @Composable
-internal fun PluginSettings(plugin: ExtSourcePlugin, back: () -> Unit, account: () -> Unit, magnet: () -> Unit,
+internal fun PluginSettings(plugin: ExtSourcePlugin?, back: () -> Unit, account: () -> Unit,
     data: () -> Unit, cloud: () -> Unit, onImport: () -> Unit, refresh: () -> Unit, onShowToast: (String) -> Unit) {
-    val base = plugin.webBaseUrl.ifBlank { plugin.baseUrl }
+    val base = plugin?.let { it.webBaseUrl.ifBlank { it.baseUrl } }.orEmpty()
     val rev = ResourceSourcePrefs.revision
-    val translated = remember(rev) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        PluginBar("设置", back)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            PluginRow("账号管理", if (PluginAccountStatus.confirmed(base)) "已确认网页登录" else "登录后查看需要账号的分区", account)
-            PluginRow("导入或导出数据", "收藏、关注、足迹、片单与搜索历史", data)
-            PluginRow("云备份", "使用 WebDAV 备份或合并片库数据", cloud)
-            PluginRow("磁力播放与离线目录", "设置参与的网盘、顺序和保存位置", magnet)
-            PluginRow("自动翻译外文标题", if (translated) "已开启" else "已关闭") {
-                ResourceSourcePrefs.saveExtTitleAutoTranslate(!translated)
-            }
-            PluginRow("数据源插件", "${plugin.name}  ${plugin.version} · ${pluginOrigin(base)}", onImport)
-            PluginRow("刷新片库", "清除当前页面缓存并重新加载") { refresh(); onShowToast("正在刷新片库") }
+    val translate = remember(rev) { ResourceSourcePrefs.isExtTitleAutoTranslate() }
+    val decode = remember(rev) { ResourceSourcePrefs.isExtImageXorDecodeEnabled() }
+    val available = plugin != null
+    val state = when {
+        available -> "已导入"
+        ResourceSourcePrefs.loadExtPluginJson().isNotBlank() -> "未启用"
+        else -> "去导入"
+    }
+    PluginPreferences(back) {
+        PluginGroup("站源与账号") {
+            PluginLine(MiuixSymbols.gridView, "数据源插件", state, hint = plugin?.summaryText.orEmpty(), hit = onImport)
+            PluginDivider()
+            PluginLine(MiuixSymbols.profileOutline, "账号管理", when {
+                !available -> "请先启用站源"
+                PluginAccountStatus.confirmed(base) -> "已登录"
+                else -> "未登录"
+            }, enabled = available, hit = account)
+        }
+        PluginGroup("浏览") {
+            PluginLine(MiuixSymbols.editSubtitle, "自动翻译外文标题", checked = translate) { ResourceSourcePrefs.saveExtTitleAutoTranslate(!translate) }
+            PluginDivider()
+            PluginLine(MiuixSymbols.photos, "自动解码非标准图片", checked = decode) { ResourceSourcePrefs.saveExtImageXorDecodeEnabled(!decode) }
+            PluginDivider()
+            PluginLine(MiuixSymbols.refresh, "刷新片库", enabled = available) { refresh(); onShowToast("片库缓存已刷新") }
+        }
+        PluginGroup("片库数据") {
+            PluginLine(MiuixSymbols.backupData, "导入与导出", hint = "收藏、关注、足迹、片单和搜索历史", enabled = available, hit = data)
+            PluginDivider()
+            PluginLine(MiuixSymbols.cloudFill, "云备份", "WebDAV", enabled = available, hit = cloud)
         }
     }
 }

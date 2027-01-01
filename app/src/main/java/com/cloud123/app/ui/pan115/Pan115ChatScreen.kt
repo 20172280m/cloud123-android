@@ -57,6 +57,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import coil.compose.AsyncImage
 import com.cloud123.app.AppGraph
+import com.cloud123.app.core.AccountStorage
+import com.cloud123.app.data.pan115.LegacyGroups
+import androidx.compose.ui.platform.LocalContext
 import com.cloud123.app.core.formatShortDateTime
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.data.pan115.default115Faces
@@ -133,6 +136,29 @@ fun Pan115ChatScreen(
         }
     }
     val state = vm.state
+    val context = LocalContext.current
+    val owner = AccountStorage.namespace
+    var pendingGroups by remember(owner) { mutableStateOf(0) }
+    LaunchedEffect(owner) {
+        runCatching { LegacyGroups.count(context) }
+            .onSuccess { pendingGroups = it; vm.reloadLocalGroups() }
+            .onFailure { vm.reloadLocalGroups("旧群组读取失败，已保留原数据") }
+    }
+    if (pendingGroups > 0) {
+        AppSheet(onDismiss = { pendingGroups = 0 }) {
+            Text("旧版群组归属", fontWeight = FontWeight.Bold, fontSize = FontSize.title)
+            Text("有 $pendingGroups 个旧版本地群组未关联账号。确认后将群组和群发记录合并到当前 115 账号（${state.selfId}）。选择稍后处理，可切到其他账号再导入。",
+                modifier = Modifier.padding(vertical = 16.dp), color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(text = "稍后处理", onClick = { pendingGroups = 0 }, modifier = Modifier.weight(1f))
+                TextButton(text = "归入当前账号", onClick = {
+                    pendingGroups = 0
+                    val result = runCatching { LegacyGroups.claim(context, owner) }
+                    vm.reloadLocalGroups(if (result.isSuccess) "已合并旧版群组" else "迁移未完成，请重试")
+                }, modifier = Modifier.weight(1f), colors = ButtonDefaults.textButtonColorsPrimary())
+            }
+        }
+    }
     LaunchedEffect(state.toast) {
         if (state.toast.isNotEmpty()) {
             delay(2000)

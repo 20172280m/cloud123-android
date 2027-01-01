@@ -1938,90 +1938,23 @@ internal fun LumenDefaultTransferSettingsBlock(
         LumenCredentialStore.MIN_TARGET_FOLDER_COUNT,
         LumenCredentialStore.MAX_TARGET_FOLDER_COUNT,
     )
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = Space.md, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    "默认转存文件夹数量",
-                    color = MiuixTheme.colorScheme.onSurface,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    "每次在光影阁点一键转存时，默认同时保存到以下目录",
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    fontSize = 12.sp,
-                )
-            }
-            Text(
-                "$safeCount 个",
-                color = MiuixTheme.colorScheme.primary,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = Space.xs),
-            )
+    val colors = MiuixTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("同时保存的目录数", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text("一键转存到以下所有目录", color = colors.onSurfaceVariantSummary, fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp))
         }
-        LumenFolderCountSelector(
-            selectedCount = safeCount,
-            onSelect = onFolderCountChange,
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.04f)),
-        ) {
-            for (idx in 0 until safeCount) {
-                if (idx > 0) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = Space.sm),
-                        thickness = Control.hairline,
-                        color = MiuixTheme.colorScheme.dividerLine,
-                    )
-                }
-                val slotName = folderSlotNames.getOrNull(idx).orEmpty().let {
-                    if (idx == 0) it.ifBlank { "全部文件" } else it
-                }
-                val missing = idx > 0 && slotName.isBlank()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onPickFolderAt(idx) }
-                        .padding(horizontal = Space.sm, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (safeCount == 1) "默认保存目录" else "默认目录 ${idx + 1}",
-                        fontSize = FontSize.caption,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                    Spacer(Modifier.width(Space.xs))
-                    Text(
-                        text = if (missing) "未选择（点击选择）" else slotName,
-                        fontSize = FontSize.caption,
-                        fontWeight = if (missing) FontWeight.Normal else FontWeight.Medium,
-                        color = if (missing) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = if (missing) "选择 ›" else "更换 ›",
-                        fontSize = FontSize.caption,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-            }
+        Row(Modifier.background(colors.onSurface.copy(.05f), RoundedCornerShape(50)), verticalAlignment = Alignment.CenterVertically) {
+            PluginAction(MiuixSymbols.minus, "减少", enabled = safeCount > LumenCredentialStore.MIN_TARGET_FOLDER_COUNT) { onFolderCountChange(safeCount - 1) }
+            Text(safeCount.toString(), color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            PluginAction(MiuixSymbols.add, "增加", enabled = safeCount < LumenCredentialStore.MAX_TARGET_FOLDER_COUNT) { onFolderCountChange(safeCount + 1) }
         }
+    }
+    repeat(safeCount) { index ->
+        PluginDivider(16)
+        val name = folderSlotNames.getOrNull(index).orEmpty().ifBlank { if (index == 0) "全部文件" else "请选择" }
+        PluginLine(MiuixSymbols.folder, if (safeCount == 1) "默认保存目录" else "保存目录 " + (index + 1), name) { onPickFolderAt(index) }
     }
 }
 

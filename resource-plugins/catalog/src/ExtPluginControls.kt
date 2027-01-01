@@ -38,7 +38,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
 
-internal val pluginHomeTabs = listOf(ExtCatalogTab.HISTORY, ExtCatalogTab.RECOMMEND, ExtCatalogTab.RANKING)
+internal val pluginHomeTabs = listOf(ExtCatalogTab.RECOMMEND, ExtCatalogTab.RANKING, ExtCatalogTab.FOLLOWING, ExtCatalogTab.HISTORY)
 internal val pluginSections = listOf("有码", "无码", "欧美", "动漫", "FC2")
 internal fun sectionOrder(label: String) = pluginSections.indexOf(label).takeIf { it >= 0 } ?: Int.MAX_VALUE
 internal fun matchesCatalogSection(item: ExtCatalogItem, section: String): Boolean {
@@ -75,17 +75,17 @@ internal fun PluginTabs(labels: List<String>, selected: String, onSelect: (Strin
             Row(Modifier.fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 labels.forEach { label ->
                     val checked = label == selected
-                    val color by animateColorAsState(if (checked) accent.pink else c.onSurfaceVariantSummary, tween(180), label = "tabColor")
+                    val color by animateColorAsState(if (checked) c.primary else c.onSurfaceVariantSummary, tween(180), label = "tabColor")
                     val inset = with(LocalDensity.current) { 17.dp.roundToPx() }
                     Box(Modifier.fillMaxHeight().onPlaced { pos ->
                         bounds[label] = (pos.positionInParent().x.roundToInt() + inset) to (pos.size.width - inset * 2).coerceAtLeast(0)
                     }.clickable { onSelect(label) }.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                        Text(label, color = color, fontSize = 14.sp, maxLines = 1, fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal)
+                        Text(label, color = color, fontSize = if (checked) 17.sp else 16.sp, maxLines = 1, fontWeight = if (checked) FontWeight.Bold else FontWeight.Normal)
                     }
                 }
             }
             Box(Modifier.align(Alignment.BottomStart).offset { IntOffset(x, 0) }.width(with(LocalDensity.current) { width.toDp() })
-                .height(4.dp).background(accent.pink, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)))
+                .height(3.dp).background(c.primary, RoundedCornerShape(50)))
         }
     }
 }

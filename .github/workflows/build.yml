@@ -134,7 +134,7 @@ jobs:
               f.write(section_body)
           yhp_files = sorted(glob.glob("app/build/outputs/resource-plugins/*.yhp"))
           if yhp_files:
-              with zipfile.ZipFile("dist/Yunhe-Plugins-1.0.0.zip", "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              with zipfile.ZipFile("dist/Yunhe-Plugins-1.2.0.zip", "w", compression=zipfile.ZIP_DEFLATED) as zf:
                   for p in yhp_files:
                       zf.write(p, arcname=os.path.basename(p))
           PY

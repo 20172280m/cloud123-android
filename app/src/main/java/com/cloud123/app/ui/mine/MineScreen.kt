@@ -34,17 +34,13 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
-import com.cloud123.app.ui.components.AnchoredActionMenu
-import com.cloud123.app.ui.components.AnchoredActionMenuItem
-import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.squircle.squircleClip
+import com.cloud123.app.ui.components.ThemeShortcut
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.foundation.layout.PaddingValues
 import com.cloud123.app.ui.components.PageScaffold
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,7 +69,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -84,10 +79,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import coil.compose.AsyncImage
 import com.cloud123.app.AppGraph
-import com.cloud123.app.core.AppearanceStore
-import com.cloud123.app.core.ThemeMode
 import top.yukonga.miuix.kmp.icon.symbol.Clear
 import com.cloud123.app.core.formatSize
 import com.cloud123.app.model.UserProfile
@@ -100,7 +92,7 @@ import java.util.Locale
 
 /**
  * 我的：与鸿蒙 MineView 同版的「资料 + 容量合并卡 + 快捷入口 + 单卡设置列表」。
- * 顶部「我的」18vp 加粗，右侧显示模式按钮；账号资料与容量同卡分区。
+ * 顶部「我的」18vp 加粗，右侧主题按钮；账号资料与容量同卡分区。
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -109,6 +101,7 @@ fun MineScreen(
     onLogout: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTheme: () -> Unit,
     onOpenAccount: () -> Unit = {},
     onOpenGuangyaMultiTransfer: () -> Unit = {},
     onOpenStorageCleanup: () -> Unit = {},
@@ -138,7 +131,6 @@ fun MineScreen(
     // Keep only lightweight UI state while hidden; do not compose the settings list.
     val scrollState = rememberScrollState()
     var toast by remember { mutableStateOf("") }
-    var appearanceOpen by remember { mutableStateOf(false) }
     if (!active) return
 
     LaunchedEffect(vm) {
@@ -158,10 +150,7 @@ fun MineScreen(
         bottomClearance = bottomClearance,
         modifier = modifier,
         toast = toast,
-        appearanceOpen = appearanceOpen,
-        themeMode = AppearanceStore.mode,
-        onAppearance = { appearanceOpen = it },
-        onMode = { AppearanceStore.select(it) },
+        onOpenTheme = onOpenTheme,
         onReload = vm::reload,
         onOpenTrash = onOpenTrash,
         onOpenSettings = onOpenSettings,
@@ -306,10 +295,7 @@ internal fun MineContent(
     bottomClearance: Dp,
     modifier: Modifier = Modifier,
     toast: String = "",
-    appearanceOpen: Boolean = false,
-    themeMode: ThemeMode,
-    onAppearance: (Boolean) -> Unit,
-    onMode: (ThemeMode) -> Unit,
+    onOpenTheme: () -> Unit,
     onReload: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -350,51 +336,7 @@ internal fun MineContent(
             actions = {
                 com.cloud123.app.ui.components.TopBarProviderSwitcher()
                 Spacer(Modifier.width(Space.xs))
-                val themeIcon = when (themeMode) {
-                    ThemeMode.LIGHT -> MiuixSymbols.displayBrightness
-                    ThemeMode.DARK -> MiuixSymbols.sleep
-                    ThemeMode.SYSTEM -> MiuixSymbols.theme
-                }
-                Box {
-                    Card(
-                        modifier = Modifier.size(Control.topControlSize),
-                        colors = CardDefaults.defaultColors(color = MiuixTheme.colorScheme.surface),
-                        cornerRadius = 40.dp,
-                        showIndication = true,
-                        onClick = { onAppearance(true) },
-                        onLongPress = onOpenSettings,
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = themeIcon,
-                                contentDescription = "显示模式：${themeMode.label}",
-                                modifier = Modifier.size(20.dp),
-                                tint = MiuixTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                    AnchoredActionMenu(
-                        expanded = appearanceOpen,
-                        onDismissRequest = { onAppearance(false) },
-                        title = "显示模式",
-                    ) {
-                        listOf(
-                            ThemeMode.LIGHT to MiuixSymbols.displayBrightness,
-                            ThemeMode.DARK to MiuixSymbols.sleep,
-                            ThemeMode.SYSTEM to MiuixSymbols.theme,
-                        ).forEach { (mode, icon) ->
-                            AnchoredActionMenuItem(
-                                text = mode.label,
-                                icon = icon,
-                                selected = themeMode == mode,
-                                onClick = {
-                                    onAppearance(false)
-                                    onMode(mode)
-                                },
-                            )
-                        }
-                    }
-                }
+                ThemeShortcut(onOpenTheme)
                 Spacer(Modifier.width(Space.xs))
                 PageIconButton(onClick = onOpenSettings) {
                     Icon(MiuixSymbols.settings, "设置")
@@ -424,8 +366,7 @@ internal fun MineContent(
                                 .border(Control.hairline, MiuixTheme.colorScheme.dividerLine, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            val avatar = profile?.avatarUrl.orEmpty()
-                            if (avatar.isEmpty()) {
+                            if (state.avatar == null) {
                                 Icon(
                                     imageVector = MiuixSymbols.profile,
                                     contentDescription = null,
@@ -433,12 +374,7 @@ internal fun MineContent(
                                     tint = MiuixTheme.colorScheme.onPrimary,
                                 )
                             } else {
-                                AsyncImage(
-                                    model = avatar,
-                                    contentDescription = "头像",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                                ProfileAvatar(state.avatar)
                             }
                         }
                         Spacer(Modifier.width(Space.sm))

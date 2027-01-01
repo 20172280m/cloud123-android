@@ -19,7 +19,9 @@ internal enum class TouchFeedback(val label: String) { STANDARD("标准"), LIGHT
 internal class MiuixAppearance(context: Context?) {
     // The IDE preview uses the same defaults, with no preference file.
     private val prefs = context?.applicationContext?.getSharedPreferences("miuix_ui", Context.MODE_PRIVATE)
+    private val legacyHome = context?.applicationContext?.getSharedPreferences("yunhe_storage_home", Context.MODE_PRIVATE)
     private var saved: Map<String, *> = prefs?.all ?: emptyMap<String, Any>()
+    private fun readPreset() = ThemePreset.restore(saved["preset"], legacyHome?.getBoolean("warm", false) == true)
     private inline fun <reified T : Enum<T>> read(key: String, fallback: T): T =
         enumValues<T>().firstOrNull { it.name == saved[key] } ?: fallback
 
@@ -36,6 +38,8 @@ internal class MiuixAppearance(context: Context?) {
     var pureBlack by mutableStateOf(saved["pure_black"] as? Boolean ?: false)
         private set
     var monet by mutableStateOf(saved["monet"] as? Boolean ?: false)
+        private set
+    var preset by mutableStateOf(readPreset())
         private set
     var palette by mutableStateOf(ThemePaletteStyle.entries.firstOrNull { it.name == saved["palette"] })
         private set
@@ -72,6 +76,11 @@ internal class MiuixAppearance(context: Context?) {
         monet = value
         prefs?.edit()?.putBoolean("monet", value)?.apply()
     }
+    fun selectPreset(value: ThemePreset) {
+        preset = value
+        monet = false
+        prefs?.edit()?.putString("preset", value.name)?.putBoolean("monet", false)?.apply()
+    }
     fun selectPalette(value: ThemePaletteStyle?) {
         palette = value
         prefs?.edit()?.putString("palette", value?.name)?.apply()
@@ -94,6 +103,7 @@ internal class MiuixAppearance(context: Context?) {
         landscapeRail = saved["landscape_rail"] as? Boolean ?: false
         pureBlack = saved["pure_black"] as? Boolean ?: false
         monet = saved["monet"] as? Boolean ?: false
+        preset = readPreset()
         palette = ThemePaletteStyle.entries.firstOrNull { it.name == saved["palette"] }
         spec = read("spec", ThemeColorSpec.Spec2021)
         scale = (saved["scale"] as? Int ?: 100).coerceIn(80, 120)

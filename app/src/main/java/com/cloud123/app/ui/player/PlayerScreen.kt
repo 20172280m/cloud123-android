@@ -181,12 +181,12 @@ import kotlin.math.roundToInt
 
 // Photo and video overlays need the same contrast in both appearance modes.
 internal val MediaBackground: Color @Composable get() = MiuixTheme.colorScheme.windowDimming.copy(alpha = 1f)
-internal val MediaText: Color @Composable get() = MiuixTheme.colorScheme.onPrimary
-internal val MediaTextSecondary: Color @Composable get() = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.702f)
+internal val MediaText: Color @Composable get() = Color.White
+internal val MediaTextSecondary: Color @Composable get() = Color.White.copy(alpha = 0.702f)
 internal val MediaOverlay: Color @Composable get() = MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.4f)
 internal val MediaScrim: Color @Composable get() = MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.651f)
-internal val MediaTrack: Color @Composable get() = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.302f)
-internal val MediaBuffered: Color @Composable get() = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.502f)
+internal val MediaTrack: Color @Composable get() = Color.White.copy(alpha = 0.302f)
+internal val MediaBuffered: Color @Composable get() = Color.White.copy(alpha = 0.502f)
 internal val MediaSegmentIntro: Color @Composable get() = MiuixTheme.colorScheme.error.copy(alpha = 0.502f)
 internal val MediaSegmentOutro: Color @Composable get() = MiuixTheme.colorScheme.primary.copy(alpha = 0.502f)
 internal val MediaMarkIntro: Color @Composable get() = MiuixTheme.colorScheme.error

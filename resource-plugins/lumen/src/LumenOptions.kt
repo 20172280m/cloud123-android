@@ -1,6 +1,7 @@
 package com.cloud123.app.ui.resource
 
 import androidx.activity.compose.BackHandler
+import com.cloud123.app.ui.theme.MiuixSymbols as S
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,11 +49,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun LumenOptions(
     bottomClearance: Dp = 0.dp,
     onClose: () -> Unit,
-    openPluginImportSignal: Int = 0,
 ) {
-    BackHandler { onClose() }
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val revision = ResourceSourcePrefs.revision
     val lumenRevision = LumenCredentialStore.revision
@@ -66,8 +64,7 @@ internal fun LumenOptions(
     var lumenAccountBusy by remember { mutableStateOf(false) }
     var lumenAccountError by remember { mutableStateOf("") }
     var lumenPickerSlotIndex by remember { mutableIntStateOf(-1) }
-    var showMagnetSettings by remember { mutableStateOf(false) }
-    var showEmbySettings by remember { mutableStateOf(false) }
+
     var sourceToast by remember { mutableStateOf("") }
 
     LaunchedEffect(sourceToast) {
@@ -77,88 +74,29 @@ internal fun LumenOptions(
         }
     }
 
-    if (showMagnetSettings) {
-        Box(Modifier.fillMaxSize().padding(bottom = bottomClearance)) {
-            MagnetSettingsScreen(forPlayback = false, onClose = { showMagnetSettings = false }) {
-                showMagnetSettings = false
-                sourceToast = "磁力设置已保存"
-            }
-        }
-        return
-    }
-    if (showEmbySettings) {
-        com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { showEmbySettings = false })
-        return
-    }
-
-    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
-        PageScaffold(
-            title = "站源设置",
-            onBack = onClose,
-            compact = true,
-            scrollState = rememberScrollState(),
-            modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
-        ) {
-            MagnetSettingsEntry { showMagnetSettings = true }
-            PreferenceGroup("光影阁") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            lumenAccountError = ""
-                            showLumenAccountDialog = true
-                        }
-                        .padding(horizontal = Space.md, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "账号与站点",
-                            color = MiuixTheme.colorScheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = when {
-                                LumenCredentialStore.isGuestMode() -> "游客模式 ›"
-                                lumenHasCreds -> "已登录 ›"
-                                else -> "未登录 ›"
-                            },
-                            color = if (lumenHasCreds) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Text(
-                        text = if (lumenHasCreds) {
-                            "$lumenBaseUrl · 点击更新口令、站点或退出"
-                        } else {
-                            "$lumenBaseUrl · 点击输入访问口令登录"
-                        },
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+    Box(Modifier.fillMaxSize()) {
+        PluginPreferences(onClose) {
+            PluginGroup("访问") {
+                val status = when {
+                    LumenCredentialStore.isGuestMode() -> "游客模式"
+                    lumenHasCreds -> "已登录"
+                    else -> "未登录"
                 }
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = Space.md),
-                    thickness = Control.hairline,
-                    color = MiuixTheme.colorScheme.dividerLine,
-                )
+                PluginLine(S.profileOutline, "账号与站点", status,
+                    hint = lumenBaseUrl.ifBlank { "修改站点地址或使用口令登录" }) {
+                    lumenAccountError = ""
+                    showLumenAccountDialog = true
+                }
+            }
+            PluginGroup("123 云盘转存") {
                 LumenDefaultTransferSettingsBlock(
                     folderCount = lumenFolderCount,
                     folderSlotNames = lumenFolderSlots.map { it?.second.orEmpty() },
-                    onFolderCountChange = { count ->
-                        LumenCredentialStore.saveTargetFolderCount(count)
-                        sourceToast = "光影阁默认同时转存目录已设为 $count 个"
-                    },
+                    onFolderCountChange = { LumenCredentialStore.saveTargetFolderCount(it) },
                     onPickFolderAt = { slotIdx ->
                         if (AppGraph.cloud123Auth.currentTokenOrNull() == null) {
                             sourceToast = "请先登录 123 云盘后再选择保存目录"
-                        } else {
-                            lumenPickerSlotIndex = slotIdx
-                        }
+                        } else lumenPickerSlotIndex = slotIdx
                     },
                 )
             }

@@ -2,6 +2,7 @@ package com.cloud123.app.ui.resource
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import com.cloud123.app.ui.theme.MiuixSymbols as S
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,20 +57,16 @@ import java.util.UUID
 internal fun MagnetOptions(
     bottomClearance: Dp = 0.dp,
     onClose: () -> Unit,
-    openPluginImportSignal: Int = 0,
 ) {
-    BackHandler { onClose() }
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
     val revision = ResourceSourcePrefs.revision
     val sources = remember(revision) { ResourceSourcePrefs.loadAll() }
     val whatsLinkBaseUrl = remember(revision) { ResourceSourcePrefs.loadWhatsLinkBaseUrl() }
     var editingSource by remember { mutableStateOf<ResourceSource?>(null) }
     var addingCustom by remember { mutableStateOf(false) }
     var showWhatsLinkDialog by remember { mutableStateOf(false) }
-    var showMagnetSettings by remember { mutableStateOf(false) }
-    var showEmbySettings by remember { mutableStateOf(false) }
+    var sitePage by remember { mutableStateOf<Boolean?>(null) }
+    var reset by remember { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<ResourceSource?>(null) }
     var sourceToast by remember { mutableStateOf("") }
 
     LaunchedEffect(sourceToast) {
@@ -79,168 +76,67 @@ internal fun MagnetOptions(
         }
     }
 
-    if (showMagnetSettings) {
-        Box(Modifier.fillMaxSize().padding(bottom = bottomClearance)) {
-            MagnetSettingsScreen(forPlayback = false, onClose = { showMagnetSettings = false }) {
-                showMagnetSettings = false
-                sourceToast = "磁力设置已保存"
+    Box(Modifier.fillMaxSize()) {
+        val builtIns = sources.filter { it.builtIn }
+        val custom = sources.filterNot { it.builtIn }
+        if (sitePage != null) {
+            val builtIn = sitePage == true
+            val list = if (builtIn) builtIns else custom
+            BackHandler { sitePage = null }
+            PluginSurface(if (builtIn) "内置站点" else "自定义站点", { sitePage = null }, action = {
+                if (!builtIn) PluginAction(S.add, "添加站点") { addingCustom = true }
+            }) {
+                if (list.isEmpty()) PluginGroup("自定义站点") {
+                    PluginLine(S.add, "添加站点", hint = "支持 HTML 网页和 RSS 订阅源") { addingCustom = true }
+                } else PluginGroup("已启用 " + list.count { it.enabled } + " 个，共 " + list.size + " 个") {
+                    list.forEachIndexed { i, src ->
+                        if (i != 0) PluginDivider(16)
+                        PluginLine(null, src.name, hint = src.searchUrlTemplate.ifBlank { src.baseUrl }.substringAfter("://"),
+                            checked = src.enabled, onToggle = { on ->
+                                if (builtIn) ResourceSourcePrefs.updateBuiltIn(src.id, src.baseUrl, on)
+                                else ResourceSourcePrefs.saveCustomSource(src.copy(enabled = on))
+                            }) { editingSource = src }
+                        if (ResourceSourcePrefs.hasSiteVerification(src.baseUrl)) {
+                            Text("清除验证缓存", fontSize = 13.sp, color = MiuixTheme.colorScheme.primary,
+                                modifier = Modifier.clickable {
+                                    ResourceSourcePrefs.clearSiteVerification(src.baseUrl)
+                                    sourceToast = "已清除 " + src.name + " 验证缓存"
+                                }.padding(horizontal = 16.dp, vertical = 9.dp))
+                        }
+                        if (!builtIn) Text("删除站点", fontSize = 13.sp, color = MiuixTheme.colorScheme.error,
+                            modifier = Modifier.clickable { deleteTarget = src }.padding(horizontal = 16.dp, vertical = 9.dp))
+                    }
+                }
+                if (builtIn) PluginNote("点站点名称可修改镜像域名。")
+            }
+        } else PluginPreferences(onClose) {
+            PluginGroup("搜索站点") {
+                PluginLine(S.gridView, "内置站点", builtIns.count { it.enabled }.toString() + " / " + builtIns.size + " 已启用",
+                    hint = "启停站点、修改镜像和清除验证缓存") { sitePage = true }
+                PluginDivider()
+                PluginLine(S.addFolder, "自定义站点", hint = "添加 HTML 网页或 RSS 订阅源") { sitePage = false }
+                PluginDivider()
+                PluginLine(S.undo, "恢复默认域名") { reset = true }
+            }
+            PluginGroup("磁力内容预览") {
+                PluginLine(S.image, "WhatsLink 接口", hint = whatsLinkBaseUrl) { showWhatsLinkDialog = true }
             }
         }
-        return
-    }
-    if (showEmbySettings) {
-        com.cloud123.app.ui.settings.EmbySettingsScreen(onClose = { showEmbySettings = false })
-        return
-    }
-
-    Box(Modifier.fillMaxSize().background(MiuixTheme.colorScheme.background)) {
-        PageScaffold(
-            title = "站源设置",
-            onBack = onClose,
-            compact = true,
-            scrollState = rememberScrollState(),
-            modifier = Modifier.navigationBarsPadding().padding(bottom = Space.xxl),
-            actions = {
-                PageIconButton(onClick = { addingCustom = true }) {
-                    Icon(MiuixSymbols.add, "添加自定义站点")
-                }
-            },
-        ) {
-            MagnetSettingsEntry { showMagnetSettings = true }
-            PreferenceGroup("磁力内容预览") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showWhatsLinkDialog = true }
-                        .padding(horizontal = Space.md, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "WhatsLink 接口",
-                            color = MiuixTheme.colorScheme.onSurface,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text("编辑 ›", color = MiuixTheme.colorScheme.primary, fontSize = 12.sp)
-                    }
-                    Text(
-                        whatsLinkBaseUrl,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            PreferenceGroup("磁力搜索内置站点（可点击修改镜像域名）") {
-                sources.filter { it.builtIn }.forEach { src ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { editingSource = src }
-                            .padding(horizontal = Space.md, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(src.name, color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                            Text(
-                                text = if (src.enabled) "已启用" else "已停用",
-                                color = if (src.enabled) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontSize = 12.sp,
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = src.baseUrl,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (ResourceSourcePrefs.hasSiteVerification(src.baseUrl)) {
-                                Text(
-                                    text = "已保存验证 · 清除",
-                                    color = MiuixTheme.colorScheme.primary,
-                                    fontSize = 11.5.sp,
-                                    modifier = Modifier
-                                        .clickable {
-                                            ResourceSourcePrefs.clearSiteVerification(src.baseUrl)
-                                            sourceToast = "已清除 ${src.name} 验证缓存"
-                                        }
-                                        .padding(start = 8.dp),
-                                )
-                            }
-                        }
+        if (reset || deleteTarget != null) {
+            fun dismiss() { reset = false; deleteTarget = null }
+            OverlayDialog(show = true, title = if (reset) "恢复默认域名？" else "删除站点？", onDismissRequest = ::dismiss) {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(if (reset) "恢复内置搜索站点的默认域名和启停状态，保留自定义站点和其他插件配置。" else "将移除「" + deleteTarget?.name + "」。")
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(text = "取消", onClick = ::dismiss, modifier = Modifier.weight(1f))
+                        TextButton(text = "确认", onClick = {
+                            if (reset) ResourceSourcePrefs.resetMagnetSites()
+                            else deleteTarget?.let { ResourceSourcePrefs.deleteCustomSource(it.id) }
+                            dismiss()
+                        }, modifier = Modifier.weight(1f))
                     }
                 }
             }
-
-            val customs = sources.filter { !it.builtIn }
-            if (customs.isNotEmpty()) {
-                PreferenceGroup("自定义站点") {
-                    customs.forEach { src ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { editingSource = src }
-                                .padding(horizontal = Space.md, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(src.name, color = MiuixTheme.colorScheme.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    src.searchUrlTemplate.ifBlank { src.baseUrl },
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Text(
-                                "删除",
-                                color = MiuixTheme.colorScheme.error,
-                                fontSize = 12.5.sp,
-                                modifier = Modifier
-                                    .clickable { ResourceSourcePrefs.deleteCustomSource(src.id) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm),
-                horizontalArrangement = Arrangement.spacedBy(Space.sm),
-            ) {
-                TextButton(
-                    text = "添加自定义站源",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
-                    modifier = Modifier.weight(1f),
-                    onClick = { addingCustom = true },
-                )
-                TextButton(
-                    text = "恢复默认域名",
-                    colors = ButtonDefaults.textButtonColors(),
-                    insideMargin = PaddingValues(horizontal = Space.md, vertical = 10.dp),
-                    modifier = Modifier.weight(1f),
-                    onClick = { ResourceSourcePrefs.resetBuiltIns() },
-                )
-            }
-
-            Text(
-                text = "说明：初版仅内置常规/动漫公共站点（未内置成人索引站）。若部分站点在当前网络不可达或触发 Cloudflare / 人机验证，可点击对应站点更换镜像域名，或使用搜索页的「浏览器」。",
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-                modifier = Modifier.padding(horizontal = Space.md),
-            )
-            Spacer(Modifier.height(Space.md))
         }
 
         if (sourceToast.isNotEmpty()) {

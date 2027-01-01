@@ -205,14 +205,14 @@ private fun ImageSlide(
     if (url == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (resolving) CircularProgressIndicator(
-                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.onPrimary),
+                colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = Color.White),
             )
             else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(resolutionError.ifEmpty { "无法预览该图片" }, color = MiuixTheme.colorScheme.onPrimary)
+                Text(resolutionError.ifEmpty { "无法预览该图片" }, color = Color.White)
                 TextButton(
                     text = "重试",
                     onClick = { resolveAttempt++ },
-                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onPrimary),
+                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = Color.White),
                     insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     minWidth = 0.dp,
                 )
@@ -257,7 +257,7 @@ private fun ImageSlide(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
                     strokeWidth = 2.5.dp,
-                    colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.onPrimary),
+                    colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = Color.White),
                 )
             }
         },
@@ -272,11 +272,11 @@ private fun ImageSlide(
         error = {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("图片加载失败", color = MiuixTheme.colorScheme.onPrimary.copy(alpha = 0.7f))
+                    Text("图片加载失败", color = Color.White.copy(alpha = 0.7f))
                     TextButton(
                         text = "重试",
                         onClick = { attempt += 1; resolveAttempt += 1 },
-                        colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onPrimary),
+                        colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = Color.White),
                         insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         minWidth = 0.dp,
                     )
@@ -354,21 +354,21 @@ private fun LivePhotoStage(file: PanFile, onClose: () -> Unit) {
             onRelease = { it.player = null },
             modifier = Modifier.fillMaxSize(),
         ) else if (error.isEmpty()) CircularProgressIndicator(
-            colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MiuixTheme.colorScheme.onPrimary),
+            colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = Color.White),
         )
         if (error.isNotEmpty()) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(error, color = MiuixTheme.colorScheme.onPrimary)
+            Text(error, color = Color.White)
             TextButton(
                 text = "重试",
                 onClick = { attempt++ },
-                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onPrimary),
+                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = Color.White),
                 insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 minWidth = 0.dp,
             )
             TextButton(
                 text = "查看静态图片",
                 onClick = onClose,
-                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onPrimary),
+                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = Color.White),
                 insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 minWidth = 0.dp,
             )
@@ -377,14 +377,14 @@ private fun LivePhotoStage(file: PanFile, onClose: () -> Unit) {
             TextButton(
                 text = "声音开/关",
                 onClick = { player.volume = if (player.volume == 0f) 1f else 0f },
-                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onPrimary),
+                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = Color.White),
                 insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 minWidth = 0.dp,
             )
             TextButton(
                 text = "播放/暂停",
                 onClick = { if (player.isPlaying) player.pause() else player.play() },
-                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onPrimary),
+                colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = Color.White),
                 insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 minWidth = 0.dp,
             )
@@ -421,14 +421,14 @@ internal fun ImageContent(
                     Icon(
                         imageVector = MiuixSymbols.close1,
                         contentDescription = "关闭",
-                        tint = MiuixTheme.colorScheme.onPrimary,
+                        tint = Color.White,
                         modifier = Modifier.size(20.dp),
                     )
                 }
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = current.name,
-                    color = MiuixTheme.colorScheme.onPrimary,
+                    color = Color.White,
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -438,7 +438,7 @@ internal fun ImageContent(
                     TextButton(
                         text = if (motion) "静态" else "动态",
                         onClick = onMotion,
-                        colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onPrimary),
+                        colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = Color.White),
                         insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         minWidth = 0.dp,
                     )
@@ -446,7 +446,7 @@ internal fun ImageContent(
                 if (!motion) TextButton(
                     text = if (original) "适配图" else "原图",
                     onClick = onOriginal,
-                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onPrimary),
+                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = Color.White),
                     insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     minWidth = 0.dp,
                 )
@@ -456,7 +456,7 @@ internal fun ImageContent(
                         Icon(
                             imageVector = MiuixSymbols.download,
                             contentDescription = "下载",
-                            tint = MiuixTheme.colorScheme.onPrimary,
+                            tint = Color.White,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -467,7 +467,7 @@ internal fun ImageContent(
         if (chromeVisible && count > 1) {
             Text(
                 text = "${index + 1} / ${count}",
-                color = MiuixTheme.colorScheme.onPrimary,
+                color = Color.White,
                 fontSize = 12.sp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
