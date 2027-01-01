@@ -61,6 +61,12 @@ internal fun PluginAction(icon: ImageVector, label: String, enabled: Boolean = t
 @Composable
 internal fun PluginSurface(title: String, back: () -> Unit, bottom: Dp = 0.dp,
     action: @Composable RowScope.() -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
+    PluginSurfaceContent(title, back, rememberScrollState(), bottom, action, content)
+}
+
+@Composable
+private fun PluginSurfaceContent(title: String, back: () -> Unit, scroll: ScrollState, bottom: Dp,
+    action: @Composable RowScope.() -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().background(colors.surface).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 61.dp).padding(start = 5.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -69,7 +75,7 @@ internal fun PluginSurface(title: String, back: () -> Unit, bottom: Dp = 0.dp,
                 modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             action()
         }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
             .padding(horizontal = 17.dp).padding(bottom = bottom + 28.dp), content = content)
     }
 }
@@ -138,6 +144,8 @@ internal fun PluginLine(icon: ImageVector?, name: String, value: String = "", hi
 @Composable
 internal fun PluginPreferences(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val controls = LocalPluginControls.current
+    // 磁力页临时替换设置内容，父页的滚动位置应保留到本次设置退出。
+    val settingsScroll = rememberScrollState()
     var magnet by remember { mutableStateOf(false) }
     val context = LocalContext.current
     BackHandler { close() }
@@ -148,7 +156,7 @@ internal fun PluginPreferences(close: () -> Unit, content: @Composable ColumnSco
         }
         return
     }
-    PluginSurface("插件设置", close, action = {
+    PluginSurfaceContent("插件设置", close, settingsScroll, 0.dp, action = {
         if (controls != null) PluginAction(S.more, "更多", click = controls.more)
     }) {
         if (controls != null) {

@@ -15,6 +15,27 @@ import org.junit.Before
 import org.junit.Test
 
 class ExtCatalogSessionCacheTest {
+    @Test
+    fun `swiping to ranking uses only the matching cache until the request settles`() {
+        val home = listOf(ExtCatalogItem(id = "home", title = "Home"))
+        val ranks = listOf(ExtCatalogItem(id = "rank", title = "Rank"))
+        ExtCatalogSessionCache.putPage("source", "rank-day", ExtCatalogCachedPage(ranks, false))
+        fun visible(key: String, source: String = "source") =
+            ExtCatalogSessionCache.itemsForDisplay(source, key, "recommend", home)
+        assertEquals(home, visible("recommend"))
+        assertEquals(ranks, visible("rank-day"))
+        assertNull(visible("rank-week"))
+        assertNull(visible("rank-day", "other"))
+    }
+
+    @Test
+    fun `a finished empty response takes priority over previously cached results`() {
+        val old = listOf(ExtCatalogItem(id = "old", title = "Old"))
+        ExtCatalogSessionCache.putPage("source", "rank", ExtCatalogCachedPage(old, false))
+        assertEquals(emptyList<ExtCatalogItem>(),
+            ExtCatalogSessionCache.itemsForDisplay("source", "rank", "rank", emptyList()))
+    }
+
     @Before
     fun setUp() {
         ExtCatalogSessionCache.clear()

@@ -149,6 +149,19 @@ fun formatClock(ms: Long): String {
 
 fun formatClockHint(ms: Long): String = formatClock(ms)
 
+fun seekPreview(baseMs: Long, positionMs: Long, durationMs: Long): HudState {
+    val target = positionMs.coerceIn(0L, durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    val seconds = (target - baseMs) / 1000
+    val delta = when {
+        seconds > 0 -> "+" + seconds + "s"
+        seconds < 0 -> "−" + -seconds + "s"
+        else -> ""
+    }
+    return HudState(kind = "seek", text = formatClock(target), detail = delta,
+        value = if (durationMs > 0) target.toFloat() / durationMs else 0f,
+        direction = if (target >= baseMs) 1 else -1)
+}
+
 fun formatSpeedValue(speed: Float): String {
     return if (speed == speed.toInt().toFloat()) "${speed.toInt()}.0" else speed.toString().trimEnd('0').trimEnd('.')
 }

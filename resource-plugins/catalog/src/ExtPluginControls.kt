@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,9 +37,52 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
+// 横滑时邻页只展示已有内容，落定后才允许分页和补取剧照。
+internal val LocalCatalogPageActive = compositionLocalOf { true }
+
 internal val pluginHomeTabs = listOf(ExtCatalogTab.RECOMMEND, ExtCatalogTab.RANKING, ExtCatalogTab.FOLLOWING, ExtCatalogTab.HISTORY)
+
+internal data class HomeTabRoute(val start: Int, val tabs: List<ExtCatalogTab>)
+
+// 跨标签点选时，将出发页临时放在目标页旁边，只滑一屏。手势仍沿用原顺序。
+internal fun homeTabRoute(from: Int, to: Int): HomeTabRoute {
+    val start = to - (to - from).compareTo(0)
+    if (start == from) return HomeTabRoute(from, pluginHomeTabs)
+    return HomeTabRoute(start, pluginHomeTabs.toMutableList().apply {
+        this[start] = pluginHomeTabs[from]
+        this[from] = pluginHomeTabs[start]
+    })
+}
+
+private suspend fun PagerState.slideToTab(target: Int, setTabs: (List<ExtCatalogTab>) -> Unit) {
+    val motion = tween<Float>(300, easing = FastOutSlowInEasing)
+    if (abs(currentPage - target) <= 1) {
+        animateScrollToPage(target, animationSpec = motion)
+        return
+    }
+    scroll {
+        val from = currentPage
+        val route = homeTabRoute(from, target)
+        try {
+            setTabs(route.tabs)
+            updateCurrentPage(route.start)
+            updateTargetPage(target)
+            val distance = (target - route.start) * layoutInfo.pageSize.toFloat()
+            var consumed = 0f
+            animate(0f, distance, animationSpec = motion) { value, _ ->
+                consumed += scrollBy(value - consumed)
+            }
+        } finally {
+            // 新手势或下一次点击打断动画时，先将可见页还原到真实索引。
+            setTabs(pluginHomeTabs)
+            if (currentPage != target) updateCurrentPage(from)
+        }
+    }
+}
+
 internal val pluginSections = listOf("有码", "无码", "欧美", "动漫", "FC2")
 internal fun sectionOrder(label: String) = pluginSections.indexOf(label).takeIf { it >= 0 } ?: Int.MAX_VALUE
 internal fun matchesCatalogSection(item: ExtCatalogItem, section: String): Boolean {
@@ -94,17 +138,20 @@ internal fun PluginTabs(labels: List<String>, selected: String, onSelect: (Strin
 internal fun PluginHomePager(
     active: ExtCatalogTab, onChange: (ExtCatalogTab) -> Unit,
     state: LazyListState?, busy: Boolean, refresh: () -> Unit,
-    header: @Composable () -> Unit, content: @Composable ColumnScope.() -> Unit,
+    header: @Composable () -> Unit, content: @Composable ColumnScope.(ExtCatalogTab) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val pager = rememberPagerState(initialPage = pluginHomeTabs.indexOf(active).coerceAtLeast(0)) { pluginHomeTabs.size }
+    var visibleTabs by remember { mutableStateOf(pluginHomeTabs) }
     val latestChange by rememberUpdatedState(onChange)
     LaunchedEffect(pager) {
         snapshotFlow { pager.settledPage }.collect { latestChange(pluginHomeTabs[it]) }
     }
     LaunchedEffect(active) {
         val page = pluginHomeTabs.indexOf(active)
-        if (page >= 0 && pager.settledPage != page && !pager.isScrollInProgress) pager.animateScrollToPage(page)
+        if (page >= 0 && pager.settledPage != page && !pager.isScrollInProgress) {
+            pager.slideToTab(page) { visibleTabs = it }
+        }
     }
     val max = with(LocalDensity.current) { 64.dp.toPx() }
     var hidden by remember(active) { mutableFloatStateOf(0f) }
@@ -141,20 +188,25 @@ internal fun PluginHomePager(
             Box(Modifier.fillMaxWidth().height(with(LocalDensity.current) { (max - hidden).toDp() }).clip(RoundedCornerShape(0.dp))) {
                 Box(Modifier.requiredHeight(64.dp).graphicsLayer { translationY = -hidden / 2f }) { header() }
             }
-            PluginTabs(pluginHomeTabs.map { it.label }, active.label) { label ->
+            PluginTabs(pluginHomeTabs.map { it.label }, pluginHomeTabs[pager.targetPage].label) { label ->
                 val page = pluginHomeTabs.indexOfFirst { it.label == label }
                 scope.launch {
-                    if (page == pager.currentPage) { hidden = 0f; state?.animateScrollToItem(0) }
-                    else pager.animateScrollToPage(page, animationSpec = tween(300, easing = pluginEase))
+                    if (page == pager.currentPage && !pager.isScrollInProgress) {
+                        hidden = 0f
+                        state?.animateScrollToItem(0)
+                    } else pager.slideToTab(page) { visibleTabs = it }
                 }
             }
             if (pull > 0f) Text(if (pull >= max) "松开刷新" else "下拉刷新", fontSize = 12.sp, color = accent.pink,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp))
             HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
-                Column(Modifier.fillMaxSize()) {
-                    if (pluginHomeTabs[page] == active) content()
-                    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(pluginHomeTabs[page].label, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                val tab = visibleTabs[page]
+                CompositionLocalProvider(LocalCatalogPageActive provides (tab == active && !pager.isScrollInProgress)) {
+                    Column(Modifier.fillMaxSize().graphicsLayer {
+                        val distance = abs(pager.currentPage - page + pager.currentPageOffsetFraction)
+                        alpha = 1f - .22f * distance.coerceAtMost(1f)
+                    }) {
+                        content(tab)
                     }
                 }
             }
@@ -174,12 +226,31 @@ internal fun PluginHomePager(
 }
 
 @Composable
-internal fun PluginPageFooter(key: String, page: Int, hasNext: Boolean, busy: Boolean, error: String, load: () -> Unit) {
-    LaunchedEffect(key, page, hasNext, busy, error) {
-        if (hasNext && !busy && error.isEmpty()) {
+internal fun PluginPageFooter(key: String, page: Int, hasNext: Boolean, busy: Boolean, error: String, auto: Boolean = true, load: () -> Unit) {
+    val active = LocalCatalogPageActive.current
+    LaunchedEffect(key, page, hasNext, busy, error, active, auto) {
+        if (auto && active && hasNext && !busy && error.isEmpty()) {
             kotlinx.coroutines.delay(120)
             load()
         }
+    }
+    if (!auto && hasNext) {
+        val colors = MiuixTheme.colorScheme
+        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+            Row(Modifier.clip(CircleShape).background(colors.primary.copy(alpha = .11f))
+                .clickable(enabled = !busy, onClick = load).heightIn(min = 46.dp).padding(horizontal = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (busy) top.yukonga.miuix.kmp.basic.CircularProgressIndicator(size = 15.dp, strokeWidth = 2.dp)
+                Text(when {
+                    busy -> "正在查找…"
+                    error.isNotBlank() -> error
+                    else -> "继续查找"
+                }, fontWeight = FontWeight.Medium, color = colors.primary, fontSize = 14.sp)
+                if (!busy) Icon(if (error.isEmpty()) MiuixSymbols.chevronDown else MiuixSymbols.chevronForward,
+                    null, tint = colors.primary, modifier = Modifier.size(17.dp))
+            }
+        }
+        return
     }
     Box(Modifier.fillMaxWidth().clickable(enabled = !busy && hasNext, onClick = load).padding(vertical = 16.dp),
         contentAlignment = Alignment.Center) {

@@ -83,6 +83,7 @@ import coil.request.ImageRequest
 import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.data.ExtCatalogActor
 import com.cloud123.app.data.ExtCatalogItem
+import com.cloud123.app.data.ExtCatalogPage
 import com.cloud123.app.data.ExtCatalogPeriod
 import com.cloud123.app.data.ExtCatalogSectionLink
 import com.cloud123.app.data.ExtCatalogService
@@ -96,6 +97,8 @@ import com.cloud123.app.data.ExtSearchScope
 import com.cloud123.app.data.catalogScopes
 import com.cloud123.app.data.isDirectory
 import com.cloud123.app.data.ExtPluginMode
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.cloud123.app.data.ExtCatalogCollection
 import com.cloud123.app.data.ExtSourcePluginEngine
 import com.cloud123.app.data.ExtTitleTranslator
@@ -223,11 +226,10 @@ internal fun ExtCatalogSection(
     var followFilter by remember(sourceKey) { mutableStateOf(restored?.followFilter ?: ExtFollowFilter.ALL) }
     var browseCategory by remember(sourceKey) { mutableStateOf(restored?.browseCategory ?: "全部") }
     var rankingSection by remember(sourceKey) { mutableStateOf(restored?.rankingSection ?: "") }
-    var listFilter by remember(sourceKey) { mutableStateOf(restored?.listFilter ?: ExtListFilter.ALL) }
+    var filters by remember(sourceKey) { mutableStateOf(restored?.filters ?: CatalogFilters()) }
     var listSort by remember(sourceKey) { mutableStateOf(restored?.listSort ?: ExtListSort.NEWEST) }
     var topFilter by remember(sourceKey) { mutableStateOf(restored?.topFilter.orEmpty()) }
-    var showTagPicker by remember { mutableStateOf(false) }
-    var selectedTags by remember(sourceKey, browseMode, browseCategory) { mutableStateOf(emptySet<String>()) }
+    var showFilters by remember(sourceKey, browseMode, browseCategory) { mutableStateOf(false) }
     var displayStyle by remember(sourceKey) { mutableStateOf(restored?.displayStyle ?: PluginDisplay.MIXED) }
     var listSortMenuOpen by remember(sourceKey) { mutableStateOf(false) }
     var queryInput by remember(sourceKey) { mutableStateOf(restored?.queryInput ?: "") }
@@ -242,6 +244,7 @@ internal fun ExtCatalogSection(
     var page by remember(sourceKey) { mutableIntStateOf(restored?.page ?: 1) }
     var loadedThrough by remember(sourceKey) { mutableIntStateOf(restored?.loadedThrough ?: 1) }
     var hasNext by remember(sourceKey) { mutableStateOf(restored?.hasNext ?: false) }
+    var cursor by remember(sourceKey) { mutableStateOf(restored?.cursor) }
     var items by remember(sourceKey) { mutableStateOf(restored?.items.orEmpty()) }
     var itemsContextKey by remember(sourceKey) { mutableStateOf(restored?.itemsContextKey ?: "") }
     var latestItems by remember(sourceKey) { mutableStateOf(restored?.latestItems.orEmpty()) }
@@ -308,7 +311,7 @@ internal fun ExtCatalogSection(
                     rankingSection = rankingSection,
                     rankingCategory = rankingCategory,
                     isActorRanking = isActorRanking,
-                    listFilter = listFilter,
+                    filters = filters,
                     listSort = listSort,
                     topFilter = topFilter,
                     displayStyle = displayStyle,
@@ -318,6 +321,7 @@ internal fun ExtCatalogSection(
                     page = page,
                     hasNext = hasNext,
                     loadedThrough = loadedThrough,
+                    cursor = cursor,
                     items = items,
                     itemsContextKey = itemsContextKey,
                     latestItems = latestItems,
@@ -372,16 +376,17 @@ internal fun ExtCatalogSection(
         }
     }
 
-    val effectiveFetchTab = when (browseMode) {
+    fun fetchTabFor(tab: ExtCatalogTab) = when (browseMode) {
         ExtBrowseMode.SEARCH -> ExtCatalogTab.SEARCH
         ExtBrowseMode.ALL, ExtBrowseMode.CATEGORY, ExtBrowseMode.MAGNET -> ExtCatalogTab.DISCOVER
         ExtBrowseMode.ACTORS, ExtBrowseMode.FAVORITES -> null
-        ExtBrowseMode.TAB -> when (activeTab) {
+        ExtBrowseMode.TAB -> when (tab) {
             ExtCatalogTab.HISTORY, ExtCatalogTab.FOLLOWING -> null
             ExtCatalogTab.RANKING -> ExtCatalogTab.RANKING
             else -> ExtCatalogTab.DISCOVER
         }
     }
+    val effectiveFetchTab = fetchTabFor(activeTab)
     val effectiveSort = when (browseMode) {
         ExtBrowseMode.MAGNET -> ExtCatalogSort.MAGNET
         else -> sort
@@ -393,8 +398,8 @@ internal fun ExtCatalogSection(
     } else {
         null
     }
-    val selectedFilterUrl = if (isTwoTierListMode && listFilter != ExtListFilter.ALL) {
-        filterLinks[listFilter.filterKey]
+    val selectedFilterUrl = if (activePlugin == null && isTwoTierListMode && filters.basic != ExtListFilter.ALL) {
+        filterLinks[filters.basic.filterKey]
     } else {
         null
     }
@@ -414,10 +419,10 @@ internal fun ExtCatalogSection(
     val isLocalBuiltinCategory = browseMode == ExtBrowseMode.CATEGORY &&
         browseCategory in BUILTIN_CATEGORY_FILTERS &&
         categoryFilterUrl.isNullOrBlank()
-    val effectiveCategory = when {
-        activePlugin != null && browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RANKING ->
+    fun categoryFor(tab: ExtCatalogTab) = when {
+        activePlugin != null && browseMode == ExtBrowseMode.TAB && tab == ExtCatalogTab.RANKING ->
             rankingSection
-        activePlugin != null && browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RECOMMEND ->
+        activePlugin != null && browseMode == ExtBrowseMode.TAB && tab == ExtCatalogTab.RECOMMEND ->
             latestPluginSection
         activePlugin != null && isTwoTierListMode && browseCategory != "全部" ->
             sectionUrlMap[browseCategory]?.let { url ->
@@ -427,10 +432,38 @@ internal fun ExtCatalogSection(
             categoryFilterUrl.isNullOrBlank() && !isLocalBuiltinCategory -> browseCategory
         else -> ""
     }
-    val activePluginFilterKey = when {
-        activePlugin != null && isTwoTierListMode -> listFilter.filterKey
-        activePlugin != null && browseMode == ExtBrowseMode.MAGNET -> "可下载"
-        else -> ""
+    val effectiveCategory = categoryFor(activeTab)
+    val listEndpoint = activePlugin?.endpoints?.run { latest ?: rankings }
+    val native = if (isTwoTierListMode) activePlugin?.filterSource(effectiveCategory) else null
+    val directoryLock = remember(sourceKey, native, reloadSignal, localReload) { Mutex() }
+    var directory by remember(directoryLock) { mutableStateOf<SourceDirectory?>(null) }
+    var directoryIssue by remember(directoryLock) { mutableStateOf<Exception?>(null) }
+    var directoryRetry by remember(directoryLock) { mutableIntStateOf(0) }
+    suspend fun loadDirectory(): SourceDirectory = directoryLock.withLock {
+        directory ?: requireNotNull(native).directory(requireNotNull(activePlugin)).also { directory = it }
+    }
+    LaunchedEffect(showFilters, directoryLock, directoryRetry) {
+        if (showFilters && native != null && directory == null) {
+            directoryIssue = null
+            try { loadDirectory() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (e: Exception) { directoryIssue = e }
+        }
+    }
+    val filterPlan = remember(isTwoTierListMode, filters, listEndpoint, selectedFilterUrl, categoryFilterUrl) {
+        when {
+            !isTwoTierListMode -> CatalogFilters().plan(null)
+            selectedFilterUrl != null && categoryFilterUrl == selectedFilterUrl -> filters.copy(basic = ExtListFilter.ALL).plan(null)
+            else -> filters.plan(listEndpoint)
+        }
+    }
+    fun applyFilters(next: CatalogFilters) {
+        showFilters = false
+        if (filters == next) return
+        filters = next
+        if (browseMode == ExtBrowseMode.MAGNET && next.basic != ExtListFilter.DOWNLOAD) browseMode = ExtBrowseMode.ALL
+        page = 1
+        twoTierListState.requestScrollToItem(0)
     }
     val activePluginSortKey = when {
         activePlugin != null && isTwoTierListMode -> when (listSort) {
@@ -457,15 +490,17 @@ internal fun ExtCatalogSection(
 
     // 内容上下文键（不含刷新计数）：用于在切换网盘/切换资源库子板块返回或切换 Tab 时匹配进程内缓存，
     // 防止旧列表误当作排行榜编名次，同时避免切盘返回后无意义重载主页。
-    val listRequestContextKey = listOf(
+    fun requestKeyFor(tab: ExtCatalogTab) = listOf(
         sourceKey,
         configured.toString(),
         browseMode.name,
-        effectiveFetchTab?.name.orEmpty(),
+        fetchTabFor(tab)?.name.orEmpty(),
         effectiveSortForRequest.name,
         period.name,
-        effectiveCategory,
-        activePluginFilterKey,
+        categoryFor(tab),
+        filterPlan.filterKey, filterPlan.year, filterPlan.month, filterPlan.tags, filterPlan.duration,
+        filterPlan.local.toString(),
+        if (native != null) filters.toString() else "",
         activePluginSortKey,
         categoryFilterUrl.orEmpty(),
         isLocalBuiltinCategory.toString(),
@@ -476,6 +511,7 @@ internal fun ExtCatalogSection(
         if (browseMode == ExtBrowseMode.SEARCH) submittedQuery else "",
         page.toString(),
     ).joinToString("|")
+    val listRequestContextKey = requestKeyFor(activeTab)
 
     suspend fun fetchPage(targetTab: ExtCatalogTab, requestedPage: Int): com.cloud123.app.data.ExtCatalogPage {
         return if (activePlugin != null && targetTab == ExtCatalogTab.RANKING && rankingCategory == "top" && activePlugin.endpoints.topRanking != null) {
@@ -500,10 +536,35 @@ internal fun ExtCatalogSection(
                 query = if (targetTab == ExtCatalogTab.SEARCH) submittedQuery else "",
                 page = requestedPage,
                 category = effectiveCategory,
-                filterKey = activePluginFilterKey,
+                filterKey = filterPlan.filterKey,
+                filterYear = filterPlan.year,
+                filterMonth = filterPlan.month,
+                filterTags = filterPlan.tags,
+                filterDuration = filterPlan.duration,
                 sortKey = activePluginSortKey,
             )
         }
+    }
+
+    val metadata = remember(sourceKey, reloadSignal, localReload) { CatalogFilterCache() }
+    suspend fun requestBatch(tab: ExtCatalogTab, n: Int, resume: CatalogCursor?): Pair<ExtCatalogPage, CatalogCursor?> {
+        if (activePlugin != null && native != null && !filters.isEmpty) {
+            val request = loadDirectory().request(filters)
+            suspend fun filtered(number: Int) = request.fetch(activePlugin, number, activePluginSortKey)
+            if (request.local.isEmpty) return filtered(n) to null
+            val batch = searchCatalog(request.local, resume, effectiveCategory, metadata, list = ::filtered,
+                detail = if (activePlugin.endpoints.detail == null) null else { item -> ExtCatalogService.fetchFilterDetail(activePlugin, item) })
+            return batch.page to batch.cursor
+        }
+        if (activePlugin == null || filterPlan.local.isEmpty) return fetchPage(tab, n) to null
+        // 远端已经接受的年份、基本条件或非默认排序不能被另一个标签页覆盖。
+        val useLinks = activePlugin.mode == ExtPluginMode.HTML && filterPlan.local == filters && listSort == ExtListSort.NEWEST
+        val batch = searchCatalog(filterPlan.local, resume, effectiveCategory, metadata,
+            list = { fetchPage(tab, it) },
+            tagPage = if (!useLinks) null else { url, number -> ExtSourcePluginEngine.fetchTopicPage(activePlugin, url, number) },
+            detail = if (activePlugin.endpoints.detail == null) null else { item -> ExtCatalogService.fetchFilterDetail(activePlugin, item) },
+        )
+        return batch.page to batch.cursor
     }
 
     // 将新页追加在原列表末尾。切换筛选、刷新或退出时，旧请求不可覆盖新上下文。
@@ -516,7 +577,7 @@ internal fun ExtCatalogSection(
             val tab = effectiveFetchTab ?: return@LaunchedEffect
             if (loading || !hasNext || itemsContextKey != listRequestContextKey) return@LaunchedEffect
             val next = loadedThrough + 1
-            val more = fetchPage(tab, next)
+            val (more, nextCursor) = requestBatch(tab, next, cursor)
             coroutineContext.ensureActive()
             if (itemsContextKey != listRequestContextKey) return@LaunchedEffect
             if (tab == ExtCatalogTab.SEARCH && searchScope.isDirectory) {
@@ -527,11 +588,12 @@ internal fun ExtCatalogSection(
                 return@LaunchedEffect
             }
             val merged = mergeFilms(items, more.items)
-            hasNext = more.hasNext && merged.size > items.size
+            hasNext = more.hasNext && (nextCursor != null || merged.size > items.size)
+            cursor = nextCursor
             items = merged
             loadedThrough = next
             ExtCatalogSessionCache.putPage(sourceKey, listRequestContextKey, ExtCatalogCachedPage(
-                items = merged, hasNext = hasNext, loadedThrough = next, latestItems = latestItems,
+                items = merged, hasNext = hasNext, loadedThrough = next, latestItems = latestItems, cursor = cursor,
                 filterLinks = filterLinks, sectionLinks = sectionLinks, sortLinks = sortLinks,
             ))
         } catch (cancel: CancellationException) { throw cancel }
@@ -541,7 +603,8 @@ internal fun ExtCatalogSection(
         finally { if (coroutineContext.isActive) appendRequested = false }
     }
     val nextPageFooter: @Composable () -> Unit = {
-        PluginPageFooter(listRequestContextKey, loadedThrough, hasNext, appendRequested || loading, appendError) {
+        PluginPageFooter(listRequestContextKey, loadedThrough, hasNext, appendRequested || loading, appendError,
+            auto = filterPlan.local.isEmpty || (native != null && cursor == null)) {
             if (appendLogin.isNotBlank()) onVerifySite(appendLogin) else {
                 appendError = ""
                 appendRequested = true
@@ -593,6 +656,7 @@ internal fun ExtCatalogSection(
             if (cachedPage != null && cachedPage.items.isNotEmpty()) {
                 itemsContextKey = requestContextKey
                 loadedThrough = cachedPage.loadedThrough
+                cursor = cachedPage.cursor
                 items = cachedPage.items
                 hasNext = cachedPage.hasNext
                 if (cachedPage.sectionLinks.isNotEmpty()) sectionLinks = cachedPage.sectionLinks
@@ -614,8 +678,9 @@ internal fun ExtCatalogSection(
         verifyUrl = ""
         loginRequiredUrl = ""
         try {
-            val res = fetchPage(targetTab, page)
+            val (res, firstCursor) = requestBatch(targetTab, page, null)
             coroutineContext.ensureActive()
+            cursor = firstCursor
             itemsContextKey = requestContextKey
             loadedThrough = page
             directoryResults = res.collections
@@ -642,6 +707,7 @@ internal fun ExtCatalogSection(
                     page = ExtCatalogCachedPage(
                         items = items,
                         loadedThrough = page,
+                        cursor = cursor,
                         hasNext = res.hasNext,
                         latestItems = resolvedLatest,
                         filterLinks = res.filterLinks,
@@ -835,7 +901,7 @@ internal fun ExtCatalogSection(
         activeTab = ExtCatalogTab.RECOMMEND
         sort = ExtCatalogSort.DEFAULT
         browseCategory = "全部"
-        listFilter = ExtListFilter.ALL
+        filters = CatalogFilters()
         listSort = ExtListSort.NEWEST
         listSortMenuOpen = false
         searchOpen = false
@@ -861,8 +927,8 @@ internal fun ExtCatalogSection(
             }
         }
     }
-    val currentItems = if (itemsContextKey == listRequestContextKey) items else emptyList()
-    val shownLatestItems = remember(currentItems, latestItems, latestFilter, latestRemoteResult, activePlugin, sectionLinks) {
+    @Composable
+    fun latestFor(currentItems: List<ExtCatalogItem>) = remember(currentItems, latestItems, latestFilter, latestRemoteResult, activePlugin, sectionLinks) {
         if (activePlugin != null) {
             // 已配置分区由站源筛选；缺少分区时才使用本地画质、字幕等筛选。
             if (sectionLinks.isNotEmpty() || latestFilter == "全部") currentItems.take(12)
@@ -874,13 +940,10 @@ internal fun ExtCatalogSection(
             remote ?: ExtCatalogService.filterLatestItems(latestItems, currentItems, latestFilter)
         }
     }
-    val listTransitioning = itemsContextKey != listRequestContextKey &&
-        !(browseMode == ExtBrowseMode.SEARCH && submittedQuery.isBlank())
-    val displayedListItems = remember(currentItems, selectedTags, browseMode, searchScope, sort, isTwoTierListMode, isLocalBuiltinCategory, browseCategory, listFilter, listSort, categoryFilterUrl, selectedFilterUrl, selectedSortUrl) {
+    @Composable
+    fun displayedFor(currentItems: List<ExtCatalogItem>) = remember(currentItems, filterPlan.local, browseMode, searchScope, sort, isTwoTierListMode, isLocalBuiltinCategory, browseCategory, listSort, selectedSortUrl) {
         var list = when {
             isLocalBuiltinCategory -> ExtCatalogService.filterLatestItems(emptyList(), currentItems, browseCategory)
-            isTwoTierListMode && listFilter != ExtListFilter.ALL && categoryFilterUrl != selectedFilterUrl ->
-                currentItems.filter { ExtCatalogService.matchesItemFilter(it, listFilter.filterKey) }
             else -> currentItems
         }
         if (browseMode == ExtBrowseMode.SEARCH) {
@@ -898,7 +961,8 @@ internal fun ExtCatalogSection(
                 ExtListSort.RATING -> list.sortedByDescending { it.rating * 100f + it.ratingCount.coerceAtMost(999) / 10f }
             }
         }
-        if (selectedTags.isEmpty()) list else list.filter { it.matchesPluginTags(selectedTags) }
+        // 已按标签链接、列表和详情核对过，不能拿只有徽标的卡片再筛一次。
+        if (activePlugin != null || filterPlan.local.isEmpty) list else list.filter(filterPlan.local::matches)
     }
 
     val shownFollowItems = remember(favoriteItems, followFilter) {
@@ -952,6 +1016,7 @@ internal fun ExtCatalogSection(
     ) {
         keyboard?.hide()
         when {
+            showFilters -> showFilters = false
             searchOpen || browseMode == ExtBrowseMode.SEARCH -> {
                 returnToRecommend()
                 searchOpen = false
@@ -1214,7 +1279,8 @@ internal fun ExtCatalogSection(
                     }, boxSize = 48.dp)
                 }
                 if (isTwoTierListMode) {
-                    ExtHeaderIconBtn(MiuixSymbols.filter, "筛选标签", colors.onSurface, onClick = { showTagPicker = true }, boxSize = 44.dp)
+                    ExtHeaderIconBtn(MiuixSymbols.filter, "影片筛选", if (filters.isEmpty) colors.onSurface else accent.pink,
+                        onClick = { showFilters = true }, boxSize = 44.dp)
                     ExtHeaderIconBtn(displayStyle.icon(), "切换显示模式", colors.onSurface, onClick = {
                         displayStyle = displayStyle.next()
                         onShowToast(displayStyle.label)
@@ -1223,15 +1289,40 @@ internal fun ExtCatalogSection(
                 ExtHeaderIconBtn(MiuixSymbols.refresh, "刷新", colors.onSurface, enabled = !loading, onClick = { localReload++ }, boxSize = 44.dp)
             }
         }
-        if (showTagPicker) PluginTagPicker(currentItems, selectedTags, { showTagPicker = false }) {
-            selectedTags = it
-            showTagPicker = false
+        if (showFilters && isTwoTierListMode) CatalogFilterSheet(
+            items = if (itemsContextKey == listRequestContextKey) items else emptyList(),
+            endpoint = listEndpoint, selected = filters, close = { showFilters = false }, apply = ::applyFilters,
+            sourceGroups = if (native == null) null else directory?.groups.orEmpty(),
+            directoryIssue = directoryIssue, retry = {
+                val url = when (val issue = directoryIssue) {
+                    is ExtLoginRequiredException -> issue.loginUrl.ifBlank { effectiveBaseUrl }
+                    is ResourceVerificationRequiredException -> issue.verifyUrl
+                    else -> ""
+                }
+                if (url.isBlank()) directoryRetry++ else { showFilters = false; onVerifySite(url) }
+            },
+        )
+        val followingListState = rememberLazyListState()
+        val historyListState = rememberLazyListState()
+        val contents: @Composable androidx.compose.foundation.layout.ColumnScope.(ExtCatalogTab) -> Unit = { tab ->
+        // 滑动时两页可以同时在屏幕上。邻页使用自己的缓存，不启动主列表请求。
+        val pageKey = if (tab == activeTab) listRequestContextKey else requestKeyFor(tab)
+        val pageItems = when {
+            !isHome -> items.takeIf { itemsContextKey == pageKey }
+            tab == ExtCatalogTab.FOLLOWING || tab == ExtCatalogTab.HISTORY -> emptyList()
+            else -> ExtCatalogSessionCache.itemsForDisplay(sourceKey, pageKey, itemsContextKey, items)
         }
-        val contents: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
+        val currentItems = pageItems.orEmpty()
+        val listTransitioning = pageItems == null && !(browseMode == ExtBrowseMode.SEARCH && submittedQuery.isBlank())
+        val ownsResult = tab == activeTab && (itemsContextKey == pageKey || !isHome || (tab == ExtCatalogTab.RANKING && isActorRanking))
+        val pageError = if (ownsResult) errorText else ""
+        val pageLogin = if (ownsResult) loginRequiredUrl else ""
+        val pageVerify = if (ownsResult) verifyUrl else ""
         // 内容区分发
         when {
-            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.FOLLOWING -> {
+            browseMode == ExtBrowseMode.TAB && tab == ExtCatalogTab.FOLLOWING -> {
                 ExtSimpleItemFeed(
+                    state = followingListState,
                     items = favoriteItems, emptyTitle = "暂无关注", emptyHint = "收藏的作品会显示在这里",
                     favoriteKeys = favoriteKeys, accent = accent, bottomClearance = bottomClearance,
                     showTranslated = showTranslated, titleCacheRev = titleCacheRev,
@@ -1239,8 +1330,9 @@ internal fun ExtCatalogSection(
                 )
             }
             // 足迹 Tab
-            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.HISTORY -> {
+            browseMode == ExtBrowseMode.TAB && tab == ExtCatalogTab.HISTORY -> {
                 ExtSimpleItemFeed(
+                    state = historyListState,
                     items = historyItems,
                     emptyTitle = "暂无浏览足迹",
                     emptyHint = "在推荐或排行榜打开任意条目后会自动记录在这里",
@@ -1296,7 +1388,7 @@ internal fun ExtCatalogSection(
             // 首次加载骨架屏（仅非推荐/非排行视图直接全屏骨架，推荐与排行榜页保留页内骨架和导航栏）
             (loading || listTransitioning) && currentItems.isEmpty() &&
                 !(browseMode == ExtBrowseMode.TAB &&
-                    (activeTab == ExtCatalogTab.RECOMMEND || activeTab == ExtCatalogTab.RANKING)) &&
+                    (tab == ExtCatalogTab.RECOMMEND || tab == ExtCatalogTab.RANKING)) &&
                 !isTwoTierListMode -> {
                 ExtSkeletonFeed(
                     isRecommend = false,
@@ -1308,7 +1400,7 @@ internal fun ExtCatalogSection(
             // 非推荐/非排行的其它视图报错（保留骨架提示在列表区）
             errorText.isNotBlank() && currentItems.isEmpty() && !listTransitioning &&
                 !(browseMode == ExtBrowseMode.TAB &&
-                    (activeTab == ExtCatalogTab.RECOMMEND || activeTab == ExtCatalogTab.RANKING)) &&
+                    (tab == ExtCatalogTab.RECOMMEND || tab == ExtCatalogTab.RANKING)) &&
                 !isTwoTierListMode && !isActorRanking -> {
                 ExtErrorState(
                     message = if (loginRequiredUrl.isNotBlank()) "请先登录" else errorText,
@@ -1320,7 +1412,8 @@ internal fun ExtCatalogSection(
             }
 
             // 推荐首页（完整 5 层复刻，无广告条；失败/未登录时保留快捷入口与分区胶囊骨架）
-            browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RECOMMEND -> {
+            browseMode == ExtBrowseMode.TAB && tab == ExtCatalogTab.RECOMMEND -> {
+                val shownLatestItems = latestFor(currentItems)
                 LazyColumn(
                     state = recommendListState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -1334,7 +1427,7 @@ internal fun ExtCatalogSection(
                         .filter { it.coverUrl.isNotBlank() }.take(4)
                     // 保持首项的 key 不变，异步到达的精选不会被列表锚定到屏幕外。
                     item(key = "quick_entries") {
-                        if (featured.isNotEmpty() && loginRequiredUrl.isBlank() && errorText.isBlank()) {
+                        if (featured.isNotEmpty() && pageLogin.isBlank() && pageError.isBlank()) {
                             FeaturedCatalog(featured, onOpenDetail)
                             Spacer(Modifier.height(16.dp))
                         }
@@ -1352,7 +1445,8 @@ internal fun ExtCatalogSection(
                                 onClick = {
                                     browseMode = ExtBrowseMode.ALL
                                     browseCategory = latestFilterOptions.firstOrNull() ?: "全部"
-                                    listFilter = ExtListFilter.ALL
+                                    filters = CatalogFilters()
+                                    twoTierListState.requestScrollToItem(0)
                                     listSort = ExtListSort.NEWEST
                                     sort = ExtCatalogSort.DEFAULT
                                     page = 1
@@ -1397,8 +1491,8 @@ internal fun ExtCatalogSection(
                     // 近期更新（横滑竖版海报 + 分类胶囊 + 分页指示点）
                     if (activePlugin != null || latestItems.isNotEmpty() || currentItems.isNotEmpty() || latestFilter != "全部") {
                         item(key = "latest_section") {
-                            val pluginLoginOnLatest = activePlugin != null && loginRequiredUrl.isNotBlank()
-                            val pluginErrorOnLatest = activePlugin != null && !pluginLoginOnLatest && errorText.isNotBlank() && currentItems.isEmpty()
+                            val pluginLoginOnLatest = activePlugin != null && pageLogin.isNotBlank()
+                            val pluginErrorOnLatest = activePlugin != null && !pluginLoginOnLatest && pageError.isNotBlank() && currentItems.isEmpty()
                             val latestLoadingState = if (activePlugin != null) {
                                 (loading || listTransitioning) && currentItems.isEmpty() && !pluginLoginOnLatest && !pluginErrorOnLatest
                             } else {
@@ -1415,18 +1509,18 @@ internal fun ExtCatalogSection(
                                 titleCacheRev = titleCacheRev,
                                 loginMessage = when {
                                     pluginLoginOnLatest -> "请先登录站点账号后查看该分区"
-                                    pluginErrorOnLatest -> errorText
+                                    pluginErrorOnLatest -> pageError
                                     else -> ""
                                 },
                                 loginActionLabel = when {
                                     pluginLoginOnLatest -> "网页登录"
-                                    verifyUrl.isNotBlank() -> "网页验证"
+                                    pageVerify.isNotBlank() -> "网页验证"
                                     pluginErrorOnLatest -> "重试"
                                     else -> ""
                                 },
                                 onLoginAction = when {
-                                    pluginLoginOnLatest -> ({ onVerifySite(loginRequiredUrl) })
-                                    verifyUrl.isNotBlank() -> ({ onVerifySite(verifyUrl) })
+                                    pluginLoginOnLatest -> ({ onVerifySite(pageLogin) })
+                                    pageVerify.isNotBlank() -> ({ onVerifySite(pageVerify) })
                                     pluginErrorOnLatest -> ({ localReload += 1 })
                                     else -> null
                                 },
@@ -1453,11 +1547,12 @@ internal fun ExtCatalogSection(
                                 onSeeAll = {
                                     browseMode = ExtBrowseMode.ALL
                                     browseCategory = if (latestFilter in sectionUrlMap) latestFilter else "全部"
-                                    listFilter = when (latestFilter) {
+                                    filters = CatalogFilters(when (latestFilter) {
                                         "中字" -> ExtListFilter.SUB
                                         "高清" -> ExtListFilter.DOWNLOAD
                                         else -> ExtListFilter.ALL
-                                    }
+                                    })
+                                    twoTierListState.requestScrollToItem(0)
                                     listSort = if (latestFilter == "热门") ExtListSort.RATING else ExtListSort.NEWEST
                                     sort = ExtCatalogSort.NEWEST
                                     page = 1
@@ -1522,7 +1617,7 @@ internal fun ExtCatalogSection(
                         }
 
                         item(key = "rec_pager") {
-                            nextPageFooter()
+                            if (ownsResult) nextPageFooter()
                         }
                     }
                 }
@@ -1530,6 +1625,7 @@ internal fun ExtCatalogSection(
 
             // 排行榜 / 全部 / 分类 / 磁力 / 搜索 列表视图
             else -> {
+                val displayedListItems = displayedFor(currentItems)
                 Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (isTwoTierListMode) {
                         val tabOptions = if (sectionLinks.isNotEmpty()) {
@@ -1541,14 +1637,14 @@ internal fun ExtCatalogSection(
                         }
                         if (tabOptions.size > 1) {
                             PluginTabs(tabOptions, browseCategory) { sec ->
-                                if (browseCategory != sec) { browseCategory = sec; page = 1 }
+                                if (browseCategory != sec) {
+                                    browseCategory = sec
+                                    filters = filters.copy(topics = emptySet())
+                                    twoTierListState.requestScrollToItem(0)
+                                    page = 1
+                                }
                             }
                         }
-                        if (selectedTags.isNotEmpty()) {
-                            Text(selectedTags.joinToString(" · ") + "   ×", color = accent.pink, fontSize = 13.sp,
-                                modifier = Modifier.clickable { selectedTags = emptySet() }.padding(horizontal = 16.dp, vertical = 8.dp))
-                        }
-
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1556,29 +1652,21 @@ internal fun ExtCatalogSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                ExtListFilter.entries.forEach { f ->
-                                    ExtFilterPill(
-                                        text = f.label,
-                                        selected = listFilter == f,
-                                        accent = accent,
-                                        onClick = {
-                                            if (listFilter != f) {
-                                                listFilter = f
-                                                if (browseMode == ExtBrowseMode.MAGNET && f != ExtListFilter.DOWNLOAD) {
-                                                    browseMode = ExtBrowseMode.ALL
-                                                }
-                                                page = 1
-                                            }
-                                        },
-                                    )
+                            Box(Modifier.weight(1f)) {
+                                Row(Modifier.clip(CircleShape).background(accent.pinkSoft)
+                                    .clickable(onClickLabel = "修改筛选条件") { showFilters = true }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(filters.toolbarLabel, color = accent.pink, fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false))
+                                    Icon(MiuixSymbols.chevronDown, null, tint = accent.pink, modifier = Modifier.size(13.dp))
                                 }
+                            }
+                            if (!filters.isEmpty) {
+                                Text("清空", color = colors.onSurfaceVariantSummary, fontSize = 13.sp,
+                                    modifier = Modifier.clickable { applyFilters(CatalogFilters()) }.padding(8.dp))
                             }
                             Box {
                                 Row(
@@ -1586,15 +1674,15 @@ internal fun ExtCatalogSection(
                                         .clip(RoundedCornerShape(Radius.pill))
                                         .background(accent.pinkSoft)
                                         .clickable { listSortMenuOpen = true }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
                                         text = listSort.label,
                                         color = accent.pink,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                     )
                                     Icon(
@@ -1617,6 +1705,7 @@ internal fun ExtCatalogSection(
                                             selected = listSort == mode,
                                             onClick = {
                                                 listSort = mode
+                                                twoTierListState.requestScrollToItem(0)
                                                 listSortMenuOpen = false
                                                 page = 1
                                             },
@@ -1641,20 +1730,28 @@ internal fun ExtCatalogSection(
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                             )
                         } else if (displayedListItems.isEmpty()) {
-                            val activeFilterLabel = when {
-                                isLocalBuiltinCategory -> browseCategory
-                                listFilter != ExtListFilter.ALL -> listFilter.label
-                                else -> ""
-                            }
-                            Box(
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (activeFilterLabel.isNotEmpty()) "当前页暂无「$activeFilterLabel」条目" else "当前筛选下暂无条目",
-                                    color = colors.onSurfaceVariantSummary,
-                                    fontSize = 13.sp,
-                                )
+                            Column(Modifier.weight(1f).fillMaxWidth().padding(bottom = bottomClearance + 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Spacer(Modifier.weight(.7f))
+                                val scan = cursor
+                                val missing = (scan?.unknown ?: 0) > 0
+                                Icon(MiuixSymbols.search, null, tint = colors.onSurfaceVariantSummary.copy(alpha = .5f),
+                                    modifier = Modifier.size(34.dp))
+                                Spacer(Modifier.height(12.dp))
+                                Text(when {
+                                    filters.isEmpty -> "暂无影片"
+                                    missing && scan?.unknown == scan?.inspected -> "来源未提供影片标签"
+                                    hasNext || missing -> "暂未找到匹配影片"
+                                    else -> "没有符合条件的影片"
+                                }, color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                if (!filters.isEmpty) Text(when {
+                                    missing -> "有 "+ scan?.unknown + " 部影片缺少标签，无法核对"
+                                    hasNext -> "已查到第 " + (scan?.page ?: loadedThrough) + " 页，还有更多影片"
+                                    else -> "轻点上方条件，试试其他组合"
+                                }, color = colors.onSurfaceVariantSummary, fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 6.dp))
+                                Spacer(Modifier.weight(1.3f))
+                                if (hasNext) nextPageFooter()
                             }
                         } else {
                             LazyColumn(
@@ -1675,7 +1772,7 @@ internal fun ExtCatalogSection(
                         }
                     } else {
                         // 非两层筛选模式（排行榜 / 搜索）
-                        val isRankingView = browseMode == ExtBrowseMode.TAB && activeTab == ExtCatalogTab.RANKING
+                        val isRankingView = browseMode == ExtBrowseMode.TAB && tab == ExtCatalogTab.RANKING
                         val hasRankSections = activePlugin != null && sectionLinks.isNotEmpty()
 
                         val showSortRow = !isRankingView && (
@@ -1921,10 +2018,8 @@ internal fun ExtCatalogSection(
                                     when {
                                         isActorRanking -> {
                                             when {
-                                                actorRankingLoading -> Box(
-                                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                                    contentAlignment = Alignment.Center,
-                                                ) { CircularProgressIndicator(size = 24.dp, strokeWidth = 2.dp) }
+                                                actorRankingLoading || (tab != activeTab && actorRankingItems.isEmpty()) ->
+                                                    ExtSkeletonFeed(false, accent, bottomClearance)
                                                 actorRankingItems.isEmpty() -> ExtInlineStatusBlock(
                                                     loading = false,
                                                     message = if (loginRequiredUrl.isNotBlank()) "请先登录" else "暂无演员榜数据",
@@ -2003,19 +2098,19 @@ internal fun ExtCatalogSection(
                                             }
                                         }
 
-                                        (loginRequiredUrl.isNotBlank() || errorText.isNotBlank()) && displayedListItems.isEmpty() && !loading -> {
+                                        (pageLogin.isNotBlank() || pageError.isNotBlank()) && displayedListItems.isEmpty() && !loading -> {
                                             ExtInlineStatusBlock(
                                                 loading = false,
-                                                message = if (loginRequiredUrl.isNotBlank()) "请先登录" else errorText,
+                                                message = if (pageLogin.isNotBlank()) "请先登录" else pageError,
                                                 actionText = when {
-                                                    loginRequiredUrl.isNotBlank() -> "网页登录"
-                                                    verifyUrl.isNotBlank() -> "网页验证"
+                                                    pageLogin.isNotBlank() -> "网页登录"
+                                                    pageVerify.isNotBlank() -> "网页验证"
                                                     else -> "重试"
                                                 },
                                                 onAction = {
                                                     when {
-                                                        loginRequiredUrl.isNotBlank() -> onVerifySite(loginRequiredUrl)
-                                                        verifyUrl.isNotBlank() -> onVerifySite(verifyUrl)
+                                                        pageLogin.isNotBlank() -> onVerifySite(pageLogin)
+                                                        pageVerify.isNotBlank() -> onVerifySite(pageVerify)
                                                         else -> localReload += 1
                                                     }
                                                 },
@@ -2023,10 +2118,8 @@ internal fun ExtCatalogSection(
                                             )
                                         }
 
-                                        (loading || listTransitioning) && displayedListItems.isEmpty() -> Box(
-                                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                                            contentAlignment = Alignment.Center,
-                                        ) { CircularProgressIndicator(size = 24.dp, strokeWidth = 2.dp) }
+                                        (loading || listTransitioning) && displayedListItems.isEmpty() ->
+                                            ExtSkeletonFeed(false, accent, bottomClearance)
 
                                         displayedListItems.isEmpty() -> Box(
                                             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -2069,23 +2162,25 @@ internal fun ExtCatalogSection(
                                                     )
                                                 }
                                                 item(key = "rank_pager") {
-                                                    nextPageFooter()
+                                                    if (ownsResult) nextPageFooter()
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
-                        } else if (loginRequiredUrl.isNotBlank() || (errorText.isNotBlank() && currentItems.isEmpty()) || ((loading || listTransitioning) && currentItems.isEmpty())) {
+                        } else if (isRankingView && (listTransitioning || loading) && currentItems.isEmpty()) {
+                            ExtSkeletonFeed(false, accent, bottomClearance)
+                        } else if (pageLogin.isNotBlank() || (pageError.isNotBlank() && currentItems.isEmpty()) || ((loading || listTransitioning) && currentItems.isEmpty())) {
                             ExtInlineStatusBlock(
-                                loading = (loading || listTransitioning) && errorText.isBlank() && loginRequiredUrl.isBlank(),
-                                message = if (loginRequiredUrl.isNotBlank()) "请先登录"
-                                else if (errorText.isNotBlank()) errorText else "加载中…",
-                                actionText = if (loginRequiredUrl.isNotBlank()) "网页登录"
-                                else if (verifyUrl.isNotBlank()) "网页验证" else "重试",
+                                loading = (loading || listTransitioning) && pageError.isBlank() && pageLogin.isBlank(),
+                                message = if (pageLogin.isNotBlank()) "请先登录"
+                                else if (pageError.isNotBlank()) pageError else "加载中…",
+                                actionText = if (pageLogin.isNotBlank()) "网页登录"
+                                else if (pageVerify.isNotBlank()) "网页验证" else "重试",
                                 onAction = {
-                                    if (loginRequiredUrl.isNotBlank()) onVerifySite(loginRequiredUrl)
-                                    else if (verifyUrl.isNotBlank()) onVerifySite(verifyUrl)
+                                    if (pageLogin.isNotBlank()) onVerifySite(pageLogin)
+                                    else if (pageVerify.isNotBlank()) onVerifySite(pageVerify)
                                     else localReload += 1
                                 },
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -2105,7 +2200,7 @@ internal fun ExtCatalogSection(
                             }
                         } else {
                             LazyColumn(
-                                state = otherListState,
+                                state = if (isRankingView) rankingListState else otherListState,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                 contentPadding = PaddingValues(
                                     start = Space.md, end = Space.md,
@@ -2115,7 +2210,7 @@ internal fun ExtCatalogSection(
                             ) {
                                 itemsIndexed(
                                     items = displayedListItems,
-                                    key = { idx, item -> "${browseMode.name}_${activeTab.name}_${idx}_${item.storageKey}" },
+                                    key = { idx, item -> "${browseMode.name}_${tab.name}_${idx}_${item.storageKey}" },
                                 ) { _, item ->
                                     ExtDualPreviewCard(
                                         item = item,
@@ -2130,7 +2225,7 @@ internal fun ExtCatalogSection(
                                     )
                                 }
                                 item(key = "list_pager") {
-                                    nextPageFooter()
+                                    if (ownsResult) nextPageFooter()
                                 }
                             }
                         }
@@ -2145,6 +2240,8 @@ internal fun ExtCatalogSection(
             }, when (activeTab) {
                 ExtCatalogTab.RECOMMEND -> recommendListState
                 ExtCatalogTab.RANKING -> rankingListState
+                ExtCatalogTab.FOLLOWING -> followingListState
+                ExtCatalogTab.HISTORY -> historyListState
                 else -> null
             }, loading, { localReload++ }, header = {
                 Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2164,7 +2261,7 @@ internal fun ExtCatalogSection(
                 }
             }, content = contents)
         } else {
-            PluginSubpage(browseMode, contents)
+            PluginSubpage(browseMode) { contents(activeTab) }
         }
     }
 }
@@ -2743,8 +2840,13 @@ internal fun BoxScope.ExtStillBanner(item: ExtCatalogItem, onClick: () -> Unit) 
     var failed by remember { mutableStateOf(emptySet<String>()) }
     var gallery by remember { mutableStateOf(ExtCatalogService.cachedStills(item)) }
     val listed = remember(item.sampleUrls) { item.stillUrls }
-    val previews = remember(gallery, failed) { item.bannerUrls(gallery, failed) }
-    val needsGallery = gallery == null && previews.size < 2 && ExtCatalogService.isConfigured(item.detailUrl)
+    val previews = remember(gallery, failed) {
+        // 等剧照时先沿用封面，横滑中不闪出「暂无图片」图标。
+        item.bannerUrls(gallery, failed).ifEmpty {
+            listOfNotNull(item.coverUrl.takeIf { it.isNotBlank() && it !in failed })
+        }
+    }
+    val needsGallery = LocalCatalogPageActive.current && gallery == null && previews.size < 2 && ExtCatalogService.isConfigured(item.detailUrl)
     LaunchedEffect(needsGallery) {
         if (!needsGallery) return@LaunchedEffect
         // Avoid detail requests for cards that are only passing through the viewport.
@@ -3308,6 +3410,7 @@ internal fun ExtItemMetaBadgesRow(
 
 @Composable
 private fun ExtSimpleItemFeed(
+    state: LazyListState,
     items: List<ExtCatalogItem>,
     emptyTitle: String,
     emptyHint: String,
@@ -3344,6 +3447,7 @@ private fun ExtSimpleItemFeed(
         return
     }
     LazyColumn(
+        state = state,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = Space.md,
@@ -3452,7 +3556,7 @@ private fun ExtSkeletonFeed(
                 }
             }
         }
-        items(2) {
+        items(4) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

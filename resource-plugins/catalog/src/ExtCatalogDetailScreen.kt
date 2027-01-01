@@ -6,6 +6,11 @@ import android.os.Build
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
@@ -63,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -709,6 +715,7 @@ internal fun ExtCatalogDetailScreen(
     val sheetInk = if (isDark) Color.White else Color(0xFF1C1C21)
     val sheetMuted = if (isDark) Color.White.copy(alpha = 0.62f) else Color(0xFF6B7280)
     val accentPink = if (isDark) Color(0xFFEC6F8C) else Color(0xFFBA3C5B)
+    val awaitingDetail = loading && detail == null
 
     Box(
         modifier = Modifier
@@ -816,12 +823,16 @@ internal fun ExtCatalogDetailScreen(
                 }
             }
 
-            // 统一连续滚动主体：详情信息在上，评论与全部磁力紧跟其后，自然下滑不遮挡上方内容
+            Crossfade(targetState = awaitingDetail, animationSpec = tween(230),
+                modifier = Modifier.weight(1f).fillMaxWidth(), label = "catalogDetail") { pending ->
+                if (pending) {
+                    DetailPlaceholder(item.title, coverUrl, coverHeaders)
+                    return@Crossfade
+                }
+            // 保持原来的列表索引，评论和下载跳转不会受占位影响。
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 4.dp),
             ) {
                 // 大标题 + 全宽 Hero 封面
@@ -1287,7 +1298,7 @@ internal fun ExtCatalogDetailScreen(
                         }
 
                         when {
-                            loading -> Row(
+                            loading && detail == null -> Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1683,11 +1694,12 @@ internal fun ExtCatalogDetailScreen(
                     )
                 }
             }
+            }
         }
 
         // 底部轻巧白条快捷入口：评论区尚未滚入视野时显示，轻点平滑跳至页内评论区，滚到后自动隐去不遮挡内容
         AnimatedVisibility(
-            visible = !inlineSectionVisible,
+            visible = !awaitingDetail && !inlineSectionVisible,
             enter = slideInVertically(tween(200)) { it } + fadeIn(tween(180)),
             exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(150)),
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -1940,7 +1952,7 @@ private fun ExtMagnetScreenshotViewer(
                 refererResolver = { "" },
                 bottomClearance = bottomClearance,
                 titlePrefix = "磁力预览",
-                gridAspectRatio = 1.5f,
+                magnetMosaic = true,
                 useDirectLoader = true,
                 onDismiss = onDismiss,
                 onShowToast = onShowToast,
@@ -2019,6 +2031,40 @@ private fun ExtMagnetScreenshotViewer(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailPlaceholder(title: String, cover: String, headers: Map<String, String>) {
+    val context = LocalContext.current
+    val pulse = rememberInfiniteTransition(label = "detailPulse")
+    val opacity by pulse.animateFloat(0.45f, 0.92f,
+        infiniteRepeatable(tween(820), RepeatMode.Reverse), label = "detailAlpha")
+    Column(Modifier.fillMaxSize().padding(horizontal = Space.md).padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(title, color = Color.White, fontSize = 20.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold,
+            maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.fillMaxWidth().aspectRatio(1.52f).clip(RoundedCornerShape(14.dp))
+            .background(Color.Black.copy(alpha = 0.22f))) {
+            if (cover.isNotBlank()) {
+                AsyncImage(model = remember(cover, headers) { buildDetailImageRequest(context, cover, headers) },
+                    imageLoader = remember(context) { ExtImageLoader.get(context) },
+                    contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            }
+        }
+        Column(Modifier.fillMaxWidth().graphicsLayer { alpha = opacity }, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val tint = Color.White.copy(alpha = 0.25f)
+            val shape = RoundedCornerShape(8.dp)
+            Spacer(Modifier.fillMaxWidth(0.55f).height(15.dp).background(tint, shape))
+            Spacer(Modifier.fillMaxWidth(0.87f).height(12.dp).background(tint, shape))
+            Spacer(Modifier.fillMaxWidth(0.68f).height(12.dp).background(tint, shape))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                repeat(4) { Spacer(Modifier.width(60.dp).height(25.dp).background(tint, CircleShape)) }
+            }
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                repeat(3) { Spacer(Modifier.weight(1f).aspectRatio(0.82f).background(tint, RoundedCornerShape(12.dp))) }
             }
         }
     }

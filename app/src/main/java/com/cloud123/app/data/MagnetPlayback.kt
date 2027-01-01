@@ -17,11 +17,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 
 internal data class MagnetTicket(
     val taskId: String = "",
     val fileId: String = "",
     val task: OfflineTask? = null,
+    val verifiedRoot: PanFile? = null,
 )
 
 internal data class MagnetVideo(
@@ -46,6 +48,7 @@ internal interface MagnetDrive {
 internal class MagnetPlayback(
     private val driveFor: (CloudProvider) -> MagnetDrive,
     private val pollMillis: Long = 1200,
+    private val replays: MagnetReplayStore = MagnetReplayStore(),
 ) {
     /** Only the consumer can open a player. A rejected startup leaves other candidates available. */
     suspend fun run(
@@ -63,19 +66,28 @@ internal class MagnetPlayback(
         }
         val providers = plan.providers.distinct().filter { it in MagnetPlan.supported }
         require(plan.mode != MagnetMode.MANUAL && providers.isNotEmpty()) { "请先选择播放网盘" }
+        // 已验证的云端文件优先，避免另一个网盘在已能直接起播时仍创建离线任务。
+        val targets = providers.associateWith { provider -> runCatching { driveFor(provider) } }
+        val (known, remaining) = providers.partition { provider ->
+            val drive = targets.getValue(provider).getOrNull()
+            drive != null && replays.root(MagnetReplayStore.key(drive, hash)) != null
+        }
         val results = Channel<MagnetVideo?>(providers.size)
         val playing = CompletableDeferred<Unit>()
         fun start(provider: CloudProvider) = launch {
             val status: (String) -> Unit = { report(provider, it) }
             val result = try {
                 withTimeoutOrNull(plan.waitSeconds * 1000L) {
-                    val drive = driveFor(provider)
-                    val ticket = drive.submitOrReuse(magnet, hash, status)
+                    val drive = targets.getValue(provider).getOrThrow()
+                    val key = MagnetReplayStore.key(drive, hash)
+                    val ticket = replays.gate(key).withLock {
+                        drive.submitOrReuse(magnet, hash, key, status)
+                    }
                     // Allow parallel submissions to finish. A successful player only stops polling.
                     val polling = currentCoroutineContext().job
                     val stop = playing.invokeOnCompletion { polling.cancel() }
                     try {
-                        drive.prepare(ticket, hash, status)
+                        drive.prepare(ticket, hash, key, status)
                     } finally {
                         stop.dispose()
                     }
@@ -89,43 +101,66 @@ internal class MagnetPlayback(
             results.send(result)
         }
         val parallel = plan.mode == MagnetMode.PARALLEL
-        if (parallel) providers.forEach { start(it) }
-        for (provider in providers) {
-            currentCoroutineContext().ensureActive()
-            if (!parallel) start(provider)
-            val video = results.receive() ?: continue
-            currentCoroutineContext().ensureActive()
-            if (play(video)) {
-                playing.complete(Unit)
-                return@coroutineScope true
+        for (group in listOf(known, remaining)) {
+            if (parallel) group.forEach { start(it) }
+            for (provider in group) {
+                currentCoroutineContext().ensureActive()
+                if (!parallel) start(provider)
+                val video = results.receive() ?: continue
+                currentCoroutineContext().ensureActive()
+                if (play(video)) {
+                    playing.complete(Unit)
+                    return@coroutineScope true
+                }
+                report(video.provider, "起播失败")
             }
-            report(video.provider, "起播失败")
         }
         false
     }
 
-    private suspend fun MagnetDrive.submitOrReuse(magnet: String, hash: String, status: (String) -> Unit): MagnetTicket {
+    private suspend fun MagnetDrive.submitOrReuse(
+        magnet: String, hash: String, key: String, status: (String) -> Unit,
+    ): MagnetTicket {
         checkAccount()
-        status("检查已有任务 · ${folder.name}")
-        // Recent matching tasks can be reused without another cloud write. Never guess by list position.
+        val previous = replays.root(key)
+        if (previous != null) {
+            status("检查已保存的文件")
+            // 查询异常不能当成文件已不存在，避免断网或超时时消耗额度。
+            val root = info(previous) ?: children(folder.id).singleOrNull { it.id == previous }
+            checkAccount()
+            if (root != null && root.live() && root.id == previous && root.parentId.ifBlank { "0" } == folder.id) {
+                return MagnetTicket(fileId = previous, verifiedRoot = root)
+            }
+            replays.save(key, null)
+        }
+        replays.pending(key)?.let { return it }
+        status("检查已有任务 · " + folder.name)
         val existing = try {
-            withTimeoutOrNull(2500) {
-                tasks("").firstOrNull { it.status != 1 && it.matches(hash, "", folder.id) }
+            val list = withTimeoutOrNull(2500) { tasks("") }
+            if (list == null && provider == CloudProvider.GUANGYA) error("检查已有任务超时，请重试")
+            list?.firstOrNull { task ->
+                task.status != 1 && task.matches(hash, "", folder.id) &&
+                    (previous == null || !task.success || task.fileId.isNotBlank() && task.fileId != previous)
             }
         } catch (cancel: CancellationException) {
             throw cancel
-        } catch (_: Exception) {
-            null // Some accounts allow adding a task even when the list is unavailable.
+        } catch (error: Exception) {
+            if (provider == CloudProvider.GUANGYA) throw error
+            null
         }
         currentCoroutineContext().ensureActive()
         checkAccount()
-        return if (existing != null) MagnetTicket(existing.id, task = existing) else {
-            status("正在提交 · ${folder.name}")
+        val ticket = if (existing != null) MagnetTicket(existing.id, task = existing) else {
+            status("正在提交 · " + folder.name)
             submit(magnet)
         }
+        replays.track(key, ticket)
+        return ticket
     }
 
-    private suspend fun MagnetDrive.prepare(ticket: MagnetTicket, hash: String, status: (String) -> Unit): MagnetVideo {
+    private suspend fun MagnetDrive.prepare(
+        ticket: MagnetTicket, hash: String, key: String, status: (String) -> Unit,
+    ): MagnetVideo {
         var task = ticket.task
         var id = ticket.taskId.ifBlank { task?.id.orEmpty() }
         var first = true
@@ -134,13 +169,16 @@ internal class MagnetPlayback(
             currentCoroutineContext().ensureActive()
             checkAccount()
             val current = task
-            if (current?.status == 1) error(current.failReason.ifBlank { "离线失败" })
+            if (current?.status == 1) {
+                replays.clearPending(key)
+                error(current.failReason.ifBlank { "离线失败" })
+            }
             if (ticket.fileId.isNotBlank() || current?.success == true) {
                 status("正在定位视频")
                 val fileId = ticket.fileId.ifBlank { current?.fileId.orEmpty() }
                 val root = if (fileId.isNotBlank() && fileId != "0") {
                     check(fileId != folder.id) { "未返回独立的资源文件" }
-                    info(fileId)?.takeIf { it.id == fileId }
+                    ticket.verifiedRoot ?: info(fileId)?.takeIf { it.id == fileId }
                 } else {
                     current?.let { taskFile(it, children(folder.id)) }
                 }
@@ -153,6 +191,8 @@ internal class MagnetPlayback(
                         continue
                     }
                     val (video, siblings) = located ?: error("未找到可播放的视频")
+                    checkAccount()
+                    replays.save(key, root.id)
                     checkAccount()
                     status("获取播放地址")
                     val source = resolve(video, siblings)
@@ -172,6 +212,7 @@ internal class MagnetPlayback(
                 if (found != null) {
                     id = found.id
                     task = found
+                    replays.track(key, MagnetTicket(id, task = found))
                 }
             }
         }

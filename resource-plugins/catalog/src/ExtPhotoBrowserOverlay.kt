@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -34,10 +36,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -45,6 +50,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -63,11 +69,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -187,7 +195,7 @@ internal fun ExtPhotoBrowserOverlay(
     refererResolver: (String) -> String,
     bottomClearance: androidx.compose.ui.unit.Dp = 0.dp,
     titlePrefix: String = "剧照",
-    gridAspectRatio: Float = 0.78f,
+    magnetMosaic: Boolean = false,
     useDirectLoader: Boolean = false,
     onDismiss: () -> Unit,
     onShowToast: (String) -> Unit,
@@ -197,11 +205,22 @@ internal fun ExtPhotoBrowserOverlay(
         return
     }
     val context = LocalContext.current
+    if (magnetMosaic) {
+        val window = LocalActivity.current?.window
+        val view = LocalView.current
+        if (window != null) DisposableEffect(window, view) {
+            val bars = WindowCompat.getInsetsController(window, view)
+            val restoreLight = bars.isAppearanceLightStatusBars
+            bars.isAppearanceLightStatusBars = false
+            onDispose { bars.isAppearanceLightStatusBars = restoreLight }
+        }
+    }
     val scope = rememberCoroutineScope()
     val safeInitial = initialIndex.coerceIn(0, images.lastIndex)
     var mode by remember(initialMode, images.size) { mutableStateOf(initialMode) }
     var enteredFromGrid by remember(initialMode) { mutableStateOf(initialMode == ExtPhotoViewMode.GRID) }
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { images.size })
+    val gridState = rememberLazyGridState()
     val thumbListState = rememberLazyListState()
     var exporting by remember { mutableStateOf(false) }
 
@@ -266,48 +285,63 @@ internal fun ExtPhotoBrowserOverlay(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, bottom = bottomClearance + 24.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        itemsIndexed(images, key = { idx, url -> "${idx}_$url" }) { idx, url ->
-                            val headers = remember(url, useDirectLoader) {
-                                if (useDirectLoader) emptyMap() else ExtCatalogService.imageHeadersFor(refererResolver(url), url)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .aspectRatio(gridAspectRatio)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color.White.copy(alpha = 0.08f))
-                                    .clickable {
-                                        enteredFromGrid = true
-                                        mode = ExtPhotoViewMode.GALLERY
-                                        scope.launch { pagerState.scrollToPage(idx) }
-                                    },
-                            ) {
-                                AsyncImage(
-                                    model = remember(url, headers) {
-                                        buildDetailImageRequest(context, url, if (useDirectLoader) emptyMap() else headers, applyMirror = !useDirectLoader)
-                                    },
-                                    imageLoader = remember(url) {
-                                        if (useDirectLoader) com.cloud123.app.data.ExtDirectImageLoader.get(context) else ExtImageLoader.get(context)
-                                    },
-                                    contentDescription = "$titlePrefix ${idx + 1}",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                        val edge = 6.dp
+                        val gap = 4.dp
+                        val bottom = if (magnetMosaic) bottomClearance else bottomClearance + 24.dp
+                        val mosaic = if (magnetMosaic) magnetGrid(
+                            images.size, (maxWidth - edge * 2).value, (maxHeight - bottom).value, gap.value,
+                        ) else null
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(mosaic?.columns ?: 3),
+                            state = gridState,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                                .widthIn(max = mosaic?.let { it.contentWidth.dp + edge * 2 } ?: maxWidth)
+                                .fillMaxSize(),
+                            contentPadding = PaddingValues(start = edge, end = edge, bottom = bottom),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
+                            verticalArrangement = Arrangement.spacedBy(gap),
+                        ) {
+                            itemsIndexed(
+                                images,
+                                key = { idx, url -> "${idx}_$url" },
+                                span = { idx, _ -> GridItemSpan(mosaic?.span(idx) ?: 1) },
+                            ) { idx, url ->
+                                val headers = remember(url, useDirectLoader) {
+                                    if (useDirectLoader) emptyMap() else ExtCatalogService.imageHeadersFor(refererResolver(url), url)
+                                }
                                 Box(
                                     modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(4.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color.Black.copy(alpha = 0.58f))
-                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        .aspectRatio(mosaic?.ratio ?: 0.78f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .clickable {
+                                            enteredFromGrid = true
+                                            mode = ExtPhotoViewMode.GALLERY
+                                            scope.launch { pagerState.scrollToPage(idx) }
+                                        },
                                 ) {
-                                    Text("${idx + 1}", color = Color.White, fontSize = 10.sp)
+                                    AsyncImage(
+                                        model = remember(url, headers) {
+                                            buildDetailImageRequest(context, url, if (useDirectLoader) emptyMap() else headers, applyMirror = !useDirectLoader)
+                                        },
+                                        imageLoader = remember(url) {
+                                            if (useDirectLoader) com.cloud123.app.data.ExtDirectImageLoader.get(context) else ExtImageLoader.get(context)
+                                        },
+                                        contentDescription = "$titlePrefix ${idx + 1}",
+                                        contentScale = if (magnetMosaic) ContentScale.Fit else ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(4.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color.Black.copy(alpha = 0.58f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    ) {
+                                        Text("${idx + 1}", color = Color.White, fontSize = 10.sp)
+                                    }
                                 }
                             }
                         }

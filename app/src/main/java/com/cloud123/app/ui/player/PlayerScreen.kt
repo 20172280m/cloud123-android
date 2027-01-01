@@ -81,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1782,25 +1783,15 @@ private fun PlayerRuntime(
                         if (ss.panMode == 0) {
                             if (abs(totalDx) < TOUCH_SLOP && abs(totalDy) < TOUCH_SLOP) return@playerGestures
                             ss.panMode = if (abs(totalDx) >= abs(totalDy)) 1 else if (ss.panStartX < width / 2) 2 else 3
-                            if (ss.panMode == 1) {
-                                controlsVisible = true
-                            } else {
-                                // 调节亮度/音量时不调出顶栏、底栏或中央控制按钮，只显示顶部胶囊 HUD
-                                controlsVisible = false
-                            }
+                            fs.hudHideJob?.cancel()
+                            controlsVisible = false
                             if (ss.panMode == 2) ss.startBrightness = currentBrightness(activity)
                             if (ss.panMode == 3) ss.startVolume = currentVolume(context)
                         }
                         if (ss.panMode == 1) {
                             val deltaMs = (totalDx / width * 100_000f).toLong()
                             ss.seekTarget = (ss.seekBase + deltaMs).coerceIn(0, if (ui.durationMs > 0) ui.durationMs else Long.MAX_VALUE)
-                            hud = HudState(
-                                kind = "seek",
-                                value = ratio(ss.seekTarget, ui.durationMs),
-                                text = formatClock(ss.seekTarget),
-                                detail = "${if (deltaMs >= 0) "+" else "-"}${abs(deltaMs / 1000)}s · ${formatClock(ui.durationMs)}",
-                                direction = if (deltaMs >= 0) 1 else -1,
-                            )
+                            hud = seekPreview(ss.seekBase, ss.seekTarget, ui.durationMs)
                         } else if (ss.panMode == 2) {
                             val value = (ss.startBrightness - totalDy / height).coerceIn(0.05f, 1f)
                             setBrightness(activity, value)
@@ -1834,19 +1825,10 @@ private fun PlayerRuntime(
         }
 
         val isPortraitPlayer = rememberIsPortraitPlayer()
+        var controlsHeightPx by remember(isPortraitPlayer) { mutableIntStateOf(0) }
         // 手势 HUD：长按加速、亮度与音量均固定在顶部居中胶囊，避免与中央控制按钮重叠。
         if (!ss.isInPipMode && hud.kind.isNotEmpty()) {
-            if (hud.kind == "speed" || hud.kind == "volume" || hud.kind == "brightness") {
-                HudCard(
-                    hud,
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = if (isPortraitPlayer && controlsVisible) 156.dp else 20.dp),
-                )
-            } else {
-                HudCard(hud, Modifier.align(Alignment.Center))
-            }
+            PlayerGestureHud(hud, isPortraitPlayer, controlsVisible)
         }
 
         // 双击涟漪
@@ -2012,7 +1994,7 @@ private fun PlayerRuntime(
             }
 
             if (controlsVisible && ui.error.isEmpty() && !ui.completed) {
-                if (isPortraitPlayer) {
+                if (isPortraitPlayer && menu != PlayerMenu.SUBTITLE) {
                     PlayerPortraitSideRail(
                         locked = false,
                         onToggleLock = { toggleLock() },
@@ -2020,7 +2002,7 @@ private fun PlayerRuntime(
                         onScaleMenu = { openMenu(PlayerMenu.SCALE) },
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
-                } else {
+                } else if (!isPortraitPlayer) {
                     // 横屏左中锁定按钮
                     Box(
                         modifier = Modifier.fillMaxSize().padding(start = Space.xl),
@@ -2041,7 +2023,10 @@ private fun PlayerRuntime(
                         val target = episodeIndex + direction
                         if (target in episodes.indices) switchEpisode(episodes[target])
                     },
-                    onOpenMenu = { openMenu(it) },
+                    onOpenMenu = { target ->
+                        if (isPortraitPlayer && menu == PlayerMenu.SUBTITLE && target == menu) closeMenu()
+                        else openMenu(target)
+                    },
                     onScrubStart = ::startScrub,
                     onScrubEnd = ::finishScrub,
                     onSeekTap = { ms -> seekTo(ms) },
@@ -2052,7 +2037,8 @@ private fun PlayerRuntime(
                     techSummary = playerTechSummary(ui, file.name, hwdec),
                     fillMode = fillMode,
                     onToggleFill = toggleFillModeAction,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                        .onSizeChanged { controlsHeightPx = it.height },
                 )
             }
 
@@ -2160,6 +2146,9 @@ private fun PlayerRuntime(
         if (!ss.isInPipMode && menu != PlayerMenu.NONE) {
             PlayerMenuOverlay(
                 menu = menu,
+                portraitControlsHeight = if (isPortraitPlayer) {
+                    with(density) { controlsHeightPx.toDp() }
+                } else null,
                 ui = ui,
                 record = record,
                 settings = PlayerSettingsSnapshot(

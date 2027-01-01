@@ -142,6 +142,20 @@ class FrontendRegressionTest {
         assertFalse(shouldShowRightEdgeActions(PlayerMenu.NONE))
     }
 
+    @Test fun subtitleCardUsesOnlyTheSpaceAbovePortraitControls() {
+        // The parent already reserved the complete control bar, including the navigation area.
+        val normal = cornerOverlayLayout(411f, 914f - 180f, abovePortraitControls = true)
+        assertEquals(0f, normal.bottomPaddingDp)
+        assertTrue(normal.maxHeightDp in 430f..470f)
+        assertEquals(cornerOverlayLayout(411f, 914f).widthDp, normal.widthDp)
+
+        // On a short screen the remaining region may be wider than it is tall.
+        val short = cornerOverlayLayout(400f, 554f - 192f, abovePortraitControls = true)
+        assertEquals(0f, short.bottomPaddingDp)
+        assertTrue(short.maxHeightDp in 240f..298f)
+        assertEquals(cornerOverlayLayout(400f, 554f).widthDp, short.widthDp)
+    }
+
     @Test fun formatsCompactPlayerTechSummary() {
         val ui = PlayerUi().apply {
             container = "video/x-matroska"

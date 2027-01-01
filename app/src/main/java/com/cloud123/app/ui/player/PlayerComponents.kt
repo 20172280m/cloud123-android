@@ -12,8 +12,6 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
-import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.foundation.layout.PaddingValues
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.Icon
@@ -29,6 +27,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -1154,7 +1153,9 @@ private fun VideoProgressBar(
     val played = if (dragging) dragValue else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
     val buffered = (bufferedMs.toFloat() / duration).coerceIn(0f, 1f)
     val density = LocalDensity.current
-    val thumbRadius = with(density) { (if (dragging) draggingThumbRadius else restingThumbRadius).toPx() }
+    // 拖动时只放大圆点，保持轨道和手势识别器稳定，避免重组取消当前拖动。
+    val trackInset = with(density) { restingThumbRadius.toPx() }
+    val thumbRadius = if (dragging) with(density) { draggingThumbRadius.toPx() } else trackInset
     val trackHeight = with(density) { trackHeightDp.toPx() }
     val playedColor = MediaText
     val thumbOutlineColor = MediaText
@@ -1184,26 +1185,26 @@ private fun VideoProgressBar(
                 }
                 onLongClick(label = "标记片头片尾") { openMarks(); true }
             }
-            .pointerInput(thumbRadius) {
+            .pointerInput(trackInset) {
                 detectTapGestures(
                     onTap = { offset ->
-                        val inset = thumbRadius.coerceAtMost(size.width / 2f)
+                        val inset = trackInset.coerceAtMost(size.width / 2f)
                         val fraction = ((offset.x - inset) / (size.width - 2f * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
                         if (latestDuration > 0) seek((fraction * latestDuration).toLong())
                     },
                     onLongPress = { openMarks() },
                 )
             }
-            .pointerInput(thumbRadius) {
+            .pointerInput(trackInset) {
                 detectDragGestures(
                     onDragStart = { offset ->
                         dragging = true
-                        val inset = thumbRadius.coerceAtMost(size.width / 2f)
+                        val inset = trackInset.coerceAtMost(size.width / 2f)
                         dragValue = ((offset.x - inset) / (size.width - 2f * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
                         startScrub()
                     },
                     onDrag = { change, _ ->
-                        val inset = thumbRadius.coerceAtMost(size.width / 2f)
+                        val inset = trackInset.coerceAtMost(size.width / 2f)
                         dragValue = ((change.position.x - inset) / (size.width - 2f * inset).coerceAtLeast(1f)).coerceIn(0f, 1f)
                         change.consume()
                     },
@@ -1219,7 +1220,7 @@ private fun VideoProgressBar(
             },
     ) {
         Canvas(Modifier.fillMaxWidth().height(touchHeight).align(Alignment.Center)) {
-            val inset = thumbRadius.coerceAtMost(size.width / 2f)
+            val inset = trackInset.coerceAtMost(size.width / 2f)
             val trackWidth = (size.width - inset * 2f).coerceAtLeast(0f)
             val centerY = size.height / 2f
             val top = centerY - trackHeight / 2f
@@ -1321,6 +1322,16 @@ fun SubtitleOverlay(
 
 /** 手势 HUD：亮度 / 音量 / 进度 / 长按加速（长按倍速使用顶部极简小胶囊，不遮挡画面）。 */
 @Composable
+fun BoxScope.PlayerGestureHud(hud: HudState, isPortraitPlayer: Boolean, controlsVisible: Boolean) {
+    HudCard(hud, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = when {
+        isPortraitPlayer && controlsVisible -> 156.dp
+        controlsVisible -> 60.dp
+        hud.kind == "seek" -> 12.dp
+        else -> 20.dp
+    }))
+}
+
+@Composable
 fun HudCard(hud: HudState, modifier: Modifier = Modifier) {
     if (hud.kind == "speed") {
         Row(
@@ -1375,35 +1386,19 @@ fun HudCard(hud: HudState, modifier: Modifier = Modifier) {
         }
         return
     }
-    Column(
-        modifier = modifier
-            .width(200.dp)
-            .clip(RoundedCornerShape(Radius.md))
-            .background(MiuixTheme.colorScheme.windowDimming.copy(alpha = 0.8f))
-            .border(1.dp, Color.White.copy(alpha = 0.122f), RoundedCornerShape(Radius.md))
-            .padding(horizontal = Space.md, vertical = Space.sm),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // 横滑只保留落点和实际偏移，单行显示，不盖住中央画面和字幕。
+    Row(
+        modifier = modifier.clip(CircleShape).background(Color.Black.copy(alpha = .54f))
+            .padding(horizontal = 15.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        val icon = when (hud.kind) {
-            "brightness" -> MiuixSymbols.displayBrightness
-            "volume" -> MiuixSymbols.volumeUp
-            "speed" -> MiuixSymbols.playbackSpeed
-            else -> if (hud.direction >= 0) MiuixSymbols.forward else MiuixSymbols.back
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-            Icon(icon, null, tint = MediaText, modifier = Modifier.size(18.dp))
-            Text(hud.text, color = MediaText, fontSize = FontSize.sub, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.height(6.dp))
-        LinearProgressIndicator(
-            progress = hud.value.coerceIn(0f, 1f),
-            modifier = Modifier.fillMaxWidth(),
-            height = 4.dp,
-            colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = MediaText, backgroundColor = MediaTrack),
-        )
+        Text(hud.text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
         if (hud.detail.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Text(hud.detail, color = MediaTextSecondary, fontSize = 10.sp)
+            Box(Modifier.width(1.dp).height(12.dp).background(Color.White.copy(alpha = .3f)))
+            Text(hud.detail, color = Color.White.copy(alpha = .86f), fontSize = 13.sp,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
         }
     }
 }

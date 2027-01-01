@@ -2,7 +2,7 @@
   "id": "catalog",
   "name": "AVDB",
   "description": "自定义站源、演员与收藏",
-  "version": "1.2.0",
-  "versionCode": 2,
+  "version": "1.2.7",
+  "versionCode": 9,
   "api": 2
 }

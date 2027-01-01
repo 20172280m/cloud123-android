@@ -55,6 +55,23 @@ enum class ExtCatalogPeriod(val param: String, val label: String) {
     MONTH("monthly", "月榜"),
 }
 
+private val minuteFormat = Regex("""(\d{1,6})\s*(?:分钟|分鐘|分|mins?|minutes?)?""", RegexOption.IGNORE_CASE)
+private val hourFormat = Regex("""(\d{1,3})\s*(?:小时|小時|h(?:ours?)?)\s*(?:(\d{1,2})\s*(?:分钟|分鐘|分|m(?:in)?)?)?""", RegexOption.IGNORE_CASE)
+private val clockFormat = Regex("""(\d{1,4}):([0-5]\d)(?::([0-5]\d))?""")
+
+// 列表中的纯数字按分钟解析。两段时码为分:秒，三段为时:分:秒。
+internal fun catalogDurationMinutes(raw: String): Int? {
+    val text = raw.trim().replace('：', ':')
+    minuteFormat.matchEntire(text)?.let { return it.groupValues[1].toInt().takeIf { n -> n > 0 } }
+    hourFormat.matchEntire(text)?.let {
+        val minutes = it.groupValues[2].toIntOrNull() ?: 0
+        return (it.groupValues[1].toInt() * 60 + minutes).takeIf { n -> n > 0 && minutes < 60 }
+    }
+    val (first, second, third) = clockFormat.matchEntire(text)?.destructured ?: return null
+    val minutes = if (third.isEmpty()) first.toInt() else first.toInt() * 60 + second.toInt()
+    return minutes.takeIf { it > 0 }
+}
+
 data class ExtCatalogItem(
     val id: String,
     val code: String = "",
@@ -75,6 +92,12 @@ data class ExtCatalogItem(
     val is4k: Boolean = false,
     val hasMagnet: Boolean = false,
     val isLtx: Boolean = false,
+    val playable: Boolean = false,
+    val solo: Boolean = false,
+    val hasTrailer: Boolean = false,
+    val hasPictures: Boolean = false,
+    val durationMinutes: Int? = null,
+    val badgesOnly: Boolean = false,
 ) {
     /** 合并封面与预览图，供卡片切换与详情页画廊使用。 */
     val previewImages: List<String>
@@ -122,6 +145,7 @@ data class ExtCatalogPage(
     val sectionLinks: List<ExtCatalogSectionLink> = emptyList(),
     val sortLinks: Map<String, String> = emptyMap(),
     val collections: List<ExtCatalogCollection> = emptyList(),
+    val topicLinks: List<ExtCatalogSectionLink> = emptyList(),
 )
 
 data class ExtCatalogMagnet(
@@ -459,6 +483,10 @@ object ExtCatalogService {
         client: OkHttpClient = AppGraph.http,
         filterKey: String = "",
         sortKey: String = "",
+        filterYear: String = "",
+        filterMonth: String = "",
+        filterTags: String = "",
+        filterDuration: String = "",
     ): ExtCatalogPage = withContext(Dispatchers.IO) {
         val plugin = ExtSourcePluginEngine.activeOrNull()
         if (plugin != null) {
@@ -472,6 +500,10 @@ object ExtCatalogService {
                 sectionValue = category,
                 filterKey = filterKey,
                 sortKey = sortKey,
+                filterYear = filterYear,
+                filterMonth = filterMonth,
+                filterTags = filterTags,
+                filterDuration = filterDuration,
                 client = client,
             )
         }
@@ -612,6 +644,14 @@ object ExtCatalogService {
             }
         }
     }
+
+    // 筛选和海报轮播共享并发上限；已查过详情的影片无需为剧照再请求一次。
+    internal suspend fun fetchFilterDetail(plugin: ExtSourcePlugin, item: ExtCatalogItem): ExtCatalogDetail =
+        stillsSlots.withPermit {
+            val detail = ExtSourcePluginEngine.fetchCardDetail(plugin, item)
+            if (item.detailUrl.isNotBlank()) cacheStills(item.detailUrl, detail.item.stillUrls)
+            detail
+        }
 
     suspend fun fetchDetail(
         item: ExtCatalogItem,
@@ -1038,7 +1078,7 @@ object ExtCatalogService {
                     hasSub = SUB_REGEX.containsMatchIn(title),
                     isHd = HD_REGEX.containsMatchIn(title),
                     is4k = UHD_4K_REGEX.containsMatchIn(title),
-                )
+                ).withFilterFlags(anchor)
             }
         }
 
@@ -1063,14 +1103,29 @@ object ExtCatalogService {
             filterLinks = extractFilterLinks(doc, pageUrl),
             sectionLinks = extractSectionLinks(doc, pageUrl),
             sortLinks = extractSortLinks(doc, pageUrl),
+            topicLinks = if (forPlugin) extractTopicLinks(doc, pageUrl) else emptyList(),
         )
+    }
+
+    // 标签目录和组合链接只取站点实际给出的同源地址，保留同名但条件不同的链接。
+    private fun extractTopicLinks(doc: org.jsoup.nodes.Document, pageUrl: String): List<ExtCatalogSectionLink> {
+        val origin = originOf(pageUrl).ifBlank { return emptyList() }
+        return doc.select("a[href]").mapNotNull { a ->
+            val url = a.absUrl("href").substringBefore('#')
+            if (!url.startsWith("$origin/")) return@mapNotNull null
+            val path = url.removePrefix(origin).substringBefore('?').trim('/')
+            if (path.substringBefore('/') !in setOf("tags", "genres", "genre")) return@mapNotNull null
+            val label = a.attr("data-tag-name").ifBlank { a.text() }.trim()
+            if (label.length !in 1..48 || a.attr("rel") in setOf("prev", "next")) return@mapNotNull null
+            ExtCatalogSectionLink(label, url)
+        }.distinct()
     }
 
     private fun normalizeFilterLabel(raw: String): String? {
         val clean = raw.replace(Regex("\\s+"), "").lowercase(Locale.ROOT)
         return when (clean) {
             "中字", "含中字", "字幕", "含字幕", "中文字幕", "繁中", "简中", "簡中", "sub", "chs", "cht" -> "中字"
-            "可下载", "可下載", "含磁力", "磁力", "有资源", "有資源", "download", "downloadable", "magnet" -> "可下载"
+            "可下载", "可下載", "含磁链", "含磁鏈", "含磁力", "磁力", "有资源", "有資源", "download", "downloadable", "magnet" -> "可下载"
             "高清", "hd", "fhd", "1080p", "高畫質", "高画质", "藍光", "蓝光", "超清" -> "高清"
             "4k", "2160p", "uhd", "超高清", "4k超清" -> "4K"
             "熱門", "热门", "最熱", "最热", "hot" -> "热门"
@@ -1281,7 +1336,7 @@ object ExtCatalogService {
                         labelText
                     }
             }
-            ).distinct().take(18)
+            ).distinct()
 
         val (cover, detailStills) = extractGallery(doc, pageUrl, fallbackItem.coverUrl, forPlugin)
         val stills = detailStills.ifEmpty { fallbackItem.stillUrls }
@@ -1796,7 +1851,7 @@ object ExtCatalogService {
                 ?: DATE_REGEX.find(card.text())?.groupValues?.getOrNull(1).orEmpty()
             val tags = card.select(".badge, .tag, .label, .sub, .tags span, .meta-tags span, .video-tags span")
                 .mapNotNull { it.text().replace(Regex("\\s+"), " ").trim().take(16).takeIf(String::isNotEmpty) }
-                .distinct().take(8)
+                .distinct()
             val canPlayTags = card.select(".cover .tag-can-play, .tag-can-play")
                 .mapNotNull { it.text().replace(Regex("\\s+"), " ").trim().takeIf(String::isNotEmpty) }
             val badge = tags.firstOrNull()?.take(10).orEmpty()
@@ -1835,9 +1890,9 @@ object ExtCatalogService {
                 tags = tags,
                 isHd = card.attr("data-hd").equals("true", true) || HD_REGEX.containsMatchIn(tagCombined),
                 is4k = card.attr("data-4k").equals("true", true) || UHD_4K_REGEX.containsMatchIn(tagCombined),
-                hasMagnet = card.attr("data-magnet").equals("true", true) || isLtx || MAGNET_BADGE_REGEX.containsMatchIn(tagCombined),
+                hasMagnet = card.flag("data-magnet") ?: (isLtx || MAGNET_BADGE_REGEX.containsMatchIn(tagCombined)),
                 isLtx = isLtx,
-            )
+            ).withFilterFlags(card)
         }
 
         val codeEl = card.selectFirst(".code, .video-title strong, strong")
@@ -1852,9 +1907,9 @@ object ExtCatalogService {
         val date = card.selectFirst(".meta, .date, time")?.text()?.let { normalizeDateText(it) }.orEmpty()
             .ifBlank { normalizeDateText(card.text()) }
 
-        val rawTagSpans = card.select(".tags > span, .badge, .meta-tags span, .video-tags span")
-            .map { it.text().replace(Regex("\\s+"), " ").trim() }
-            .filter { it.length in 1..24 }
+        val rawTagSpans = card.select(".tags > span, .tags a, .badge, .meta-tags span, .video-tags span, .genres a, [data-tag-name]")
+            .map { it.attr("data-tag-name").ifBlank { it.text() }.replace(Regex("\\s+"), " ").trim() }
+            .filter { it.length in 1..64 }
             .distinct()
         val canPlayTexts = card.select(".cover .tag-can-play, .tag-can-play")
             .map { it.text().replace(Regex("\\s+"), " ").trim() }
@@ -1880,7 +1935,7 @@ object ExtCatalogService {
                         trimmed in listOf("含磁鏈", "含磁链", "含磁力", "可下载", "可下載", "有资源", "有資源") -> "有资源"
                     trimmed.equals("Today", ignoreCase = true) || trimmed.equals("Yesterday", ignoreCase = true) ||
                         trimmed in listOf("今日新種", "今日首种", "今日首種", "今日新种", "昨日新種", "昨日新种") -> "新种"
-                    trimmed.isNotBlank() -> trimmed.take(12)
+                    trimmed.isNotBlank() -> trimmed
                     else -> null
                 }
                 if (mapped != null) add(mapped)
@@ -1889,7 +1944,7 @@ object ExtCatalogService {
         }.distinct().let { tags ->
             // 有字幕时优先把「字幕」排在标签首位（与原 App Subtitles 优先展示一致）
             val sorted = if ("字幕" in tags) listOf("字幕") + tags.filter { it != "字幕" } else tags
-            sorted.take(8)
+            sorted
         }
         val badge = cleanTags.firstOrNull().orEmpty()
 
@@ -1906,11 +1961,12 @@ object ExtCatalogService {
             ?: RATING_COUNT_REGEX.find(countText)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0).coerceAtLeast(0)
 
         val category = card.attr("data-category").trim().ifBlank { card.selectFirst(".category")?.text()?.trim().orEmpty() }.take(16)
-        val hasSub = card.attr("data-sub").equals("true", true) || tagHasSub || SUB_REGEX.containsMatchIn(tagText)
+        val hasSub = card.flag("data-sub") ?: (tagHasSub || SUB_REGEX.containsMatchIn(tagText) ||
+            canPlayTexts.any { "中字" in it || "字幕" in it })
         val is4k = card.attr("data-4k").equals("true", true) || UHD_4K_REGEX.containsMatchIn(tagText)
         val isHd = card.attr("data-hd").equals("true", true) || is4k || tagIsHd
         val isLtx = card.attr("data-ltx").equals("true", true) || tagIsLtx
-        val hasMagnet = card.attr("data-magnet").equals("true", true) || tagHasMagnet || isHd || isLtx
+        val hasMagnet = card.flag("data-magnet") ?: (tagHasMagnet || isHd || isLtx)
         val samples = extractSampleUrls(card, coverUrl, pageUrl)
         return ExtCatalogItem(
             id = detailUrl.hashCode().toString(),
@@ -1928,10 +1984,30 @@ object ExtCatalogService {
             category = category,
             isLatest = forceLatest || card.attr("data-latest").equals("true", true),
             tags = cleanTags,
+            badgesOnly = card.selectFirst(".genres a, [data-tag-name], a[href*='/tags?'], a[href*='/tags/']") == null,
             isHd = isHd,
             is4k = is4k,
             hasMagnet = hasMagnet,
             isLtx = isLtx,
+        ).withFilterFlags(card)
+    }
+
+    private fun Element.flag(key: String): Boolean? = when (attr(key).lowercase()) {
+        "true", "1" -> true
+        "false", "0" -> false
+        else -> null
+    }
+
+    private fun ExtCatalogItem.withFilterFlags(card: Element): ExtCatalogItem {
+        val preview = card.attr("data-preview-video").trim()
+        return copy(
+            playable = card.flag("data-playable") ?: (card.selectFirst(".tag-can-play, .is-playable") != null || "可播放" in tags),
+            solo = card.flag("data-single") ?: tags.any { it in listOf("单体影片", "單體影片", "单体作品", "單體作品") },
+            hasTrailer = card.flag("data-preview-video") ?: (preview.isNotEmpty() || card.selectFirst(".preview-video, video[src], [data-trailer-url]") != null || "含预览视频" in tags),
+            hasPictures = card.flag("data-preview-images") ?: (sampleUrls.isNotEmpty() || "含预览图" in tags),
+            durationMinutes = catalogDurationMinutes(card.attr("data-duration").ifBlank {
+                card.selectFirst(".duration, .runtime, .video-duration")?.text().orEmpty()
+            }),
         )
     }
 
@@ -2105,8 +2181,10 @@ object ExtCatalogService {
             hasSub = tileHasSub,
             isHd = tileIsHd,
             isLtx = tileLtx,
-            hasMagnet = tileHasSub || tileIsHd || tileLtx || MAGNET_BADGE_REGEX.containsMatchIn(tileTagText),
-        )
+            hasMagnet = el.flag("data-magnet") ?: (tileHasSub || tileIsHd || tileLtx || MAGNET_BADGE_REGEX.containsMatchIn(tileTagText)),
+            tags = el.select(".tags > span, .tag, .badge").eachText().distinct(),
+            date = el.attr("data-date").ifBlank { el.selectFirst(".meta, .date")?.text().orEmpty() },
+        ).withFilterFlags(el)
     }
 
     private val COMPACT_PLUGIN_CODE_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{1,35}$")

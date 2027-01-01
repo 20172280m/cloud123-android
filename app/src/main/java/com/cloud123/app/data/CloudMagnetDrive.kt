@@ -8,6 +8,12 @@ import com.cloud123.app.core.ResourceSourcePrefs
 import com.cloud123.app.core.validCloudFileId
 import com.cloud123.app.model.PanFile
 
+// 播放浮层每次关闭都会销毁，待确认任务和文件索引应与应用而非浮层同寿命。
+internal val cloudMagnetPlayback by lazy {
+    val index = java.io.File(AppGraph.appContext.noBackupFilesDir, "magnet-roots-v1.json")
+    MagnetPlayback(::CloudMagnetDrive, replays = MagnetReplayStore(index))
+}
+
 internal fun magnetAccount(provider: CloudProvider): String? {
     if (AppGraph.authFor(provider).state.value !is AuthState.LoggedIn) return null
     return AppGraph.verifiedNamespace(provider)?.takeUnless { it.isBlank() || it == "guest" }

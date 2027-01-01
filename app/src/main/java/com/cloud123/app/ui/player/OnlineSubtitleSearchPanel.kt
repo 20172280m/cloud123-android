@@ -42,6 +42,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.data.ExtractedSubtitleEntry
@@ -94,6 +95,7 @@ internal fun OnlineSubtitleSearchOverlay(
     onDownload: (OnlineSubtitleCandidate) -> Unit,
     onPickArchiveEntry: (ExtractedSubtitleEntry) -> Unit,
     onDismissArchive: () -> Unit,
+    portraitControlsHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
     var sourceFilter by remember { mutableStateOf<OnlineSubtitleSource?>(null) }
@@ -104,6 +106,7 @@ internal fun OnlineSubtitleSearchOverlay(
 
     BoxWithConstraints(
         modifier = modifier
+            .abovePortraitControls(portraitControlsHeight)
             .fillMaxSize()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -111,10 +114,14 @@ internal fun OnlineSubtitleSearchOverlay(
                 onClick = onClose,
             ),
     ) {
-        val landscape = maxWidth > maxHeight
+        val landscape = portraitControlsHeight == null && maxWidth > maxHeight
         val cardWidth = if (landscape) (maxWidth * 0.42f).coerceIn(320.dp, 410.dp) else (maxWidth * 0.88f).coerceIn(300.dp, 400.dp)
         val cardMaxHeight = if (landscape) (maxHeight - 76.dp).coerceIn(250.dp, 360.dp) else (maxHeight * 0.64f).coerceIn(340.dp, 540.dp)
-        val cardBottomPadding = if (landscape) 12.dp else 96.dp
+        val cardBottomPadding = when {
+            portraitControlsHeight != null -> 0.dp
+            landscape -> 12.dp
+            else -> 96.dp
+        }
         val cardInteraction = remember { MutableInteractionSource() }
 
         Box(

@@ -35,7 +35,7 @@ internal suspend fun fillPluginLogin(
         }
         if (!stillCurrent()) return
         when (result) {
-            "filled" -> { status("已填入本机账号和密码，请确认登录"); return }
+            "filled" -> { status("已填入，请确认登录"); return }
             "waiting" -> continue
             else -> return
         }

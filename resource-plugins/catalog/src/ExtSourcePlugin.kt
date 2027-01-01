@@ -6,6 +6,7 @@ import com.cloud123.app.core.ResourceSourcePrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -103,6 +104,9 @@ data class ExtPluginEndpoint(
     val defaults: Map<String, String> = emptyMap(),
     val filterMap: Map<String, String> = emptyMap(),
     val sortMap: Map<String, String> = emptyMap(),
+    val tagMap: Map<String, String> = emptyMap(),
+    val durationMap: Map<String, String> = emptyMap(),
+    val tagGroups: Map<String, Map<String, String>> = emptyMap(),
 )
 
 data class ExtPluginEndpoints(
@@ -125,7 +129,7 @@ data class ExtPluginFields(
     val id: List<String> = listOf("id", "movie_id", "code"),
     val code: List<String> = listOf("number", "code", "serial"),
     val title: List<String> = listOf("title", "name"),
-    val date: List<String> = listOf("release_date", "date", "published_at"),
+    val date: List<String> = listOf("release_date", "date", "published_at", "release_year", "year"),
     val coverUrl: List<String> = listOf("thumb_url", "cover_url", "cover", "poster"),
     val sampleUrls: List<String> = listOf("preview_images", "samples", "screenshots"),
     val rating: List<String> = listOf("score", "rating"),
@@ -137,9 +141,13 @@ data class ExtPluginFields(
     val isLtx: List<String> = listOf("is_ltx", "ltx", "crack_model", "crackModel"),
     val category: List<String> = listOf("type", "category"),
     val detailUrl: List<String> = listOf("url", "detail_url"),
-    val tags: List<String> = listOf("tags"),
+    val tags: List<String> = listOf("tags", "genres"),
+    val playable: List<String> = listOf("can_play", "playable", "is_playable", "canPlay"),
+    val solo: List<String> = listOf("is_single", "is_solo", "solo", "is_single_actor"),
+    val hasTrailer: List<String> = listOf("has_preview_video", "has_trailer", "preview_video_url", "trailer_url"),
+    val hasPictures: List<String> = listOf("has_preview_images", "has_preview_image", "preview_images_count"),
     val description: List<String> = listOf("summary", "description", "plot"),
-    val duration: List<String> = listOf("duration"),
+    val duration: List<String> = listOf("duration_minutes", "duration", "runtime", "length_minutes"),
     val maker: List<String> = listOf("maker", "studio"),
     val director: List<String> = listOf("director"),
     val publisher: List<String> = listOf("publisher", "label"),
@@ -468,6 +476,13 @@ object ExtSourcePluginEngine {
         }
     }
 
+    internal suspend fun loadTagDirectory(plugin: ExtSourcePlugin, path: String, client: OkHttpClient = AppGraph.http): PluginHttpResult =
+        withContext(Dispatchers.IO) {
+            val result = executeWithFallback(plugin, ExtPluginEndpoint(path), emptyMap(), client)
+            if (plugin.mode == ExtPluginMode.JSON) ensureApiOk(JSONObject(result.body))
+            result
+        }
+
     suspend fun fetchList(
         plugin: ExtSourcePlugin,
         tab: ExtCatalogTab,
@@ -480,6 +495,11 @@ object ExtSourcePluginEngine {
         sortKey: String = "",
         client: OkHttpClient = AppGraph.http,
         searchScope: ExtSearchScope = ExtSearchScope.MOVIES,
+        filterYear: String = "",
+        filterMonth: String = "",
+        filterTags: String = "",
+        filterDuration: String = "",
+        tagQuery: String? = null,
     ): ExtCatalogPage = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
         val endpoint = when (tab) {
@@ -502,6 +522,11 @@ object ExtSourcePluginEngine {
             put("section", mappedSection)
             put("cat", mappedSection)
             put("filter", mappedFilter)
+            put("year", filterYear)
+            put("month", filterMonth)
+            put("tags", filterTags)
+            put("tagQuery", tagQuery.orEmpty())
+            put("duration", filterDuration)
             put("sort", mappedSort)
             put("period", mappedPeriod)
             put("query", query.trim())
@@ -513,6 +538,19 @@ object ExtSourcePluginEngine {
             endpoint.copy(path = catalogSearchPath(endpoint.path, searchScope, sort))
         } else endpoint
         val res = executeWithFallback(plugin, request, vars, client)
+        if (tagQuery != null) {
+            val expected = buildEndpointUrl(res.baseUrl, request, vars).toHttpUrl()
+            val received = res.finalUrl.ifBlank { expected.toString() }.toHttpUrl()
+            check(received.encodedPath.trimEnd('/') == expected.encodedPath.trimEnd('/') &&
+                expected.queryParameterNames.filter { it.startsWith("c") || it == "filter_by" }.all { key ->
+                    expected.queryParameter(key)?.split(',')?.sorted() == received.queryParameter(key)?.split(',')?.sorted()
+                }) { "站源未保留筛选条件，请重新登录或刷新重试" }
+            if (plugin.mode == ExtPluginMode.JSON) {
+                val root = JSONObject(res.body)
+                ensureApiOk(root)
+                check(resolveArray(root, endpoint.itemsPath) != null) { "接口未返回筛选列表，请检查站源" }
+            }
+        }
         if (plugin.mode == ExtPluginMode.HTML) {
             val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, request, vars) }
             if (tab == ExtCatalogTab.SEARCH && searchScope.isDirectory) {
@@ -576,21 +614,38 @@ object ExtSourcePluginEngine {
         )
     }
 
+    internal suspend fun fetchTopicPage(
+        plugin: ExtSourcePlugin, url: String, page: Int, client: OkHttpClient = AppGraph.http,
+    ): ExtCatalogPage = withContext(Dispatchers.IO) {
+        val origin = ExtCatalogService.originOf(url)
+        require(plugin.mode == ExtPluginMode.HTML && origin.isNotEmpty() &&
+            plugin.allBaseUrls.any { ExtCatalogService.originOf(it) == origin }) { "无效的标签页地址" }
+        val target = ExtCatalogService.withPageParam(url, page)
+        val res = executeRequestWithSession(plugin, target, client)
+        val parsed = ExtCatalogService.parseListHtml(res.body, res.finalUrl.ifBlank { target }, page, forPlugin = true)
+        parsed.copy(items = parsed.items.map { it.copy(coverUrl = ExtCatalogService.portraitCoverOf(it.coverUrl)) })
+    }
+
     suspend fun fetchStills(
         plugin: ExtSourcePlugin,
         item: ExtCatalogItem,
         client: OkHttpClient = AppGraph.http,
-    ): List<String> = withContext(Dispatchers.IO) {
+    ): List<String> = fetchCardDetail(plugin, item, client).item.stillUrls
+
+    // 筛选与预览都只需要详情本身，不额外请求评论或下载列表。
+    internal suspend fun fetchCardDetail(
+        plugin: ExtSourcePlugin, item: ExtCatalogItem, client: OkHttpClient = AppGraph.http,
+    ): ExtCatalogDetail = withContext(Dispatchers.IO) {
         val itemId = resolveDetailId(plugin, item)
-        if (itemId.isEmpty()) return@withContext emptyList()
-        val detailEp = plugin.endpoints.detail ?: return@withContext emptyList()
+        if (itemId.isEmpty()) return@withContext ExtCatalogDetail(item)
+        val detailEp = plugin.endpoints.detail ?: return@withContext ExtCatalogDetail(item)
         val vars = mapOf("id" to itemId, "code" to item.code)
         val res = executeWithFallback(plugin, detailEp, vars, client)
         if (plugin.mode == ExtPluginMode.HTML) {
             val pageUrl = res.finalUrl.ifBlank { buildEndpointUrl(res.baseUrl, detailEp, vars) }
-            return@withContext ExtCatalogService.parseDetailHtml(res.body, item, pageUrl, forPlugin = true).item.stillUrls
+            return@withContext ExtCatalogService.parseDetailHtml(res.body, item, pageUrl, forPlugin = true)
         }
-        parseDetailJson(plugin, detailEp, res.body, item, res.baseUrl).item.stillUrls
+        parseDetailJson(plugin, detailEp, res.body, item, res.baseUrl)
     }
 
     suspend fun fetchActorPage(
@@ -1176,8 +1231,13 @@ object ExtSourcePluginEngine {
         val isHd = readBooleanOrPositive(obj, f.isHd)
         val is4k = readBooleanOrPositive(obj, f.is4k)
         val isLtx = readLtxFlag(obj, f.isLtx)
-        val hasMagnet = readBooleanOrPositive(obj, f.hasMagnet) || hasSub || isHd || is4k || isLtx
-        val tags = extractStringListFromFields(obj, f.tags).take(8)
+        val hasMagnet = if (f.hasMagnet.any { resolveValue(obj, it) != null }) readBooleanOrPositive(obj, f.hasMagnet)
+            else hasSub || isHd || is4k || isLtx
+        val tags = extractStringListFromFields(obj, f.tags)
+        val trailer = readBooleanOrPositive(obj, f.hasTrailer) || f.hasTrailer.any { field ->
+            val url = (resolveValue(obj, field) as? String)?.trim().orEmpty()
+            url.startsWith("/") || isHttpUrl(url)
+        }
         val badge = when {
             hasSub -> "字幕"
             is4k -> "4K"
@@ -1206,6 +1266,11 @@ object ExtSourcePluginEngine {
             is4k = is4k,
             hasMagnet = hasMagnet,
             isLtx = isLtx,
+            playable = readBooleanOrPositive(obj, f.playable),
+            solo = readBooleanOrPositive(obj, f.solo),
+            hasPictures = readBooleanOrPositive(obj, f.hasPictures) || samples.isNotEmpty(),
+            hasTrailer = trailer,
+            durationMinutes = catalogDurationMinutes(readString(obj, f.duration)),
         )
     }
 
@@ -1493,7 +1558,7 @@ object ExtSourcePluginEngine {
             val retry = doFollowRequest(plugin, targetUrl, client, maxRedirects = 5)
             if (isLoginRedirectResult(retry)) {
                 throw ExtLoginRequiredException(
-                    loginUrl = retry.finalUrl.ifBlank { plugin.webBaseUrl.ifBlank { plugin.baseUrl } },
+                    loginUrl = loginDestination(retry.finalUrl.ifBlank { plugin.webBaseUrl.ifBlank { plugin.baseUrl } }, retry.body),
                     message = "请先登录后查看该内容",
                 )
             }
@@ -1520,13 +1585,15 @@ object ExtSourcePluginEngine {
         return isStandaloneLoginPage(res.body, res.finalUrl)
     }
 
-    internal fun isHtmlLoginRedirectScript(body: String): Boolean {
-        val head = body.take(12_000)
-        return (head.contains("window.location.href='/login'") ||
-            head.contains("window.location.href=\"/login\"") ||
-            head.contains("window.location='/login'") ||
-            head.contains("window.location=\"/login\"") ||
-            head.contains("window.location.href='/auth/signin'"))
+    private val loginScript = Regex("""\bwindow\.location(?:\.href)?\s*=\s*['"](/login|/auth/signin)['"]""")
+
+    internal fun isHtmlLoginRedirectScript(body: String): Boolean = loginScript.containsMatchIn(body.take(12_000))
+
+    // 站点可能只返回一段跳转脚本。重新打开原分区会再次得到没有正文的中间页。
+    internal fun loginDestination(url: String, body: String): String {
+        if (isLoginRedirectUrl(url)) return url
+        val path = loginScript.find(body.take(12_000))?.groupValues?.get(1) ?: return url
+        return runCatching { URI(url).resolve(path).toString() }.getOrDefault(url)
     }
 
     internal fun isStandaloneLoginPage(body: String, pageUrl: String): Boolean {
@@ -1764,7 +1831,7 @@ object ExtSourcePluginEngine {
             when (v) {
                 is Boolean -> if (v) return true
                 is Number -> if (v.toDouble() > 0.0) return true
-                is String -> if (v.equals("true", true) || v == "1") return true
+                is String -> if (v.equals("true", true) || (v.toIntOrNull() ?: 0) > 0) return true
             }
         }
         return false
@@ -1825,7 +1892,12 @@ object ExtSourcePluginEngine {
     private fun extractStringListFromFields(obj: JSONObject, candidates: List<String>): List<String> {
         val out = LinkedHashSet<String>()
         for (path in candidates) {
-            val arr = resolveArray(obj, path) ?: continue
+            val field = resolveValue(obj, path)
+            if (field is String) {
+                field.split(',', '，', '|').map { it.trim() }.filterTo(out) { it.isNotEmpty() }
+                continue
+            }
+            val arr = field as? JSONArray ?: continue
             for (i in 0 until arr.length()) {
                 val el = arr.opt(i) ?: continue
                 val s = when (el) {
@@ -1835,7 +1907,6 @@ object ExtSourcePluginEngine {
                 }
                 if (s.isNotEmpty()) out += s
             }
-            if (out.isNotEmpty()) break
         }
         return out.toList()
     }
@@ -1864,6 +1935,13 @@ object ExtSourcePluginEngine {
             defaults = readStringMap(obj.optJSONObject("defaults")),
             filterMap = readStringMap(obj.optJSONObject("filterMap")),
             sortMap = readStringMap(obj.optJSONObject("sortMap")),
+            tagMap = readStringMap(obj.optJSONObject("tagMap")),
+            durationMap = readStringMap(obj.optJSONObject("durationMap")),
+            tagGroups = obj.optJSONObject("tagGroups")?.let { groups ->
+                groups.keys().asSequence().filter { it.isNotBlank() }.associateWith { name ->
+                    readStringMap(groups.optJSONObject(name)) - "全部"
+                }
+            }.orEmpty(),
         )
     }
 
@@ -1895,6 +1973,10 @@ object ExtSourcePluginEngine {
             category = listOrDefault("category", d.category),
             detailUrl = listOrDefault("detailUrl", d.detailUrl),
             tags = listOrDefault("tags", d.tags),
+            playable = listOrDefault("playable", d.playable),
+            solo = listOrDefault("solo", d.solo),
+            hasTrailer = listOrDefault("hasTrailer", d.hasTrailer),
+            hasPictures = listOrDefault("hasPictures", d.hasPictures),
             description = listOrDefault("description", d.description),
             duration = listOrDefault("duration", d.duration),
             maker = listOrDefault("maker", d.maker),

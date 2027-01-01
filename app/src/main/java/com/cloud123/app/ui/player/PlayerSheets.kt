@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,6 +49,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cloud123.app.core.FillMode
@@ -144,8 +146,20 @@ internal data class CornerOverlayLayout(
     val bottomPaddingDp: Float,
 )
 
-internal fun cornerOverlayLayout(maxWidthDp: Float, maxHeightDp: Float): CornerOverlayLayout {
-    val landscape = maxWidthDp > maxHeightDp
+// 将遮罩和卡片同时限制在控制栏上方，导航栏已包含在实测高度内。
+// 子页的 imePadding 只需补足超出控制栏的键盘高度。
+internal fun Modifier.abovePortraitControls(height: Dp?): Modifier {
+    if (height == null) return this
+    val reserved = PaddingValues(bottom = height)
+    return padding(reserved).consumeWindowInsets(reserved)
+}
+
+internal fun cornerOverlayLayout(
+    maxWidthDp: Float,
+    maxHeightDp: Float,
+    abovePortraitControls: Boolean = false,
+): CornerOverlayLayout {
+    val landscape = !abovePortraitControls && maxWidthDp > maxHeightDp
     return if (landscape) {
         CornerOverlayLayout(
             widthDp = (maxWidthDp * 0.36f).coerceIn(308f, 368f),
@@ -155,8 +169,9 @@ internal fun cornerOverlayLayout(maxWidthDp: Float, maxHeightDp: Float): CornerO
     } else {
         CornerOverlayLayout(
             widthDp = (maxWidthDp * 0.78f).coerceIn(290f, 356f),
-            maxHeightDp = (maxHeightDp * 0.44f).coerceIn(250f, 390f),
-            bottomPaddingDp = 104f,
+            maxHeightDp = if (abovePortraitControls) (maxHeightDp - 64f).coerceIn(0f, 460f)
+                else (maxHeightDp * 0.44f).coerceIn(250f, 390f),
+            bottomPaddingDp = if (abovePortraitControls) 0f else 104f,
         )
     }
 }
@@ -233,6 +248,7 @@ fun PlayerMenuOverlay(
     onOnlineSubtitleDownload: (OnlineSubtitleCandidate) -> Unit = {},
     onOnlineSubtitlePickArchiveEntry: (ExtractedSubtitleEntry) -> Unit = {},
     onOnlineSubtitleDismissArchive: () -> Unit = {},
+    portraitControlsHeight: Dp? = null,
 ) {
     when (menu) {
         PlayerMenu.NONE, PlayerMenu.VARIANT -> Unit
@@ -252,6 +268,7 @@ fun PlayerMenuOverlay(
             },
         )
         PlayerMenu.SUBTITLE -> SubtitleCornerOverlay(
+            portraitControlsHeight = portraitControlsHeight,
             ui = ui,
             settings = settings,
             onClose = onClose,
@@ -397,11 +414,12 @@ fun PlayerMenuOverlay(
 private fun FloatingCardBackdrop(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    portraitControlsHeight: Dp? = null,
     content: @Composable BoxWithConstraintsScopeAccess.() -> Unit,
 ) {
     val backdropInteraction = remember { MutableInteractionSource() }
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val sizing = cornerOverlayLayout(maxWidth.value, maxHeight.value)
+    BoxWithConstraints(modifier = modifier.abovePortraitControls(portraitControlsHeight).fillMaxSize()) {
+        val sizing = cornerOverlayLayout(maxWidth.value, maxHeight.value, abovePortraitControls = portraitControlsHeight != null)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -447,9 +465,10 @@ private fun CornerSubMenuScaffold(
     onBack: (() -> Unit)?,
     onClose: () -> Unit,
     leadingIcon: ImageVector? = null,
+    portraitControlsHeight: Dp? = null,
     content: @Composable (accentColor: Color) -> Unit,
 ) {
-    FloatingCardBackdrop(onDismiss = onClose) {
+    FloatingCardBackdrop(onDismiss = onClose, portraitControlsHeight = portraitControlsHeight) {
         FloatingPopoverCard(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -602,6 +621,7 @@ internal fun SubtitleCornerOverlay(
     onOnlineSubtitleDownload: (OnlineSubtitleCandidate) -> Unit = {},
     onOnlineSubtitlePickArchiveEntry: (ExtractedSubtitleEntry) -> Unit = {},
     onOnlineSubtitleDismissArchive: () -> Unit = {},
+    portraitControlsHeight: Dp? = null,
     modifier: Modifier = Modifier,
 ) {
     var page by remember { mutableStateOf(SubtitlePopoverPage.ROOT) }
@@ -611,6 +631,7 @@ internal fun SubtitleCornerOverlay(
     if (page == SubtitlePopoverPage.ONLINE_SEARCH) {
         OnlineSubtitleSearchOverlay(
             state = onlineSubtitleState,
+            portraitControlsHeight = portraitControlsHeight,
             onBack = { page = SubtitlePopoverPage.ROOT },
             onClose = onClose,
             onQueryChange = onOnlineSubtitleQueryChange,
@@ -628,6 +649,7 @@ internal fun SubtitleCornerOverlay(
             title = if (ui.subtitleTracks.isEmpty()) "字幕轨道" else "字幕轨道 (${ui.subtitleTracks.size})",
             onBack = { page = SubtitlePopoverPage.ROOT },
             onClose = onClose,
+            portraitControlsHeight = portraitControlsHeight,
         ) { accentColor ->
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().wrapContentHeight(),
@@ -689,6 +711,7 @@ internal fun SubtitleCornerOverlay(
             title = "AI 字幕设置",
             onBack = { page = SubtitlePopoverPage.ROOT },
             onClose = onClose,
+            portraitControlsHeight = portraitControlsHeight,
         ) { accentColor ->
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().wrapContentHeight(),
@@ -796,6 +819,7 @@ internal fun SubtitleCornerOverlay(
             title = "字幕控制",
             onBack = { page = SubtitlePopoverPage.ROOT },
             onClose = onClose,
+            portraitControlsHeight = portraitControlsHeight,
         ) { accentColor ->
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().wrapContentHeight(),
@@ -841,7 +865,7 @@ internal fun SubtitleCornerOverlay(
         else -> "点击选择字幕"
     }
 
-    FloatingCardBackdrop(onDismiss = onClose, modifier = modifier) {
+    FloatingCardBackdrop(onDismiss = onClose, modifier = modifier, portraitControlsHeight = portraitControlsHeight) {
         FloatingPopoverCard(
             modifier = Modifier
                 .align(Alignment.BottomEnd)

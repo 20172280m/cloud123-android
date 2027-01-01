@@ -36,12 +36,6 @@ internal enum class ExtFollowFilter(val label: String) {
     LATEST("最新"),
 }
 
-internal enum class ExtListFilter(val label: String, val filterKey: String) {
-    ALL("全部", "全部"),
-    DOWNLOAD("可下载", "可下载"),
-    SUB("含字幕", "中字"),
-}
-
 internal enum class ExtListSort(val label: String) {
     NEWEST("发布日期"),
     MAGNET("磁链更新"),
@@ -52,6 +46,7 @@ internal data class ExtCatalogCachedPage(
     val items: List<ExtCatalogItem>,
     val hasNext: Boolean,
     val loadedThrough: Int = 1,
+    val cursor: CatalogCursor? = null,
     val latestItems: List<ExtCatalogItem> = emptyList(),
     val filterLinks: Map<String, String> = emptyMap(),
     val sectionLinks: List<ExtCatalogSectionLink> = emptyList(),
@@ -72,7 +67,7 @@ internal data class ExtCatalogSessionSnapshot(
     val rankingSection: String = "",
     val rankingCategory: String = "censored",
     val isActorRanking: Boolean = false,
-    val listFilter: ExtListFilter = ExtListFilter.ALL,
+    val filters: CatalogFilters = CatalogFilters(),
     val listSort: ExtListSort = ExtListSort.NEWEST,
     val topFilter: String = "",
     val displayStyle: PluginDisplay = PluginDisplay.MIXED,
@@ -82,6 +77,7 @@ internal data class ExtCatalogSessionSnapshot(
     val page: Int = 1,
     val hasNext: Boolean = false,
     val loadedThrough: Int = 1,
+    val cursor: CatalogCursor? = null,
     val items: List<ExtCatalogItem> = emptyList(),
     val itemsContextKey: String = "",
     val latestItems: List<ExtCatalogItem> = emptyList(),
@@ -139,6 +135,11 @@ internal object ExtCatalogSessionCache {
         if (sourceKey.isBlank() || sourceKey != activeSourceKey || contentKey.isBlank()) return null
         return pages[contentKey]
     }
+
+    // null 表示该页尚未加载。已返回的空列表（含请求失败）不能再被旧缓存覆盖。
+    fun itemsForDisplay(
+        sourceKey: String, pageKey: String, loadedKey: String, loadedItems: List<ExtCatalogItem>,
+    ): List<ExtCatalogItem>? = if (pageKey == loadedKey) loadedItems else getPage(sourceKey, pageKey)?.items
 
     @Synchronized
     fun putPage(sourceKey: String, contentKey: String, page: ExtCatalogCachedPage) {

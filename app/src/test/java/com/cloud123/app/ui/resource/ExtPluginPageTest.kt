@@ -30,6 +30,17 @@ class ExtPluginPageTest {
         assertEquals(PluginDisplay.MIXED, PluginDisplay.MIXED.next().next().next())
     }
 
+    @Test fun distantTabTapsOnlySlideBetweenTheRequestedPair() {
+        for (from in pluginHomeTabs.indices) for (to in pluginHomeTabs.indices) {
+            val route = homeTabRoute(from, to)
+            assertEquals(pluginHomeTabs[from], route.tabs[route.start])
+            assertEquals(pluginHomeTabs[to], route.tabs[to])
+            assertEquals((to - from).compareTo(0), to - route.start)
+            assertEquals(pluginHomeTabs.toSet(), route.tabs.toSet())
+            if (kotlin.math.abs(to - from) <= 1) assertSame(pluginHomeTabs, route.tabs)
+        }
+    }
+
     @Test fun pageAppendRetainsExistingOrderAndDropsDuplicates() {
         assertEquals(listOf(a, b), mergeFilms(listOf(a), listOf(a.copy(title = "later"), b, b)))
         val cached = ExtCatalogCachedPage(items = listOf(a, b), hasNext = true, loadedThrough = 3)
